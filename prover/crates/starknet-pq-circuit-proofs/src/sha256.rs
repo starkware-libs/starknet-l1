@@ -6,11 +6,13 @@
 
 use circuits::blake::triple_xor;
 use circuits::context::{Context, Var};
+use circuits::extract_bits::extract_bits;
 use circuits::ivalue::{IValue, qm31_from_u32s};
-use circuits::ops::{Guess, add, eq, guess, mul, pointwise_mul, sub};
+use circuits::ops::{Guess, add, eq, mul, pointwise_mul, sub};
+use circuits::wrappers::M31Wrapper;
 use itertools::zip_eq;
 
-use crate::byte_wires::{Word, bits, half, pack_limbs};
+use crate::byte_wires::{Limb, Word, half};
 
 /// SHA-256 starts the first block with these eight words (FIPS 180-4 section 5.3.3).
 pub const INITIAL_STATE: [u32; 8] = [
@@ -104,21 +106,23 @@ fn sum<Value: IValue>(context: &mut Context<Value>, terms: &[Word]) -> Word {
         context,
         u32::try_from(value >> 32).expect("high half of u64"),
     );
-    let carries = pack_limbs(context, low_carry, high_carry);
+    let carries = Word::from_limbs(context, low_carry, high_carry);
     let base = context.constant(qm31_from_u32s(1 << 16, 0, 0, 0));
     let overflow = mul(context, base, *carries.raw());
     let right = add(context, *result.raw(), overflow);
     let imaginary_unit = context.i();
-    let carry_in = mul(context, imaginary_unit, low_carry);
+    let carry_in = mul(context, imaginary_unit, *low_carry.raw());
     let left = add(context, total, carry_in);
     eq(context, left, right);
     result
 }
 
-fn carry<Value: IValue>(context: &mut Context<Value>, value: u32) -> Var {
-    let wire = guess(context, Value::from_qm31(qm31_from_u32s(value, 0, 0, 0)));
-    bits(context, wire, 3);
-    wire
+/// A carry of at most seven: a guessed base-field value constrained to three bits.
+fn carry<Value: IValue>(context: &mut Context<Value>, value: u32) -> Limb {
+    let carry = M31Wrapper::from_m31(value.into()).guess(context);
+    extract_bits(context, &carry, 3);
+    // Three bits make at most seven.
+    Limb::new_unsafe(*carry.raw())
 }
 
 /// Per bit, a + b + c = XOR(a,b,c) + 2 * Maj(a,b,c). This identity also

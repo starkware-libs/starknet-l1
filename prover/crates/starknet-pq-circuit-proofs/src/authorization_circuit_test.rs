@@ -149,9 +149,9 @@ fn test_each_signature_adds_the_same_rows() {
     assert_eq!(
         raw_component_sizes(&leaf_shape(1)),
         ComponentSizes {
-            eq: 1_459,
-            qm31_ops: 68_690,
-            m31_to_u32: 4_192,
+            eq: 1_344,
+            qm31_ops: 68_651,
+            m31_to_u32: 4_120,
             triple_xor: 33_848,
             blake_g_gate: 338_480,
         }
@@ -159,9 +159,9 @@ fn test_each_signature_adds_the_same_rows() {
     assert_eq!(
         raw_component_sizes(&leaf_shape(3)),
         ComponentSizes {
-            eq: 4_377,
-            qm31_ops: 205_164,
-            m31_to_u32: 12_576,
+            eq: 4_032,
+            qm31_ops: 205_039,
+            m31_to_u32: 12_360,
             triple_xor: 101_528,
             blake_g_gate: 1_015_280,
         }
@@ -171,9 +171,9 @@ fn test_each_signature_adds_the_same_rows() {
     assert_eq!(
         raw_component_sizes(&leaf_shape(99)),
         ComponentSizes {
-            eq: 144_441,
-            qm31_ops: 6_756_115,
-            m31_to_u32: 415_008,
+            eq: 133_056,
+            qm31_ops: 6_751_862,
+            m31_to_u32: 407_880,
             triple_xor: 3_350_168,
             blake_g_gate: 33_501_680,
         }

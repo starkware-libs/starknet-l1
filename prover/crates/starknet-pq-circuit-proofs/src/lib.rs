@@ -17,7 +17,8 @@
 //! proofs of several lists become one proof of the same size, whose output a verifier
 //! recomputes from the lists' outputs in the order they were combined.
 //!
-//! - `byte_wires`: word and bit gadgets, and constant bytes.
+//! - `byte_wires`: the byte, word, limb and bit aliases, constant bytes, equality of words, and
+//!   `half`.
 //! - `sha256`: SHA-256 compression on constrained words.
 //! - `ledger_hash`: the protocol's hash in the circuit, the one place that follows it.
 //! - `slh_sha2`: SHA2 message and tree hashes with compressed addresses for SLH-DSA.

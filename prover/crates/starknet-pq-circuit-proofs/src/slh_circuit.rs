@@ -15,24 +15,22 @@
 
 use circuits::blake::blake2s_u32s;
 use circuits::context::{Context, Var};
+use circuits::extract_bits::{combine_bits, extract_bits};
 use circuits::ivalue::IValue;
-use circuits::ops::{add, cond_flip_u32, mul, sub};
+use circuits::ops::{CircuitOps, add, cond_flip_u32, mul, sub};
 use circuits::utils::{le_u32s_from_bytes, select_by_index, words_from_bytes};
-use circuits::wrappers::{U32_N_BYTES, U32Wrapper};
+use circuits::wrappers::{M31Wrapper, U32_N_BITS, U32_N_BYTES, U32Wrapper};
 use itertools::zip_eq;
 use starknet_pq_ledger_core::hash::domain_prefix;
 use starknet_pq_ledger_core::slh_blake2s::{
     ADRS_WORDS, F_TAG, H_MSG_MGF1_TAG, H_MSG_TAG, H_TAG, T_TAG,
 };
 use starknet_pq_ledger_core::slh_dsa::{
-    AdrsType, FAST_128, LEN, LEN1, LG_W, N, Params, SMALL_128, W,
+    AdrsType, FAST_128, LEN, LEN1, LEN2, LG_W, N, Params, SMALL_128, W,
 };
 use starknet_pq_ledger_core::{DIGEST_BYTES, DomainTag};
 
-use crate::byte_wires::{
-    Byte, Word, assert_equal_words, bits, from_bits, half, pack_limbs, word_bits, word_from_bits,
-    word_limbs,
-};
+use crate::byte_wires::{Bit, Byte, Limb, Word, assert_equal_words, half};
 use crate::slh_sha2::{self, Sha2Hashes};
 
 /// Words of an n-byte node.
@@ -196,16 +194,10 @@ impl TreeAddress {
     }
 
     /// The full address with key pair | (chain or height) << 16 as `pair` and the hash address or
-    /// tree index as `last`, a field element below `2^16`: the word with a zero high limb.
-    fn with(&self, pair: Word, last: Var) -> [Word; ADRS_WORDS] {
+    /// tree index as `last`, a limb: the word with a zero high limb.
+    fn with(&self, pair: Word, last: Limb) -> [Word; ADRS_WORDS] {
         let [tree_low, tree_high] = self.tree;
-        [
-            self.first,
-            tree_low,
-            tree_high,
-            pair,
-            Word::new_unsafe(last),
-        ]
+        [self.first, tree_low, tree_high, pair, last.into()]
     }
 
     /// The address of the parent, at `height + 1` and tree index `parent_index`, of a node at
@@ -213,12 +205,13 @@ impl TreeAddress {
     fn fors_parent<Value: IValue>(
         &self,
         context: &mut Context<Value>,
-        leaf: Var,
+        leaf: Limb,
         height: usize,
-        parent_index: Var,
+        parent_index: Limb,
     ) -> [Word; ADRS_WORDS] {
-        let parent_height = context.constant((height + 1).into());
-        let pair = pack_limbs(context, leaf, parent_height);
+        let parent_height = u16::try_from(height + 1).expect("a tree height fits a limb");
+        let parent_height = Limb::const_u16(context, parent_height);
+        let pair = Word::from_limbs(context, leaf, parent_height);
         self.with(pair, parent_index)
     }
 
@@ -228,31 +221,31 @@ impl TreeAddress {
         &self,
         context: &mut Context<Value>,
         height: usize,
-        parent_index: Var,
+        parent_index: Limb,
     ) -> [Word; ADRS_WORDS] {
-        let parent_height = u32::try_from(height + 1).expect("a tree height fits a limb");
-        let pair = Word::const_u32(context, parent_height << 16);
+        let parent_height = u16::try_from(height + 1).expect("a tree height fits a limb");
+        let pair = Word::const_u32(context, u32::from(parent_height) << 16);
         self.with(pair, parent_index)
     }
 }
 
 /// The tree address of a value given by its bits, least significant first, as two words, low
 /// then high.
-fn tree_words<Value: IValue>(context: &mut Context<Value>, tree_bits: &[Var]) -> [Word; 2] {
-    let split = tree_bits.len().min(32);
+fn tree_words<Value: IValue>(context: &mut Context<Value>, tree_bits: &[Bit]) -> [Word; 2] {
+    let split = tree_bits.len().min(U32_N_BITS);
     [
-        word_from_bits(context, &tree_bits[..split]),
-        word_from_bits(context, &tree_bits[split..]),
+        Word::from_bits(context, &tree_bits[..split]),
+        Word::from_bits(context, &tree_bits[split..]),
     ]
 }
 
 /// The index of the parent of the node at `index` whose index's lowest bit is `bit`: `index`
 /// shifted right by one, as `(index − bit) · 2⁻¹`, exact since `index − bit` is even. No
-/// greater than `index`, so under 2^16 as well.
-fn parent_index<Value: IValue>(context: &mut Context<Value>, index: Var, bit: Var) -> Var {
-    let even_index = sub(context, index, bit);
+/// greater than `index`, so a limb as well.
+fn parent_index<Value: IValue>(context: &mut Context<Value>, index: Limb, bit: Bit) -> Limb {
+    let even_index = sub(context, *index.raw(), *bit.raw());
     let half = half(context);
-    mul(context, even_index, half)
+    Limb::new_unsafe(mul(context, even_index, half))
 }
 
 /// Constrain a BLAKE2s signature under the parameter set fixed when the circuit is built.
@@ -383,9 +376,9 @@ fn h_msg<Value: IValue>(
 /// indices of a bits each, the bottom tree's index, and the leaf's index in that tree. The
 /// counterpart of `slh_dsa::split_digest` and `slh_dsa::fors_indices`.
 struct SplitDigest {
-    fors_indices: Vec<Vec<Var>>,
-    tree_bits: Vec<Var>,
-    leaf_bits: Vec<Var>,
+    fors_indices: Vec<Vec<Bit>>,
+    tree_bits: Vec<Bit>,
+    leaf_bits: Vec<Bit>,
 }
 
 /// Decomposes `digest`'s words into bits, each constrained, and reads [`SplitDigest`] off them.
@@ -394,12 +387,10 @@ fn split_digest<Value: IValue>(
     params: &Params,
     digest: &[Word],
 ) -> SplitDigest {
-    let digest_bits: Vec<Vec<Var>> = digest
-        .iter()
-        .map(|word| word_bits(context, *word))
-        .collect();
+    let digest_bits: Vec<[Bit; U32_N_BITS]> =
+        digest.iter().map(|word| word.bits(context)).collect();
     // Bit `position` of the stream: byte position / 8, from its most significant bit.
-    let stream_bit = |position: usize| -> Var {
+    let stream_bit = |position: usize| -> Bit {
         let byte = position / 8;
         let bit_in_word = 8 * (byte % U32_N_BYTES) + 7 - position % 8;
         digest_bits[byte / U32_N_BYTES][bit_in_word]
@@ -441,10 +432,13 @@ fn fors_pk_from_sig<Value: IValue>(
     digest: &SplitDigest,
 ) -> NodeWords {
     let tree = tree_words(context, &digest.tree_bits);
-    let leaf = from_bits(context, &digest.leaf_bits);
-    // The key pair with a zero chain or height: the leaf as a word.
-    let leaf_word = Word::new_unsafe(leaf);
+    let leaf = Limb::from_bits(context, &digest.leaf_bits);
     let tree_address = TreeAddress::new(context, 0, AdrsType::ForsTree, tree);
+    // A FORS leaf's index is below k · 2^a, which fits a limb at both parameter sets.
+    const _: () = assert!(
+        SMALL_128.fors_trees << SMALL_128.fors_height <= 1 << 16
+            && FAST_128.fors_trees << FAST_128.fors_height <= 1 << 16
+    );
     let roots: Vec<NodeWords> = zip_eq(
         &digest.fors_indices,
         signature.chunks_exact(1 + params.fors_height),
@@ -456,9 +450,10 @@ fn fors_pk_from_sig<Value: IValue>(
             panic!("a FORS tree's signature starts with its secret value");
         };
         let base = context.constant((tree_index << params.fors_height).into());
-        let offset = from_bits(context, index_bits);
-        let mut index = add(context, base, offset);
-        let adrs = tree_address.with(leaf_word, index);
+        let offset = combine_bits(context, index_bits);
+        // SAFETY: Below k · 2^a, which fits a limb (asserted above).
+        let mut index = Limb::new_unsafe(add(context, base, *offset.raw()));
+        let adrs = tree_address.with(leaf.into(), index);
         let mut node = hashes.f(context, &adrs, secret);
         for (height, (sibling, bit)) in zip_eq(auth, index_bits).enumerate() {
             let (left, right) = cond_flip_node(context, *bit, &node, sibling);
@@ -470,7 +465,7 @@ fn fors_pk_from_sig<Value: IValue>(
     })
     .collect();
     let roots_address = TreeAddress::new(context, 0, AdrsType::ForsRoots, tree);
-    let adrs = roots_address.with(leaf_word, context.zero());
+    let adrs = roots_address.with(leaf.into(), Limb::const_u16(context, 0));
     hashes.t(context, &adrs, &roots)
 }
 
@@ -511,7 +506,7 @@ fn layer_position<'digest>(
     params: &Params,
     digest: &'digest SplitDigest,
     layer: usize,
-) -> (&'digest [Var], &'digest [Var]) {
+) -> (&'digest [Bit], &'digest [Bit]) {
     if layer == 0 {
         return (&digest.tree_bits, &digest.leaf_bits);
     }
@@ -530,13 +525,13 @@ fn xmss_pk_from_sig<Value: IValue>(
     context: &mut Context<Value>,
     hashes: &Hashes,
     layer: u16,
-    tree_bits: &[Var],
-    leaf_bits: &[Var],
+    tree_bits: &[Bit],
+    leaf_bits: &[Bit],
     signature: &[NodeWords],
     message: &NodeWords,
 ) -> NodeWords {
     let tree = tree_words(context, tree_bits);
-    let leaf = from_bits(context, leaf_bits);
+    let leaf = Limb::from_bits(context, leaf_bits);
     let (wots_signature, auth) = signature.split_at(LEN);
     let mut node = wots_pk_from_sig(context, hashes, layer, tree, leaf, wots_signature, message);
     let tree_address = TreeAddress::new(context, layer, AdrsType::Tree, tree);
@@ -557,7 +552,7 @@ fn wots_pk_from_sig<Value: IValue>(
     hashes: &Hashes,
     layer: u16,
     tree: [Word; 2],
-    leaf: Var,
+    leaf: Limb,
     signature: &[NodeWords],
     message: &NodeWords,
 ) -> NodeWords {
@@ -566,13 +561,16 @@ fn wots_pk_from_sig<Value: IValue>(
     let ends: Vec<NodeWords> = zip_eq(&digits, signature)
         .enumerate()
         .map(|(chain_index, (digit, value))| {
-            let chain_constant = context.constant(chain_index.into());
-            let pair = pack_limbs(context, leaf, chain_constant);
+            let chain_constant = Limb::const_u16(
+                context,
+                chain_index.try_into().expect("a chain index fits a limb"),
+            );
+            let pair = Word::from_limbs(context, leaf, chain_constant);
             chain(context, hashes, &chain_address, pair, digit, value)
         })
         .collect();
     let pk_address = TreeAddress::new(context, layer, AdrsType::WotsPk, tree);
-    let adrs = pk_address.with(Word::new_unsafe(leaf), context.zero());
+    let adrs = pk_address.with(leaf.into(), Limb::const_u16(context, 0));
     hashes.t(context, &adrs, &ends)
 }
 
@@ -591,7 +589,8 @@ fn chain<Value: IValue>(
     values.push(*value);
     for step in 0..W - 1 {
         let step_constant = context.constant(step.into());
-        let hash_address = add(context, digit.value, step_constant);
+        // SAFETY: A digit below w and a step below w − 1 sum to under 2w.
+        let hash_address = Limb::new_unsafe(add(context, *digit.value.raw(), step_constant));
         let adrs = chain_address.with(pair, hash_address);
         let next = hashes.f(context, &adrs, &values[step]);
         values.push(next);
@@ -602,7 +601,7 @@ fn chain<Value: IValue>(
 /// `(node, sibling)` if `node_is_right` is 0, `(sibling, node)` if it is 1: the children in order.
 fn cond_flip_node<Value: IValue>(
     context: &mut Context<Value>,
-    node_is_right: Var,
+    node_is_right: Bit,
     node: &NodeWords,
     sibling: &NodeWords,
 ) -> (NodeWords, NodeWords) {
@@ -610,7 +609,7 @@ fn cond_flip_node<Value: IValue>(
     let mut right = *sibling;
     for index in 0..NODE_WORDS {
         (left[index], right[index]) =
-            cond_flip_u32(context, node_is_right, node[index], sibling[index]);
+            cond_flip_u32(context, *node_is_right.raw(), node[index], sibling[index]);
     }
     (left, right)
 }
@@ -618,43 +617,48 @@ fn cond_flip_node<Value: IValue>(
 /// A WOTS+ digit: a value below w, and its lg_w bits, least significant first, which constrain
 /// it there.
 struct Digit {
-    value: Var,
-    bits: [Var; LG_W],
+    value: M31Wrapper<Var>,
+    bits: [Bit; LG_W],
 }
 
 impl Digit {
-    /// The digit with `bits`, least significant first, as `from_bits` sums them.
-    fn from_bits<Value: IValue>(context: &mut Context<Value>, bits: &[Var]) -> Self {
+    /// The digit with `bits`, least significant first, as `combine_bits` sums them.
+    fn from_bits<Value: IValue>(context: &mut Context<Value>, bits: &[Bit]) -> Self {
         Self {
-            value: from_bits(context, bits),
+            value: combine_bits(context, bits),
             bits: bits.try_into().expect("a digit has lg_w bits"),
         }
     }
 }
+
+/// Bits of the WOTS+ checksum: its len2 base-w digits (FIPS 205 Algorithm 7, line 7).
+const CHECKSUM_BITS: u32 = 12;
+const _: () = assert!(CHECKSUM_BITS as usize == LEN2 * LG_W);
 
 /// The len WOTS+ digits of `message`: its 32 nibbles, high nibble of each byte first, then the
 /// three nibbles of its checksum (FIPS 205 Algorithm 8, lines 1 to 9).
 fn wots_digits<Value: IValue>(context: &mut Context<Value>, message: &NodeWords) -> [Digit; LEN] {
     let mut digits = Vec::with_capacity(LEN);
     for word in message {
-        for limb in word_limbs(context, *word) {
-            let limb_bits = bits(context, limb, 16);
-            // A limb is two little-endian bytes; each byte is its high nibble, then its low one.
-            for byte in limb_bits.as_chunks::<8>().0 {
-                digits.push(Digit::from_bits(context, &byte[LG_W..]));
-                digits.push(Digit::from_bits(context, &byte[..LG_W]));
-            }
+        // A word is four little-endian bytes; each byte is its high nibble, then its low one.
+        for byte in word.bits(context).as_chunks::<8>().0 {
+            digits.push(Digit::from_bits(context, &byte[LG_W..]));
+            digits.push(Digit::from_bits(context, &byte[..LG_W]));
         }
     }
     // checksum = Σ (w − 1 − digit) = len1 · (w − 1) − Σ digit, at most 480: its 12 bits, as three
     // big-endian nibbles, are the checksum digits (the shift by 4 drops a zero nibble).
-    let total = context.constant((LEN1 * (W - 1)).into());
-    let mut checksum = total;
+    let mut checksum = M31Wrapper::const_from_u32(
+        context,
+        (LEN1 * (W - 1))
+            .try_into()
+            .expect("the checksum's bound fits a word"),
+    );
     for digit in &digits {
-        checksum = sub(context, checksum, digit.value);
+        checksum = M31Wrapper::sub(context, checksum, digit.value);
     }
-    let checksum_bits = bits(context, checksum, 12);
-    for nibble in (0..3).rev() {
+    let checksum_bits = extract_bits(context, &checksum, CHECKSUM_BITS);
+    for nibble in (0..LEN2).rev() {
         digits.push(Digit::from_bits(
             context,
             &checksum_bits[LG_W * nibble..LG_W * (nibble + 1)],
@@ -670,17 +674,18 @@ fn wots_digits<Value: IValue>(context: &mut Context<Value>, message: &NodeWords)
 /// order, so the digit indexes the value after w − 1 − digit steps.
 fn select_chain_end<Value: IValue>(
     context: &mut Context<Value>,
-    digit_bits: &[Var; LG_W],
+    digit_bits: &[Bit; LG_W],
     values: &[NodeWords],
 ) -> NodeWords {
     assert_eq!(values.len(), W, "the chain after 0 to w − 1 steps");
+    let index_bits = digit_bits.map(|bit| *bit.raw());
     std::array::from_fn(|word_index| {
         let word_values: Vec<Var> = values
             .iter()
             .rev()
             .map(|value| *value[word_index].raw())
             .collect();
-        U32Wrapper::new_unsafe(select_by_index(context, &word_values, digit_bits))
+        U32Wrapper::new_unsafe(select_by_index(context, &word_values, &index_bits))
     })
 }
 

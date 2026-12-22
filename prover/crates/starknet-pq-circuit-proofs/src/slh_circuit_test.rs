@@ -2,10 +2,11 @@
 //! makes, and fails when the signature, the message or the key changes.
 
 use circuits::context::Context;
-use circuits::ivalue::{IValue, qm31_from_u32s};
-use circuits::ops::{Guess, guess};
+use circuits::extract_bits::extract_bits;
+use circuits::ivalue::IValue;
+use circuits::ops::Guess;
 use circuits::utils::le_u32s_from_bytes;
-use circuits::wrappers::U8Wrapper;
+use circuits::wrappers::{M31Wrapper, U8Wrapper};
 use itertools::chain;
 use starknet_pq_ledger_core::authorization::TX_AUTHORIZATION_CONTEXT;
 use starknet_pq_ledger_core::slh_blake2s::Blake2sSlh;
@@ -16,7 +17,7 @@ use starknet_pq_ledger_core::{SigningKey, TxHash};
 use stwo::core::fields::qm31::QM31;
 
 use crate::byte_wires::byte_wires_test::guessed_bytes;
-use crate::byte_wires::{Word, bits, constant_bytes};
+use crate::byte_wires::{Limb, Word, constant_bytes};
 use crate::slh_circuit::{
     KeyWords, NODE_WORDS, NodeWords, h_msg, parent_index, verify_blake2s_signature,
     verify_sha2_128s_signature, wots_digits,
@@ -100,7 +101,7 @@ fn test_circuit_digits_are_the_native_digits() {
         let digits = wots_digits(&mut context, &words);
         let values: Vec<u32> = digits
             .iter()
-            .map(|digit| QM31::unpack_u32(&context.get(digit.value)))
+            .map(|digit| QM31::unpack_u32(&context.get(*digit.value.raw())))
             .collect();
         assert_eq!(values, slh_dsa::wots_digits(&node).to_vec(), "{node:?}");
         assert!(context.finalize(false).is_circuit_valid());
@@ -108,26 +109,17 @@ fn test_circuit_digits_are_the_native_digits() {
 }
 
 #[test]
-fn test_a_digit_out_of_its_range_fails_the_circuit() {
-    // A checksum is at most 480; one forced past 4,095 has no 12-bit decomposition.
-    let mut context = Context::<QM31>::default();
-    let value = guess(&mut context, qm31_from_u32s(4_096, 0, 0, 0));
-    let _ = bits(&mut context, value, 12);
-    assert!(!context.finalize(false).is_circuit_valid());
-}
-
-#[test]
 fn test_each_parent_index_is_its_child_shifted_right() {
     // A 128s XMSS leaf, then the last leaf of the last FORS tree of 128s and of 128f.
     for (leaf_index, num_bits) in [(0b1_0110_1001, 9), (14 * 4_096 - 1, 12), (33 * 64 - 1, 6)] {
         let mut context = Context::<QM31>::default();
-        let leaf = guess(&mut context, qm31_from_u32s(leaf_index, 0, 0, 0));
-        let leaf_bits = bits(&mut context, leaf, 16);
-        let mut index = leaf;
+        let leaf = M31Wrapper::from_m31(leaf_index.into()).guess(&mut context);
+        let leaf_bits = extract_bits(&mut context, &leaf, 16);
+        let mut index = Limb::new_unsafe(*leaf.raw());
         for (height, bit) in leaf_bits.iter().take(num_bits).enumerate() {
             index = parent_index(&mut context, index, *bit);
             assert_eq!(
-                QM31::unpack_u32(&context.get(index)),
+                QM31::unpack_u32(&context.get(*index.raw())),
                 leaf_index >> (height + 1),
                 "leaf {leaf_index}, height {height}"
             );
