@@ -15,6 +15,8 @@ import {
   mergeReplacementKeys,
   usableReplacementKeys,
   nextOwnLabel,
+  MAX_ACCOUNT_NAME,
+  accountNameError,
   randomSeedHex,
   withWatched,
 } from "@/lib/accounts";
@@ -159,7 +161,7 @@ export function WalletApp() {
   const [sheet, setSheet] = useState<"send" | "receive" | "mint" | "policy" | "alert" | "recover" | "approve">();
   // The alerts of the watchtowers the active account follows, by address, as last read.
   const [followedAlerts, setFollowedAlerts] = useState<ReadonlyMap<string, AccountAlert | undefined>>(new Map());
-  // Resolve demo labels for policy suggestions and pending changes, even with the sheet closed.
+  // Resolve legacy labels for pending changes, even with the sheet closed.
   const [fundedLabels, setFundedLabels] = useState<ReadonlyMap<string, number>>(new Map());
 
   // Off only until the page reloads: nobody keeps sending broken transactions by forgetting it.
@@ -323,7 +325,7 @@ export function WalletApp() {
             if (!cancelled) setActive(undefined);
             return;
           }
-          next = { label: own.label, badge: accountBadge(own), address: own.address, scheme: info.scheme, key, ownerKeys: [key], keySlot: info.keySlot };
+          next = { label: own.label, badge: accountBadge(ownAccounts.indexOf(own)), address: own.address, scheme: info.scheme, key, ownerKeys: [key], keySlot: info.keySlot };
         } else {
           // Keep a previously selected shared account active until the user switches away.
           // Drop invalid choices, including the faucet, so the next load cannot reopen them.
@@ -933,8 +935,9 @@ export function WalletApp() {
         createdAt: Date.now(),
       };
       setOwnAccounts((previous) => {
-        const label = nextOwnLabel(previous);
-        return [...previous, { ...account, label }];
+        const latest = browserAccounts(previous);
+        const label = nextOwnLabel(latest);
+        return [...latest, { ...account, label }];
       });
       setChoice({ kind: "own", address: account.address });
       setAppError(undefined);
@@ -1062,6 +1065,7 @@ export function WalletApp() {
             ))}
           </nav>
           <StatusStrip
+            avgIntervalSecs={summary.avgIntervalSecs}
             health={health}
             networkId={network?.networkId}
             head={head}
@@ -1134,6 +1138,18 @@ export function WalletApp() {
         <div className="wallet-layout" hidden={view !== "Wallet"}>
           <section className="account-panel" aria-label="Account">
             <AccountChooser
+              onRename={(address, label) => {
+                const latest = browserAccounts(ownAccounts);
+                if (accountNameError(latest, label, address)) {
+                  setOwnAccounts(latest);
+                  return false;
+                }
+                const renamedAt = Date.now();
+                setOwnAccounts(latest.map((account) =>
+                  account.address === address ? { ...account, label, renamedAt } : account
+                ));
+                return true;
+              }}
               ownAccounts={ownAccounts}
               choice={choice}
               active={current}
@@ -1321,7 +1337,7 @@ export function WalletApp() {
             )}
             <p className="footnote">
               Devnet only. Signing happens in this browser. Clearing site data deletes local keys.
-              Funded accounts use public seeds. Never use them for anything of value.
+              Never use this wallet for anything of value.
             </p>
             <div className="footnote">
               {/* Until storage is read, the lists are empty and so would the file be. */}
@@ -1399,8 +1415,8 @@ export function WalletApp() {
         network !== undefined && (
           <PolicySheet
             guardians={guardians}
-            guardianChoices={[...ownAccounts.map((account) => account.address), ...fundedLabels.keys()]}
-            watcherChoices={[...fundedLabels.keys()]}
+            guardianChoices={ownAccounts.map((account) => account.address)}
+            watcherChoices={ownAccounts.filter((account) => account.address !== current.address).map((account) => account.address)}
 
             timestamp={head.timestamp}
             // Another account starts a sheet of its own, so a review never signs as an account it did not show.
@@ -1527,6 +1543,7 @@ function Fact(props: { label: string; value: string }) {
 }
 
 function AccountChooser(props: {
+  onRename: (address: string, label: string) => boolean;
   ownAccounts: OwnAccount[];
   choice: AccountChoice | undefined;
   active: ActiveAccount | undefined;
@@ -1540,6 +1557,12 @@ function AccountChooser(props: {
   onCreate: () => void;
   onChoose: (choice: AccountChoice) => void;
 }) {
+  const [draft, setDraft] = useState<string>();
+  const editButton = useRef<HTMLButtonElement>(null);
+  const finish = () => {
+    setDraft(undefined);
+    editButton.current?.focus();
+  };
   const createLabel = props.choice ? <span>New<span className="account-word"> account</span></span> : "Create an account";
   const createButton = (
     <button
@@ -1555,6 +1578,7 @@ function AccountChooser(props: {
     </button>
   );
   const selectedAddress = props.choice?.kind === "own" ? props.choice.address : undefined;
+  useEffect(() => setDraft(undefined), [selectedAddress]);
   const canSwitch = props.ownAccounts.some((account) => account.address !== selectedAddress);
   const name = props.active?.label ?? "Loading…";
   const picker = canSwitch && (
@@ -1584,27 +1608,58 @@ function AccountChooser(props: {
       </div>
     );
   }
+  const label = draft?.trim() ?? "";
+  const error = accountNameError(props.ownAccounts, label, selectedAddress);
   return (
-    <div className="account">
-      <AccountTile badge={props.active?.badge ?? ""} />
-      <div className="account-id">
-        {picker || <span className="account-picker account-name">{name}</span>}
-        {props.active === undefined ? (
-          <span className="label">Loading the key…</span>
-        ) : (
-          <CopyChip explore="account" value={props.active.address} what="my address" />
-        )}
-        {props.active?.guardian !== undefined && (
-          <span className="label">Guardian · <ExplorerLink kind="account" value={props.active.guardian.address}>{props.active.guardian.label}</ExplorerLink></span>
-        )}
+    <>
+      <div className="account">
+        <AccountTile badge={props.active?.badge ?? ""} />
+        <div className="account-id">
+          <div className="account-title">
+            {picker || <span className="account-picker account-name">{name}</span>}
+            {selectedAddress && props.active?.address === selectedAddress && (
+              <button type="button" className="icon-btn" aria-label="Rename account" title="Rename account"
+                ref={editButton} aria-expanded={draft !== undefined}
+                onClick={() => draft === undefined ? setDraft(name) : finish()}>
+                <Icon name="edit" size={16} />
+              </button>
+            )}
+          </div>
+          {props.active === undefined ? (
+            <span className="label">Loading the key…</span>
+          ) : (
+            <CopyChip explore="account" value={props.active.address} what="my address" />
+          )}
+          {props.active?.guardian !== undefined && (
+            <span className="label">Guardian · <ExplorerLink kind="account" value={props.active.guardian.address}>{props.active.guardian.label}</ExplorerLink></span>
+          )}
+        </div>
+        {createButton}
       </div>
-      {createButton}
-    </div>
+      {draft !== undefined && selectedAddress && (
+        <form onSubmit={(event) => {
+          event.preventDefault();
+          if (!label || !!error) return;
+          if (label !== name && !props.onRename(selectedAddress, label)) return;
+          finish();
+        }} onKeyDown={(event) => {
+          if (event.key === "Escape") finish();
+        }}>
+          <div className="inline">
+            <input aria-label="Account name" maxLength={MAX_ACCOUNT_NAME} autoFocus onFocus={(event) => event.target.select()}
+              value={draft} onChange={(event) => setDraft(event.target.value)} aria-invalid={!!error} />
+            <button className="btn primary" disabled={!label || !!error}>Save</button>
+            <button className="btn" type="button" onClick={finish}>Cancel</button>
+          </div>
+          {error && <span className="label" role="alert">{error}</span>}
+        </form>
+      )}
+    </>
   );
 }
 
-function accountBadge(account: OwnAccount) {
-  return `M${account.label.replace(/\D/g, "")}`;
+function accountBadge(index: number) {
+  return `M${index + 1}`;
 }
 
 function AccountMenu(props: {
@@ -1686,7 +1741,7 @@ function AccountMenu(props: {
             event.preventDefault();
           }}
         >
-          {props.accounts.map((account) => (
+          {props.accounts.map((account, index) => (
             <button
               type="button"
               role="menuitemradio"
@@ -1699,7 +1754,7 @@ function AccountMenu(props: {
                 if (props.selected !== account.address) props.onChoose(account.address);
               }}
             >
-              <AccountTile badge={accountBadge(account)} />
+              <AccountTile badge={accountBadge(index)} />
               <span>{account.label}<span className="mono">{shortAddress(account.address)}</span></span>
               {props.selected === account.address && <Icon name="check" size={19} />}
             </button>
@@ -1789,7 +1844,7 @@ function WatchList(props: {
       <div className="inline">
         <input
           aria-label="Account to watch"
-          placeholder="Address or account #"
+          placeholder="Account address"
           autoComplete="off"
           readOnly={addingWatch}
           spellCheck={false}

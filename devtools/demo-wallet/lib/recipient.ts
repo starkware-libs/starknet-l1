@@ -5,17 +5,17 @@ export type RecipientInput =
   | { kind: "address"; address: string }
   | { kind: "invalid"; reason: string };
 
-/** Parses a demo account number or a full address. */
+/** Parses a full address or a legacy numeric index with an optional # prefix. */
 export function parseRecipient(text: string): RecipientInput {
   const trimmed = text.trim();
   if (trimmed === "") {
-    return { kind: "invalid", reason: "Enter a demo account number such as 500, or an address." };
+    return { kind: "invalid", reason: "Enter a full account address." };
   }
   const indexMatch = /^#?(\d{1,7})$/.exec(trimmed);
   if (indexMatch !== null) {
     const index = Number(indexMatch[1]);
     if (index > DEMO_ACCOUNTS.last) {
-      return { kind: "invalid", reason: `Demo account numbers range from 0 to ${DEMO_ACCOUNTS.last}.` };
+      return { kind: "invalid", reason: "Enter a full account address." };
     }
     return { kind: "index", index };
   }
@@ -25,7 +25,7 @@ export function parseRecipient(text: string): RecipientInput {
   if (trimmed.startsWith("0x")) {
     return { kind: "invalid", reason: "An address is 0x and 64 hex digits." };
   }
-  return { kind: "invalid", reason: "Enter a demo account number such as 500, or an address." };
+  return { kind: "invalid", reason: "Enter a full account address." };
 }
 
 /** `address` shortened for display: 0x and the first and last four digits. */

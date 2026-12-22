@@ -64,6 +64,7 @@ function percent(share: number): string {
 }
 
 interface StripProps {
+  avgIntervalSecs: number | undefined;
   health: HeadHealth;
   networkId: number | undefined;
   head: Head | undefined;
@@ -74,6 +75,7 @@ interface StripProps {
 /** The live block always opens the latest block, even after a search. */
 export function StatusStrip(props: StripProps) {
   const { head, health } = props;
+  const elapsed = head && Math.max(0, Math.floor(props.now / 1000) - head.timestamp);
   if (health === "starting") {
     return (
       <button type="button" className="strip" onClick={props.onLatest}>
@@ -120,7 +122,13 @@ export function StatusStrip(props: StripProps) {
         Block <strong className="num">{head === undefined ? "…" : fmt(head.height)}</strong>
       </span>
       {head !== undefined && (
-        <span className={health === "late" ? "num age late-age" : "num age"}>{timeAgo(head.timestamp * 1_000, props.now)}</span>
+        <span className="block-timing num">
+          <span className={health === "late" ? "late-age" : undefined}>
+            {elapsed !== undefined && elapsed < 120 ? `${elapsed}s ago` : timeAgo(head.timestamp * 1_000, props.now)}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span title="Average block time">Avg {seconds(props.avgIntervalSecs)}</span>
+        </span>
       )}
     </button>
   );
@@ -266,7 +274,7 @@ export function ChainPanel(props: PanelProps) {
           ) : !target ? (
             <p className="tx-empty">
               {mode === "Account"
-                ? "Enter a demo account number or a full address."
+                ? "Enter a full account address."
                 : "Enter a full transaction hash."}
             </p>
           ) : !result ? (
@@ -328,7 +336,7 @@ function ExplorerLookup({
   const placeholder = {
     Block: "Block number or hash",
     Transaction: "Transaction hash",
-    Account: "Account # or address",
+    Account: "Account address",
   }[mode];
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");

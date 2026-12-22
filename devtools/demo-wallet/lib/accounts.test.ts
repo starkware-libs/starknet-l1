@@ -65,6 +65,15 @@ describe("mergeOwnAccounts", () => {
     createdAt,
   });
 
+  it("preserves the most recent rename when a stale tab saves or exports", () => {
+    const stale = account("0x01", 1);
+    const renamed = { ...stale, label: "Travel", renamedAt: 2 };
+    const newer = { ...renamed, label: "Daily", renamedAt: 3 };
+    expect(mergeOwnAccounts([renamed], [stale])).toEqual([renamed]);
+    expect(mergeOwnAccounts([renamed], [newer])).toEqual([newer]);
+    expect(mergeOwnAccounts([newer], [renamed])).toEqual([newer]);
+  });
+
   it("keeps an account another tab made after this one loaded", () => {
     const first = account("0x01", 1);
     const madeInOtherTab = account("0x02", 2);
@@ -159,12 +168,25 @@ describe("withImportedAccounts", () => {
     label, scheme: "SLH-BLAKE2s-128s", seed, address: "0x" + seed.slice(2, 4).repeat(32), createdAt,
   });
 
+  it("accepts 64 characters and replaces longer or blank names without losing the accounts", () => {
+    const name = "a".repeat(64);
+    const imported = [account(name, "0x0a", 1), account(name + "b", "0x0b", 2), account("  ", "0x0c", 3)];
+    expect(withImportedAccounts([], imported).map((a) => a.label)).toEqual([name, "My account 2", "My account 3"]);
+  });
+
+  it("uses the rename rules for imported and generated names", () => {
+    const mine = account("MY ACCOUNT 2", "0x0a", 1);
+    const imported = [account(" my account 2 ", "0x0b", 2), account("Account 500", "0x0c", 3)];
+    expect(withImportedAccounts([mine], imported).map((a) => a.label))
+      .toEqual(["MY ACCOUNT 2", "My account 3", "My account 4"]);
+  });
+
   it("adds the accounts it lacks, keeps those it holds, and relabels one whose label is taken", () => {
     const mine = account("My account 1", "0x0a", 1);
     const sameSeed = { ...mine, label: "Alice" };
     const clash = account("My account 1", "0x0b", 2);
     const named = account("Bob", "0x0c", 3);
-    expect(withImportedAccounts([mine], [sameSeed, clash, named])).toEqual([mine, { ...clash, label: "My account 2" }, named]);
+    expect(withImportedAccounts([mine], [sameSeed, clash, { ...named, label: "  Bob  " }])).toEqual([mine, { ...clash, label: "My account 2" }, named]);
     expect(withImportedAccounts([mine], [])).toEqual([mine]);
     // An imported account older than the held ones comes first.
     const older = account("Carol", "0x0d", 0);

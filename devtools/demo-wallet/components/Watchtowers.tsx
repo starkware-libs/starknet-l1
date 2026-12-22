@@ -70,12 +70,20 @@ export function Watchtowers({
   const parsed = parseRecipient(trimmed.replace(/^account\s+/i, ""));
   const choices = suggestions.filter(
     (address) =>
-      !watchers.includes(address) &&
-      (!trimmed || (parsed.kind === "index" && labelOf(address) === "Account " + parsed.index)),
+      parsed.kind !== "address" && !watchers.includes(address) &&
+      (!trimmed || labelOf(address).toLowerCase().includes(trimmed.toLowerCase())),
   );
   async function add(address?: string) {
     if (full || busy || (!address && !trimmed)) return;
     setShowOptions(false);
+    if (!address && choices.length > 0) {
+      if (choices.length > 1) {
+        setError("Choose a matching watchtower.");
+        setShowOptions(true);
+        return;
+      }
+      address = choices[0];
+    }
     if (!address) {
       if (parsed.kind === "invalid") {
         setError(parsed.reason);
@@ -85,7 +93,7 @@ export function Watchtowers({
       else {
         setBusy(true);
         try {
-          address = choices[0] ?? (await resolveIndex(parsed.index));
+          address = await resolveIndex(parsed.index);
           // Ignore a late result after a policy refresh or a switch to another section.
           if (!input.current) return;
         } catch (error) {
@@ -150,8 +158,8 @@ export function Watchtowers({
           <Icon name="search" size={17} />
           <input
             ref={input}
-            aria-label="Watchtower account or address"
-            placeholder={full ? "Limit reached" : "Account # or 0x address"}
+            aria-label="Watchtower address"
+            placeholder={full ? "Limit reached" : "0x address"}
             autoCorrect="off"
             spellCheck={false}
             autoComplete="off"
@@ -214,7 +222,7 @@ export function Watchtowers({
           className="choices"
           id="watch-options"
           role="grid"
-          aria-label="Funded accounts"
+          aria-label="Suggested watchtowers"
           onKeyDown={(event) => {
             const target = event.target as HTMLElement;
             if (event.key === "Escape") {

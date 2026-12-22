@@ -367,11 +367,11 @@ export function SendSheet(props: SendSheetProps) {
                   rows={6}
                   value={pasted}
                   onChange={(event) => setPasted(event.target.value)}
-                  placeholder={"500, 0.0000000001\n0x0f94…92d3, 0.0000000002"}
+                  placeholder={"0xa123…4567, 0.0000000001\n0x0f94…92d3, 0.0000000002"}
                   spellCheck={false}
                 />
                 <span className="hint">
-                  A demo account number or an address, then an amount in STRK. Up to {MAX_TRANSFERS} lines.
+                  A full address, then an amount in STRK. Up to {MAX_TRANSFERS} lines.
                 </span>
               </div>
             ) : rows.length === 0 ? (
@@ -386,7 +386,7 @@ export function SendSheet(props: SendSheetProps) {
                       aria-label={index === 0 ? undefined : `To, transfer ${index + 1}`}
                       value={row.to}
                       onChange={(event) => setRow(index, { to: event.target.value })}
-                      placeholder="500, or 0x and 64 hex digits"
+                      placeholder="0x and 64 hex digits"
                       autoComplete="off"
                       spellCheck={false}
                     />

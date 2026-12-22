@@ -11,7 +11,7 @@ describe("parseRecipient", () => {
   });
 
   it("refuses an index outside the demo range", () => {
-    expect(parseRecipient("512")).toEqual({ kind: "invalid", reason: "Demo account numbers range from 0 to 511." });
+    expect(parseRecipient("512")).toEqual({ kind: "invalid", reason: "Enter a full account address." });
   });
 
   it("reads an address in either case and lowers it", () => {

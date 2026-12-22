@@ -48,7 +48,7 @@ describe("parseTransferLines", () => {
   });
 
   it("refuses an empty list and more transfers than a transaction holds", () => {
-    expect(parseTransferLines(" \n ")).toEqual({ error: "Paste one recipient and STRK amount per line, such as 500, 0.0000000001." });
+    expect(parseTransferLines(" \n ")).toEqual({ error: "Paste one address and STRK amount per line, separated by a comma." });
     const lines = Array.from({ length: MAX_TRANSFERS + 1 }, (_, index) => `${500 + (index % 11)}, 1`).join("\n");
     expect(parseTransferLines(lines)).toEqual({ error: "17 transfers: a transaction holds at most 16." });
     expect("rows" in parseTransferLines(lines.split("\n").slice(0, MAX_TRANSFERS).join("\n"))).toBe(true);

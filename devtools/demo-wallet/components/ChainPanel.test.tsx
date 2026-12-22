@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { POLL_MS, summarize } from "@/lib/chain";
 import type { AccountState, BlockInfo, BlockTx, Head, NodeApi, TxStatus } from "@/lib/nodeApi";
 
-import { ChainPanel, type ExplorerMode } from "./ChainPanel";
+import { ChainPanel, StatusStrip, type ExplorerMode } from "./ChainPanel";
 
 afterEach(() => {
   cleanup();
@@ -42,6 +42,18 @@ function expandTransaction(hash: string) {
   expect(link.getAttribute("href")).toBe("#tx/" + hash);
   fireEvent.click(link.closest(".transaction")!.querySelector("button[aria-expanded]")!);
 }
+
+it("shows live block age and the Explorer average on the latest block button", () => {
+  const props = { head, networkId: 1, onLatest: vi.fn(), health: "ok" as const };
+  const { rerender } = render(<StatusStrip {...props} now={1002000} avgIntervalSecs={undefined} />);
+  expect(screen.getByText("2s ago")).toBeTruthy();
+  expect(screen.getByText("Avg –")).toBeTruthy();
+  rerender(<StatusStrip {...props} now={1003000} avgIntervalSecs={12.25} />);
+  expect(screen.getByText("3s ago")).toBeTruthy();
+  expect(screen.getByText("Avg 12.3 s")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /Block 10/ }));
+  expect(props.onLatest).toHaveBeenCalledOnce();
+});
 
 describe("ChainPanel", () => {
   it("looks up heights, the latest head and exact hashes without treating a fork as the head", async () => {

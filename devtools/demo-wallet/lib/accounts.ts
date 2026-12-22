@@ -18,6 +18,7 @@ export type KeyRef =
  */
 export interface OwnAccount {
   label: string;
+  renamedAt?: number;
   scheme: string;
   /** The key's seed, 0x hex of the scheme's seed length. */
   seed: string;
@@ -68,12 +69,16 @@ export const usableReplacementKeys = (keys: ReplacementKey[]): ReplacementKey[] 
  * The accounts in `stored` and in `held`, each once, oldest first. A tab writes its accounts
  * through this, so one that loaded before another tab made an account never erases it: an
  * account's seed may have no other copy. An account is its key, so two entries of one seed are
- * one account, and the held one is kept.
+ * one account. Keep the held address and the most recent label.
  */
 export function mergeOwnAccounts(stored: OwnAccount[], held: OwnAccount[]): OwnAccount[] {
   const bySeed = new Map<string, OwnAccount>();
   for (const account of [...stored, ...held]) {
-    bySeed.set(`${account.scheme}/${account.seed}`, account);
+    const key = `${account.scheme}/${account.seed}`;
+    const prior = bySeed.get(key);
+    bySeed.set(key, prior?.renamedAt !== undefined && prior.renamedAt > (account.renamedAt ?? 0)
+      ? { ...account, label: prior.label, renamedAt: prior.renamedAt }
+      : account);
   }
   return [...bySeed.values()].sort(
     (first, second) => first.createdAt - second.createdAt || first.address.localeCompare(second.address),
@@ -178,11 +183,23 @@ export function randomSeedHex(
   return `0x${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
 }
 
+export const MAX_ACCOUNT_NAME = 64;
+
+export function accountNameError(accounts: OwnAccount[], label: string, exceptAddress?: string): string | undefined {
+  if (label.length > MAX_ACCOUNT_NAME) return `Use up to ${MAX_ACCOUNT_NAME} characters.`;
+  if (/^account\s+\d+$/i.test(label)) return "This name is reserved.";
+  const name = label.toLowerCase();
+  if (accounts.some((a) => a.address !== exceptAddress && a.label.trim().toLowerCase() === name)) {
+    return "Another account already uses this name.";
+  }
+  return undefined;
+}
+
 /** The label of the next account made in this browser: My account 1, then 2, and so on. */
 export function nextOwnLabel(accounts: OwnAccount[]): string {
-  const taken = new Set(accounts.map((account) => account.label));
+  const taken = new Set(accounts.map((account) => account.label.trim().toLowerCase()));
   let number = accounts.length + 1;
-  while (taken.has(`My account ${number}`)) {
+  while (taken.has(`my account ${number}`)) {
     number++;
   }
   return `My account ${number}`;
@@ -190,13 +207,15 @@ export function nextOwnLabel(accounts: OwnAccount[]): string {
 
 /**
  * `held` with the accounts of `imported` it lacks, oldest first. An account already held keeps
- * its entry; one added under a label already taken gets the next free label instead.
+ * its entry. Trim imported names and use the next free label for empty, reserved,
+ * overlong or already taken names, ignoring case.
  */
 export function withImportedAccounts(held: OwnAccount[], imported: OwnAccount[]): OwnAccount[] {
   let accounts = held;
   for (const account of imported) {
     if (accounts.some((each) => each.scheme === account.scheme && each.seed === account.seed)) continue;
-    const label = accounts.some((each) => each.label === account.label) ? nextOwnLabel(accounts) : account.label;
+    const name = account.label.trim();
+    const label = !name || accountNameError(accounts, name) ? nextOwnLabel(accounts) : name;
     accounts = [...accounts, { ...account, label }];
   }
   return mergeOwnAccounts(accounts, []);

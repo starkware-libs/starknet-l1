@@ -307,9 +307,25 @@ input:focus-visible {
   background: var(--panel2);
 }
 .strip .network-id,
-.strip .network-id + .sep,
-.strip .age:not(.late-age) {
+.strip .network-id + .sep {
   display: none;
+}
+.block-timing {
+  display: inline-flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  justify-content: center;
+  font-size: 12px;
+}
+@media (max-width: 960px) {
+  .block-timing {
+    flex-basis: 100%;
+    font-size: 11px;
+    row-gap: 0;
+  }
+  .strip:has(.block-timing) {
+    max-width: 145px;
+  }
 }
 .strip.late {
   background: var(--wait-bg);
@@ -566,6 +582,23 @@ input:focus-visible {
 }
 .chooser .new-account {
   width: 100%;
+}
+.account-title {
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+}
+.account-menu,
+.account-name {
+  min-width: 0;
+}
+.account-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.account-options button > span {
+  overflow-wrap: anywhere;
 }
 .account-menu {
   max-width: 100%;

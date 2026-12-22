@@ -1,6 +1,7 @@
 /** Stroke icons, drawn in the text color. Decorative: the control around one carries the label. */
 
 const paths = {
+  edit: <path d="m15 5 4 4M4 20l5-1L21 7l-4-4L5 15Z" />,
   moon: <path d="M20.5 14.5A9 9 0 0 1 9.5 3.5a9 9 0 1 0 11 11Z" />,
   sun: (
     <>

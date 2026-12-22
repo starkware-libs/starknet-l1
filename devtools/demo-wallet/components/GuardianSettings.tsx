@@ -36,6 +36,7 @@ export function GuardianSettings(props: SettingsProps) {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState("");
   const [resolved, setResolved] = useState<Guardian>();
+  // Keep the preset only for restored legacy selections until their owner switches away.
   const preset = me.setup;
   const transfers = form.transferTriplets.filter((r) => r.guardianRequired).length;
   const changes = form.changePolicyTriplets.filter((r) => r.guardianRequired).length;
@@ -98,7 +99,7 @@ export function GuardianSettings(props: SettingsProps) {
 
   if (!address || picking) {
     const choices = props.choices
-      .filter((a) => a !== me.address && a !== address && labelOf(a) !== "Account 0")
+      .filter((a) => a !== me.address && a !== address)
       .slice(0, 3);
     return (
       <div className="watch-chooser choose" aria-busy={busy} inert={busy}>
@@ -114,8 +115,8 @@ export function GuardianSettings(props: SettingsProps) {
           <div className="search-wrap">
             <Icon name="search" />
             <input
-              aria-label="Guardian account or address"
-              placeholder="Account or 0x…"
+              aria-label="Guardian address"
+              placeholder="0x address"
               value={query}
               onChange={(e) => {
                 setQuery(e.target.value);
@@ -143,7 +144,7 @@ export function GuardianSettings(props: SettingsProps) {
                 <button onClick={() => choose(a)}>
                   <Portrait address={a} />
                   <strong>{labelOf(a)}</strong>
-                  <span className="small">{labelOf(a).startsWith("Account ") ? "Devnet key" : "Browser key"}</span>
+                  <span className="small">Browser key</span>
                   <Icon name="right" size={14} />
                 </button>
                 <ExplorerLink kind="account" value={a} className="mono">{shortAddress(a)}</ExplorerLink>

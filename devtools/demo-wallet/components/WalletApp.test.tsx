@@ -521,7 +521,41 @@ describe("WalletApp", () => {
     await screen.findByRole("button", { name: /Block 10/ });
     await waitFor(() => expect(create).toHaveProperty("disabled", false));
     expect(panel.queryByRole("button", { name: "Or open an existing account" })).toBeNull();
-    expect(screen.getByLabelText("Account to watch")).toHaveProperty("placeholder", "Address or account #");
+    expect(screen.getByLabelText("Account to watch")).toHaveProperty("placeholder", "Account address");
+  });
+
+  it("renames only the selected browser account and keeps the name on reload", async () => {
+    storeBrowserAccounts();
+    vi.stubGlobal("fetch", fakeNode().fetchImpl);
+    const view = render(<WalletApp />);
+    fireEvent.click(await screen.findByRole("button", { name: "Or open an existing account" }));
+    fireEvent.click(screen.getAllByRole("menuitemradio")[0]!);
+    fireEvent.click(await screen.findByLabelText("Rename account"));
+    const input = screen.getByLabelText("Account name");
+    const change = (value: string) => fireEvent.change(input, { target: { value } });
+    change("   ");
+    expect(screen.getByText("Save")).toHaveProperty("disabled", true);
+    change("My account 2");
+    expect(screen.getByText("Save")).toHaveProperty("disabled", true);
+    change("a".repeat(65));
+    expect(screen.getByText("Save")).toHaveProperty("disabled", true);
+    change(" Account 500 ");
+    expect(screen.getByText("Save")).toHaveProperty("disabled", true);
+    const key = `spq-demo-wallet:1:${"0x" + "11".repeat(32)}:own-accounts`;
+    const stored = JSON.parse(localStorage.getItem(key)!);
+    stored[1] = { ...stored[1], label: "Daily", renamedAt: Date.now() };
+    localStorage.setItem(key, JSON.stringify(stored));
+    change("daily");
+    fireEvent.click(screen.getByText("Save"));
+    await screen.findByText("Another account already uses this name.");
+    change("  Travel  ");
+    fireEvent.click(screen.getByText("Save"));
+    await screen.findByText("Travel");
+    view.unmount();
+    render(<WalletApp />);
+    await screen.findByText("Travel");
+    fireEvent.click(screen.getByLabelText("Switch account"));
+    expect(screen.getByText("Daily")).toBeTruthy();
   });
 
   it("shows only browser accounts with their address and marks the active one", async () => {
@@ -548,6 +582,11 @@ describe("WalletApp", () => {
     fireEvent.pointerDown(document.body);
     expect(screen.queryByRole("menu")).toBeNull();
     expect(await screen.findByTitle(accounts[1])).toHaveProperty("hash", "#account/" + accounts[1]);
+    fireEvent.click(screen.getByLabelText("Rename account"));
+    fireEvent.click(button);
+    fireEvent.click(options()[0]!);
+    expect(document.activeElement).toBe(button);
+    expect(screen.queryByLabelText("Account name")).toBeNull();
   });
 
   it("drops a stored choice of the faucet, which the devnet does not offer a person", async () => {
@@ -1337,7 +1376,7 @@ describe("WalletApp", () => {
       fireEvent.click(explorer.getByRole("button", { name: "Find account" }));
     };
     search("#512");
-    await explorer.findByText("Demo account numbers range from 0 to 511.");
+    await explorer.findByText("Enter a full account address.");
     expect(node.accountReads).toBe(0);
     search("#511");
     await explorer.findByText("0x" + (511).toString(16).padStart(64, "0"));

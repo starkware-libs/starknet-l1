@@ -40,7 +40,7 @@ browser's storage, and must never touch anything of value.
   Pending policies have a separate activation countdown.
   When there is no inclusion the node cannot distinguish
   a pooled transaction from one it has never seen.
-  Choose **Account** and enter a demo account number or full address to inspect the balance,
+  Choose **Account** and enter a full address to inspect the balance,
   nonce, rules, signing keys, watchtowers and alerts. **Pending policy** highlights
   changes and shows the expected activation time. Initial public keys can be unavailable.
   Results refresh when the head changes. Inspecting an account leaves the active account
@@ -79,9 +79,8 @@ recipients need new records.
   accounts to those the browser holds, and refuses the file if an account's seed gives another
   address or the seed of one of those keys does not load. What the browser holds wins over the file.
 - **Guardians.** Every account can send immediately under its initial policy. In **Policy → Security**,
-  enter a demo account number or a full address. Choose which actions require co-signing.
-  Use **Rules** to configure individual triplets. Odd demo accounts also offer an optional
-  Account 0 preset with the original ten or thirty minute delays. It replaces both lists of rules.
+  enter a full address. Choose which actions require co-signing.
+  Use **Rules** to configure individual triplets.
   The current policy determines who signs a change, even when replacing the guardian.
 - **Co-signing.** One confirmation uses every key the action needs if this browser has them:
   as many of the account's keys as the rule's owner threshold, and as many of the guardian's keys
@@ -120,8 +119,7 @@ recipients need new records.
 - **Policy.** Open **Current policy** to see the active rules. **Rules** edits up to six
   alternatives each for transfers and policy changes. Each specifies the required owner
   signatures, whether a guardian signs and the delay. Authorize the proposal with a rule
-  already in force. In **Watchtowers**, choose suggestions or enter a demo account
-  number or a full `0x` address. Follow up to six distinct addresses. **Security** controls
+  already in force. In **Watchtowers**, choose suggestions or enter a full `0x` address. Follow up to six distinct addresses. **Security** controls
   alert signing, guardian recovery and the account's keys. Rotation replaces the account's keys by
   one made in this browser. **Add keys made in this browser** (**More new keys, beside the new
   key** while rotating), under **Signing keys**, adds more beside the keys in force or the
@@ -160,12 +158,10 @@ recipients need new records.
   Only one mint can use the next nonce. A busy faucet retries in the next block, up to
   five attempts. The faucet and account 1 (the simulator source) each start with
   10 billion STRK at genesis.
-- **Watching.** Paste a full address (64 hex digits, with or without `0x`) or enter
-  a demo number from 0 to 511. You can watch your own accounts, including the active one.
+- **Watching.** Paste a full address (`0x` and 64 hex digits). You can watch your own accounts, including the active one.
   The copy button beside a shortened address copies its full value.
-- **Shared demo accounts.** Accounts 500 through 511 use public seeds. An existing
-  selection stays active until you switch away. You can still look up these numbers
-  in Explorer, watch them or use them as recipients.
+- **Rename an account.** Select the pencil beside its name, edit the name and select **Save**.
+  This changes the label in this browser and future exports. The address stays the same.
 
 ## Checks off
 
@@ -279,7 +275,7 @@ and run:
 node scripts/verify-devnet.mjs
 ```
 
-It uses the faucet to fund a new account, sends two payments, then funds account 501
+It uses the faucet to fund a new account, sends two payments, then funds a test account
 and sends a delayed transfer co-signed by
 account 0, and checks that each is included at the gas the signer previewed and that the
 co-signed one queues the largest possible amount while paying just the fee.

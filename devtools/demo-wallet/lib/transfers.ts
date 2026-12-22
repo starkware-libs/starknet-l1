@@ -38,7 +38,7 @@ export function parseTransferLines(text: string): { rows: TransferDraft[] } | { 
     rows.push({ to, amount });
   }
   if (rows.length === 0) {
-    return { error: "Paste one recipient and STRK amount per line, such as 500, 0.0000000001." };
+    return { error: "Paste one address and STRK amount per line, separated by a comma." };
   }
   if (rows.length > MAX_TRANSFERS) {
     return { error: `${rows.length} transfers: a transaction holds at most ${MAX_TRANSFERS}.` };

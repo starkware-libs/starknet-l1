@@ -201,7 +201,7 @@ describe("PolicySheet", () => {
     const signer = signerMock();
     renderSheet(signer, alone, accountJson(null, 0));
     click("Security");
-    const input = screen.getByLabelText("Guardian account or address");
+    const input = screen.getByLabelText("Guardian address");
     fireEvent.change(input, { target: { value: ME } });
     click("Use");
     expect(await screen.findByText(/cannot be its own guardian/)).toBeTruthy();
@@ -231,7 +231,7 @@ describe("PolicySheet", () => {
     renderSheet(signer, guarded, accountJson(GUARDIAN, 1));
     click("Security");
     click("Change");
-    fireEvent.change(screen.getByLabelText("Guardian account or address"), { target: { value: TOWER } });
+    fireEvent.change(screen.getByLabelText("Guardian address"), { target: { value: TOWER } });
     click("Use");
     click("Review changes");
     fireEvent.click(await screen.findByRole("button", { name: "Sign with both keys" }));
@@ -706,6 +706,29 @@ describe("PolicySheet", () => {
       tripletIndex: 1,
       proposedPolicy: { transferTriplets: [{ delay: 0 }, { delay: 3 }], changePolicyTriplets: [{ delay: 0 }, { delay: 11 }] },
     });
+  });
+
+  it.each(["Travel", "1"])("adds the visible browser match for %s on Enter", (value) => {
+    const props = sheetProps({}, alone, accountJson(null, 0));
+    render(<PolicySheet {...props} labelOf={() => "Travel 1"} />);
+    click("Watchtowers");
+    const input = screen.getByRole("combobox");
+    fireEvent.change(input, { target: { value } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByRole("button", { name: "Remove Travel 1" })).toBeTruthy();
+  });
+
+  it("offers address entry without a dropdown when there are no other browser accounts", () => {
+    const props = sheetProps({}, alone, accountJson(null, 0));
+    render(<PolicySheet {...props} watcherChoices={[]} />);
+    click("Watchtowers");
+    const input = screen.getByRole("combobox", { name: "Watchtower address" });
+    fireEvent.focus(input);
+    expect(input).toHaveProperty("placeholder", "0x address");
+    expect(screen.queryByRole("grid")).toBeNull();
+    fireEvent.change(input, { target: { value: TOWER } });
+    click("Add");
+    expect(screen.getByRole("button", { name: "Remove Account 252" })).toBeTruthy();
   });
 
   it("ignores Enter on a blank watcher query and still allows picking a suggestion", () => {
