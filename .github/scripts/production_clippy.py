@@ -11,11 +11,9 @@ def production_packages():
     metadata = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--locked", "--no-deps", "--format-version=1"]
     ))
-    third_party = Path(metadata["workspace_root"]) / "third_party"
     return [
         package["name"] for package in metadata["packages"]
         if package["name"] != "starknet-pq-test-utils"
-        and not Path(package["manifest_path"]).is_relative_to(third_party)
     ]
 
 

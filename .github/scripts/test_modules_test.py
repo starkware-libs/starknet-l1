@@ -195,13 +195,12 @@ class FindingsInTest(unittest.TestCase):
 
 
 class FindingsTest(unittest.TestCase):
-    def test_checks_tracked_rust_files_outside_third_party(self):
+    def test_checks_tracked_rust_files(self):
         files = {
             "crates/a/src/chain.rs": "#[cfg(test)]\nmod tests {}\n",
             "crates/a/src/block.rs": WIRED.replace("chain", "block"),
             "crates/a/src/block_test.rs": "",
             "crates/a/notes.md": "#[cfg(test)]\nmod tests {}\n",
-            "third_party/upstream/src/lib.rs": "#[cfg(test)]\nmod tests {}\n",
         }
         with repository(files) as root:
             self.assertEqual(

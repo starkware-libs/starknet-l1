@@ -4,7 +4,7 @@
 the code: it records the protocol as the code implements it today. It is
 not an official Starknet document, nothing in it is final, and it changes without notice.
 
-Principle: standard plumbing (discovery, transport) is reused from established chains; our effort
+Principle: standard plumbing (transport) is reused from established chains; our effort
 goes into the protocol's new parts (transaction relay, transaction pool, block relay, state validation, PoW).
 
 **Basis.** The decisions this document builds on. Later items are numbered on from them.
@@ -453,8 +453,8 @@ stored head with at least one connected pool peer (§2.1). Direct RPC calls rema
 without peers.
 
 The node still lacks a separate slot
-class for wallet connections (1.2); TLS and session authentication, and discovery wiring (section 1), so a
-node's peers are a configured list of addresses or names; a miner on real Bitcoin mining software: the miner
+class for wallet connections (1.2); TLS and session authentication, and discovery (section 1), so a
+node dials only a configured list of addresses or names; a miner on real Bitcoin mining software: the miner
 (`starknet-pq-miner`, item 24) works on a simulated Bitcoin mining job that commits to this chain alone, and an
 AuxPoW as merged-mining software makes it is checked only against recorded blocks (one of Dogecoin and three of Namecoin, one of them with its work); a difficulty adjustment in the protocol crates (it is the devnet's:
 6.3); a network configuration file. Of items 13 to 18,
@@ -485,37 +485,24 @@ Contents:
 
 ## 1. Discovery
 
-### 1.1 Based on Ethereum's Rust code
+### 1.1 None yet: a node dials the addresses it is given
 
-- **Crate:** [`discv5`](https://github.com/sigp/discv5) (Sigma Prime). Version 0.12.0, Apache-2.0,
-  maintained. It implements Ethereum's Discovery v5, used by every Ethereum consensus client.
-- **No libp2p.** libp2p is only an optional feature of the crate (`libp2p`), which we leave off.
-- **How it works:**
-  - Each node publishes a signed **Node Record (ENR)**: public key, IP, ports and extra key-values.
-  - Nodes find each other via a Kademlia routing table over UDP.
-  - New nodes start from a few hardcoded **bootnode** ENRs.
-- **What we get ready-made:**
-  - Peer finding and a routing table.
-  - Subnet limits: max 2 nodes per /24 per bucket and 10 per table.
-  - A rate limiter and per-IP limits.
-  - A ban list with ban durations.
-  - External-IP detection behind NAT.
+- A node dials the addresses or names its operator gives it (`--peer`), and accepts the peers that dial it, up to
+  the inbound caps (1.4). It learns no address from a peer and tells none.
 - **Reference for the connection manager:** reth's peer manager (`reth-network`, `PeersConfig`: slot refill,
   backoff, bans, persisted peers, reputation). MIT/Apache, but tied to reth types, so we copy the design
   rather than depend on it.
-- **Optional later:** EIP-1459 DNS node lists (`reth-dns-discovery`), a signed node list published in DNS TXT records.
-  No crawler to run.
+- (A departure. The repository held Ethereum's Discovery v5, adapted from reth and never started, and no longer
+  does. Discovery v5 gives every node a record signed with a secp256k1 key, a classical identity that nothing
+  else in a node needs. A post-quantum signature cannot take its place: a record holds 300 bytes, and an SLH-DSA
+  signature is 7,856 B at the 128s parameters.)
 
-### 1.2 What we change or add
+### 1.2 What is ours
 
-| Item | Change |
+| Item | What |
 |---|---|
-| Protocol ID | Replace `"discv5"` with our own `ProtocolIdentity`, so our network can't mix with Ethereum's |
-| Node record (ENR) | Add our network ID, our transport (TCP) port, and `H(pq_pubkey)` (32 B) |
-| Table filter | `table_filter`: accept only records with our network ID |
-| Bootnodes | 2–3 ENRs of our own testnet nodes (in place of DNS seeders) |
-| Connection manager (ours, small) | Take discovered nodes and keep ~8 outbound connections + an inbound cap; backoff and bans after reth's design |
-| Session authentication (ours) | After the TLS handshake: hybrid signature (SLH-DSA + a classical signature) over the TLS session exporter. Check the classical key against the peer's ENR (secp256k1: discv5 sessions support no other key) and the PQ key against `H(pq_pubkey)` |
+| Connection manager (small) | Keep ~8 outbound connections to the addresses given + an inbound cap; backoff and bans after reth's design |
+| Session authentication | After the TLS handshake: hybrid signature (SLH-DSA + a classical signature) over the TLS session exporter. Open: what a peer's keys are checked against, since a node publishes no record |
 | Bans | The node's policy, not a protocol rule (4.8): only for an invalid signature on a transaction, for a **configurable duration** (`ban_duration`); never for relaying a block that turns out invalid |
 
 There is no DNS seeder of our own, no address book of our own, and no `RequestAddresses`/`Addresses` messages.
@@ -535,9 +522,8 @@ Open:
   whose clients are not peers and take no slot. Still open: whether the peers without a pool that remain
   (explorers, observers, a wallet that runs its own node) get a slot class of their own.
 - **What a ban is keyed by.** Bans are by IP (4.8): that hits everyone behind a carrier-grade NAT, and is cheap to
-  dodge with many addresses. The alternative is banning by node ID or by the hash of the PQ key, which costs a new
+  dodge with many addresses. The alternative is banning by the hash of the PQ key, which costs a new
   identity to dodge; or both.
-- Bootnodes (keep simple): a few fixed ENRs in the network config; who runs them on testnet.
 
 ### 1.3 Disclaimer: post-quantum networking
 
@@ -548,15 +534,10 @@ Open:
 - **What we do make post-quantum:**
   - key exchange: hybrid `X25519MLKEM768` (rustls with aws-lc-rs);
   - peer session authentication: our own hybrid PQ signature step (rustls offers no SLH-DSA signature).
-- **What stays classical:** discovery node records. ENRs are capped at 300 bytes and signed with secp256k1 (the
-  ENR format also allows Ed25519, but discv5 sessions need secp256k1, so nodes use only that). An SLH-DSA
-  signature (7,856 B at the 128s parameters) doesn't fit, so a record carries no post-quantum signature;
-  its secp256k1 signature is what binds the hash of the post-quantum key (1.2) to the node. This is a cost of
-  reusing discv5; no production chain has a post-quantum network layer.
-- **Worst case for a quantum attacker:** forge node records and try to surround a node (eclipse), i.e. a
+- **Worst case for an attacker on the network:** surround a node (eclipse), i.e. a
   **liveness** attack: delay or hide blocks. **Not** forging blocks or transactions, or stealing funds.
 - **Status:** accepted for testnet. Before mainnet, decide whether the P2P layer stays out of the
-  post-quantum scope, and whether classical discovery records are acceptable.
+  post-quantum scope.
 
 ### 1.4 Transport: one connection per peer
 
@@ -651,11 +632,7 @@ validation, execution) is section 4.
 
 ### 2.0 RPC
 
-**Discovery side**, handled by the `discv5` crate over UDP. Nothing for us to define:
-
-- `PING` → `PONG`: liveness, and learning our external IP.
-- `FINDNODE(distances)` → `NODES(List[ENR])`: discv5's equivalent of `GetAddresses → List[address]`. An ENR holds IP,
-  ports, public key and our network ID.
+**Discovery side**: none (section 1).
 
 **Connection side**, ours, on our transport (one TCP connection, 1.4), once per peer:
 
@@ -1229,7 +1206,7 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
 Section 2 lists what a node **sends** for each message. This section is the **local work** in between: the checks, the
 state they read and change, and which storage event of section 5 (E1–E10) applies. Header sync (`GetHeaders` /
 `Headers`) is section 3; block production is section 6. Choices that are the node's own and not rules of the protocol
-are marked *policy*. Discovery traffic is handled by `discv5` (section 1).
+are marked *policy*.
 
 ### 4.0 State and where it lives
 
@@ -1710,7 +1687,7 @@ The actions:
 - **Ban** (only for an invalid authorization; the **peer** that sent it, not the transaction's sender). It is the
   node's policy, not a protocol rule: a peer on another fork may see a different account
   policy. Only a failed signature check is independent of those policies. Write
-  `bans[IP] = now` (the ban time) and ban the IP in discv5,
+  `bans[IP] = now` (the ban time),
   disconnect, refuse its inbound connections and don't dial it until `ban time + ban_duration` (from the config).
   A ban that ended is deleted, from memory and from `bans`, at the next clock tick or at
   the next start, so the table holds only the bans in force.
@@ -1836,8 +1813,6 @@ can change without rewriting the index.
 
 - **A reorg** (E6): a transaction from a block that left the chain is offered to the pool only if no block of the new
   current chain includes it.
-
-The discv5 node table is kept by the discovery crate (section 1).
 
 Full history on testnet: a transaction included in a block of the current chain is never deleted. Side-chain
 retention is *open*: when side-chain blocks are deleted, transactions only they reference are deleted with them.

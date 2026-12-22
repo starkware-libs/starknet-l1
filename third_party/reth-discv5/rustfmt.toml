@@ -1,9 +1,0 @@
-# reth's rustfmt.toml (at the commit in SOURCE.md), reduced to the options stable rustfmt
-# supports. Keeps this crate formatted like upstream, so reth updates merge with few spurious
-# diffs. Nightly-only options are dropped (binop_separator, comment_width,
-# doc_comment_code_block_width, format_code_in_doc_comments, imports_granularity, trailing_comma,
-# trailing_semicolon, wrap_comments), since CI formats with the pinned stable toolchain.
-style_edition = "2021"
-reorder_imports = true
-use_small_heuristics = "Max"
-use_field_init_shorthand = true

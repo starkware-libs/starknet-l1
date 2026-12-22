@@ -26,15 +26,14 @@ class ProductionClippyTest(unittest.TestCase):
             write("rust-toolchain.toml", (SCRIPT.parents[2] / "rust-toolchain.toml").read_text())
             write("Cargo.toml", """
 [workspace]
-members = ["third_party/vendor", "test-utils"]
+members = ["test-utils"]
 [package]
 name = "node"
 version = "0.1.0"
 edition = "2024"
 """)
-            for path, name in [("third_party/vendor", "vendor"), ("test-utils", "starknet-pq-test-utils")]:
-                write(f"{path}/Cargo.toml", f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2024"\n')
-                write(f"{path}/src/lib.rs", FLOAT)
+            write("test-utils/Cargo.toml", '[package]\nname = "starknet-pq-test-utils"\nversion = "0.1.0"\nedition = "2024"\n')
+            write("test-utils/src/lib.rs", FLOAT)
             write("src/lib.rs", "#[cfg(test)]\n" + FLOAT)
             write("src/main.rs", "fn main() {}")
             write("tests/flow.rs", FLOAT)

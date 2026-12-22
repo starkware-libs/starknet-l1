@@ -13,9 +13,7 @@
 //! - [`unix_clock`]: the wall clock every process of a node reads the time from.
 //!
 //! Not here yet:
-//! - Discovery (design §1). The `starknet-pq-discv5` crate is vendored in
-//!   `third_party/reth-discv5` and nothing links it, so the peers a node dials are the ones its
-//!   caller names.
+//! - Discovery (design §1): the peers a node dials are the ones its caller names.
 //! - TLS with the hybrid `X25519MLKEM768` key exchange and the post-quantum session signature
 //!   (design §1.2–1.3), whose scheme is still open. Connections are plain TCP, which the design
 //!   accepts for safety (everything relayed is self-verifying) but not for liveness against an

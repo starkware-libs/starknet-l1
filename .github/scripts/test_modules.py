@@ -13,8 +13,7 @@ or path (`mod tests;`) reached review more than once, and a reviewer can miss ei
 `<module>_test.rs` that `<module>.rs` does not declare leaves no trace at all: its tests may never
 run. This finds all three. Test-only modules of other names in files of their own, such as shared
 helpers in `<module>_test_support.rs`, are not a module's own tests and are left alone. So are the
-test files themselves, all of whose code is test-only, and `third_party/`, which keeps the layout
-of the projects it was adapted from.
+test files themselves, all of whose code is test-only.
 
 Usage: test_modules.py [repository root, default the current directory]. Exits 1 and names each
 module.
@@ -29,7 +28,6 @@ from pathlib import Path
 
 from test_selection import command_text, untrusted_block
 
-EXEMPT_DIRS = ("third_party/",)
 TEST_FILE_SUFFIX = "_test.rs"
 # The stems of files that hold only test code: a module's tests and their shared helpers.
 TEST_FILE_STEMS = ("_test", "_test_support")
@@ -185,13 +183,12 @@ def read(root, path):
 
 
 def rust_files(root):
-    """The tracked Rust files under `root`, relative to it, but those in EXEMPT_DIRS."""
+    """The tracked Rust files under `root`, relative to it."""
     # NUL-separated, so that a path with a newline in it arrives whole.
     listing = subprocess.run(
         ["git", "ls-files", "-z", "--", "*.rs"], cwd=root, capture_output=True, check=True
     ).stdout
-    paths = [os.fsdecode(path) for path in listing.split(b"\0") if path]
-    return [path for path in paths if not path.startswith(EXEMPT_DIRS)]
+    return [os.fsdecode(path) for path in listing.split(b"\0") if path]
 
 
 def main():

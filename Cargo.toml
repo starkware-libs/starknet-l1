@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "third_party/reth-discv5"]
+members = ["crates/*"]
 # The prover workspace builds on a nightly toolchain; see `prover/Cargo.toml`.
 exclude = ["prover"]
 

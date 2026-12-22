@@ -2,8 +2,8 @@ name: Docs
 
 # Checks that the links between the repository's Markdown files resolve, to the file and to the
 # heading: the README, AGENTS.md and the working documents name many paths. Offline, so no web
-# link is fetched and the result does not depend on another site. third_party keeps its
-# upstream's files as they are. It runs on every change and in the merge queue, since a link
+# link is fetched and the result does not depend on another site.
+# It runs on every change and in the merge queue, since a link
 # breaks when its target moves, whatever kind of file that is, and it takes seconds.
 on:
   push:
@@ -36,8 +36,8 @@ jobs:
           echo "${LYCHEE_SHA256}  $archive" | sha256sum --check --strict
           mkdir "$RUNNER_TEMP/lychee"
           tar -xzf "$archive" -C "$RUNNER_TEMP/lychee"
-      - name: lychee on every tracked Markdown file outside third_party
+      - name: lychee on every tracked Markdown file
         run: |
           set -euo pipefail
           lychee=$(find "$RUNNER_TEMP/lychee" -type f -name lychee)
-          git ls-files -z '*.md' ':!third_party' | xargs -0 "$lychee" --offline --no-progress --include-fragments
+          git ls-files -z '*.md' | xargs -0 "$lychee" --offline --no-progress --include-fragments

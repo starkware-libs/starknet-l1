@@ -7,8 +7,7 @@
 //! current chain, fork choice by most work, block templates for a producer, the block
 //! candidates a producer makes for the miners that call it. Of fast sync (section 8) it has the
 //! node's side: the proven chain a node keeps, extends, serves and asks its peers for, and
-//! the sync of an interval of blocks from proofs. Discovery
-//! (section 1) is the `starknet-pq-discv5` crate; sockets, the one TCP connection per peer
+//! the sync of an interval of blocks from proofs. Sockets, the one TCP connection per peer
 //! and the connection manager are the `starknet-pq-net` crate.
 //!
 //! The core is a state machine: [`node::Node`] takes events (a peer connected, a message

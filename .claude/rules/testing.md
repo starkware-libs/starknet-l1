@@ -65,7 +65,7 @@ they apply.
 
 - A module's own tests live in `src/<module>_test.rs`, next to `src/<module>.rs`, wired with
   `#[cfg(test)] #[path = "<module>_test.rs"] mod <module>_test;`. They may use private items.
-  CI checks this (`.github/scripts/test_modules.py`), outside `third_party/`.
+  CI checks this (`.github/scripts/test_modules.py`).
 - `tests/` holds only flows run through the public API, each file named after the flow it drives
   (`three_producers.rs`, `restart_on_disk.rs`), never after a module, so no module has tests in
   two places.

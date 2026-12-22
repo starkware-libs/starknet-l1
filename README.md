@@ -46,7 +46,7 @@ for transfers. Account 5 also supports guardian recovery.
 | Area | Built | Not yet |
 |---|---|---|
 | Consensus | Proof-of-work chain with difficulty adjustment. Blocks are mined with a Bitcoin-format header and coinbase, verified as AuxPoW. | Real mining pools (the miner uses a simulated Bitcoin job). A limit on how deep a reorg can go (an open question). |
-| Networking | Transaction and block relay, header sync, transaction pool. One TCP connection per peer. | Peer discovery (vendored in `third_party/reth-discv5`, not yet wired in; peers are given by address). Session authentication. |
+| Networking | Transaction and block relay, header sync, transaction pool. One TCP connection per peer. | Peer discovery (peers are given by address). Session authentication. |
 | Transactions and fees | First-price bids per gas. The reward address receives the subsidy and all fees. | Price and capacity calibration. |
 | Signatures | Four hash-based schemes: SLH-DSA-SHA2 and SLH-BLAKE2s, each at the 128s and 128f parameters (SLH-BLAKE2s is our FIPS 205 implementation, checked against the official SHAKE vectors for both parameter sets, then instantiated with BLAKE2s, which has no official vectors and is not a NIST parameter set). A network accepts a set of them, and an account's keys may be of any scheme of the set, so one network holds accounts of different schemes. | Final choice of scheme. |
 | Accounts | Configurable owner and guardian thresholds, delayed transfers, policy replacement, guardian recovery, persistent watcher alerts and cancellation on the node. | Proof coverage for larger signer lists and more schemes. |
@@ -112,7 +112,6 @@ See [`docs/DEVNET.md`](docs/DEVNET.md) for more on running a devnet.
 | `deploy/` | Kubernetes manifests, dashboard and runbook. |
 | `devtools/demo-wallet` | A web wallet for testing transactions on a devnet by hand. Devnet keys only. |
 | `scripts/` | Devnet and verification scripts. |
-| `third_party/` | Adapted third-party code, each with a `SOURCE.md`. |
 
 ## Design
 
@@ -132,6 +131,3 @@ See [`SECURITY.md`](SECURITY.md) to report a vulnerability privately.
 ## License
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
-
-Code in `third_party/` is adapted from other projects and stays under its original license. Each
-directory there has a `SOURCE.md` that records the upstream source, its license, and our changes.
