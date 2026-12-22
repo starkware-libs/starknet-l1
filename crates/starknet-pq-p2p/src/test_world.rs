@@ -397,7 +397,7 @@ impl World {
         header: &BlockHeader,
         signed: &[SignedBody<'_>],
     ) -> Result<Vec<ResolvedSigners>, StateFailure> {
-        let applied = self.executor.apply_kinds(
+        let applied = self.executor.apply_block(
             &self.storage,
             &rules(),
             &self.params,
@@ -450,7 +450,7 @@ impl World {
     /// The transaction against the head, as admission checks it for a block stamped `now`.
     pub(crate) fn outcome_at_head(&self, now: u64, tx: &Tx) -> Result<TxOutcome, TxFailure> {
         self.executor
-            .check_kind_at_head(&self.storage, &self.params, now, tx.signed())
+            .check_action_at_head(&self.storage, &self.params, now, &tx.body, &tx.signers)
     }
 
     /// The gas of [`Self::outcome_at_head`].

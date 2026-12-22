@@ -8,9 +8,9 @@ use crate::delayed_transfer::DelayedTransfer;
 use crate::encoding::{BoundedVec, Encode};
 use crate::gas::{
     BALANCE_CHANGE_GAS, BLOCK_GAS_LIMIT, BODY_BYTE_GAS, DELAYED_ROW_GAS, Effect, GasEffect,
-    KIND_GAS_MAX, MAX_DELAYED_TRANSFER_WEIGHT, NumRequiredSignatures, POLICY_BYTE_GAS,
-    RECORD_CREATE_GAS, SIGNATURE_VERIFICATION_GAS, action_gas, action_least_gas, action_max_cost,
-    action_max_gas, delayed_transfer_weight, num_required_signatures,
+    MAX_DELAYED_TRANSFER_WEIGHT, NumRequiredSignatures, POLICY_BYTE_GAS, RECORD_CREATE_GAS,
+    SIGNATURE_VERIFICATION_GAS, action_gas, action_least_gas, action_max_cost, action_max_gas,
+    delayed_transfer_weight, num_required_signatures,
 };
 use crate::metadata::{METADATA_BYTES, Metadata};
 use crate::transaction::{
@@ -391,14 +391,6 @@ fn test_signature_charge_counts_both_roles() {
 }
 
 #[test]
-fn test_maximum_bounds_two_full_roles_and_the_heaviest_effect() {
-    assert_eq!(
-        KIND_GAS_MAX,
-        GasAmount(18 * 50_000 + u64::try_from(MAX_TX_BODY_BYTES).unwrap() * 16 + 500 + 348_000)
-    );
-}
-
-#[test]
 fn test_max_transfer_gas_includes_a_record_per_recipient() {
     let batch = tx_body(Action::Transfer {
         triplet_index: first(),
@@ -558,16 +550,20 @@ fn arb_action_and_effect() -> impl Strategy<Value = (TxBody, GasEffect)> {
         })
 }
 
+// The legacy estimate bounds the signatures, body, sender debit and queue cost separately.
+// The largest body is a policy change. The largest queue cost is for 16 new recipients.
+// The consensus limit is tested in inclusion_gas_test.rs.
+const LEGACY_GAS_BOUND: GasAmount =
+    GasAmount(18 * 50_000 + MAX_TX_BODY_BYTES as u64 * 16 + 500 + 348_000);
+
 proptest! {
-    /// The Gas rule can hold every transaction to `KIND_GAS_MAX`: no body, no state and no
-    /// number of signatures the state can ask for gives more.
     #[test]
-    fn test_no_transaction_of_the_kinds_is_above_their_gas_max(
+    fn test_legacy_action_gas_matches_the_schedule_and_stays_within_its_bound(
         (body, effect) in arb_action_and_effect(),
         num_signatures in 1u16..=MAX_SIGNATURES,
     ) {
         let gas = action_gas(&body, NumRequiredSignatures(num_signatures), effect);
-        prop_assert!(gas <= KIND_GAS_MAX, "{gas} for {effect:?}");
+        prop_assert!(gas <= LEGACY_GAS_BOUND, "{gas} for {effect:?}");
         let of_the_effect = match effect.0 {
             Effect::Nothing => 0,
             Effect::DelaysTransfers { num_transfers, num_records_paid_for } => {
@@ -605,7 +601,7 @@ proptest! {
         let most = action_max_gas(&body, num_signatures);
         prop_assert!(least <= gas, "{least} above {gas} for {effect:?}");
         prop_assert!(gas <= most, "{gas} above {most} for {effect:?}");
-        prop_assert!(most <= KIND_GAS_MAX, "{most}");
+        prop_assert!(most <= LEGACY_GAS_BOUND, "{most}");
         // The least gas of a transfer, written out: the fewest signatures, the body, the
         // payer's balance change, and its credits to existing
         // records. Some state gives it exactly this.

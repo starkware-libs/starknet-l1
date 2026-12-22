@@ -16,8 +16,9 @@ use std::time::{Duration, Instant};
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_authorization_proof::{AuthorizationEntry, ProofBytes, ProofOutput};
 use starknet_pq_ledger_core::{
-    BLOCK_GAS_LIMIT, DelayParams, FeeParams, GasAmount, GasEffect, GasPrice, RoleLists, SigningKey,
-    TransactionVersion, TripletIndex, action_gas, num_required_signatures,
+    BLOCK_GAS_LIMIT, DelayParams, FeeParams, GasAmount, GasPrice, RoleLists, SigningKey,
+    TransactionVersion, TripletIndex,
+    inclusion_gas::{self, InclusionGasContext},
 };
 use starknet_pq_net::framing::{read_message, write_message};
 use starknet_pq_net::service::{
@@ -87,7 +88,7 @@ fn node_config(relay_txs: bool, producer: bool) -> NodeConfig {
         genesis: genesis_params(),
         genesis_accounts: vec![(payer_address(), PAYER_FUNDS)],
         signature_schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
-        block_gas_limit: GasAmount(10_000_000),
+        block_gas_limit: BLOCK_GAS_LIMIT,
         fee_params: FeeParams::new(GasPrice(1), GasPrice(1_000)).unwrap(),
         delay_params: delay_params(),
         max_txs_per_block: 64,
@@ -193,11 +194,15 @@ fn gas_creating_a_record(transaction: &Transaction) -> GasAmount {
     let Action::Transfer { transfers, .. } = &body.action else {
         panic!("a payment");
     };
-    action_gas(
+    inclusion_gas::calculate(
         body,
-        num_required_signatures(&transaction.authorization),
-        GasEffect::pays(transfers, |_| false),
+        &transaction.authorization,
+        InclusionGasContext {
+            num_new_recipients: transfers.len(),
+            ..InclusionGasContext::INITIAL
+        },
     )
+    .unwrap()
 }
 
 /// The funded account pays `amount` to `to` at a price of 2 per unit of gas.

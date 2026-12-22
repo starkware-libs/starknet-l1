@@ -1,24 +1,12 @@
-//! A block header commits to the sum of its transactions' gas. Today the node charges a flat
-//! rate per required signature.
-//!
-//! TODO: If signature schemes have different costs, multisig pricing needs more than the
-//! threshold from account state. The threshold tells us how many keys must sign, but not
-//! which schemes signed.
-//!
-//! The node charges [`action_gas`] for a transaction of the account design, the only kind it
-//! takes. Account thresholds determine the signature charge. An action may take effect
-//! immediately or pay to store a request for later execution (`docs/agents/WORKING_DESIGN.md`,
-//! item 30). Without the state, [`action_least_gas`] and [`action_max_gas`] bound that gas from below
-//! and above, and [`KIND_GAS_MAX`] bounds every action's.
-//!
-//! Gas costs and limits are provisional.
+//! Gas limits, fee budgets and the original estimates still used by clients.
+//! Block execution and replay use [`crate::inclusion_gas`].
 
 use crate::delayed_transfer::DelayedTransfer;
 use crate::quantities::GasAmount;
 use crate::transaction::{
     Action, Amount, MAX_RECIPIENTS, MAX_TX_BODY_BYTES, Transfer, Transfers, TxBody, total_amount,
 };
-use crate::{AccountPolicy, Address, MAX_SIGNATURES, RoleLists};
+use crate::{AccountPolicy, Address, RoleLists};
 
 /// Authorization gas per entry across the sender and guardian lists. Signature length
 /// does not change the charge.
@@ -39,41 +27,23 @@ pub const BLOCK_GAS_LIMIT: GasAmount = GasAmount(30_000_000);
 /// (`docs/agents/WORKING_DESIGN.md`, item 30). Set to the gas of creating an account record.
 pub const DELAYED_ROW_GAS: GasAmount = GasAmount(20_000);
 
-/// Inclusion charge for queuing `delayed_transfer`, its credits and its new accounts.
-/// Release work has a separate budget (account design §4.2).
+/// Legacy estimate for queuing `delayed_transfer`, its credits and its new accounts.
+/// Block execution uses [`crate::inclusion_gas::calculate`].
 pub fn delayed_transfer_weight(delayed_transfer: &DelayedTransfer) -> GasAmount {
     GasAmount(GasEffect::delays(delayed_transfer).gas())
 }
 
-/// Largest inclusion charge for a delayed transfer with all recipients new.
+/// Largest legacy queue estimate, assuming all recipients are new.
 pub const MAX_DELAYED_TRANSFER_WEIGHT: GasAmount = GasAmount(
     DELAYED_ROW_GAS.0 + MAX_RECIPIENTS as u64 * (BALANCE_CHANGE_GAS.0 + RECORD_CREATE_GAS.0),
 );
 
-/// The gas of the dearest [`GasEffect`]: the larger of the heaviest delayed transfer and the
-/// longest policy written.
-const MAX_EFFECT_GAS: GasAmount = {
-    let writes = GasAmount(AccountPolicy::MAX_ENCODED_BYTES as u64 * POLICY_BYTE_GAS.0);
-    if MAX_DELAYED_TRANSFER_WEIGHT.0 > writes.0 {
-        MAX_DELAYED_TRANSFER_WEIGHT
-    } else {
-        writes
-    }
-};
-
-/// The largest gas a transaction of the account design can have ([`action_gas`]):
-/// the longest body, with the most signatures allowed across both roles,
-/// with the dearest effect. Every such transaction is within it in every state, since every
-/// field is capped. A network's block gas limit is at least it, so every transaction
-/// fits a block of its own.
-pub const KIND_GAS_MAX: GasAmount = GasAmount(
-    MAX_SIGNATURES as u64 * SIGNATURE_VERIFICATION_GAS.0
-        + MAX_TX_BODY_BYTES as u64 * BODY_BYTE_GAS.0
-        + BALANCE_CHANGE_GAS.0
-        + MAX_EFFECT_GAS.0,
-);
+/// Upper bound on [`crate::inclusion_gas::calculate`] for every transaction.
+/// A delayed transfer reaches it with metadata, eighteen SHA2-128f signers,
+/// eighteen distinct watchers and sixteen new recipients.
+pub const MAX_TX_GAS: GasAmount = GasAmount(19_460_896);
 const _: () = assert!(
-    KIND_GAS_MAX.0 <= BLOCK_GAS_LIMIT.0,
+    MAX_TX_GAS.0 <= BLOCK_GAS_LIMIT.0,
     "a maximal transaction of the account design fits a block"
 );
 
@@ -236,7 +206,7 @@ enum Effect {
 }
 
 /// Gas for `body` with the signature count from [`num_required_signatures`] and the
-/// [`GasEffect`] determined by the block state. At most [`KIND_GAS_MAX`].
+/// [`GasEffect`] determined by the block state. At most [`MAX_TX_GAS`].
 pub fn action_gas(
     body: &TxBody,
     num_signatures: NumRequiredSignatures,

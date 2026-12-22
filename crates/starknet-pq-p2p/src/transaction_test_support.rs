@@ -12,8 +12,9 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use starknet_pq_ledger_core::{
-    Authorization, GasAmount, GasEffect, GasPrice, KeyHash, NetworkId, RoleLists, SigningKey,
-    TransactionVersion, TripletIndex, action_gas, num_required_signatures,
+    Authorization, GasAmount, GasPrice, KeyHash, NetworkId, RoleLists, SigningKey,
+    TransactionVersion, TripletIndex,
+    inclusion_gas::{self, InclusionGasContext},
 };
 
 use super::*;
@@ -205,17 +206,16 @@ pub(crate) fn forged(from: u8, body: TxBody) -> Transaction {
 /// The gas of `body`, a transfer of a single-key test account with no delay, where
 /// `num_created_records` of its recipients have no record yet.
 pub(crate) fn gas_of(body: &TxBody, num_created_records: usize) -> GasAmount {
-    let Action::Transfer { transfers, .. } = &body.action else {
-        panic!("a test transfer");
-    };
-    let mut num_to_create = num_created_records;
-    let effect = GasEffect::pays(transfers, |_| {
-        let exists = num_to_create == 0;
-        num_to_create = num_to_create.saturating_sub(1);
-        exists
-    });
     let signers = RoleLists::from_single_signers(Some(signing_key(1).public_key().clone()), None);
-    action_gas(body, num_required_signatures(&signers), effect)
+    inclusion_gas::calculate(
+        body,
+        &signers,
+        InclusionGasContext {
+            num_new_recipients: num_created_records,
+            ..InclusionGasContext::INITIAL
+        },
+    )
+    .unwrap()
 }
 
 /// The gas of a test transaction, one transfer, where the recipient has a record already.

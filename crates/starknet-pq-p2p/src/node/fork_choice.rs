@@ -229,7 +229,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .zip(&tx_list)
             .map(|(body, entry)| SignedBody::from_entry(body, entry))
             .collect::<Vec<_>>();
-        let applied = self.executor.apply_kinds(
+        let applied = self.executor.apply_block(
             &self.storage,
             &self.rules,
             &self.config.execution_params(),

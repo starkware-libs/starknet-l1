@@ -33,7 +33,7 @@ impl PoolAction {
 /// Fields used to compare two otherwise valid transactions at one head.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReplacementBid {
-    /// Kind and base delay at this head.
+    /// The action and its base delay at this head.
     pub action: PoolAction,
     /// Bid price per gas unit.
     pub price: GasPrice,

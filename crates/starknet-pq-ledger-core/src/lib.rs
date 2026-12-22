@@ -59,7 +59,7 @@ pub use delayed_transfer::{
 };
 pub use fee::{BalanceError, FeeParams, PriceBoundsError, balance_after};
 pub use gas::{
-    BLOCK_GAS_LIMIT, DELAYED_ROW_GAS, GasEffect, KIND_GAS_MAX, MAX_DELAYED_TRANSFER_WEIGHT,
+    BLOCK_GAS_LIMIT, DELAYED_ROW_GAS, GasEffect, MAX_DELAYED_TRANSFER_WEIGHT, MAX_TX_GAS,
     NumRequiredSignatures, action_gas, action_least_gas, action_max_cost, action_max_gas,
     delayed_transfer_weight, num_new_recipients, num_required_signatures,
 };

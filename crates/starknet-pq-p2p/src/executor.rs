@@ -5,7 +5,7 @@
 //! `delayed_meta`; the executor keeps a cache of account records in front of the first, and
 //! reads the others from the storage. It reads the execution state alone, through
 //! [`StateStorage`]: executing a block needs the state and the block, and nothing of node
-//! storage. [`Executor::apply_kinds`] is a block's state validation: it runs the release
+//! storage. [`Executor::apply_block`] is a block's state validation: it runs the release
 //! phase, checks the rules of each transaction in order and the Gas rule on the block, and
 //! either changes the state or reports the block invalid and leaves the state untouched. It
 //! also returns the block's undo record: every state row the block wrote, as it
@@ -54,10 +54,10 @@ pub enum StateFailure {
     /// overflow at the transaction at `index`; or, with `index` the number of transactions, the
     /// producer's income or its balance once credited would.
     Overflow { index: usize },
-    /// A transaction of the account design is invalid at its point ([`Executor::apply_kinds`]).
+    /// A transaction of the account design is invalid at its point ([`Executor::apply_block`]).
     Tx { index: usize, failure: TxFailure },
     /// The release phase of the block found the state breaking one of its own rules
-    /// ([`Executor::apply_kinds`]): no block is valid on such a state.
+    /// ([`Executor::apply_block`]): no block is valid on such a state.
     Release { failure: TxFailure },
 }
 
@@ -82,7 +82,7 @@ pub struct BlockFields {
     pub failed: Vec<usize>,
 }
 
-/// A block that passed [`Executor::apply_kinds`].
+/// A block that passed [`Executor::apply_block`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppliedBlock {
     /// State changes, undo data, signer keys, release results and delayed transfer status updates.
@@ -139,7 +139,7 @@ impl Executor {
     /// # Errors
     ///
     /// Returns [`StateFailure`] if the block fails validation, leaving the state unchanged.
-    pub fn apply_kinds(
+    pub fn apply_block(
         &mut self,
         storage: &impl StateStorage,
         rules: &impl ConsensusRules,
@@ -274,22 +274,9 @@ impl Executor {
             .map_err(|failure| StateFailure::Release { failure })
     }
 
-    /// Reports gas, fee and any release time for admission at the current head
-    /// (design §4.4 step 4). Uses `now` in Unix seconds without running releases or
-    /// applying the transaction.
-    pub fn check_kind_at_head(
-        &self,
-        storage: &impl StateStorage,
-        params: &ExecutionParams,
-        now: u64,
-        transaction: SignedBody<'_>,
-    ) -> Result<TxOutcome, TxFailure> {
-        let body = transaction.body;
-        self.check_action_at_head(storage, params, now, body, transaction.signers)
-    }
-
-    /// [`Self::check_kind_at_head`] of the action with `body`, signed by `signers`: for a
-    /// caller that holds the body inside a transaction, which borrows it and copies nothing.
+    /// Reports gas, fee and any release time of the transaction with `body`, signed by
+    /// `signers`, for admission at the current head (design §4.4 step 4). Uses `now` in Unix
+    /// seconds without running releases or applying the transaction.
     pub fn check_action_at_head(
         &self,
         storage: &impl StateStorage,

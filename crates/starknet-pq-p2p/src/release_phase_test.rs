@@ -501,6 +501,9 @@ fn test_a_reschedule_leaves_the_recipient_allowance_for_the_next_row() {
         for account in [&guardian, &watcher, &alice] {
             world.seed_configured(account);
         }
+        for &(id, _) in &recipients {
+            world.fund(id);
+        }
         world.apply(START, &requests).unwrap();
         world
             .apply(START + HOUR, &[alert(&watcher, 1, Delay::OneDay)])

@@ -96,7 +96,7 @@ const POOL_TX_TTL_SECS: u64 = 3_600;
 /// And for this many block intervals at least, so that a network of long intervals does not
 /// drop a transaction before a block is likely to take it.
 const POOL_TX_TTL_INTERVALS: u64 = 60;
-/// A transaction that ranks with the sender's pooled one (the same kind of action, and for a
+/// A transaction that ranks with the sender's pooled one (the same action, and for a
 /// transfer or a policy change the same delay) replaces it only if its price is higher
 /// by at least this many percent. One that outranks it needs no bump.
 const REPLACE_BUMP_PERCENT: u64 = 10;

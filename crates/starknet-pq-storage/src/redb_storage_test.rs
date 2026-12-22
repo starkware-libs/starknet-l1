@@ -1574,7 +1574,7 @@ proptest::proptest! {
             // The header's `gas_used` is a function of the state: a first attempt without it names
             // the sum, unless a transaction fails or the block is empty.
             let mut apply = |header: &BlockHeader| {
-                executor.apply_kinds(&on_disk, &rules, &params, BLOCK_GAS_LIMIT, header, &signed)
+                executor.apply_block(&on_disk, &rules, &params, BLOCK_GAS_LIMIT, header, &signed)
             };
             let mut outcome = apply(&header);
             if let Err(StateFailure::GasMismatch { found, .. }) = outcome {

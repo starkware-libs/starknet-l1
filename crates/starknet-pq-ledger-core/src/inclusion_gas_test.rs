@@ -1,19 +1,17 @@
 //! Inclusion gas examples from `docs/agents/GAS_PRICING.md`.
 
-use crate::inclusion_gas::{InclusionGasContext, calculate, signer_gas, upper_bound_with_signers};
+use crate::inclusion_gas::{
+    InclusionGasContext, calculate, max_watchers, signer_gas, upper_bound_with_signers,
+};
 use crate::transaction::MAX_RECIPIENTS;
 use crate::{
     AccountPolicy, Action, Address, Amount, BoundedVec, Delay, Digest, GasAmount, GasPrice,
-    LogicalKey, Metadata, Nonce, OverCapError, PolicyRef, PublicKey, RoleLists, SignatureScheme,
-    TransactionVersion, Transfer, Transfers, Triplet, TripletIndex, TxBody, action_max_cost,
+    LogicalKey, MAX_GUARDIAN_SIGNATURES, MAX_LOGICAL_KEYS, MAX_TX_GAS, Metadata, Nonce,
+    OverCapError, PolicyRef, PublicKey, RoleLists, SignatureScheme, TransactionVersion, Transfer,
+    Transfers, Triplet, TripletIndex, TxBody, action_max_cost,
 };
 
-const INITIAL: InclusionGasContext<'static> = InclusionGasContext {
-    active_policy: PolicyRef::Initial,
-    num_watchers: 0,
-    num_new_recipients: 0,
-    delayed: false,
-};
+const INITIAL: InclusionGasContext<'static> = InclusionGasContext::INITIAL;
 
 fn body(action: Action) -> TxBody {
     TxBody {
@@ -195,25 +193,43 @@ fn test_known_signers_bound_for_a_policy_change_and_an_alert() {
 
 #[test]
 fn test_full_roles_and_all_three_watcher_sets_price_a_maximal_transfer() {
-    let scheme = SignatureScheme::SlhDsaSha2_128f;
-    let signers = RoleLists::new(
-        BoundedVec::new(keys(scheme, 12)).unwrap(),
-        BoundedVec::new(keys(scheme, 6)).unwrap(),
-    )
-    .unwrap();
     let mut body = payment(u8::try_from(MAX_RECIPIENTS).unwrap());
     body.metadata = Some(Metadata([1; 32]));
     let context = InclusionGasContext {
-        num_watchers: 18,
-        num_new_recipients: 16,
+        num_watchers: max_watchers(&body.action, true),
+        num_new_recipients: MAX_RECIPIENTS,
         delayed: true,
         ..INITIAL
     };
-    assert_eq!(
-        calculate(&body, &signers, context),
-        Ok(GasAmount(19_460_896))
-    );
-    for (num_watchers, num_new_recipients, cap) in [(19, 16, 18), (18, 17, 16), (19, 17, 18)] {
+    let num_owners = u8::try_from(MAX_LOGICAL_KEYS).unwrap();
+    let num_guardians = u8::try_from(MAX_GUARDIAN_SIGNATURES).unwrap();
+    let full_roles = |owner_scheme, guardian_scheme| {
+        RoleLists::new(
+            BoundedVec::new(keys(owner_scheme, num_owners)).unwrap(),
+            BoundedVec::new(keys(guardian_scheme, num_guardians)).unwrap(),
+        )
+        .unwrap()
+    };
+    // Each key contributes independently. Test every pair of schemes at the role caps.
+    for owner_scheme in SignatureScheme::ALL {
+        for guardian_scheme in SignatureScheme::ALL {
+            let signers = full_roles(owner_scheme, guardian_scheme);
+            let gas = calculate(&body, &signers, context).unwrap();
+            assert!(
+                gas <= MAX_TX_GAS,
+                "{owner_scheme:?} owner and {guardian_scheme:?} guardian cost {gas:?}, above {MAX_TX_GAS:?}"
+            );
+        }
+    }
+    let scheme = SignatureScheme::SlhDsaSha2_128f;
+    let signers = full_roles(scheme, scheme);
+    assert_eq!(calculate(&body, &signers, context), Ok(MAX_TX_GAS));
+    let watcher_cap = context.num_watchers;
+    for (num_watchers, num_new_recipients, cap) in [
+        (watcher_cap + 1, MAX_RECIPIENTS, watcher_cap),
+        (watcher_cap, MAX_RECIPIENTS + 1, MAX_RECIPIENTS),
+        (watcher_cap + 1, MAX_RECIPIENTS + 1, watcher_cap),
+    ] {
         let excess = InclusionGasContext {
             num_watchers,
             num_new_recipients,

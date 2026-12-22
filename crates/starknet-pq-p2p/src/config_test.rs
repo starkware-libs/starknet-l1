@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use starknet_pq_ledger_core::{BLOCK_GAS_LIMIT, GasPrice, KIND_GAS_MAX};
+use starknet_pq_ledger_core::{BLOCK_GAS_LIMIT, GasPrice, MAX_TX_GAS};
 
 use super::test_support::config;
 use super::*;
@@ -53,13 +53,13 @@ fn invalid_configs_are_named() {
     // A block holds the transaction with the most gas; a limit one below that holds no
     // such transaction, so no node runs with it.
     let mut block_gas = config();
-    block_gas.block_gas_limit = KIND_GAS_MAX;
+    block_gas.block_gas_limit = MAX_TX_GAS;
     assert_eq!(block_gas.validate(), Ok(()));
-    block_gas.block_gas_limit = GasAmount(KIND_GAS_MAX.0 - 1);
+    block_gas.block_gas_limit = GasAmount(MAX_TX_GAS.0 - 1);
     assert_eq!(
         block_gas.validate(),
         Err(ConfigError::BlockGasLimit {
-            value: GasAmount(KIND_GAS_MAX.0 - 1)
+            value: GasAmount(MAX_TX_GAS.0 - 1)
         })
     );
     // The last timestamp a block may carry is a genesis's too; the next second is not.
@@ -118,7 +118,7 @@ fn config_with_two_accounts_and_two_schemes() -> NodeConfig {
         SignatureScheme::SlhDsaSha2_128s,
     ])
     .unwrap();
-    config.block_gas_limit = GasAmount(KIND_GAS_MAX.0 + 1);
+    config.block_gas_limit = GasAmount(MAX_TX_GAS.0 + 1);
     config.max_txs_per_block = 0x0a0b;
     config
 }
@@ -136,7 +136,7 @@ fn test_genesis_config_digest_hashes_the_documented_preimage() {
     // The schemes in tag order, not in the order given: SLH-DSA-SHA2-128s is 1,
     // SLH-BLAKE2s-128f is 3.
     preimage.extend([2, 0, 0, 0, 1, 3]);
-    preimage.extend((KIND_GAS_MAX.0 + 1).to_le_bytes());
+    preimage.extend((MAX_TX_GAS.0 + 1).to_le_bytes());
     preimage.extend(1_u128.to_le_bytes());
     preimage.extend(1_000_u128.to_le_bytes());
     preimage.extend(config.delay_params.encode());
@@ -148,7 +148,7 @@ fn test_genesis_config_digest_hashes_the_documented_preimage() {
     assert_eq!(GENESIS_CONFIG_TAG.as_str(), "SNPQ/GENESIS-CONFIG/v0");
     assert_eq!(
         config.genesis_config_digest().to_string(),
-        "5bce38c389be86be3183d19599479fb783272579127579999597ae73d3d1e9aa"
+        "9b2252df15de66e17a66d271aac0b0b3d609fd326bcb2070c6f98cb9042f117f"
     );
 }
 
@@ -183,7 +183,7 @@ fn test_genesis_hash_differs_for_every_change_to_state_or_rules() {
             config.genesis_accounts.pop();
         },
         |config| config.signature_schemes = SchemeSet::single(SignatureScheme::SlhBlake2s128f),
-        |config| config.block_gas_limit = GasAmount(KIND_GAS_MAX.0 + 2),
+        |config| config.block_gas_limit = GasAmount(MAX_TX_GAS.0 + 2),
         |config| config.fee_params = FeeParams::new(GasPrice(2), GasPrice(1_000)).unwrap(),
         |config| config.fee_params = FeeParams::new(GasPrice(1), GasPrice(1_001)).unwrap(),
         |config| config.delay_params = DelayParams::new(GasAmount(BLOCK_GAS_LIMIT.0 + 1)).unwrap(),

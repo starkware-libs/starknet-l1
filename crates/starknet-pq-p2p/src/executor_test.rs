@@ -1,9 +1,9 @@
 use proptest::prelude::*;
 use starknet_pq_ledger_core::{
     AccountPolicy, AccountPolicyState, Action, BLOCK_GAS_LIMIT, BoundedVec, CancelCount, Delay,
-    Digest, FeeParams, GasEffect, GasPrice, Height, LogicalKey, NetworkId, PreparationError,
-    SchemeSet, SignaturePosition, SignerError, TransactionVersion, Triplet, TxBody, TxBodyError,
-    action_gas, num_required_signatures,
+    Digest, FeeParams, GasPrice, Height, LogicalKey, NetworkId, PreparationError, SchemeSet,
+    SignaturePosition, SignerError, TransactionVersion, Triplet, TxBody, TxBodyError,
+    num_new_recipients,
 };
 use std::collections::HashMap;
 
@@ -16,7 +16,7 @@ use crate::release_outcome::{FinalRelease, ReleaseEffect, ReleaseOutcome};
 use crate::rules::test_support::rules;
 use crate::storage::{DelayedTransfer, DelayedTransferKey, MemoryStorage, Storage, WatcherState};
 use crate::test_world::key;
-use crate::transaction::test_support::{TEST_SCHEME, configured, first_row, policy};
+use crate::transaction::test_support::{TEST_SCHEME, configured, first_row, gas_of, policy};
 use crate::transaction::{Amount, Nonce, Transfer, Transfers};
 use crate::transfer_status::TransferStatusEntry;
 use crate::tx_execution::{ExecutionParams, Signers, TxFailure, TxOutcome};
@@ -105,8 +105,13 @@ fn gas_with(body: &TxBody, record_exists: impl FnMut(&Address) -> bool) -> u128 
     let Action::Transfer { transfers, .. } = &body.action else {
         unreachable!("a test body is a transfer");
     };
-    let one_key = num_required_signatures(&Signers::from_single_signers(Some(key(1)), None));
-    u128::from(action_gas(body, one_key, GasEffect::pays(transfers, record_exists)).0)
+    u128::from(
+        gas_of(
+            body,
+            num_new_recipients(transfers.as_slice(), record_exists),
+        )
+        .0,
+    )
 }
 
 /// The gas of a test transaction at `nonce` whose recipient has a record.
@@ -122,7 +127,7 @@ fn gas_creating(nonce: u64) -> u128 {
 /// The gas of `tx` at the head's state, where it is valid.
 fn gas_at_head(executor: &Executor, storage: &impl StateStorage, tx: &Tx) -> u128 {
     let outcome = executor
-        .check_kind_at_head(storage, &params(), NOW, tx.signed())
+        .check_action_at_head(storage, &params(), NOW, &tx.body, &tx.signers)
         .expect("valid at the head");
     u128::from(outcome.gas.0)
 }
@@ -178,7 +183,7 @@ fn apply(
 ) -> Result<Vec<WriteOp>, StateFailure> {
     let transactions = signed(transactions);
     executor
-        .apply_kinds(
+        .apply_block(
             storage,
             &rules(),
             &params(),
@@ -549,7 +554,7 @@ fn the_gas_rule_is_checked_against_the_state() {
     let txs = [tx.signed()];
     // A block above the limit.
     assert_eq!(
-        executor.apply_kinds(
+        executor.apply_block(
             &storage,
             &rules(),
             &params(),
@@ -572,7 +577,7 @@ fn admission_and_execution_require_the_same_balance_in_the_same_state() {
     let mut executor = Executor::new(16);
     assert_eq!(
         executor
-            .check_kind_at_head(&exact, &params(), NOW, tx.signed())
+            .check_action_at_head(&exact, &params(), NOW, &tx.body, &tx.signers)
             .unwrap()
             .fee,
         Amount(debit - amount)
@@ -581,7 +586,7 @@ fn admission_and_execution_require_the_same_balance_in_the_same_state() {
     // Below the debit: the block is invalid; exactly the debit: valid.
     let short_of_the_debit = funded(&[(1, debit - 1)]);
     assert_eq!(
-        executor.check_kind_at_head(&short_of_the_debit, &params(), NOW, tx.signed()),
+        executor.check_action_at_head(&short_of_the_debit, &params(), NOW, &tx.body, &tx.signers),
         Err(TxFailure::Balance)
     );
     assert_eq!(
@@ -632,7 +637,7 @@ fn a_block_may_hold_several_transactions_of_one_account_with_consecutive_nonces(
 
 #[test]
 fn the_producers_income_cannot_be_spent_in_its_own_block_but_received_funds_can() {
-    let storage = funded(&[(1, FUNDS)]);
+    let storage = funded(&[(1, 50 * gas_creating(0) + FUNDS)]);
     let mut executor = Executor::new(16);
     // Account 9 is the producer and has nothing before the block.
     let header = block(9, 2 * gas_creating(0));
@@ -671,11 +676,11 @@ fn test_a_block_cannot_pay_the_sender() {
 }
 
 #[test]
-fn check_kind_at_head_names_each_outcome() {
+fn check_action_at_head_names_each_outcome() {
     let mut storage = funded(&[(1, FUNDS), (4, FUNDS)]);
     let executor = Executor::new(16);
     let check = |storage: &MemoryStorage, tx: &Tx| {
-        executor.check_kind_at_head(storage, &params(), NOW, tx.signed())
+        executor.check_action_at_head(storage, &params(), NOW, &tx.body, &tx.signers)
     };
     assert_eq!(
         check(&storage, &transaction(1, 0, 1, 2, 100)),

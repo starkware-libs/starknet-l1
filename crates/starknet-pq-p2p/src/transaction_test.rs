@@ -78,8 +78,7 @@ fn the_hash_covers_the_body_and_the_digest_covers_the_authorization() {
 #[test]
 fn the_first_transfer_costs_the_same_as_a_later_one() {
     let first = body(1, 0, 5, 2, 100);
-    // The least gas of a body is its gas where it creates no record.
-    assert_eq!(action_least_gas(&first), one_transfer_gas());
+    assert_eq!(gas_of(&first, 0), one_transfer_gas());
     assert_eq!(gas_of(&first, 1), one_transfer_gas_creating());
     assert_eq!(first.price.0, 5);
     let gas = u128::from(one_transfer_gas_creating().0);

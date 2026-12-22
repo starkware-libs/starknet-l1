@@ -28,7 +28,7 @@ pub(crate) fn config() -> NodeConfig {
         },
         genesis_accounts: Vec::new(),
         signature_schemes: SchemeSet::single(TEST_SCHEME),
-        block_gas_limit: KIND_GAS_MAX,
+        block_gas_limit: MAX_TX_GAS,
         fee_params: fee_params(),
         delay_params: delay_params(),
         max_txs_per_block: 8,

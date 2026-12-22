@@ -3,7 +3,7 @@
 use starknet_pq_ledger_core::{
     AccountPolicy, AccountRecord, Action, Address, Amount, GasPrice, NetworkId, Nonce,
     SignatureScheme, SigningError, Transaction, TransactionVersion, Transfer, Transfers,
-    TripletIndex, TxBody, action_max_cost, action_max_gas, num_required_signatures,
+    TripletIndex, TxBody, action_max_cost, inclusion_gas::upper_bound_with_signers,
 };
 
 use crate::fake_account::FakeAccount;
@@ -30,10 +30,7 @@ pub struct FakeAction {
 
 /// Fund every recipient and the largest possible fee, even if payment is delayed.
 pub fn funded_action_record(transaction: &Transaction) -> Option<AccountRecord> {
-    let gas = action_max_gas(
-        &transaction.body,
-        num_required_signatures(&transaction.authorization),
-    );
+    let gas = upper_bound_with_signers(&transaction.body, &transaction.authorization);
     Some(AccountRecord {
         balance: action_max_cost(&transaction.body, gas)?,
         nonce: transaction.body.nonce,

@@ -3,8 +3,8 @@ use std::collections::{BTreeSet, HashSet};
 use crate::{FAKE_NETWORK, FakeTxGenerator, MAX_FAKE_PRICE, MIN_FAKE_PRICE, funded_action_record};
 use starknet_pq_ledger_core::{
     AccountPolicy, Action, Address, BoundedVec, Delay, GasPrice, Nonce, SchemeSet, SignatureScheme,
-    TransactionVersion, Triplet, TripletIndex, action_max_cost, action_max_gas,
-    num_required_signatures,
+    TransactionVersion, Triplet, TripletIndex, action_max_cost,
+    inclusion_gas::upper_bound_with_signers,
 };
 
 #[test]
@@ -29,10 +29,7 @@ fn test_generated_transactions_are_authorized_and_funded_exactly() {
             Ok(())
         );
         assert_eq!(fake.sender_record.nonce, body.nonce);
-        let max_gas = action_max_gas(
-            body,
-            num_required_signatures(&fake.transaction.authorization),
-        );
+        let max_gas = upper_bound_with_signers(body, &fake.transaction.authorization);
         assert_eq!(
             Some(fake.sender_record.balance),
             action_max_cost(body, max_gas)
@@ -45,7 +42,7 @@ fn test_generated_transactions_are_authorized_and_funded_exactly() {
     };
     let body = generator.tx_body_with(&owner, Nonce(0), action);
     let tx = owner.sign_action(body).unwrap();
-    let gas = action_max_gas(&tx.body, num_required_signatures(&tx.authorization));
+    let gas = upper_bound_with_signers(&tx.body, &tx.authorization);
     assert_eq!(
         Some(funded_action_record(&tx).unwrap().balance),
         action_max_cost(&tx.body, gas)
@@ -201,7 +198,7 @@ fn test_a_guarded_account_with_watchtowers_sends_a_co_signed_transfer_funded_exa
         Ok(())
     );
     let co_signed = funded_action_record(&both).unwrap();
-    let gas = action_max_gas(&body, num_required_signatures(&both.authorization));
+    let gas = upper_bound_with_signers(&body, &both.authorization);
     assert_eq!(Some(co_signed.balance), action_max_cost(&body, gas));
     let alone = funded_action_record(&owner.sign_action(body).unwrap()).unwrap();
     assert!(co_signed.balance > alone.balance);

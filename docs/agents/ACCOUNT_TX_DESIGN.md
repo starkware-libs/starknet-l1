@@ -383,9 +383,9 @@ release (policy reads, credits) is in no number.
 
 ### 2.5 What bounds the queue
 
-- **Gas.** With one signature and no metadata, a delayed request costs
-  71,476 gas for zero recipients or 72,744 for one existing recipient.
-  A budget of 30,000,000 gas fits 419 of the former or 412 of the latter.
+- **Gas.** With one BLAKE2s-128s signature, no metadata and no watchers,
+  a delayed request costs 100,892 gas for zero recipients or 137,660
+  for one existing recipient.
 - **Schedule.** The longest transfer row waits one week. A watcher can extend
   the deadline to at most two weeks after the original request, even across
   multiple increases. Rows that are already due can wait longer for the release
@@ -665,10 +665,11 @@ These rules govern local node policy.
 
 The [wire format](#policy-transaction-encoding) has one transaction hash per
 body and network. Check byte lengths, triplet and scheme tags, malformed list
-counts, ordering, distinct keys and all signature bytes. Body size, signature
-count and execution effects determine gas. A one-recipient transfer with
-one signature and no metadata has a 109-byte body. For an existing recipient
-it costs 52,744 gas immediately or 72,744 when queued.
+counts, ordering, distinct keys and all signature bytes. [Inclusion gas](GAS_PRICING.md#inclusion-gas)
+depends on the body, the committed keys and the state at execution. A transfer
+with one BLAKE2s-128s signer, one existing recipient, no watchers and no
+metadata costs 52,660 gas immediately or 137,660 when queued. A missing
+recipient adds 1,000,000 in either case.
 
 ### 5.2 Node and wallet
 

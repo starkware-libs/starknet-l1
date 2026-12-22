@@ -1,9 +1,9 @@
 //! Scenario tests for the node state machine, one per flow of the design.
 
 use starknet_pq_ledger_core::{
-    AccountPolicy, AccountPolicyState, BoundedVec, DELAYED_ROW_GAS, DecodeError, Delay,
-    Encode as _, FeeParams, GasAmount, GasPrice, LogicalKey, Metadata, NetworkId, PreparationError,
-    RoleLists, SignaturePosition, SignatureScheme, SignerError, SigningKey, Triplet, TripletIndex,
+    AccountPolicy, AccountPolicyState, BoundedVec, DecodeError, Delay, Encode as _, FeeParams,
+    GasAmount, GasPrice, LogicalKey, Metadata, NetworkId, PreparationError, RoleLists,
+    SignaturePosition, SignatureScheme, SignerError, SigningKey, Triplet, TripletIndex,
     TxBodyError, decode_exact,
 };
 use starknet_pq_test_utils::{FAKE_NETWORK, FakeTxGenerator};
@@ -1101,8 +1101,7 @@ fn a_network_of_two_schemes_admits_both_and_puts_them_in_one_block() {
         ));
     }
 
-    // Both pay the same price; the template takes both, and the block mined on it joins
-    // the chain.
+    // Both sign the same rate. SHA2-128s costs 10,000 more gas than BLAKE2s-128s.
     let template = node.request_template(NOW + 1).unwrap().clone();
     let mut tx_hashes = listed_tx_hashes(&template.tx_list);
     tx_hashes.sort();
@@ -1114,7 +1113,7 @@ fn a_network_of_two_schemes_admits_both_and_puts_them_in_one_block() {
     assert_eq!(tx_hashes, expected);
     assert_eq!(
         template.header(address(PRODUCER)).gas_used,
-        GasAmount(2 * one_transfer_gas().0)
+        GasAmount(2 * one_transfer_gas().0 + 10_000)
     );
     let candidate = mine_candidate(&mut node, address(PRODUCER), NOW + 1);
     assert_eq!(candidate.header, template.header(address(PRODUCER)));
@@ -2042,7 +2041,8 @@ fn the_checks_before_authorization_answer_as_submitting_does() {
 
 #[test]
 fn a_replacement_refusal_names_the_transaction_that_took_the_slot_during_verification() {
-    let mut config = funded(&[(1, FUNDS)]);
+    // The capped bid must cover the payment without paying to create its recipient.
+    let mut config = funded(&[(1, FUNDS), (2, FUNDS)]);
     config.fee_params = FeeParams::new(GasPrice(1), GasPrice(10)).unwrap();
     let mut node = node_with(config);
     assert_eq!(
@@ -6030,7 +6030,10 @@ fn headers_hash_lists_and_transactions_are_served_from_the_chain() {
 #[test]
 fn the_first_block_is_empty_and_its_reward_is_the_first_balance() {
     // An empty genesis state: nobody can pay, so block 1 holds no transaction.
-    let mut node = Node::new(with_producer(config()), MemoryStorage::new(), rules(), NOW).unwrap();
+    let reward = 2 * gas_creating() + 400;
+    let mut network = rules();
+    network.reward = Amount(reward);
+    let mut node = Node::new(with_producer(config()), MemoryStorage::new(), network, NOW).unwrap();
     let template = node.request_template(NOW + 1).unwrap().clone();
     assert_eq!(template.height, Height(1));
     assert!(template.tx_list.is_empty());
@@ -6041,7 +6044,7 @@ fn the_first_block_is_empty_and_its_reward_is_the_first_balance() {
     let found = mine_candidate(&mut node, address(PRODUCER), NOW + 1);
     assert_eq!(found.header, template.header(address(PRODUCER)));
     assert_eq!(node.head().hash, found.block_hash);
-    assert_eq!(balance(&node, PRODUCER), REWARD);
+    assert_eq!(balance(&node, PRODUCER), reward);
 
     // The producer can spend its reward from the next block on: no waiting period.
     let spend = transaction(PRODUCER, 0, 2, 1, 400);
@@ -6063,7 +6066,7 @@ fn the_first_block_is_empty_and_its_reward_is_the_first_balance() {
     let found = mine_candidate(&mut node, address(PRODUCER), NOW + 3);
     assert_eq!(found.header, template.header(address(PRODUCER)));
     assert_eq!(balance(&node, 1), 400);
-    assert_eq!(balance(&node, PRODUCER), 2 * REWARD - 400);
+    assert_eq!(balance(&node, PRODUCER), 2 * reward - 400);
     assert!(node.pool().is_empty());
 }
 
@@ -8273,11 +8276,14 @@ fn a_winning_candidate_restores_its_signers_after_a_different_copy_is_resubmitte
 
 #[test]
 fn a_proof_for_an_outstanding_candidate_survives_pool_expiry() {
-    let mut config = with_producer(funded(&[(1, FUNDS)]));
+    let mut config = with_producer(funded(&[(1, 10 * gas_creating() + 5)]));
     config.pool_tx_ttl_secs = 5;
     let mut node = node_with(config);
     let cheap = transaction(1, 0, 10, 2, 5);
-    node.submit_transaction(cheap.clone(), NOW);
+    assert_eq!(
+        node.submit_transaction(cheap.clone(), NOW),
+        SubmitOutcome::Pool
+    );
     let earlier = node.candidate_for(address(50), NOW + 1).unwrap();
     node.tick(NOW + 10);
     let hash = cheap.tx_hash(TEST_NETWORK);
@@ -8718,7 +8724,8 @@ const WAITING_TRANSFER_PRICE: u128 = 2;
 /// transfer that pays in its block: [`gas_creating`] before the release, which creates the
 /// recipient's record, and [`gas`] after it.
 fn waiting_transfer_fee(price: u128, transfer_gas: u128) -> u128 {
-    price * (transfer_gas + u128::from(DELAYED_ROW_GAS.0))
+    // Queuing adds one request (50,000) and one recipient (35,000).
+    price * (transfer_gas + 50_000 + 35_000)
 }
 
 /// What the release of the transfer of [`node_with_a_waiting_transfer`] leaves its account: a

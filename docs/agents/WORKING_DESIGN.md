@@ -164,7 +164,7 @@ For the state of the account design (sections 4.2 and 5.1; the node storage layo
 For the rules of the account design, which the state of item 29 is laid out for
 (`docs/agents/ACCOUNT_TX_DESIGN.md` has the reasons and the cases; the node storage layout design). The
 executor holds them (`starknet-pq-p2p::tx_execution` and `release_phase`), and the node applies every block
-through them (`Executor::apply_kinds`, item 34):
+through them (`Executor::apply_block`, item 34):
 
 30. **Who signs, what waits, and what a block does with the queue.**
     - **Authorization.** A transfer or change signs a zero-based index into its
@@ -211,23 +211,16 @@ through them (`Executor::apply_kinds`, item 34):
       the phase (a row whose sender has no policy row, amounts that do not fit), or a
       credit that overflows a recipient's balance, makes the block invalid with a typed failure; no
       substitute is used.
-    - **Gas.** A block's header commits to the sum of its transactions' gas, so each case has one formula,
-      computed from the body and from the state at the transaction's point in the block, never from the
-      signatures that were relayed. Every action pays for `S` signature verifications, the bytes of
-      its encoded body and one balance change for its sender. `S` is the exact
-      count across the two authorized roles, including the guardian's own
-      threshold when required. The effect adds the following costs.
-      - a transfer that pays in its block adds a balance change per transfer and a record creation per
-        record it creates;
-      - a transfer that waits pays for the queue row, credits and missing accounts
-        at inclusion. Its later examinations use a separate budget.
-      - a policy change adds the encoded bytes of the policy it gives, at the cost of a policy byte;
-      - an alert adds nothing.
-
-      The formulas and every value are placeholders (`starknet_pq_ledger_core::gas`: `action_gas`, the weight
-      `delayed_transfer_weight`, and `KIND_GAS_MAX`, the most an action can have, which every network's
-      `block_gas_limit` is at least, item 33). Each signature currently has the same
-      gas cost across schemes. Calibration remains open.
+    - **Gas.** The header commits to the sum of inclusion gas. Charge each
+      transaction against its position after releases and earlier transactions.
+      [Inclusion gas](GAS_PRICING.md#inclusion-gas) prices the body and both
+      role counts, then each committed key by scheme. Replay needs no signature bytes.
+      Charge for the sender, any signing guardian and each distinct watcher needed
+      to resolve those policies or set the delay. Loading an unused row costs nothing.
+      A delayed transfer prepays credits, absent recipients and its queue entry.
+      Policy growth compares the encoded proposal to the policy in force.
+      An alert pays a flat charge for its level and history update.
+      The shared calculation is `starknet_pq_ledger_core::inclusion_gas::calculate`.
 
       A watcher can raise or clear an alert between admission and execution,
       changing the weight of a transfer. A pending change can activate and
@@ -273,7 +266,7 @@ through them (`Executor::apply_kinds`, item 34):
     The current schemes fit the separate default 1 MiB HTTP request limit
     even with hex encoding and the submission envelope.
     The Txs reply limit uses this same bound. A transaction's
-    gas is at most `KIND_GAS_MAX` in every state, since every field it charges is capped; a network's
+    gas is at most `MAX_TX_GAS` in every state, since every field it charges is capped; a network's
     `block_gas_limit` is at least that (a node refuses to start on a lower one, `ConfigError::BlockGasLimit`), so
     every transaction fits a block of its own and no rule bounds one transaction's gas (4.1, Gas rule). The values
     are placeholders. The encoding's bounds give every length read from a peer a cap before anything is allocated
@@ -307,7 +300,7 @@ through them (`Executor::apply_kinds`, item 34):
       same head (6.5, 6.8). A transaction that exceeds the remaining gas and all transactions
       after it stay in the pool. A transaction whose fee would overflow the sum
       also stays in the pool. A failed release phase yields no template.
-    - **Blocks.** A block is applied by `Executor::apply_kinds`, under the keys the block's transaction
+    - **Blocks.** A block is applied by `Executor::apply_block`, under the keys the block's transaction
       list names for each transaction (4.4 step 3), whatever copy the node holds: one signed by other
       keys, and a row that holds a body alone (8.7), alike. The keys of the copy the node holds, and the
       keys a body-alone row stores (table `proven_signers`, written with the body in one transaction),
@@ -455,7 +448,7 @@ node dials only a configured list of addresses or names; a miner on real Bitcoin
 (`starknet-pq-miner`, item 24) works on a simulated Bitcoin mining job that commits to this chain alone, and an
 AuxPoW as merged-mining software makes it is checked only against recorded blocks (one of Dogecoin and three of Namecoin, one of them with its work); a difficulty adjustment in the protocol crates (it is the devnet's:
 6.3); a network configuration file. Of items 13 to 18,
-as implemented: the gas costs are placeholders (a signature verification is 50,000); every undo
+as implemented, every undo
 record of the current chain is kept, none is pruned; the wallet, which is not told which recipients have a
 record, budgets for all of them being new.
 Storage format 1 uses a single `storage_format` row in `chain_meta`. Its value is the four bytes
@@ -1217,7 +1210,7 @@ are marked *policy*.
 | Account balances and nonces at the head | `accounts` (5.1) and executor cache (4.2) |
 | Stored policies, cancellation counts and optional pending changes | `account_policy_states` (5.1) |
 | Current alerts and retained raises by watcher | `watcher_history` (5.1) |
-| The queue of delayed transfers and its next sequence number (read and written by the executor's rules for the transaction kinds) | tables `delayed_transfers` and `delayed_meta` (5.1), read from the storage and not cached (4.2) |
+| The queue of delayed transfers and its next sequence number (read and written by the executor's rules for transactions) | tables `delayed_transfers` and `delayed_meta` (5.1), read from the storage and not cached (4.2) |
 | Undo records of the current chain's blocks | table `block_undo` (5.1) |
 | Pending blocks and the transactions only they need | maps `pending_blocks`, `waiting_on_tx`, `waiting_on_parent`, `listed_by_pending`, `held_for_pending` (memory only) |
 | First block received per height | map `first_seen_at_height`, read together with the current chain (4.5 step 6) |
@@ -1299,9 +1292,9 @@ The executor is a component of the node, not a separate role. It owns the accoun
 - Tables `delayed_transfers` and `delayed_meta` (5.1): the **queue of delayed transfers**, one row per
   transfer that waits, under the key `(release time, sequence number)`, and the next sequence number to give
   out. The storage reads the queue in key order: the first row at or after a key. The executor's rules for
-  the transaction kinds write a row when a transfer comes to wait, and the release phase of a block reads,
+  transactions write a row when a transfer comes to wait, and the release phase of a block reads,
   deletes and rewrites rows (item 30); the node runs both for every block it connects
-  (`Executor::apply_kinds`, item 34).
+  (`Executor::apply_block`, item 34).
 - A **cache** holds recently written account records. Connecting or disconnecting a block updates
   the cache and writes the changed rows to `accounts` in the same database batch as the head move
   (E4, E5). A read miss goes to `accounts`. Reads leave the cache and its eviction order unchanged.
@@ -1324,7 +1317,7 @@ record and does not read it. The node reads the record of a block it disconnects
 
 Operations:
 
-- **`apply_kinds(block, signers)`**, for the block after the head (items 30 and 34). First the **release
+- **`apply_block(block, signers)`**, for the block after the head (items 30 and 34). First the **release
   phase** on the state the parent left, at the block's timestamp; the commitment to its final outcomes must be the
   header's `release_commitment` (6.1). Then each transaction in block order under the rules of item 30, with
   the keys the block's transaction list names for it (item 35), whatever copy the node holds: a copy the
@@ -1791,7 +1784,7 @@ one stored block in `tx_blocks`, even after a crash.
 | `chain_meta` | key → value | `head` (hash, height, total work). `latest_chain_proof`: the node's latest chain proof (8.4). | E4, E5; the chain proof when the proven chain changes (8.4 to 8.6) |
 | `accounts` | address → (balance, nonce) | A 16-byte balance and an eight-byte nonce. A missing row reads as zero for both. | E4, E5 |
 | `account_policy_states` | address → `AccountPolicyState` | Full policy, cancellation count and optional pending change. Missing selects the initial policy (item 31). | E4, E5 |
-| `delayed_transfers` | `(release time, sequence number)` → `(tx hash, sender, requested at, cancel count, records paid for, List[transfer])` | The queue of delayed transfers (4.2), written when a transfer comes to wait and read, deleted and rewritten by the release phase of a block (item 30), both when the node connects a block (`Executor::apply_kinds`). The key is 16 bytes, the release time then the sequence number, each a big-endian `u64`, so the order of the table is the order of the queue: by release time, then by the order the transfers were queued in. The row: the hash of the transaction that requested the transfer, its sender, the timestamp of the block that included the request and the sender's cancel count at the request as `u64`s, the number of recipient records the request paid to create in one byte, then the transfers as a transaction carries them (130 bytes for one recipient). More records paid for than transfers does not decode. Read in key order: the first row at or after a key. State after `chain_meta.head`, changed only together with the head. | E4, E5 |
+| `delayed_transfers` | `(release time, sequence number)` → `(tx hash, sender, requested at, cancel count, records paid for, List[transfer])` | The queue of delayed transfers (4.2), written when a transfer comes to wait and read, deleted and rewritten by the release phase of a block (item 30), both when the node connects a block (`Executor::apply_block`). The key is 16 bytes, the release time then the sequence number, each a big-endian `u64`, so the order of the table is the order of the queue: by release time, then by the order the transfers were queued in. The row: the hash of the transaction that requested the transfer, its sender, the timestamp of the block that included the request and the sender's cancel count at the request as `u64`s, the number of recipient records the request paid to create in one byte, then the transfers as a transaction carries them (130 bytes for one recipient). More records paid for than transfers does not decode. Read in key order: the first row at or after a key. State after `chain_meta.head`, changed only together with the head. | E4, E5 |
 | `delayed_meta` | `"next_sequence_number"` → `u64` | The sequence number the next queued transfer takes (4.2), the one row of the table. No row = 0, where the counter starts. State after `chain_meta.head`, changed only together with the head. | E4, E5 |
 | `watcher_history` | watcher address → `WatcherState` | Current alert and up to 175 retained raises. Clearing leaves the raises intact. See [watcher history](ACCOUNT_TX_DESIGN.md#watcher-history). | E4, E5 |
 | `block_undo` | `block_hash` → `List[(state table, key, value before the block or absent)]`, in key order, one entry per row | The undo record of each block of the current chain (4.2): the state rows the block wrote, each as it was before the block. The state tables are `accounts`, `account_policy_states`, `delayed_transfers`, `delayed_meta` and `watcher_history`, so a key is an address, the 16 bytes of a queued transfer's key, or nothing for the one row of `delayed_meta`. On disk: a `u32` count, then per entry the table's tag byte (0 for `accounts`, 1 for `account_policy_states`, 2 for `delayed_transfers`, 3 for `delayed_meta`, 4 for `watcher_history`), the key, and a byte that is 0 for a row that was absent or 1 followed by the length-prefixed row, which for `delayed_meta` is the counter as 8 little-endian bytes. An unknown tag, entries out of key order, a repeated entry and an entry marked as a row that existed whose value is the one an absent row reads as (an empty account, a zero counter or an empty watcher row) do not decode. Written when the block is connected, deleted when it is disconnected; a side-chain block has none. How far back they are kept: *open* (4.9). | E4, E5 |
@@ -1925,7 +1918,7 @@ the disk only here. Its state is not validated yet.
 **E4. A block is connected to the current chain at height `h`** (it extends the head; during a switch, once per block
 of the new branch, oldest first).
 
-1. Executor: `apply_kinds(block)` (4.2, item 34): the release phase, then each transaction, under the keys the
+1. Executor: `apply_block(block)` (4.2, item 34): the release phase, then each transaction, under the keys the
    block's list names for it (4.4 step 3), whatever the keys of its `txs` row. Invalid → E8 instead; nothing
    below happens.
 2. DB, one write batch: `main_chain[h] = block_hash`; `chain_meta.head`; the state rows the block changed, of every state table (4.2); `block_undo[block_hash]`;
@@ -2129,7 +2122,7 @@ parameter (`0x5350` on the devnets).
 | `parent_hash` | the current head (always fully validated), never a pending or side-branch block |
 | `height` | the head's height plus one (item 37) |
 | `tx_list_commitment` | Merkle root of the ordered transaction list. Each leaf hashes the 32-byte `tx_hash` followed by the 32-byte `signer_keys_hash` under `SNPQ/TX-LIST/LEAF/v0` (item 35). |
-| `release_commitment` | Merkle root of final releases in examination order (item 30). Each leaf contains the original 32-byte transaction hash followed by 0 for released or 1 for dropped. Both drop reasons share the same tag. Reschedules add no leaf. With no final release the root is the empty-list root. Leaf, node and empty-list hashes have their own domain tags (`SNPQ/RELEASE-LIST/...`). Each node derives the list from the parent state and timestamp and checks the root when applying the block (`Executor::apply_kinds`, 4.2). |
+| `release_commitment` | Merkle root of final releases in examination order (item 30). Each leaf contains the original 32-byte transaction hash followed by 0 for released or 1 for dropped. Both drop reasons share the same tag. Reschedules add no leaf. With no final release the root is the empty-list root. Leaf, node and empty-list hashes have their own domain tags (`SNPQ/RELEASE-LIST/...`). Each node derives the list from the parent state and timestamp and checks the root when applying the block (`Executor::apply_block`, 4.2). |
 | `gas_used` | sum of the gas of the block's transactions, each in the state it executes against (6.2); ≤ `block_gas_limit` |
 | `reward_address` | the address named by the mining call to receive the subsidy and all fees (6.4, 6.8) |
 | `timestamp` | the local clock, or one second after the parent's timestamp if that is later (6.3) |
@@ -2170,8 +2163,10 @@ The producer ranks mature pool transactions by descending signed `price`, then e
 `first_seen`, then lowest transaction hash. This is local selection policy. A received
 block may use any order that passes execution and all other block rules.
 
-The producer uses each candidate's gas estimate at the head for selection. It then runs
-the release phase and executes the selection in order. It drops failing transactions
+The producer selects using the gas estimate cached at admission or the last pool recheck.
+Another sender can fund a recipient or raise an alert before the next recheck, so the
+estimate can be high or low. The producer runs releases and prices each selected
+transaction again in execution order. It drops failing transactions
 from the pool. A transaction that only exceeds the remaining gas stays in the pool.
 The header's `gas_used` sums the gas consumed by the included transactions (item 34).
 Releases use the separate `block_release_gas_limit` (item 30).
@@ -2334,10 +2329,6 @@ No rule is special for the first blocks.
 ### 6.7 Open questions
 
 - The value of `R₀`.
-- The gas costs: the cost of a signature verification, of a balance change, of a byte of the body and of a new
-  record (4.1). Gas charges for each entry in the sender and guardian lists. The initial policy
-  requires one signature. The cost of a
-  verification must be high enough that verifying a full block's signatures fits well inside a block interval.
 - Template rebuild interval: a default (suggest 1 s). `maturity_delay`.
 - The pool interface (6.8): the fields and byte orders of `createauxblock` and `submitauxblock` are Namecoin's
   (6.8, step 2), to be checked against the pool software they are tested with and confirmed with miners before

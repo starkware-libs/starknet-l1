@@ -3,15 +3,14 @@
 //! position, then charge gas and apply the prepared action. Roll back every
 //! table together on failure. See ACCOUNT_TX_DESIGN.md, part 1.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use starknet_pq_ledger_core::transaction::total_amount;
 use starknet_pq_ledger_core::{
     AccountPolicyState, Action, Address, Amount, BalanceError, DelayParams, DelayedTransfer,
-    FeeParams, GasAmount, GasEffect, MAX_BLOCK_TIMESTAMP, NetworkId, Nonce, PolicyRef,
-    PreparationError, PreparedAction, PublicKey, RoleLists, SchemeSet, Transfers, TxBody,
-    TxBodyError, WatcherState, action_gas, balance_after, num_new_recipients,
-    num_required_signatures, prepare_action,
+    FeeParams, GasAmount, MAX_BLOCK_TIMESTAMP, NetworkId, Nonce, PolicyRef, PreparationError,
+    PreparedAction, PublicKey, RoleLists, SchemeSet, Transfers, TxBody, TxBodyError, WatcherState,
+    balance_after, inclusion_gas, num_new_recipients, prepare_action,
 };
 
 use crate::authorization_record::{RecordSigners, SignerKeys};
@@ -193,6 +192,23 @@ fn load_watcher(
         .or_insert_with(|| state.watcher(address));
 }
 
+// Count the histories consulted by policy resolution, independently of any prefetch.
+fn policy_in_force<'a>(
+    policy: Option<&'a AccountPolicyState>,
+    now: u64,
+    watchers: &HashMap<Address, WatcherState>,
+    charged: &mut HashSet<Address>,
+) -> PolicyRef<'a> {
+    let Some(policy) = policy else {
+        return PolicyRef::Initial;
+    };
+    let view = policy.in_force(now, |id| {
+        charged.insert(id);
+        watchers[&id].history()
+    });
+    PolicyRef::Stored(view.active)
+}
+
 fn execute_action(
     state: &mut BlockState<'_, impl StateStorage>,
     params: &ExecutionParams,
@@ -209,15 +225,17 @@ fn execute_action(
     }
     let row = state.account_policy_state(body.sender);
     let mut watchers = HashMap::new();
-    let active = row.as_ref().map_or(PolicyRef::Initial, |policy| {
+    if let Some(policy) = &row {
         load_activation_watchers(state, policy, now, &mut watchers);
-        PolicyRef::Stored(policy.in_force(now, |id| watchers[&id].history()).active)
-    });
+    }
+    let mut charged_watchers = HashSet::new();
+    let active = policy_in_force(row.as_ref(), now, &watchers, &mut charged_watchers);
     if matches!(body.action, Action::Alert { .. }) {
         load_watcher(state, body.sender, &mut watchers);
     } else {
         for &address in active.watchers() {
             load_watcher(state, address, &mut watchers);
+            charged_watchers.insert(address);
         }
     }
     // This only selects rows to load. Authorization below rejects a missing triplet.
@@ -248,74 +266,72 @@ fn execute_action(
         &[],
     )
     .map_err(TxFailure::Preparation)?;
-    let guardian_policy = guardian.as_ref().map_or(PolicyRef::Initial, |policy| {
-        PolicyRef::Stored(policy.in_force(now, |id| watchers[&id].history()).active)
-    });
+    let guardian_policy = policy_in_force(guardian.as_ref(), now, &watchers, &mut charged_watchers);
     let resolved = ResolvedSigners {
         signer_keys: SignerKeys::for_signers(signers, active, guardian_policy),
         key_hashes: RecordSigners::of_signatures(signers),
     };
-    let mut delayed = None;
-    let effect = match (&body.action, &prepared) {
-        (Action::Transfer { transfers, .. }, PreparedAction::Pay { .. }) => {
-            GasEffect::pays(transfers, |id| state.account_exists(*id))
+    let num_new_recipients = match &body.action {
+        Action::Transfer { transfers, .. } => {
+            num_new_recipients(transfers.as_slice(), |id| state.account_exists(*id))
         }
-        (
-            Action::Transfer { transfers, .. },
-            PreparedAction::Queue {
-                release_time,
-                cancel_count,
-            },
-        ) => {
-            let num_records =
-                num_new_recipients(transfers.as_slice(), |id| state.account_exists(*id));
-            let request = DelayedTransfer::new(
-                body.tx_hash(params.network),
-                body.sender,
-                now,
-                *cancel_count,
-                u8::try_from(num_records).expect("bounded recipient count"),
-                transfers.clone(),
-            )
-            .expect("valid block timestamp and at most one new record per transfer");
-            let effect = GasEffect::delays(&request);
-            delayed = Some((*release_time, request));
-            effect
-        }
-        (
-            Action::ChangePolicy {
-                proposed_policy: policy,
-                ..
-            },
-            PreparedAction::ChangePolicy(_),
-        ) => GasEffect::writes(policy),
-        (Action::Alert { .. }, PreparedAction::Alert(_)) => GasEffect::NOTHING,
-        _ => unreachable!("the prepared action matches the body"),
+        Action::ChangePolicy { .. } | Action::Alert { .. } => 0,
     };
-    let gas = action_gas(body, num_required_signatures(signers), effect);
+    let gas = inclusion_gas::calculate(
+        body,
+        signers,
+        inclusion_gas::InclusionGasContext {
+            active_policy: active,
+            num_watchers: charged_watchers.len(),
+            num_new_recipients,
+            delayed: matches!(prepared, PreparedAction::Queue { .. }),
+        },
+    )
+    .expect(
+        "only listed recipients and the distinct watchers of the resolved policies are counted",
+    );
     let fee = gas.checked_mul(body.price).ok_or(TxFailure::Overflow)?;
     sender.nonce = Nonce(sender.nonce.checked_add(1).ok_or(TxFailure::Overflow)?);
     sender.balance = balance_after(sender.balance, prepared.amount_due_now(), fee)?;
     state.set_account(body.sender, sender);
-    let release_time = delayed.as_ref().map(|(time, _)| *time);
-    match prepared {
+    let release_time = match prepared {
         PreparedAction::Pay { .. } => {
             let Action::Transfer { transfers, .. } = &body.action else {
                 unreachable!("only a transfer can prepare an immediate payment")
             };
             pay(state, transfers)?;
+            None
         }
-        PreparedAction::Queue { .. } => {
-            let (time, request) = delayed.expect("prepared queue entry");
+        PreparedAction::Queue {
+            release_time,
+            cancel_count,
+        } => {
+            let Action::Transfer { transfers, .. } = &body.action else {
+                unreachable!("only a transfer can enter the queue")
+            };
+            let request = DelayedTransfer::new(
+                body.tx_hash(params.network),
+                body.sender,
+                now,
+                cancel_count,
+                u8::try_from(num_new_recipients).expect("bounded recipient count"),
+                transfers.clone(),
+            )
+            .expect("checked timestamp and at most one new record per recipient");
             state
-                .push_delayed_transfer(time, request)
+                .push_delayed_transfer(release_time, request)
                 .map_err(BrokenInvariant::DelayedQueue)?;
+            Some(release_time)
         }
         PreparedAction::ChangePolicy(policy) => {
-            state.set_account_policy_state(body.sender, Some(*policy))
+            state.set_account_policy_state(body.sender, Some(*policy));
+            None
         }
-        PreparedAction::Alert(watcher) => state.set_watcher(body.sender, watcher),
-    }
+        PreparedAction::Alert(watcher) => {
+            state.set_watcher(body.sender, watcher);
+            None
+        }
+    };
     Ok((
         TxOutcome {
             gas,

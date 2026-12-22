@@ -11,9 +11,7 @@ use starknet_pq_pow::compact_target::CompactTarget;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use starknet_pq_ledger_core::{
-    Amount, BLOCK_GAS_LIMIT, DelayParams, FeeParams, GasAmount, GasPrice,
-};
+use starknet_pq_ledger_core::{Amount, BLOCK_GAS_LIMIT, DelayParams, FeeParams, GasPrice};
 use starknet_pq_net::service::{NodeHandle, ServiceConfig, start};
 use starknet_pq_net::transport::NoSessionAuth;
 use starknet_pq_p2p::config::{GenesisParams, NodeConfig};
@@ -50,7 +48,7 @@ fn node_config() -> NodeConfig {
         },
         genesis_accounts: Vec::new(),
         signature_schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
-        block_gas_limit: GasAmount(10_000_000),
+        block_gas_limit: BLOCK_GAS_LIMIT,
         fee_params: FeeParams::new(GasPrice(1), GasPrice(1_000)).unwrap(),
         delay_params: delay_params(),
         max_txs_per_block: 64,

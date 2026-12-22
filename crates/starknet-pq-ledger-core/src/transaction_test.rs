@@ -23,7 +23,7 @@ proptest! {
         nonce in any::<u64>(),
         price in any::<u128>(),
         metadata in option::of(any::<[u8; 32]>()),
-        kind in 0..3_u8,
+        action_tag in 0..3_u8,
         index in 0..6_u8,
         recipients in collection::vec((any::<[u8; 32]>(), any::<u128>()), 0..=16),
         level in 0..=11_u8,
@@ -33,7 +33,7 @@ proptest! {
     ) {
         let key = |byte| PublicKey::new(scheme, &[byte; 32]).unwrap();
         let index = TripletIndex::new(index).unwrap();
-        let action = match kind {
+        let action = match action_tag {
             0 => Action::Transfer { triplet_index: index, transfers: list(recipients.into_iter().map(|(address, amount)| {
                 Transfer { recipient: address.into(), amount: Amount(amount) }
             }).collect()) },
@@ -1059,27 +1059,27 @@ fn policy_of_vector(policy: &Value) -> AccountPolicy {
     .expect("a policy")
 }
 
-/// The action a vector writes, under the one key that names its kind.
+/// The action a vector writes, under the one key that names it.
 fn action_of_vector(action: &Value) -> Action {
     let fields = action.as_object().expect("an object");
-    assert_eq!(fields.len(), 1, "one kind of action");
-    let (kind, kind_fields) = fields.iter().next().expect("one field");
-    match kind.as_str() {
+    assert_eq!(fields.len(), 1, "one action");
+    let (action_name, action_fields) = fields.iter().next().expect("one field");
+    match action_name.as_str() {
         "transfer" => Action::Transfer {
-            triplet_index: triplet_index_of_vector(&kind_fields["triplet_index"]),
-            transfers: list_of_vector(&kind_fields["transfers"], |transfer| Transfer {
+            triplet_index: triplet_index_of_vector(&action_fields["triplet_index"]),
+            transfers: list_of_vector(&action_fields["transfers"], |transfer| Transfer {
                 recipient: address_of_hex(&transfer["recipient"]),
                 amount: Amount(integer(&transfer["amount"])),
             }),
         },
         "change_policy" => Action::ChangePolicy {
-            triplet_index: triplet_index_of_vector(&kind_fields["triplet_index"]),
-            proposed_policy: policy_of_vector(&kind_fields["policy"]),
+            triplet_index: triplet_index_of_vector(&action_fields["triplet_index"]),
+            proposed_policy: policy_of_vector(&action_fields["policy"]),
         },
         "alert_seconds" => Action::Alert {
-            level: delay_of_seconds(kind_fields),
+            level: delay_of_seconds(action_fields),
         },
-        other => panic!("an action of kind {other}"),
+        other => panic!("an unknown action {other}"),
     }
 }
 

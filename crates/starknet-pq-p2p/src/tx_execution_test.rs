@@ -14,13 +14,6 @@ use starknet_pq_ledger_core::{
     SignerError, Triplet, TxBodyError,
 };
 
-/// What every action pays for: `num_signatures` signatures, the bytes of its body, the
-/// sender's balance change.
-fn base_gas(tx: &Tx, num_signatures: u64) -> u64 {
-    let body = &tx.body;
-    num_signatures * 50_000 + u64::try_from(body.encoded_len()).unwrap() * 16 + 500
-}
-
 /// A chain on which these have sent their first action: the guardian, an account it guards
 /// that names tower 1, and towers 1 and 2. Returns the guardian and the guarded account.
 fn guarded_world() -> (World, TestAccount, TestAccount) {
@@ -161,6 +154,24 @@ fn test_guardian_recovery_blocks_transfers_and_changes_keys_at_the_deadline() {
 }
 
 #[test]
+fn test_policy_regrowth_cost_starts_when_the_smaller_policy_activates() {
+    let mut world = World::new();
+    let alice = guarded(1, &plain(9), vec![]);
+    world.seed_configured(&alice);
+    let smaller = plain(1).policy;
+    let growth = u64::try_from(alice.policy.encoded_len() - smaller.encoded_len()).unwrap();
+    world.apply(START, &[change(&alice, 1, smaller)]).unwrap();
+
+    // The same signed proposal replaces existing bytes until the shrink takes effect.
+    let restore = trivial_change(&alice, 2);
+    let due = START + DAY;
+    let before = world.check(due - 1, &restore).unwrap();
+    let after = world.check(due, &restore).unwrap();
+    assert_eq!(after.0, before.0 + growth * (2_048 - 256));
+    assert_eq!(world.apply(due, &[restore]).unwrap().gas, [after]);
+}
+
+#[test]
 fn test_config_replacement_uses_base_delay_then_spacing() {
     let (mut world, guardian, alice) = guarded_world();
     world.apply(START, &[trivial_change(&alice, 1)]).unwrap();
@@ -219,8 +230,8 @@ fn test_empty_transfers_spend_the_nonce_and_fee_at_inclusion_and_obey_alerts() {
     let [immediate_gas, _, delayed_gas] = block.gas.as_slice() else {
         panic!("expected two transfers and an alert");
     };
-    assert_eq!(*immediate_gas, GasAmount(51_476));
-    assert_eq!(*delayed_gas, GasAmount(71_476));
+    assert_eq!(*immediate_gas, GasAmount(54_892));
+    assert_eq!(*delayed_gas, GasAmount(104_892));
     let balance_after_fees = initial_balance - fee(*immediate_gas) - fee(*delayed_gas);
     assert_eq!(world.balance(owner.address), balance_after_fees);
     assert_eq!(world.nonce(owner.address), 3);
@@ -240,12 +251,31 @@ fn test_empty_transfers_spend_the_nonce_and_fee_at_inclusion_and_obey_alerts() {
 }
 
 #[test]
+fn test_only_the_first_credit_in_a_block_pays_for_the_new_account() {
+    let mut world = World::new();
+    let alice = plain(1);
+    world.seed_configured(&alice);
+    let recipient = fresh(20);
+    let payments = [
+        transfer(&alice, 1, &[(recipient, 7)]),
+        transfer(&alice, 2, &[(recipient, 8)]),
+    ];
+    let block = world.apply(START, &payments).unwrap();
+    assert_eq!(block.gas, [GasAmount(1_052_660), GasAmount(52_660)]);
+    assert_eq!(world.balance(recipient), 15);
+    world.revert(&block);
+    assert_eq!(world.balance(recipient), 0);
+    assert_eq!(world.check(START, &payments[0]), Ok(GasAmount(1_052_660)));
+}
+
+#[test]
 fn test_delayed_payments_charge_only_the_fee_and_check_funds_at_release() {
     let (mut world, guardian, alice) = guarded_world();
     let recipient = fresh(20);
     let payment = transfer(&alice, 1, &[(recipient, FUNDS)]).by_both(&guardian);
     let gas = world.check(START, &payment).unwrap();
-    assert_eq!(gas.0, base_gas(&payment, 2) + 40_500);
+    // Two signing keys, a guardian, one watchtower, one new recipient and a delayed credit.
+    assert_eq!(gas, GasAmount(1_190_544));
     world.set_balance(alice.address, fee(gas) - 1);
     assert_eq!(world.failure(START, &payment), TxFailure::Balance);
     world.set_balance(alice.address, fee(gas));
@@ -331,7 +361,7 @@ fn test_an_alert_applies_only_to_later_payments_in_its_block() {
     let mut world = World::new();
     world.seed_configured(&watcher);
     world.seed_configured(&owner);
-    world
+    let block = world
         .apply(
             START,
             &[
@@ -341,9 +371,51 @@ fn test_an_alert_applies_only_to_later_payments_in_its_block() {
             ],
         )
         .unwrap();
+    assert_eq!(
+        block.gas,
+        [
+            GasAmount(1_056_660),
+            GasAmount(55_876),
+            GasAmount(1_141_660)
+        ]
+    );
     assert_eq!(world.balance(fresh(20)), 5);
     assert_eq!(world.balance(fresh(21)), 0);
     assert_eq!(release_times(&world), [START + 2 * HOUR]);
+}
+
+#[test]
+fn test_guardian_history_and_sender_delay_pay_once_for_a_shared_watcher() {
+    let mut world = World::new();
+    let guardian = watched();
+    let watcher = tower(2);
+    let shared = guarded(1, &guardian, vec![watcher.address]);
+    let separate = guarded(3, &guardian, vec![tower(1).address]);
+    for account in [&guardian, &watcher, &shared, &separate] {
+        world.seed_configured(account);
+    }
+    let payment = |sender| transfer(sender, 1, &[]).by_both(&guardian);
+    // No history is needed before the guardian has a pending proposal.
+    let base = world.check(START, &payment(&separate)).unwrap();
+    world
+        .apply(
+            START,
+            &[
+                alert(&watcher, 1, Delay::TwoHours),
+                trivial_change(&guardian, 1),
+            ],
+        )
+        .unwrap();
+    assert_eq!(world.check(START, &payment(&shared)), Ok(base));
+    // At the cutoff the guardian's history can no longer affect activation.
+    let cutoff = START + Delay::TwoWeeks.seconds();
+    for now in [START, cutoff - 1] {
+        assert_eq!(
+            world.check(now, &payment(&separate)),
+            Ok(GasAmount(base.0 + 4_000))
+        );
+    }
+    assert_eq!(world.check(cutoff, &payment(&separate)), Ok(base));
 }
 
 #[test]
@@ -434,6 +506,7 @@ fn test_an_alert_can_extend_a_pending_change_only_before_it_activates() {
 #[test]
 fn price_bounds_apply_to_transfers_and_changes_but_alerts_only_have_a_floor() {
     let (mut world, guardian, alice) = guarded_world();
+    world.set_balance(alice.address, 2_000_000 * MAX_PRICE);
     for mut tx in [
         trivial_change(&alice, 1),
         transfer(&alice, 1, &[]).by_both(&guardian),

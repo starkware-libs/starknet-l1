@@ -1194,12 +1194,12 @@ async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
             "metadata": "0x404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
         })
     );
-    // It cost the gas of its bytes and nothing else: one signature, the body of 141 bytes,
-    // the payer's balance change, and a credit that creates the recipient's record. The block
-    // holds this transaction alone.
+    // The block holds this transaction alone.
+    // One BLAKE2s signer, the 141-byte body and both list counts, the sender update
+    // and policy read (1,500), the recipient credit (1,000) and one new account.
     assert_eq!(
         block["gas_used"],
-        json!((50_000 + 141 * 16 + 500 + 500 + 20_000).to_string())
+        json!((48_384 + 143 * 16 + 1_500 + 1_000 + 1_000_000).to_string())
     );
 
     api_server.stop().await;

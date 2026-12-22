@@ -1,5 +1,5 @@
-//! Inclusion charges from `docs/agents/GAS_PRICING.md`. The node still uses
-//! [`crate::gas::action_gas`]. No storage access or authorization takes place here.
+//! Inclusion charges for block execution, replay and fee estimates (working design,
+//! item 30). The caller authorizes the transaction and resolves its state.
 
 use crate::gas::BODY_BYTE_GAS;
 use crate::{
@@ -33,6 +33,16 @@ pub struct InclusionGasContext<'a> {
     pub num_new_recipients: usize,
     /// Whether the transfer enters the delayed queue.
     pub delayed: bool,
+}
+
+impl InclusionGasContext<'static> {
+    /// An immediate action of an account on its initial policy, to recipients with records.
+    pub const INITIAL: Self = Self {
+        active_policy: PolicyRef::Initial,
+        num_watchers: 0,
+        num_new_recipients: 0,
+        delayed: false,
+    };
 }
 
 /// Apply the inclusion schedule in `docs/agents/GAS_PRICING.md` to an authorized

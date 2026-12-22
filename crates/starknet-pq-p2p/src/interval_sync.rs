@@ -1247,7 +1247,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             // A block that fails on the state, its listed keys included, is not the peer's
             // fault: the header chain holds it. The sync by signatures marks it invalid.
             let applied = executor
-                .apply_kinds(
+                .apply_block(
                     &state,
                     &self.rules,
                     &params,
