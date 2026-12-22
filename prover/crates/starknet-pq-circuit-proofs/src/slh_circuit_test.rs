@@ -14,7 +14,7 @@ use stwo::core::fields::qm31::QM31;
 
 use crate::byte_wires::{bits, constant_bytes, guess_bytes, guess_words};
 use crate::slh_circuit::{
-    key_words, verify_blake2s_signature, verify_sha2_128s_signature, wots_digits,
+    KeyWords, verify_blake2s_signature, verify_sha2_128s_signature, wots_digits,
 };
 
 const MESSAGE: &[u8] = b"\x00\x03ctxa message the circuit hashes";
@@ -138,7 +138,7 @@ fn vector_bytes(vector: &str, field: &str) -> Vec<u8> {
 fn sha2_holds(public_key: &[u8], signature: &[u32], message: &[u8]) -> bool {
     let mut context = Context::<QM31>::default();
     let public_key = guess_bytes(&mut context, public_key);
-    let key = key_words(&mut context, &public_key);
+    let key = KeyWords::from_bytes(&mut context, &public_key);
     let signature = guess_words(&mut context, signature);
     verify_sha2_128s_signature(&mut context, &key, &signature, &constant_bytes(message));
     context.finalize(false).is_circuit_valid()
@@ -183,7 +183,7 @@ fn build<Value: IValue>(
     message: &[u8],
 ) {
     let key_bytes = guess_bytes(context, public_key);
-    let key = key_words(context, &key_bytes);
+    let key = KeyWords::from_bytes(context, &key_bytes);
     let signature = guess_words(context, signature);
     verify_blake2s_signature(context, params, &key, &signature, &constant_bytes(message));
 }

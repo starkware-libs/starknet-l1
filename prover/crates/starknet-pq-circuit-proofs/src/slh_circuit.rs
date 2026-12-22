@@ -1,14 +1,17 @@
-//! SLH-BLAKE2s-128s, SLH-BLAKE2s-128f and SLH-DSA-SHA2-128s verification.
-//! The three circuits share FIPS 205 Algorithm 20 (`slh_verify_internal`).
+//! SLH-BLAKE2s-128s, SLH-BLAKE2s-128f and SLH-DSA-SHA2-128s verification in the circuit: FIPS 205
+//! Algorithm 20 (`slh_verify_internal`) as constraints, under the `starknet_pq_ledger_core::slh_blake2s`
+//! instantiation or the SHA2 one of `slh_sha2`, which the builder chooses (`Hashes`).
 //!
-//! The traversal mirrors `starknet_pq_ledger_core::slh_dsa` step by step, with one change a circuit needs: a circuit has
-//! a fixed shape, but a WOTS+ chain runs a number of steps its digit chooses. Each chain therefore
-//! runs all w − 1 steps from its signature value, hash addresses `digit` to `digit + 14`, and a
-//! one-hot selector picks the value after `w − 1 − digit` of them; the steps past it are unused.
-//! The builder chooses the hash suite before constructing the tree constraints.
+//! It mirrors `starknet_pq_ledger_core::slh_dsa` function by function, each named after the FIPS 205
+//! algorithm it constrains (`fors_pk_from_sig`, `wots_pk_from_sig`, `xmss_pk_from_sig`,
+//! `ht_root`), with one change a circuit needs: a circuit has a fixed shape, but a WOTS+ chain
+//! runs a number of steps its digit chooses. Each chain therefore runs all w − 1 steps from its
+//! signature value, hash addresses `digit` to `digit + 14`, and a one-hot selector picks the value
+//! after `w − 1 − digit` of them; the steps past it are unused (`chain`). Under BLAKE2s every
+//! hash is the native BLAKE2s gadget over word-aligned inputs, F in one block.
 //!
-//! At BLAKE2s-128s, about four thousand BLAKE2s compressions per signature: 3,689 F calls, 231 H calls of two
-//! blocks, and the WOTS+ and FORS compressions.
+//! At BLAKE2s-128s, about four thousand BLAKE2s compressions per signature: 3,689 F calls, 231 H
+//! calls of two blocks, and the WOTS+ and FORS compressions.
 
 use circuits::blake::blake2s_u32s;
 use circuits::context::{Context, Var};
@@ -40,7 +43,20 @@ pub struct KeyWords {
     pub pk_root: NodeWords,
 }
 
-/// The tweakable hash functions F, H and T_l in the circuit, with their constant prefixes.
+impl KeyWords {
+    /// The two halves, PK.seed and PK.root, of a 32-byte SLH public key's bytes.
+    pub fn from_bytes<Value: IValue>(context: &mut Context<Value>, public_key: &[Byte]) -> Self {
+        assert_eq!(public_key.len(), 2 * N, "PK.seed || PK.root");
+        let all = words(context, public_key);
+        Self {
+            pk_seed: std::array::from_fn(|index| all[index]),
+            pk_root: std::array::from_fn(|index| all[NODE_WORDS + index]),
+        }
+    }
+}
+
+/// The tweakable hash functions F, H and T_l of the BLAKE2s instantiation, with their constant
+/// prefixes: the circuit's `Blake2sSlh`, under one PK.seed.
 struct Blake2sHashes {
     pk_seed: NodeWords,
     f_prefix: Vec<Word>,
@@ -78,12 +94,29 @@ impl Blake2sHashes {
     }
 }
 
+/// The hash suite a signature is verified under: the circuit's `SlhHash`, under one PK.seed.
 enum Hashes {
     Blake2s(Blake2sHashes),
     Sha2(Sha2Hashes),
 }
 
 impl Hashes {
+    /// `H_msg(R, PK.seed, PK.root, M)` in words.
+    fn h_msg<Value: IValue>(
+        &self,
+        context: &mut Context<Value>,
+        params: &Params,
+        randomizer: &NodeWords,
+        key: &KeyWords,
+        message: &[Byte],
+    ) -> Vec<Word> {
+        match self {
+            Self::Blake2s(_) => h_msg(context, params, randomizer, key, message),
+            Self::Sha2(_) => slh_sha2::message_digest(context, params, randomizer, key, message),
+        }
+    }
+
+    /// `F(PK.seed, ADRS, M1)`: one chain step or one FORS leaf.
     fn f<Value: IValue>(
         &self,
         context: &mut Context<Value>,
@@ -98,6 +131,7 @@ impl Hashes {
         }
     }
 
+    /// `H(PK.seed, ADRS, M2)`: a tree node from its two children.
     fn h<Value: IValue>(
         &self,
         context: &mut Context<Value>,
@@ -111,6 +145,7 @@ impl Hashes {
         }
     }
 
+    /// `T_l(PK.seed, ADRS, M_l)`: compression of l values, a WOTS+ key or the FORS roots.
     fn t<Value: IValue>(
         &self,
         context: &mut Context<Value>,
@@ -144,48 +179,36 @@ fn tag_words<Value: IValue>(context: &mut Context<Value>, tag: DomainTag) -> Vec
 /// the tree's two words.
 struct TreeAddress {
     first: Word,
-    tree_low: Word,
-    tree_high: Word,
+    tree: [Word; 2],
 }
 
 impl TreeAddress {
     fn new<Value: IValue>(
         context: &mut Context<Value>,
-        layer: usize,
+        layer: u16,
         kind: AdrsType,
-        tree: &(Word, Word),
+        tree: [Word; 2],
     ) -> Self {
-        let first = constant_word(
-            context,
-            u32::try_from(layer).expect("the layer index fits the address word")
-                | ((kind as u32) << 16),
-        );
-        Self {
-            first,
-            tree_low: tree.0,
-            tree_high: tree.1,
-        }
+        let first = constant_word(context, u32::from(layer) | ((kind as u32) << 16));
+        Self { first, tree }
     }
 
     /// The full address with key pair | (chain or height) << 16 as `pair` and the hash address or
     /// tree index as `last`.
     fn with(&self, pair: Word, last: Word) -> [Word; ADRS_WORDS] {
-        [self.first, self.tree_low, self.tree_high, pair, last]
+        let [tree_low, tree_high] = self.tree;
+        [self.first, tree_low, tree_high, pair, last]
     }
 }
 
-/// The tree address of a value given by its bits, least significant first, as two words.
-fn tree_words<Value: IValue>(context: &mut Context<Value>, tree_bits: &[Var]) -> (Word, Word) {
+/// The tree address of a value given by its bits, least significant first, as two words, low
+/// then high.
+fn tree_words<Value: IValue>(context: &mut Context<Value>, tree_bits: &[Var]) -> [Word; 2] {
     let split = tree_bits.len().min(32);
-    (
+    [
         word_from_bits(context, &tree_bits[..split]),
         word_from_bits(context, &tree_bits[split..]),
-    )
-}
-
-/// The node at word offset `offset` of the signature.
-fn node(signature: &[Word], offset: usize) -> NodeWords {
-    std::array::from_fn(|index| signature[offset + index])
+    ]
 }
 
 /// The constant field element `value`.
@@ -211,14 +234,8 @@ pub fn verify_blake2s_signature<Value: IValue>(
         matches!(*params, SMALL_128 | FAST_128),
         "unsupported SLH parameters"
     );
-    assert_eq!(
-        signature.len(),
-        params.signature_bytes() / WORD_BYTES,
-        "a whole signature"
-    );
     let hashes = Hashes::Blake2s(Blake2sHashes::new(context, key.pk_seed));
-    let digest = message_digest(context, params, &node(signature, 0), key, message);
-    verify_tree(context, params, key, signature, &hashes, &digest);
+    verify_signature(context, params, key, signature, message, &hashes);
 }
 
 /// Constrain an SLH-DSA-SHA2-128s signature over the complete FIPS 205 message.
@@ -232,144 +249,51 @@ pub fn verify_sha2_128s_signature<Value: IValue>(
     signature: &[Word],
     message: &[Byte],
 ) {
-    assert_eq!(
-        signature.len(),
-        SMALL_128.signature_bytes() / WORD_BYTES,
-        "a whole signature"
-    );
     let hashes = Hashes::Sha2(Sha2Hashes::new(context, &key.pk_seed));
-    let digest = slh_sha2::message_digest(context, &SMALL_128, &node(signature, 0), key, message);
-    verify_tree(context, &SMALL_128, key, signature, &hashes, &digest);
+    verify_signature(context, &SMALL_128, key, signature, message, &hashes);
 }
 
-fn verify_tree<Value: IValue>(
+/// FIPS 205 Algorithm 20, `slh_verify_internal`, under `hashes`.
+fn verify_signature<Value: IValue>(
     context: &mut Context<Value>,
     params: &Params,
     key: &KeyWords,
     signature: &[Word],
+    message: &[Byte],
     hashes: &Hashes,
-    digest: &[Word],
 ) {
-    // Read H_msg(R, PK.seed, PK.root, M) as one big-endian bit stream.
-    let digest_bits: Vec<Vec<Var>> = digest
-        .iter()
-        .map(|word| word_bits(context, *word))
-        .collect();
-    // Bit `position` of the stream: byte position / 8, from its most significant bit.
-    let stream_bit = |position: usize| -> Var {
-        let byte = position / 8;
-        let bit_in_word = 8 * (byte % WORD_BYTES) + 7 - position % 8;
-        digest_bits[byte / WORD_BYTES][bit_in_word]
+    assert_eq!(
+        signature.len(),
+        params.signature_bytes() / WORD_BYTES,
+        "a whole signature"
+    );
+    let (signature, []) = signature.as_chunks::<NODE_WORDS>() else {
+        panic!("a signature is a whole number of nodes");
     };
-    // FIPS 205 Algorithm 20, lines 6 to 9. Take the low bits of each big-endian
-    // byte run. The leaf occupies two bytes for 128s but only one for 128f.
-    let tree_height = params.tree_height();
-    let tree_end = 8 * (params.md_bytes() + params.tree_index_bytes());
-    let tree_bits: Vec<Var> = (0..params.full_height - tree_height)
-        .map(|position| stream_bit(tree_end - 1 - position))
-        .collect();
-    let leaf_end = tree_end + 8 * params.leaf_index_bytes();
-    let leaf_bits: Vec<Var> = (0..tree_height)
-        .map(|position| stream_bit(leaf_end - 1 - position))
-        .collect();
+    let [randomizer, rest @ ..] = signature else {
+        panic!("a signature starts with its randomizer");
+    };
+    let (fors_signature, ht_signature) =
+        rest.split_at(params.fors_trees * (1 + params.fors_height));
 
-    // FORS (Algorithm 17).
-    let bottom_tree = tree_words(context, &tree_bits);
-    let bottom_leaf = from_bits(context, &leaf_bits);
-    let fors_tree = TreeAddress::new(context, 0, AdrsType::ForsTree, &bottom_tree);
-    let mut roots = Vec::with_capacity(params.fors_trees);
-    for tree_index in 0..params.fors_trees {
-        // Read each FORS index from the big-endian stream, least significant bit first.
-        let index_bits: Vec<Var> = (0..params.fors_height)
-            .map(|position| {
-                stream_bit(params.fors_height * tree_index + params.fors_height - 1 - position)
-            })
-            .collect();
-        let tree_signature_offset = NODE_WORDS * (1 + tree_index * (1 + params.fors_height));
-        let base = constant(context, tree_index << params.fors_height);
-        let index = from_bits(context, &index_bits);
-        let leaf_position = add(context, base, index);
-        let height_zero = constant(context, 0);
-        let pair = pack_limbs(context, bottom_leaf, height_zero);
-        let adrs = fors_tree.with(pair, small_word(leaf_position));
-        let secret = node(signature, tree_signature_offset);
-        let mut current = hashes.f(context, &adrs, &secret);
-        for height in 0..params.fors_height {
-            let sibling = node(signature, tree_signature_offset + NODE_WORDS * (1 + height));
-            let (left, right) = ordered(context, index_bits[height], &current, &sibling);
-            // The parent's index: tree_index · 2^(a − height − 1) + (index >> (height + 1)).
-            let parent_base = constant(context, tree_index << (params.fors_height - height - 1));
-            let parent_offset = from_bits(context, &index_bits[height + 1..]);
-            let parent_index = add(context, parent_base, parent_offset);
-            let parent_height = constant(context, height + 1);
-            let pair = pack_limbs(context, bottom_leaf, parent_height);
-            let adrs = fors_tree.with(pair, small_word(parent_index));
-            current = hashes.h(context, &adrs, &left, &right);
-        }
-        roots.push(current);
-    }
-    let roots_address = TreeAddress::new(context, 0, AdrsType::ForsRoots, &bottom_tree);
-    let zero = constant(context, 0);
-    let pair = pack_limbs(context, bottom_leaf, zero);
-    let adrs = roots_address.with(pair, small_word(zero));
-    let mut current = hashes.t(context, &adrs, &roots);
-
-    // The hypertree (Algorithms 13 and 11).
-    let hypertree_offset = NODE_WORDS * (1 + params.fors_trees * (1 + params.fors_height));
-    for layer in 0..params.layers {
-        let (layer_tree_bits, layer_leaf_bits) = if layer == 0 {
-            (&tree_bits[..], &leaf_bits[..])
-        } else {
-            (
-                &tree_bits[tree_height * layer..],
-                &tree_bits[tree_height * (layer - 1)..tree_height * layer],
-            )
-        };
-        let layer_tree = tree_words(context, layer_tree_bits);
-        let layer_leaf = from_bits(context, layer_leaf_bits);
-        let xmss_offset = hypertree_offset + layer * NODE_WORDS * (LEN + tree_height);
-
-        // WOTS+ (Algorithm 8): every chain to its end, then T_len.
-        let digits = wots_digits(context, &current);
-        let chain_address = TreeAddress::new(context, layer, AdrsType::WotsHash, &layer_tree);
-        let mut ends = Vec::with_capacity(LEN);
-        for (chain_index, digit) in digits.iter().enumerate() {
-            let chain_constant = constant(context, chain_index);
-            let pair = pack_limbs(context, layer_leaf, chain_constant);
-            let mut values = vec![node(signature, xmss_offset + NODE_WORDS * chain_index)];
-            for step in 0..W - 1 {
-                let step_constant = constant(context, step);
-                let hash_address = add(context, *digit, step_constant);
-                let adrs = chain_address.with(pair, small_word(hash_address));
-                let next = hashes.f(context, &adrs, &values[step]);
-                values.push(next);
-            }
-            ends.push(select_chain_end(context, *digit, &values));
-        }
-        let pk_address = TreeAddress::new(context, layer, AdrsType::WotsPk, &layer_tree);
-        let pair = pack_limbs(context, layer_leaf, zero);
-        let adrs = pk_address.with(pair, small_word(zero));
-        current = hashes.t(context, &adrs, &ends);
-
-        // The authentication path to the tree's root.
-        let tree_address = TreeAddress::new(context, layer, AdrsType::Tree, &layer_tree);
-        for height in 0..tree_height {
-            let sibling = node(signature, xmss_offset + NODE_WORDS * (LEN + height));
-            let (left, right) = ordered(context, layer_leaf_bits[height], &current, &sibling);
-            let parent_index = from_bits(context, &layer_leaf_bits[height + 1..]);
-            let parent_height = constant(context, height + 1);
-            let pair = pack_limbs(context, zero, parent_height);
-            let adrs = tree_address.with(pair, small_word(parent_index));
-            current = hashes.h(context, &adrs, &left, &right);
-        }
-    }
-    assert_equal_words(context, &current, &key.pk_root);
+    let digest = hashes.h_msg(context, params, randomizer, key, message);
+    let split_digest = split_digest(context, params, &digest);
+    let fors_pk = fors_pk_from_sig(context, params, hashes, fors_signature, &split_digest);
+    let root = ht_root(
+        context,
+        params,
+        hashes,
+        ht_signature,
+        &fors_pk,
+        &split_digest,
+    );
+    assert_equal_words(context, &root, &key.pk_root);
 }
 
-/// The words containing H_msg, with any unused high bytes of the last word ignored.
-/// Matches `Blake2sSlh::h_msg`. For 128f, both blocks come from MGF1, including
-/// the first 32 bytes. Its seed contains the initial digest, not the full message.
-fn message_digest<Value: IValue>(
+/// `H_msg(R, PK.seed, PK.root, M)` as `Blake2sSlh::h_msg` computes it, in words, with any unused
+/// high bytes of the last word ignored. For 128f, both blocks come from MGF1, including the
+/// first 32 bytes. Its seed contains the initial digest, not the full message.
+fn h_msg<Value: IValue>(
     context: &mut Context<Value>,
     params: &Params,
     randomizer: &NodeWords,
@@ -402,6 +326,239 @@ fn message_digest<Value: IValue>(
     output
 }
 
+/// What the message digest selects (FIPS 205 Algorithm 20, lines 6 to 9), as bits of the
+/// digest's big-endian bit stream, each value least significant bit first: the k FORS leaf
+/// indices of a bits each, the bottom tree's index, and the leaf's index in that tree. The
+/// counterpart of `slh_dsa::split_digest` and `slh_dsa::fors_indices`.
+struct SplitDigest {
+    fors_indices: Vec<Vec<Var>>,
+    tree_bits: Vec<Var>,
+    leaf_bits: Vec<Var>,
+}
+
+/// Decomposes `digest`'s words into bits, each constrained, and reads [`SplitDigest`] off them.
+fn split_digest<Value: IValue>(
+    context: &mut Context<Value>,
+    params: &Params,
+    digest: &[Word],
+) -> SplitDigest {
+    let digest_bits: Vec<Vec<Var>> = digest
+        .iter()
+        .map(|word| word_bits(context, *word))
+        .collect();
+    // Bit `position` of the stream: byte position / 8, from its most significant bit.
+    let stream_bit = |position: usize| -> Var {
+        let byte = position / 8;
+        let bit_in_word = 8 * (byte % WORD_BYTES) + 7 - position % 8;
+        digest_bits[byte / WORD_BYTES][bit_in_word]
+    };
+    // Each FORS index is a run of a bits, read least significant bit first.
+    let fors_height = params.fors_height;
+    let fors_indices = (0..params.fors_trees)
+        .map(|tree_index| {
+            (0..fors_height)
+                .map(|position| stream_bit(fors_height * tree_index + fors_height - 1 - position))
+                .collect()
+        })
+        .collect();
+    // The tree and leaf indices are the low bits of each big-endian byte run. The leaf occupies
+    // two bytes for 128s but only one for 128f.
+    let tree_height = params.tree_height();
+    let tree_end = 8 * (params.md_bytes() + params.tree_index_bytes());
+    let tree_bits = (0..params.full_height - tree_height)
+        .map(|position| stream_bit(tree_end - 1 - position))
+        .collect();
+    let leaf_end = tree_end + 8 * params.leaf_index_bytes();
+    let leaf_bits = (0..tree_height)
+        .map(|position| stream_bit(leaf_end - 1 - position))
+        .collect();
+    SplitDigest {
+        fors_indices,
+        tree_bits,
+        leaf_bits,
+    }
+}
+
+/// FIPS 205 Algorithm 17, `fors_pkFromSig`: the root of each FORS tree from its secret value and
+/// authentication path in `signature`, then T_k of the roots.
+fn fors_pk_from_sig<Value: IValue>(
+    context: &mut Context<Value>,
+    params: &Params,
+    hashes: &Hashes,
+    signature: &[NodeWords],
+    digest: &SplitDigest,
+) -> NodeWords {
+    let tree = tree_words(context, &digest.tree_bits);
+    let leaf = from_bits(context, &digest.leaf_bits);
+    let tree_address = TreeAddress::new(context, 0, AdrsType::ForsTree, tree);
+    let zero = context.zero();
+    let roots: Vec<NodeWords> = digest
+        .fors_indices
+        .iter()
+        .zip(signature.chunks_exact(1 + params.fors_height))
+        .enumerate()
+        .map(|(tree_index, (index_bits, tree_signature))| {
+            let [secret, auth @ ..] = tree_signature else {
+                panic!("a FORS tree's signature starts with its secret value");
+            };
+            let base = constant(context, tree_index << params.fors_height);
+            let index = from_bits(context, index_bits);
+            let leaf_position = add(context, base, index);
+            let pair = pack_limbs(context, leaf, zero);
+            let adrs = tree_address.with(pair, small_word(leaf_position));
+            let mut node = hashes.f(context, &adrs, secret);
+            for (height, sibling) in auth.iter().enumerate() {
+                let (left, right) = ordered(context, index_bits[height], &node, sibling);
+                // The parent's index: tree_index · 2^(a − height − 1) + (index >> (height + 1)).
+                let parent_base =
+                    constant(context, tree_index << (params.fors_height - height - 1));
+                let parent_offset = from_bits(context, &index_bits[height + 1..]);
+                let parent_index = add(context, parent_base, parent_offset);
+                let parent_height = constant(context, height + 1);
+                let pair = pack_limbs(context, leaf, parent_height);
+                let adrs = tree_address.with(pair, small_word(parent_index));
+                node = hashes.h(context, &adrs, &left, &right);
+            }
+            node
+        })
+        .collect();
+    let roots_address = TreeAddress::new(context, 0, AdrsType::ForsRoots, tree);
+    let pair = pack_limbs(context, leaf, zero);
+    let adrs = roots_address.with(pair, small_word(zero));
+    hashes.t(context, &adrs, &roots)
+}
+
+/// FIPS 205 Algorithm 13, `ht_verify`, returning the root it computes: [`xmss_pk_from_sig`] at
+/// each layer from the bottom, each on the root of the layer below.
+fn ht_root<Value: IValue>(
+    context: &mut Context<Value>,
+    params: &Params,
+    hashes: &Hashes,
+    signature: &[NodeWords],
+    message: &NodeWords,
+    digest: &SplitDigest,
+) -> NodeWords {
+    let tree_height = params.tree_height();
+    let mut node = *message;
+    for (layer, xmss_signature) in signature.chunks_exact(LEN + tree_height).enumerate() {
+        let (tree_bits, leaf_bits) = layer_position(params, digest, layer);
+        node = xmss_pk_from_sig(
+            context,
+            hashes,
+            layer
+                .try_into()
+                .expect("the layer index fits the address word's low limb"),
+            tree_bits,
+            leaf_bits,
+            xmss_signature,
+            &node,
+        );
+    }
+    node
+}
+
+/// The layer-`layer` tree and leaf of the hypertree path `digest` selects, as bits (FIPS 205
+/// Algorithms 12 and 13, lines 6 and 7): the bottom tree's and leaf's at layer 0, and above it
+/// the bottom tree's index with its low h' · (layer − 1) bits dropped, split into the leaf, its
+/// next h' bits, and the tree, the bits above them.
+fn layer_position<'digest>(
+    params: &Params,
+    digest: &'digest SplitDigest,
+    layer: usize,
+) -> (&'digest [Var], &'digest [Var]) {
+    if layer == 0 {
+        return (&digest.tree_bits, &digest.leaf_bits);
+    }
+    let leaf_start = params.tree_height() * (layer - 1);
+    let leaf_end = leaf_start + params.tree_height();
+    (
+        &digest.tree_bits[leaf_end..],
+        &digest.tree_bits[leaf_start..leaf_end],
+    )
+}
+
+/// FIPS 205 Algorithm 11, `xmss_pkFromSig`: the root of the XMSS tree at `layer` and `tree_bits`
+/// from the WOTS+ signature of `message` under its leaf `leaf_bits` and the authentication path
+/// to the root, both in `signature`.
+fn xmss_pk_from_sig<Value: IValue>(
+    context: &mut Context<Value>,
+    hashes: &Hashes,
+    layer: u16,
+    tree_bits: &[Var],
+    leaf_bits: &[Var],
+    signature: &[NodeWords],
+    message: &NodeWords,
+) -> NodeWords {
+    let tree = tree_words(context, tree_bits);
+    let leaf = from_bits(context, leaf_bits);
+    let (wots_signature, auth) = signature.split_at(LEN);
+    let mut node = wots_pk_from_sig(context, hashes, layer, tree, leaf, wots_signature, message);
+    let tree_address = TreeAddress::new(context, layer, AdrsType::Tree, tree);
+    let zero = context.zero();
+    for (height, sibling) in auth.iter().enumerate() {
+        let (left, right) = ordered(context, leaf_bits[height], &node, sibling);
+        let parent_index = from_bits(context, &leaf_bits[height + 1..]);
+        let parent_height = constant(context, height + 1);
+        let pair = pack_limbs(context, zero, parent_height);
+        let adrs = tree_address.with(pair, small_word(parent_index));
+        node = hashes.h(context, &adrs, &left, &right);
+    }
+    node
+}
+
+/// FIPS 205 Algorithm 8, `wots_pkFromSig`: every chain of `signature` run to its end under key
+/// pair `leaf` of the tree, then T_len of the ends.
+fn wots_pk_from_sig<Value: IValue>(
+    context: &mut Context<Value>,
+    hashes: &Hashes,
+    layer: u16,
+    tree: [Word; 2],
+    leaf: Var,
+    signature: &[NodeWords],
+    message: &NodeWords,
+) -> NodeWords {
+    let digits = wots_digits(context, message);
+    let chain_address = TreeAddress::new(context, layer, AdrsType::WotsHash, tree);
+    let ends: Vec<NodeWords> = digits
+        .iter()
+        .zip(signature)
+        .enumerate()
+        .map(|(chain_index, (digit, value))| {
+            let chain_constant = constant(context, chain_index);
+            let pair = pack_limbs(context, leaf, chain_constant);
+            chain(context, hashes, &chain_address, pair, *digit, value)
+        })
+        .collect();
+    let pk_address = TreeAddress::new(context, layer, AdrsType::WotsPk, tree);
+    let zero = context.zero();
+    let pair = pack_limbs(context, leaf, zero);
+    let adrs = pk_address.with(pair, small_word(zero));
+    hashes.t(context, &adrs, &ends)
+}
+
+/// FIPS 205 Algorithm 5, `chain`, from `value` at hash address `digit` for w − 1 − `digit` steps,
+/// as a circuit runs it: all w − 1 steps, at hash addresses `digit` to `digit + w − 2`, then the
+/// value after as many of them as the digit says ([`select_chain_end`]).
+fn chain<Value: IValue>(
+    context: &mut Context<Value>,
+    hashes: &Hashes,
+    chain_address: &TreeAddress,
+    pair: Word,
+    digit: Var,
+    value: &NodeWords,
+) -> NodeWords {
+    let mut values = Vec::with_capacity(W);
+    values.push(*value);
+    for step in 0..W - 1 {
+        let step_constant = constant(context, step);
+        let hash_address = add(context, digit, step_constant);
+        let adrs = chain_address.with(pair, small_word(hash_address));
+        let next = hashes.f(context, &adrs, &values[step]);
+        values.push(next);
+    }
+    select_chain_end(context, digit, &values)
+}
+
 /// `(node, sibling)` if `node_is_right` is 0, `(sibling, node)` if it is 1: the children in order.
 fn ordered<Value: IValue>(
     context: &mut Context<Value>,
@@ -426,7 +583,7 @@ fn ordered<Value: IValue>(
 
 /// The len WOTS+ digits of `message`: its 32 nibbles, high nibble of each byte first, then the
 /// three nibbles of its checksum (FIPS 205 Algorithm 8, lines 1 to 9).
-fn wots_digits<Value: IValue>(context: &mut Context<Value>, message: &NodeWords) -> Vec<Var> {
+fn wots_digits<Value: IValue>(context: &mut Context<Value>, message: &NodeWords) -> [Var; LEN] {
     let mut digits = Vec::with_capacity(LEN);
     for word in message {
         for limb in word_limbs(context, *word) {
@@ -438,7 +595,6 @@ fn wots_digits<Value: IValue>(context: &mut Context<Value>, message: &NodeWords)
             }
         }
     }
-    debug_assert_eq!(digits.len(), LEN1);
     // checksum = Σ (w − 1 − digit) = len1 · (w − 1) − Σ digit, at most 480: its 12 bits, as three
     // big-endian nibbles, are the checksum digits (the shift by 4 drops a zero nibble).
     let total = constant(context, LEN1 * (W - 1));
@@ -454,6 +610,8 @@ fn wots_digits<Value: IValue>(context: &mut Context<Value>, message: &NodeWords)
         ));
     }
     digits
+        .try_into()
+        .expect("len1 digits of the message and len2 of the checksum")
 }
 
 /// The chain end among `values`, the chain after 0 to w − 1 steps: the one after w − 1 − `digit`
@@ -491,16 +649,6 @@ fn select_chain_end<Value: IValue>(
     let expected_position = sub(context, last, digit);
     eq(context, selected_position, expected_position);
     end.map(U32Wrapper::new_unsafe)
-}
-
-/// The words of a 32-byte SLH public key's two halves, PK.seed and PK.root, from its bytes.
-pub fn key_words<Value: IValue>(context: &mut Context<Value>, public_key: &[Byte]) -> KeyWords {
-    assert_eq!(public_key.len(), 2 * N, "PK.seed || PK.root");
-    let all = words(context, public_key);
-    KeyWords {
-        pk_seed: std::array::from_fn(|index| all[index]),
-        pk_root: std::array::from_fn(|index| all[NODE_WORDS + index]),
-    }
 }
 
 #[cfg(test)]
