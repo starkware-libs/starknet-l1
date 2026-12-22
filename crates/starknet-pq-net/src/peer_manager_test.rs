@@ -59,6 +59,47 @@ fn a_static_peer_is_dialed_again_at_a_short_interval_and_never_forgotten() {
 }
 
 #[test]
+fn a_configured_endpoint_retries_after_an_inbound_disconnect() {
+    let mut manager = manager(2, 2);
+    let peer = addr(1, 1);
+    let ephemeral_addr = addr(1, 49_152);
+    manager.add_static_peer(peer);
+
+    // A different source port leaves the configured candidate queued.
+    assert!(manager.accept_inbound(ephemeral_addr, 0));
+    assert_eq!(manager.num_candidates(), 1);
+    manager.disconnected(ephemeral_addr, 0);
+
+    // An exact match cancels the queued dial and excludes a second inbound connection.
+    assert!(manager.accept_inbound(peer, 0));
+    assert_eq!(manager.num_candidates(), 0);
+    assert!(!manager.accept_inbound(peer, 0));
+    manager.disconnected(peer, 1);
+
+    // At the retry deadline, only the endpoint being dialed is busy.
+    assert_eq!(manager.next_dials(5), vec![]);
+    assert_eq!(manager.next_dials(6), vec![(peer, 0)]);
+    assert!(!manager.accept_inbound(peer, 6));
+    assert!(manager.accept_inbound(ephemeral_addr, 6));
+    manager.disconnected(ephemeral_addr, 6);
+
+    // The established outbound connection still excludes an exact match.
+    manager.dial_succeeded(peer);
+    assert!(!manager.accept_inbound(peer, 7));
+    assert!(manager.accept_inbound(ephemeral_addr, 7));
+    manager.disconnected(ephemeral_addr, 7);
+    manager.disconnected(peer, 8);
+    assert_eq!(manager.num_candidates(), 1);
+
+    // An inbound connection cancels the queued retry. Removal prevents the next one.
+    assert!(manager.accept_inbound(peer, 9));
+    assert_eq!(manager.num_candidates(), 0);
+    manager.remove_static_peer(peer);
+    manager.disconnected(peer, 10);
+    assert_eq!(manager.num_candidates(), 0);
+}
+
+#[test]
 fn a_removed_static_peer_is_not_dialed_again() {
     let mut manager = manager(8, 8);
     manager.add_static_peer(addr(1, 1));

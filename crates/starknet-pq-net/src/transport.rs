@@ -101,8 +101,17 @@ pub async fn dial(
     network: NetworkId,
     timeout: Duration,
 ) -> Result<PeerLink, TransportError> {
+    dial_with(TcpStream::connect(addr), addr, network, timeout).await
+}
+
+async fn dial_with(
+    connection: impl Future<Output = io::Result<TcpStream>>,
+    addr: SocketAddr,
+    network: NetworkId,
+    timeout: Duration,
+) -> Result<PeerLink, TransportError> {
     let connect = async {
-        let mut stream = TcpStream::connect(addr).await?;
+        let mut stream = connection.await?;
         tune(&stream)?;
         write_preamble(&mut stream, &Preamble { network }).await?;
         Ok::<PeerLink, TransportError>(PeerLink {

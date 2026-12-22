@@ -620,6 +620,12 @@ holds its place from then until it closes, whether or not it completes its pream
 are at most the cap. A connection that fails its preamble or its session authentication frees the place at once; it is
 not a ban, which stays for an invalid authorization (4.8).
 
+The manager refuses an inbound connection if the same remote IP and port already have a live
+connection or a dial in progress. An accepted inbound connection removes a queued dial only
+for that exact address. A different source port leaves the configured endpoint alone. When
+the inbound connection closes, the manager retries its address if still configured, after
+the static retry interval (five seconds by default) and any ban.
+
 **Open: priority between messages.** A message waits for everything queued to the peer before it; no kind goes ahead
 of another. Bitcoin Core and the execution layer of Ethereum do the same on their one connection. The alternative is
 to cut messages into small frames in two classes and write the control frames first, which needs

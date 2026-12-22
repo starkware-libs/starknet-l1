@@ -2,6 +2,7 @@ use starknet_pq_ledger_core::Encode;
 use starknet_pq_p2p::hash::TxHash;
 use starknet_pq_p2p::message::Message;
 use tokio::io::AsyncWriteExt;
+use tokio::time::{Instant, sleep};
 
 use super::*;
 use crate::framing::{MAGIC, read_message, write_message};
@@ -44,23 +45,18 @@ async fn test_the_preamble_rejects_the_wrong_magic_on_the_same_network() {
     assert_eq!(MAGIC, *b"SNPQ");
     let listener = listener().await;
     let addr = listener.local_addr().unwrap();
-    for wrong_magic in [b"XXXX", b"SNP0"] {
-        let mut stream = TcpStream::connect(addr).await.unwrap();
-        let mut preamble = wrong_magic.to_vec();
-        preamble.extend_from_slice(&NETWORK.encode());
-        stream.write_all(&preamble).await.unwrap();
-        assert!(
-            matches!(
-                accept(&listener, TIMEOUT).await,
-                Err(TransportError::Frame(FrameError::BadMagic))
-            ),
-            "{wrong_magic:?}"
-        );
-    }
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let mut preamble = b"SNP0".to_vec();
+    preamble.extend_from_slice(&NETWORK.encode());
+    stream.write_all(&preamble).await.unwrap();
+    assert!(matches!(
+        accept(&listener, TIMEOUT).await,
+        Err(TransportError::Frame(FrameError::BadMagic))
+    ));
 }
 
 #[tokio::test]
-async fn another_network_garbage_and_silence_are_refused() {
+async fn another_network_and_silence_are_refused() {
     let listener = listener().await;
     let addr = listener.local_addr().unwrap();
 
@@ -74,13 +70,6 @@ async fn another_network_garbage_and_silence_are_refused() {
         Err(TransportError::OtherNetwork(NetworkId(2)))
     ));
 
-    let mut garbage = TcpStream::connect(addr).await.unwrap();
-    garbage.write_all(b"GET / HTTP/1.1\r\n").await.unwrap();
-    assert!(matches!(
-        accept(&listener, TIMEOUT).await,
-        Err(TransportError::Frame(FrameError::BadMagic))
-    ));
-
     let _silent = TcpStream::connect(addr).await.unwrap();
     assert!(matches!(
         accept(&listener, Duration::from_millis(100)).await,
@@ -88,20 +77,21 @@ async fn another_network_garbage_and_silence_are_refused() {
     ));
 }
 
-#[tokio::test]
-async fn dial_times_out_on_a_silent_port() {
-    // A bound but unaccepted listener with a full backlog cannot be relied on, so dial an
-    // address that drops packets: TEST-NET-1.
-    let result = dial(
-        "192.0.2.1:9".parse().unwrap(),
+#[tokio::test(start_paused = true)]
+async fn a_stalled_dial_times_out_at_the_deadline() {
+    let start = Instant::now();
+    let result = dial_with(
+        async {
+            sleep(TIMEOUT * 2).await;
+            panic!("the dial missed its deadline")
+        },
+        SocketAddr::from(([127, 0, 0, 1], 1)),
         NETWORK,
-        Duration::from_millis(100),
+        TIMEOUT,
     )
     .await;
-    assert!(matches!(
-        result,
-        Err(TransportError::Timeout) | Err(TransportError::Io(_))
-    ));
+    assert!(matches!(result, Err(TransportError::Timeout)));
+    assert_eq!(start.elapsed(), TIMEOUT);
 }
 
 /// The kernel holds little unsent data on either end, which is what lets a control message

@@ -249,12 +249,16 @@ impl PeerManager {
             .insert(addr, Candidate { failures, retry_at });
     }
 
-    /// Whether an inbound connection from `addr` may be kept: its IP is not banned, and the
-    /// caps on all inbound connections and on those of one IP leave room. Asked as soon as the
-    /// connection is accepted, before anything is read from it, and the connection counts from
-    /// then until [`Self::disconnected`], whether or not it ever completes its preamble.
+    /// Accept an inbound connection if its source IP is allowed, the inbound limits
+    /// leave room and no connection or dial already uses the same IP and port.
+    /// The connection counts until [`Self::disconnected`], even during the preamble.
     pub fn accept_inbound(&mut self, addr: SocketAddr, now: u64) -> bool {
-        if self.is_banned(addr.ip(), now) || self.inbound.len() >= self.config.max_inbound {
+        // A disconnect identifies just the address. Keep one link or dial per endpoint.
+        if self.is_connected(addr)
+            || self.dialing.contains(&addr)
+            || self.is_banned(addr.ip(), now)
+            || self.inbound.len() >= self.config.max_inbound
+        {
             return false;
         }
         if !addr.ip().is_loopback() {
@@ -268,25 +272,26 @@ impl PeerManager {
         true
     }
 
-    /// A connection closed. An outbound peer becomes a candidate again after the reconnect
-    /// backoff, a static one after the static interval; an inbound one is forgotten (it may
-    /// connect in again).
+    /// Retry configured addresses in either direction and discovered outbound peers only.
     pub fn disconnected(&mut self, addr: SocketAddr, now: u64) {
-        if self.outbound.remove(&addr) && !self.taken_back.remove(&addr) {
-            let wait = if self.static_peers.contains(&addr) {
-                self.config.static_retry_secs
-            } else {
-                self.config.reconnect_backoff_secs
-            };
-            self.candidates.insert(
-                addr,
-                Candidate {
-                    failures: 0,
-                    retry_at: now.saturating_add(wait),
-                },
-            );
+        let was_outbound = self.outbound.remove(&addr);
+        if !was_outbound && !self.inbound.remove(&addr) {
+            return;
         }
-        self.inbound.remove(&addr);
+        let wait = if self.static_peers.contains(&addr) {
+            self.config.static_retry_secs
+        } else if was_outbound && !self.taken_back.remove(&addr) {
+            self.config.reconnect_backoff_secs
+        } else {
+            return;
+        };
+        self.candidates.insert(
+            addr,
+            Candidate {
+                failures: 0,
+                retry_at: now.saturating_add(wait),
+            },
+        );
     }
 
     /// Bans `ip` until `until`, in seconds since the Unix epoch and exclusive: the IP is
