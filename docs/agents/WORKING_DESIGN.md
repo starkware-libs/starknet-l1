@@ -3314,8 +3314,9 @@ protocol role: it is trusted by no one, and any node may run one.
     a block that would exceed this limit. Without a covered signature the range cannot close.
     If the next block would exceed the limit, the prover stops with `RangeCannotBeListed` and
     the block's height.
-  - **A range that fails.** The prover verifies each proof a worker returns, of a range or of a fold, before it
-    uses it. A range that was not proven, or whose proof does not verify, is given to the workers again, and a
+  - **A range that fails.** If the backend returns an empty proof or more than 2 MiB for a range or a fold,
+    the worker reports `ProvingFailed`. The prover verifies each proof a worker returns before using it.
+    A range that was not proven, or whose proof does not verify, is given to the workers again, and a
     fold that failed is tried again with the range's proof kept, each after 30 seconds. Either costs that one job:
     the ranges after it keep their proofs and wait their turn. A listing the node refuses for a reason other
     than the chain moving is a fault of the prover itself: logged, and every range started again after 30

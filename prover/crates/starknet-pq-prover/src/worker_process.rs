@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use starknet_pq_authorization_proof::ProofBytes;
 use starknet_pq_circuit_proofs::{AuthorizationProver, ProveError, SetupError, TxSignature};
 use starknet_pq_ledger_core::Digest;
 use tokio::net::TcpStream;
@@ -295,29 +296,13 @@ fn prove(prover: &AuthorizationProver, job: &Job) -> WorkerMessage {
                 return not_proven(NotProvenReason::Cancelled);
             }
             let combined = prover.combine(
-                &first.proof_bytes,
+                first.proof_bytes.as_slice(),
                 &Digest(first.output),
-                &next.proof_bytes,
+                next.proof_bytes.as_slice(),
                 &Digest(next.output),
             );
             return match combined {
-                Ok(proof_bytes) => {
-                    // The time the worker reports and logs, which decides nothing: it
-                    // saturates past half a billion years.
-                    let proving_ms =
-                        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                    info!(
-                        target: "prover",
-                        job = job.id.0,
-                        proving_ms,
-                        "proofs combined"
-                    );
-                    WorkerMessage::Proven {
-                        job: job.id,
-                        proof_bytes,
-                        proving_ms,
-                    }
-                }
+                Ok(bytes) => proof_answer(job.id, bytes, started.elapsed(), None),
                 Err(error) => {
                     warn!(target: "prover", job = job.id.0, ?error, "proofs do not combine");
                     not_proven(reason_of(error))
@@ -339,25 +324,44 @@ fn prove(prover: &AuthorizationProver, job: &Job) -> WorkerMessage {
         return not_proven(NotProvenReason::Cancelled);
     }
     match proof.finish() {
-        Ok(proof_bytes) => {
-            let proving_time = started.elapsed();
-            info!(
-                target: "prover",
-                job = job.id.0,
-                num_signatures = signatures.len(),
-                proving_ms = u64::try_from(proving_time.as_millis()).unwrap_or(u64::MAX),
-                "range proven"
-            );
-            WorkerMessage::Proven {
-                job: job.id,
-                proof_bytes,
-                proving_ms: u64::try_from(proving_time.as_millis()).unwrap_or(u64::MAX),
-            }
-        }
+        Ok(bytes) => proof_answer(job.id, bytes, started.elapsed(), Some(signatures.len())),
         Err(error) => {
             warn!(target: "prover", job = job.id.0, ?error, "a range cannot be proven");
             not_proven(reason_of(error))
         }
+    }
+}
+
+/// A backend result outside the wire bounds fails the job before the worker reports success.
+/// Only a range has a signature count.
+fn proof_answer(
+    job: JobId,
+    bytes: Vec<u8>,
+    proving_time: Duration,
+    num_signatures: Option<usize>,
+) -> WorkerMessage {
+    let proof_bytes = match ProofBytes::new(bytes) {
+        Ok(proof_bytes) => proof_bytes,
+        Err(error) => {
+            warn!(target: "prover", job = job.0, %error, "invalid proof length from backend");
+            return WorkerMessage::NotProven {
+                job,
+                reason: NotProvenReason::ProvingFailed,
+            };
+        }
+    };
+    // The time the worker reports and logs decides nothing and saturates past half a billion years.
+    let proving_ms = u64::try_from(proving_time.as_millis()).unwrap_or(u64::MAX);
+    match num_signatures {
+        Some(num_signatures) => {
+            info!(target: "prover", job = job.0, num_signatures, proving_ms, "range proven")
+        }
+        None => info!(target: "prover", job = job.0, proving_ms, "proofs combined"),
+    }
+    WorkerMessage::Proven {
+        job,
+        proof_bytes,
+        proving_ms,
     }
 }
 

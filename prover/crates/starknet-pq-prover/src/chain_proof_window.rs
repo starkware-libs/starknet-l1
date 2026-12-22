@@ -4,6 +4,7 @@
 
 use std::collections::VecDeque;
 
+use starknet_pq_authorization_proof::ProofBytes;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::units::Height;
 
@@ -15,7 +16,7 @@ pub struct HeldChainProof {
     /// The height of `last`.
     pub last_height: Height,
     /// The proof, as the node stores it and a worker folds onto it.
-    pub proof_bytes: Vec<u8>,
+    pub proof_bytes: ProofBytes,
     /// The proof's public output: what the next range's digest is folded with.
     pub output: [u8; 32],
 }

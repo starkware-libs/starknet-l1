@@ -4,6 +4,7 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use starknet_pq_authorization_proof::ProofBytes;
 use starknet_pq_circuit_proofs::TxSignature;
 use starknet_pq_ledger_core::SignatureScheme;
 use starknet_pq_test_utils::{FAKE_NETWORK, FakeTxGenerator};
@@ -79,14 +80,14 @@ async fn next_message(worker: &mut TcpStream) -> ProverMessage {
 fn proven(job: JobId, proof_bytes: &[u8]) -> WorkerMessage {
     WorkerMessage::Proven {
         job,
-        proof_bytes: proof_bytes.to_vec(),
+        proof_bytes: ProofBytes::new(proof_bytes.to_vec()).unwrap(),
         proving_ms: 1_500,
     }
 }
 
 fn finished(proof_bytes: &[u8]) -> FinishedProof {
     FinishedProof {
-        proof_bytes: proof_bytes.to_vec(),
+        proof_bytes: ProofBytes::new(proof_bytes.to_vec()).unwrap(),
         proving_time: Duration::from_millis(1_500),
     }
 }
@@ -150,11 +151,11 @@ async fn test_proofs_to_combine_go_to_a_worker_ahead_of_the_ranges_that_wait() {
     );
     // Proofs to combine: one fold, so they do not wait behind the ranges.
     let first = ProofToCombine {
-        proof_bytes: vec![1, 2],
+        proof_bytes: ProofBytes::new(vec![1, 2]).unwrap(),
         output: [3; 32],
     };
     let next = ProofToCombine {
-        proof_bytes: vec![4],
+        proof_bytes: ProofBytes::new(vec![4]).unwrap(),
         output: [5; 32],
     };
     let combined = pool.combine(first.clone(), next.clone());
@@ -209,11 +210,11 @@ async fn test_a_range_put_back_after_its_worker_fails_goes_behind_the_proofs_to_
     );
     // Proofs to combine start waiting, then the worker that held the range fails.
     let first = ProofToCombine {
-        proof_bytes: vec![1],
+        proof_bytes: ProofBytes::new(vec![1]).unwrap(),
         output: [2; 32],
     };
     let next = ProofToCombine {
-        proof_bytes: vec![3],
+        proof_bytes: ProofBytes::new(vec![3]).unwrap(),
         output: [4; 32],
     };
     let _combined = pool.combine(first.clone(), next.clone());

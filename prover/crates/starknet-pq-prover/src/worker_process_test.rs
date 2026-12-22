@@ -11,13 +11,15 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use starknet_pq_authorization_proof::AuthorizationEntry;
+use starknet_pq_authorization_proof::{AuthorizationEntry, MAX_AUTHORIZATION_PROOF_BYTES};
 use starknet_pq_circuit_proofs::{AuthorizationVerifier, TxSignature, VerifyError};
 use starknet_pq_ledger_core::{Digest, SignatureScheme};
 use starknet_pq_test_utils::{FAKE_NETWORK, FakeTxGenerator};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 
-use crate::worker_process::{Job, JobWork, ServeEnded, WorkerConfig, dial, run_worker, serve};
+use crate::worker_process::{
+    Job, JobWork, ServeEnded, WorkerConfig, dial, proof_answer, run_worker, serve,
+};
 use crate::worker_protocol::{
     JobId, MAX_WORKER_MESSAGE_BYTES, NotProvenReason, ProofToCombine, ProverMessage, WorkerMessage,
     read_message, write_message,
@@ -26,6 +28,20 @@ use starknet_pq_proof_verifier::ProofFormat;
 
 const FORMAT: ProofFormat = ProofFormat::InsecureTest;
 const WAIT: Duration = Duration::from_secs(300);
+
+#[test]
+fn invalid_backend_proof_lengths_fail_the_job() {
+    let job = JobId(7);
+    for bytes in [Vec::new(), vec![0; MAX_AUTHORIZATION_PROOF_BYTES + 1]] {
+        assert_eq!(
+            proof_answer(job, bytes, Duration::ZERO, None),
+            WorkerMessage::NotProven {
+                job,
+                reason: NotProvenReason::ProvingFailed,
+            }
+        );
+    }
+}
 
 fn signatures(count: usize) -> Vec<TxSignature> {
     let mut generator = FakeTxGenerator::with_scheme(31, SignatureScheme::SlhBlake2s128s);
@@ -104,7 +120,7 @@ async fn test_a_worker_proves_one_range_at_a_time_cancels_and_proves_a_lost_rang
             job, proof_bytes, ..
         } => {
             assert_eq!(job, JobId(0));
-            assert_eq!(verifier.verify(&proof_bytes, &entries), Ok(()));
+            assert_eq!(verifier.verify(proof_bytes.as_slice(), &entries), Ok(()));
         }
         other => panic!("expected the proof of job 0, got {other:?}"),
     }
@@ -135,7 +151,7 @@ async fn test_a_worker_proves_one_range_at_a_time_cancels_and_proves_a_lost_rang
             job, proof_bytes, ..
         } => {
             assert_eq!(job, JobId(2));
-            assert_eq!(verifier.verify(&proof_bytes, &entries), Ok(()));
+            assert_eq!(verifier.verify(proof_bytes.as_slice(), &entries), Ok(()));
         }
         other => panic!("expected the proof of job 2, got {other:?}"),
     }
@@ -240,11 +256,14 @@ async fn test_a_worker_combines_two_proofs_in_order_and_refuses_one_that_is_not_
         other => panic!("expected the combined proof, got {other:?}"),
     };
     let chain_output = verifier.combined_output(&outputs[0], &outputs[1]);
-    assert_eq!(verifier.verify_output(&combined, &chain_output), Ok(()));
+    assert_eq!(
+        verifier.verify_output(combined.as_slice(), &chain_output),
+        Ok(())
+    );
     // It is the proof of the ranges in that order, and of no other.
     let reversed_output = verifier.combined_output(&outputs[1], &outputs[0]);
     assert_eq!(
-        verifier.verify_output(&combined, &reversed_output),
+        verifier.verify_output(combined.as_slice(), &reversed_output),
         Err(VerifyError::Rejected)
     );
 
@@ -285,7 +304,10 @@ async fn test_a_worker_combines_two_proofs_in_order_and_refuses_one_that_is_not_
             job, proof_bytes, ..
         } => {
             assert_eq!(job, JobId(12));
-            assert_eq!(verifier.verify_output(&proof_bytes, &chain_output), Ok(()));
+            assert_eq!(
+                verifier.verify_output(proof_bytes.as_slice(), &chain_output),
+                Ok(())
+            );
         }
         other => panic!("expected the combined proof again, got {other:?}"),
     }

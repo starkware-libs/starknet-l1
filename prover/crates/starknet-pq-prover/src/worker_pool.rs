@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use starknet_pq_authorization_proof::ProofBytes;
 use starknet_pq_circuit_proofs::TxSignature;
 use tokio::net::tcp::OwnedWriteHalf;
 use tokio::net::{TcpListener, TcpStream};
@@ -53,7 +54,7 @@ const FIRST_COMBINE_JOB: u64 = 1 << 63;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FinishedProof {
     /// The root proof's bytes.
-    pub proof_bytes: Vec<u8>,
+    pub proof_bytes: ProofBytes,
     /// Time the worker spent proving the job's leaves and folds, the native checks of its
     /// signatures included.
     pub proving_time: Duration,

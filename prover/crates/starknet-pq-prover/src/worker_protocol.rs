@@ -10,9 +10,9 @@
 
 use core::fmt;
 
-use starknet_pq_authorization_proof::MAX_AUTHORIZATION_PROOF_BYTES;
+use starknet_pq_authorization_proof::{MAX_AUTHORIZATION_PROOF_BYTES, ProofBytes};
 use starknet_pq_circuit_proofs::TxSignature;
-use starknet_pq_ledger_core::{DIGEST_BYTES, MAX_AUTHORIZATION_BYTES, encode_len, encode_list};
+use starknet_pq_ledger_core::{DIGEST_BYTES, MAX_AUTHORIZATION_BYTES, encode_list};
 use starknet_pq_ledger_core::{Decode, DecodeError, Encode, Reader, decode_exact, decode_list};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -118,29 +118,20 @@ impl Decode for ProverMessage {
 /// A proof given to combine, with the public output it is a proof of.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProofToCombine {
-    /// Never empty, and at most [`MAX_AUTHORIZATION_PROOF_BYTES`].
-    pub proof_bytes: Vec<u8>,
+    pub proof_bytes: ProofBytes,
     pub output: [u8; 32],
 }
 
 impl Encode for ProofToCombine {
     fn encode_to(&self, out: &mut Vec<u8>) {
-        encode_len(self.proof_bytes.len(), out);
-        out.extend_from_slice(&self.proof_bytes);
+        self.proof_bytes.encode_to(out);
         out.extend_from_slice(&self.output);
     }
 }
 
 impl Decode for ProofToCombine {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let num_proof_bytes =
-            reader.read_len("ProofToCombine.proof_bytes", MAX_AUTHORIZATION_PROOF_BYTES)?;
-        if num_proof_bytes == 0 {
-            return Err(DecodeError::Empty {
-                type_name: "ProofToCombine.proof_bytes",
-            });
-        }
-        let proof_bytes = reader.take(num_proof_bytes)?.to_vec();
+        let proof_bytes = ProofBytes::decode_named(reader, "ProofToCombine.proof_bytes")?;
         let mut output = [0; 32];
         output.copy_from_slice(reader.take(32)?);
         Ok(Self {
@@ -181,10 +172,10 @@ pub enum WorkerMessage {
     Hello {
         format: u8,
     },
-    /// The root proof of `job`'s signatures, and the milliseconds the worker spent on it.
+    /// The proof of `job`'s range or fold, and the milliseconds the worker spent on it.
     Proven {
         job: JobId,
-        proof_bytes: Vec<u8>,
+        proof_bytes: ProofBytes,
         proving_ms: u64,
     },
     NotProven {
@@ -214,8 +205,7 @@ impl Encode for WorkerMessage {
                 out.push(Self::PROVEN_TAG);
                 job.0.encode_to(out);
                 proving_ms.encode_to(out);
-                encode_len(proof_bytes.len(), out);
-                out.extend_from_slice(proof_bytes);
+                proof_bytes.encode_to(out);
             }
             Self::NotProven { job, reason } => {
                 out.push(Self::NOT_PROVEN_TAG);
@@ -232,22 +222,11 @@ impl Decode for WorkerMessage {
             Self::HELLO_TAG => Ok(Self::Hello {
                 format: reader.read_u8()?,
             }),
-            Self::PROVEN_TAG => {
-                let job = JobId(reader.read_u64()?);
-                let proving_ms = reader.read_u64()?;
-                let num_proof_bytes =
-                    reader.read_len("WorkerMessage.proof_bytes", MAX_AUTHORIZATION_PROOF_BYTES)?;
-                if num_proof_bytes == 0 {
-                    return Err(DecodeError::Empty {
-                        type_name: "WorkerMessage.proof_bytes",
-                    });
-                }
-                Ok(Self::Proven {
-                    job,
-                    proof_bytes: reader.take(num_proof_bytes)?.to_vec(),
-                    proving_ms,
-                })
-            }
+            Self::PROVEN_TAG => Ok(Self::Proven {
+                job: JobId(reader.read_u64()?),
+                proving_ms: reader.read_u64()?,
+                proof_bytes: ProofBytes::decode_named(reader, "WorkerMessage.proof_bytes")?,
+            }),
             Self::NOT_PROVEN_TAG => {
                 let job = JobId(reader.read_u64()?);
                 let reason = match reader.read_u8()? {

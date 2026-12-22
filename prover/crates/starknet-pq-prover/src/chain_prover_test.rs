@@ -71,7 +71,7 @@ fn held(chain_proof: &ChainProof) -> HeldChainProof {
     HeldChainProof {
         last: chain_proof.last,
         last_height: chain_proof.last_height,
-        proof_bytes: chain_proof.proof.as_slice().to_vec(),
+        proof_bytes: chain_proof.proof.clone(),
         output: chain_proof.output.0,
     }
 }

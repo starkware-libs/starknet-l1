@@ -11,7 +11,7 @@ use core::fmt;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use starknet_pq_authorization_proof::{AuthorizationEntry, ProofBytes};
+use starknet_pq_authorization_proof::AuthorizationEntry;
 use starknet_pq_circuit_proofs::TxSignature;
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_p2p::authorization_record::AuthorizationRecord;
@@ -360,7 +360,7 @@ impl ChainProver {
                 work.chain_proofs.push(HeldChainProof {
                     last: chain_proof.last,
                     last_height: chain_proof.last_height,
-                    proof_bytes: chain_proof.proof.as_slice().to_vec(),
+                    proof_bytes: chain_proof.proof,
                     output: chain_proof.output.0,
                 });
                 Ok(chain_proof.last == end.0)
@@ -467,7 +467,7 @@ impl ChainProver {
             // Whoever takes a worker's proof verifies it (design §8.9).
             Ok(range_proof)
                 if verifier
-                    .verify_output(&range_proof.proof_bytes, &digest)
+                    .verify_output(range_proof.proof_bytes.as_slice(), &digest)
                     .is_ok() =>
             {
                 range_proof
@@ -498,11 +498,11 @@ impl ChainProver {
         // the first range, whose proof is the chain proof.
         let mut folding_time = None;
         // The chain proof that ends at the first range is that range's proof.
-        let chain_proof = match work.chain_proofs.latest().cloned() {
+        let chain_proof = match work.chain_proofs.latest() {
             None => HeldChainProof {
                 last: range.last,
                 last_height: range.last_height,
-                proof_bytes: range_proof.proof_bytes.clone(),
+                proof_bytes: range_proof.proof_bytes,
                 output: digest.0,
             },
             Some(held) => {
@@ -515,7 +515,7 @@ impl ChainProver {
                     Some(fold) => fold,
                     None => self.pool.combine(
                         ProofToCombine {
-                            proof_bytes: held.proof_bytes,
+                            proof_bytes: held.proof_bytes.clone(),
                             output: held.output,
                         },
                         ProofToCombine {
@@ -534,7 +534,9 @@ impl ChainProver {
                 };
                 match folded {
                     Ok(Ok(folded))
-                        if verifier.verify_output(&folded.proof_bytes, &output).is_ok() =>
+                        if verifier
+                            .verify_output(folded.proof_bytes.as_slice(), &output)
+                            .is_ok() =>
                     {
                         folding_time = Some(folded.proving_time);
                         HeldChainProof {
@@ -565,23 +567,20 @@ impl ChainProver {
                 }
             }
         };
-        let num_proof_bytes = chain_proof.proof_bytes.len();
-        let Ok(proof) = ProofBytes::new(chain_proof.proof_bytes.clone()) else {
-            error!(target: "prover", num_proof_bytes, "a proof longer than the wire allows");
-            return Ok(Delivered::Failed);
-        };
+        let num_proof_bytes = chain_proof.proof_bytes.as_slice().len();
         let num_entries = range.entries.len();
         let listed = vec![ListedRange {
             last: range.last,
             records: range.records.clone(),
         }];
-        let listing = match RangeListing::new(listed, self.format.tag(), proof) {
-            Ok(listing) => listing,
-            Err(error) => {
-                error!(target: "prover", %error, to_height, "a range does not fit a listing");
-                return Ok(Delivered::Failed);
-            }
-        };
+        let listing =
+            match RangeListing::new(listed, self.format.tag(), chain_proof.proof_bytes.clone()) {
+                Ok(listing) => listing,
+                Err(error) => {
+                    error!(target: "prover", %error, to_height, "a range does not fit a listing");
+                    return Ok(Delivered::Failed);
+                }
+            };
         match self
             .handle
             .extend_proven_chain(range.after, listing)

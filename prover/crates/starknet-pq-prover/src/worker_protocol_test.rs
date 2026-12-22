@@ -4,7 +4,7 @@ use starknet_pq_circuit_proofs::TxSignature;
 use starknet_pq_ledger_core::{DecodeError, Encode, SignatureScheme, decode_exact};
 use starknet_pq_test_utils::{FAKE_NETWORK, FakeTxGenerator};
 
-use starknet_pq_authorization_proof::MAX_AUTHORIZATION_PROOF_BYTES;
+use starknet_pq_authorization_proof::{MAX_AUTHORIZATION_PROOF_BYTES, ProofBytes};
 
 use crate::range_policy::MAX_RANGE_SIGNATURES;
 use crate::worker_protocol::{
@@ -46,11 +46,11 @@ fn test_every_message_round_trips() {
         ProverMessage::Combine {
             job: JobId(9),
             first: ProofToCombine {
-                proof_bytes: vec![1, 2, 3],
+                proof_bytes: ProofBytes::new(vec![1, 2, 3]).unwrap(),
                 output: [4; 32],
             },
             next: ProofToCombine {
-                proof_bytes: vec![5; MAX_AUTHORIZATION_PROOF_BYTES],
+                proof_bytes: ProofBytes::new(vec![5; MAX_AUTHORIZATION_PROOF_BYTES]).unwrap(),
                 output: [6; 32],
             },
         },
@@ -65,7 +65,7 @@ fn test_every_message_round_trips() {
         WorkerMessage::Hello { format: 255 },
         WorkerMessage::Proven {
             job: JobId(9),
-            proof_bytes: vec![1, 2, 3],
+            proof_bytes: ProofBytes::new(vec![1; MAX_AUTHORIZATION_PROOF_BYTES]).unwrap(),
             proving_ms: 1_601_055,
         },
         WorkerMessage::NotProven {
@@ -99,7 +99,7 @@ fn test_the_small_messages_have_these_bytes() {
     assert_eq!(
         WorkerMessage::Proven {
             job: JobId(1),
-            proof_bytes: vec![0xaa, 0xbb],
+            proof_bytes: ProofBytes::new(vec![0xaa, 0xbb]).unwrap(),
             proving_ms: 3,
         }
         .encode(),
@@ -182,15 +182,43 @@ fn test_malformed_messages_are_refused() {
 }
 
 #[test]
+fn oversized_proofs_are_refused_at_the_length() {
+    let len = u32::try_from(MAX_AUTHORIZATION_PROOF_BYTES + 1).unwrap();
+    let mut combine = vec![2];
+    combine.extend(3u64.to_le_bytes());
+    combine.extend(len.to_le_bytes());
+    assert_eq!(
+        decode_exact::<ProverMessage>(&combine),
+        Err(DecodeError::LengthOverCap {
+            type_name: "ProofToCombine.proof_bytes",
+            len: u64::from(len),
+            cap: MAX_AUTHORIZATION_PROOF_BYTES,
+        })
+    );
+    let mut proven = vec![1];
+    proven.extend(3u64.to_le_bytes());
+    proven.extend(0u64.to_le_bytes());
+    proven.extend(len.to_le_bytes());
+    assert_eq!(
+        decode_exact::<WorkerMessage>(&proven),
+        Err(DecodeError::LengthOverCap {
+            type_name: "WorkerMessage.proof_bytes",
+            len: u64::from(len),
+            cap: MAX_AUTHORIZATION_PROOF_BYTES,
+        })
+    );
+}
+
+#[test]
 fn test_a_combine_message_is_its_job_then_each_proof_with_its_output_and_refuses_bad_proofs() {
     let message = ProverMessage::Combine {
         job: JobId(3),
         first: ProofToCombine {
-            proof_bytes: vec![0xaa, 0xbb],
+            proof_bytes: ProofBytes::new(vec![0xaa, 0xbb]).unwrap(),
             output: [1; 32],
         },
         next: ProofToCombine {
-            proof_bytes: vec![0xcc],
+            proof_bytes: ProofBytes::new(vec![0xcc]).unwrap(),
             output: [2; 32],
         },
     };
@@ -205,7 +233,7 @@ fn test_a_combine_message_is_its_job_then_each_proof_with_its_output_and_refuses
     assert_eq!(message.encode(), expected);
     assert_eq!(decode_exact::<ProverMessage>(&expected), Ok(message));
 
-    // A proof without bytes, one over the cap, and a message cut short are refused.
+    // A proof without bytes is refused.
     let mut empty = vec![2];
     empty.extend(3u64.to_le_bytes());
     empty.extend(0u32.to_le_bytes());
@@ -215,14 +243,6 @@ fn test_a_combine_message_is_its_job_then_each_proof_with_its_output_and_refuses
             type_name: "ProofToCombine.proof_bytes"
         })
     );
-    let mut over = vec![2];
-    over.extend(3u64.to_le_bytes());
-    over.extend(
-        u32::try_from(MAX_AUTHORIZATION_PROOF_BYTES + 1)
-            .unwrap()
-            .to_le_bytes(),
-    );
-    assert!(decode_exact::<ProverMessage>(&over).is_err());
     // At 47 bytes the message is cut after the first proof, with nothing to combine onto it.
     for num_bytes in [1, 9, 13, 15, 47, 51, 52, expected.len() - 1] {
         assert!(
@@ -238,7 +258,7 @@ async fn test_frames_carry_one_message_each_and_are_capped_before_they_are_read(
     let first = WorkerMessage::Hello { format: 2 };
     let second = WorkerMessage::Proven {
         job: JobId(4),
-        proof_bytes: vec![7; 100],
+        proof_bytes: ProofBytes::new(vec![7; 100]).unwrap(),
         proving_ms: 12,
     };
     write_message(&mut near, &first).await.expect("written");

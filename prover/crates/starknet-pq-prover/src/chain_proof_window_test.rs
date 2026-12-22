@@ -1,3 +1,4 @@
+use starknet_pq_authorization_proof::ProofBytes;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::units::Height;
 
@@ -14,7 +15,7 @@ fn proof_at(height: u64, branch: u8) -> HeldChainProof {
     HeldChainProof {
         last: block(height, branch),
         last_height: Height(height),
-        proof_bytes: vec![branch; 4],
+        proof_bytes: ProofBytes::new(vec![branch; 4]).unwrap(),
         output: {
             let mut output = [0; 32];
             output[..8].copy_from_slice(&height.to_be_bytes());
