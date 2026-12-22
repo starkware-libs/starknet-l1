@@ -1,4 +1,4 @@
-"""Tests of push_command.py.
+"""Tests of push_command.py, push_base.py and pre-push.sh.
 
 Run with `python3 -B -m unittest discover -s scripts -p 'push_command_test.py'`.
 """
@@ -402,44 +402,229 @@ EOF
         self.assertEqual(verdict("git push origin HEAD", "/other"), push_command.REFUSAL)
 
 
+LINT_CHECKS = [
+    "fmt --all --check -- --color=never",
+    "clippy --workspace --all-targets --locked -- -D warnings",
+]
+
+
+def pull_request(base, branch="topic", base_name="parent"):
+    return {
+        "headRefName": branch, "isCrossRepository": False,
+        "baseRef": {"name": base_name, "target": {"oid": base}},
+    }
+
+
+class PrePushTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+        self.root = self.directory / "repo"
+        (self.root / "scripts").mkdir(parents=True)
+        for name in ("pre-push.sh", "push_command.py", "push_base.py"):
+            (self.root / "scripts" / name).write_bytes(SCRIPT.with_name(name).read_bytes())
+        self.selected_base = self.directory / "base"
+        self.gh_arguments = self.directory / "gh-arguments"
+        gh = self.directory / "gh"
+        gh.write_text(
+            '#!/bin/sh\nprintf "%s\\n" "$@" > "$GH_ARGUMENTS"\n'
+            'test -n "$GH_RESPONSE" && echo "$GH_RESPONSE"\n'
+        )
+        gh.chmod(0o755)
+        selector = self.root / ".github/scripts/test_selection.py"
+        selector.parent.mkdir(parents=True)
+        selector.write_text(
+            "import os\nimport sys\nfrom pathlib import Path\n"
+            "base = sys.argv[sys.argv.index('--base') + 1]\n"
+            "Path(os.environ['SELECTED_BASE']).write_text(base)\n"
+            "packages = os.environ['TEST_PACKAGES'] if base == 'origin/main' else ''\n"
+            "print('tests=some' if packages else 'tests=none')\n"
+            "print('packages=' + packages)\n"
+            "print('prover=false')\n"
+        )
+        for name in ("cargo", "rustc"):
+            tool = self.directory / name
+            tool.write_text(
+                "#!/bin/sh\n"
+                'if [ -z "$TEST_PACKAGES" ]; then echo "$0" >> "$CHECKS"; exit 1; fi\n'
+                'if [ "$1" = clippy ] && [ "$2" = --workspace ]; then\n'
+                '  case "$DURING_CLIPPY" in\n'
+                '    dirty) touch untracked ;;\n'
+                '    commit) touch change && git add change && git commit -qm change || exit 1 ;;\n'
+                '  esac\n'
+                'fi\n'
+                'case "$*" in\n'
+                '  nextest*|test*) exit 1 ;;\n'
+                '  -vV) echo "$TEST_COMPILER" ;;\n'
+                '  *--version) echo "$*" ;;\n'
+                '  *) echo "$*" >> "$CHECKS" && test "$1" != "$FAIL_CHECK" ;;\n'
+                'esac\n'
+            )
+            tool.chmod(0o755)
+        self.git("init", "-q", "-b", "topic")
+        self.git("config", "user.name", "test")
+        self.git("config", "user.email", "test@example.com")
+        self.git("add", ".")
+        self.git("commit", "-qm", "fixture")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.cache = self.root / ".git/pre-push-checks"
+
+    def git(self, *arguments):
+        return subprocess.check_output(["git", *arguments], cwd=self.root, text=True).strip()
+
+    def check(self, root=None, status=0, command=None, pulls=None, **overrides):
+        checks = self.directory / "checks"
+        checks.write_text("")
+        self.selected_base.write_text("")
+        self.gh_arguments.write_text("")
+        response = {"data": {"repository": {"pullRequests": {"nodes": pulls}}}}
+        hook = ["--hook"] if command else []
+        # Exercise the hook with no Cargo profile or target variables, even on a configured host.
+        environment = {
+            name: value for name, value in os.environ.items()
+            if name not in {"RUSTFLAGS", "RUSTC_WRAPPER"}
+            and not name.startswith(("CARGO_PROFILE_", "CARGO_TARGET_", "CLIPPY_"))
+        }
+        result = subprocess.run(
+            ["bash", "scripts/pre-push.sh", *hook], cwd=root or self.root, capture_output=True, text=True,
+            input=json.dumps({"tool_input": {"command": command}}) if command else None,
+            env={
+                **environment, "PATH": str(self.directory) + os.pathsep + os.environ["PATH"],
+                "GH_ARGUMENTS": str(self.gh_arguments), "SELECTED_BASE": str(self.selected_base),
+                "GH_RESPONSE": json.dumps(response) if pulls is not None else "",
+                "TMPDIR": str(self.directory), "CHECKS": str(checks), "FAIL_CHECK": "",
+                "TEST_PACKAGES": "-p core -p net", "TEST_COMPILER": "rustc 1", "RUSTC": "rustc", "DURING_CLIPPY": "",
+                "CARGO_HOME": str(self.directory / "cargo-home"),
+                **overrides,
+            },
+        )
+        self.assertEqual(result.returncode, status, result.stderr)
+        return checks.read_text().splitlines()
+
+    def prepare_stack(self):
+        self.git("remote", "add", "origin", "https://github.com/team/project.git")
+        self.git("commit", "--allow-empty", "-qm", "parent")
+        self.git("commit", "--allow-empty", "-qm", "topic")
+        return self.git("rev-parse", "HEAD~1")
+
+    def test_selection_uses_the_open_pr_for_the_push_destination(self):
+        parent = self.prepare_stack()
+        lease = f"git push --force-with-lease=refs/heads/topic:{parent} origin HEAD:refs/heads/topic"
+        for command, branch in [(None, "topic"), ("git push origin HEAD:other", "other"), (lease, "topic")]:
+            with self.subTest(command=command):
+                checks = self.check(command=command, pulls=[pull_request(parent, branch)])
+                self.assertEqual(checks, [])
+                self.assertEqual(self.selected_base.read_text(), parent)
+                self.assertLessEqual(
+                    {"api", "graphql", "--hostname", "github.com", "owner=team", "name=project", f"branch={branch}"},
+                    set(self.gh_arguments.read_text().splitlines()),
+                )
+        # Retargeting the wallet-only diff to main must check the inherited Rust changes.
+        retargeted = pull_request(self.git("rev-parse", "origin/main"), base_name="main")
+        self.assertEqual(self.check(pulls=[retargeted]), LINT_CHECKS)
+        self.assertEqual(self.selected_base.read_text(), "origin/main")
+
+    def test_an_implicit_destination_with_a_push_mapping_falls_back_to_main(self):
+        parent = self.prepare_stack()
+        self.git("config", "remote.origin.push", "refs/heads/topic:refs/heads/other")
+        self.assertEqual(self.check(command="git push origin HEAD", pulls=[pull_request(parent)]), LINT_CHECKS)
+        self.assertEqual(self.selected_base.read_text(), "origin/main")
+        self.assertEqual(self.gh_arguments.read_text(), "")
+
+    def test_unverified_bases_fall_back_to_main(self):
+        parent = self.prepare_stack()
+        request = pull_request(parent)
+        unrelated = self.git("commit-tree", "HEAD^{tree}", "-m", "unrelated")
+        for pulls in [
+            None, [], [request, request], [dict(request, isCrossRepository=True)],
+            [pull_request(parent, "other")], [pull_request(self.git("rev-parse", "HEAD"))],
+            [pull_request(unrelated)],
+        ]:
+            with self.subTest(pulls=pulls):
+                self.check(pulls=pulls)
+                self.assertEqual(self.selected_base.read_text(), "origin/main")
+        self.check(command="git push upstream HEAD:topic", pulls=[request])
+        self.assertEqual(self.selected_base.read_text(), "origin/main")
+        self.git("switch", "-q", "--detach")
+        self.check(pulls=[request])
+        self.assertEqual(self.selected_base.read_text(), "origin/main")
+
+    def test_empty_selection_needs_no_tools_log_or_cache(self):
+        self.assertEqual(self.check(TEST_PACKAGES="", TMPDIR=str(self.directory / "absent")), [])
+        self.assertFalse(self.cache.exists())
+
+    def test_clean_worktrees_share_success_for_the_same_tree(self):
+        linked = self.directory / "linked"
+        self.git("worktree", "add", "-q", "--detach", linked)
+        self.git("commit", "--allow-empty", "-qm", "same tree")
+        self.assertEqual(self.check(), LINT_CHECKS)
+        self.assertEqual(self.check(linked), [])
+        (linked / "untracked").touch()
+        self.assertEqual(self.check(linked, status=2), [])
+
+    def test_lint_cache_depends_on_tree_and_build_settings_but_not_package_list(self):
+        self.assertEqual(self.check(), LINT_CHECKS)
+        self.assertEqual(self.check(TEST_PACKAGES="-p other"), [])
+        self.assertEqual(self.check(), [])
+        self.assertEqual(self.check(TEST_COMPILER="rustc 2"), LINT_CHECKS)
+        self.assertEqual(self.check(RUSTFLAGS="-Copt-level=1"), LINT_CHECKS)
+        self.assertEqual(self.check(RUSTFLAGS=""), LINT_CHECKS)
+        self.assertEqual(self.check(CARGO_PROFILE_TEST_OVERFLOW_CHECKS="false"), LINT_CHECKS)
+        self.assertEqual(self.check(CARGO_TARGET_DIR="another-build-directory"), [])
+        (self.root / "change").touch()
+        self.git("add", "change")
+        self.git("commit", "-qm", "different tree")
+        self.assertEqual(self.check(), LINT_CHECKS)
+
+    def test_worktrees_with_different_lint_settings_repeat_the_checks(self):
+        linked = self.directory / "nested/linked"
+        self.git("worktree", "add", "-q", "--detach", linked)
+        self.assertEqual(self.check(), LINT_CHECKS)
+        self.assertEqual(self.check(linked, RUSTC_WRAPPER="wrapper"), LINT_CHECKS)
+        self.assertEqual(self.check(linked, CARGO_HOME=str(self.directory / "other")), LINT_CHECKS)
+        clippy = self.directory / "clippy"
+        clippy.mkdir()
+        self.assertEqual(self.check(linked, CLIPPY_CONF_DIR=str(clippy)), LINT_CHECKS)
+        for limit in (5, 6):
+            (clippy / "clippy.toml").write_text(f"too-many-arguments-threshold = {limit}\n")
+            self.assertEqual(self.check(linked, CLIPPY_CONF_DIR=str(clippy)), LINT_CHECKS)
+            self.assertEqual(self.check(linked, CLIPPY_CONF_DIR=str(clippy)), [])
+        self.assertEqual(self.check(linked), [])
+        for config in (self.directory / "cargo-home/config.toml", linked.parent / ".cargo/config"):
+            config.parent.mkdir()
+            for level in (1, 2):
+                config.write_text(f"[profile.test]\nopt-level = {level}\n")
+                self.assertEqual(self.check(linked), LINT_CHECKS)
+                self.assertEqual(self.check(linked), [])
+
+    def test_changes_during_checks_block_the_push_and_leave_no_marker(self):
+        for change in ("commit", "dirty"):
+            with self.subTest(change=change):
+                self.assertEqual(self.check(DURING_CLIPPY=change, status=2), LINT_CHECKS)
+                self.assertEqual(list(self.cache.glob("*")), [])
+
+    def test_failed_checks_are_retried(self):
+        self.assertEqual(self.check(FAIL_CHECK="clippy", status=2), LINT_CHECKS)
+        self.assertEqual(list(self.cache.glob("*")), [])
+        self.assertEqual(self.check(), LINT_CHECKS)
+
+
 class HookConfigTest(unittest.TestCase):
     def test_detector_reads_the_hook_payload_from_a_subdirectory(self):
         root = SCRIPT.resolve().parents[1]
-        for command, expected in [("git status", "none"), ("git push origin HEAD:work", "push")]:
+        ref = "refs/heads/topic"
+        for command, expected in [
+            ("git status", "none"),
+            ("git push origin HEAD:work", "push origin HEAD:work"),
+            (f"git push --force-with-lease={ref}:{'ab' * 20} origin HEAD:{ref}", f"push origin HEAD:{ref}"),
+        ]:
             result = subprocess.run(
                 ["python3", "-B", SCRIPT], cwd=root,
                 input=json.dumps({"cwd": str(root / "scripts"), "tool_input": {"command": command}}),
                 capture_output=True, text=True, check=True,
             )
             self.assertEqual(result.stdout, expected + "\n")
-
-    def test_empty_selection_needs_neither_nextest_nor_a_log(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "scripts").mkdir()
-            script = root / "scripts/pre-push.sh"
-            script.write_bytes(SCRIPT.with_name("pre-push.sh").read_bytes())
-            cargo = root / "scripts/cargo"
-            cargo.write_text("#!/bin/sh\nexit 1\n")
-            cargo.chmod(0o755)
-            selector = root / ".github/scripts/test_selection.py"
-            selector.parent.mkdir(parents=True)
-            selector.write_text("print('tests=none\\npackages=\\nprover=false')\n")
-            for arguments in [["init", "-q"], ["add", "."], ["commit", "-qm", "fixture"]]:
-                subprocess.run(
-                    ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", *arguments],
-                    cwd=root, check=True,
-                )
-            result = subprocess.run(
-                ["bash", script], cwd=root, capture_output=True, text=True,
-                env={
-                    **os.environ, "TMPDIR": str(root / "absent"),
-                    "PATH": str(script.parent) + os.pathsep + os.environ["PATH"],
-                },
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=root)
-            self.assertEqual((root / ".git/pre-push-passed").read_bytes(), tree)
 
     def test_invalid_input_blocks_instead_of_skipping_the_checks(self):
         result = subprocess.run(

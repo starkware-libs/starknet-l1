@@ -104,22 +104,32 @@ updates the list.
 
 ## Verification
 
-Before claiming work is done, run and read the output of:
+Run `scripts/pre-push.sh` before pushing and read its output. Claude Code and Codex also invoke
+it automatically for Bash commands through `.claude/settings.json` and `.codex/hooks.json`.
+In Codex, trust the project and review the hook with `/hooks` in the CLI. New or changed hooks
+are skipped until trusted.
+
+For a stacked PR the hook compares HEAD with the live tip of its base branch. It uses
+`gh` to check that the destination has one open PR in the same repository and verifies
+the tip is a local ancestor. A manual run checks the current branch. If the lookup fails
+or the base cannot be verified, it compares with `origin/main`.
+
+When the change selects any root packages, the hook runs workspace formatting and Clippy.
+It skips both when none are selected. A failed check or dirty worktree blocks the push.
+Linked worktrees share successful lint checks for the same tree, toolchain and build settings.
+
+Run tests relevant to the change during development and list the commands and results in
+the PR. The hook does not run tests. CI runs the selected root tests and doctests, including
+dependent packages. The additional checks below still apply.
+
+Run `cargo deny check` if installed. CI always runs it. To run the full suite locally, use
 
 ```bash
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo nextest run --workspace --all-targets --locked
 cargo test --doc --workspace --locked
-cargo deny check   # if installed; CI always runs it
 ```
-
-Run `scripts/pre-push.sh` before pushing. Claude Code and Codex also invoke it automatically
-for Bash commands through `.claude/settings.json` and `.codex/hooks.json`. In Codex, trust the
-project and review the hook with `/hooks` in the CLI. New or changed hooks are skipped until trusted.
-When CI selects root packages, the script runs formatting and Clippy across the root workspace,
-then unit and doc tests for the selected packages. It skips all four when CI selects none.
-A failed check or a dirty working tree blocks the push. A successful run is cached by Git tree.
 
 Push in a standalone command with an explicit HEAD refspec, for example
 `git push -u origin HEAD:topic` or `git push origin HEAD`. Supply a literal remote and branch.
@@ -136,8 +146,9 @@ The hook checks Bash tool calls and cannot see arbitrary pushes inside other pro
 checks what reaches the PR.
 
 The prover workspace in `prover/` has its own toolchain, lockfile and `deny.toml`. When a change
-touches it, or a crate it uses by path, run the same commands from inside `prover/` as well, with
-`--run-ignored all` on nextest: its tests that prove are ignored by default because each takes
+touches it or a crate it uses by path, run the full suite from inside `prover/` and add
+`--run-ignored all` to nextest. Run `cargo deny check` there too if installed.
+The proof tests are ignored by default because each takes
 minutes on a CI runner, and so are those that build the standard format's circuits whole, which
 take more memory than a CI runner has. CI skips them all until it has a larger runner
 (`.github/workflows/ci.yml`), so they run only when the author of a change runs them. On a
@@ -150,9 +161,8 @@ minute after the build and reports the step that failed.
 Then read `docs/agents/RELIABILITY_CHECKLIST.md` against your diff and run the checks whose trigger
 matches.
 
-Run all of this before pushing: a push that fails a check you could have run spends review and
-CI time. In the PR description, say how the change was verified: the commands run, the
-checklist rows that applied, or "not verified" with the reason.
+Run the applicable checks before pushing. In the PR description, list the commands run and the
+checklist rows that applied, or say "not verified" with the reason.
 
 If a check still fails after three rounds of fixing, stop and ask a person, with what you tried
 and what you saw. Do not weaken the check, and do not keep guessing.
@@ -199,6 +209,6 @@ unpushed work is CI-verified.
 | `rust-toolchain.toml` | Pinned toolchain; CI installs from it. |
 | `deny.toml` | Supply-chain policy (advisories, licenses, sources). |
 | `.claude/rules/` | Testing and code-style rules. |
-| `scripts/` | `pre-push.sh`: the shared Claude Code and Codex push checks, and `push_command.py`, which tells it whether a command pushes and what. |
+| `scripts/` | `pre-push.sh`: the shared Claude Code and Codex push checks, `push_command.py` for the push destination and `push_base.py` for its comparison base. |
 | `.claude/skills/` | `ship`: the steps from a finished diff to a pushed branch and its PR. `verify`: how to smoke-test a change on a running network (`scripts/verify-devnet.sh`). `simplicity-review`: what an author, and a reviewer of a PR, checks for unnecessary complexity. `reliability-review`: what a reviewer, person or bot, checks on a change to this repository. |
 | `.cursor/BUGBOT.md` | What the review bot prioritises. |

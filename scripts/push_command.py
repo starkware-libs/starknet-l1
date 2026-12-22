@@ -171,7 +171,12 @@ def main():
     if result == REFUSAL:
         print(f"pre-push checks: {result}", file=sys.stderr)
         sys.exit(2)
-    print(result)
+    # Only the two accepted literal forms reach this point with a push verdict.
+    # Both end in the actual remote and HEAD refspec, even for a pinned lease.
+    if result == "push":
+        print(result, *command.split()[-2:])
+    else:
+        print(result)
 
 
 if __name__ == "__main__":

@@ -18,10 +18,10 @@ memory. The steps run in order, and a step that changes code sends you back to s
    apply. Note the checklist rows whose trigger matched: the description names them.
 3. **Design documents.** If behavior changed, update `docs/agents/WORKING_DESIGN.md` or
    `docs/agents/ACCOUNT_TX_DESIGN.md` in the same change (AGENTS.md, golden rules).
-4. **Verify.** Commit, then run `scripts/pre-push.sh`. When CI selects root packages, it runs
-   formatting and Clippy across the workspace and unit and doc tests for those packages.
-   It skips those four checks when CI selects none. A pass is cached per Git tree.
-   Run the remaining checks where they apply.
+4. **Verify.** Run tests relevant to your change during development. Report the commands
+   and results in the PR. Commit, then run `scripts/pre-push.sh`. The hook runs workspace
+   formatting and Clippy when any root package is selected. CI runs the selected tests and
+   doctests. Run the remaining checks where they apply.
    - For changes in `prover/` or crates it uses by path, run the verification commands from
      `prover/`, with `--run-ignored all` on nextest (AGENTS.md, "Verification").
    - For changes to a crate used by a running node or to `scripts/`, follow the `verify` skill
