@@ -7,7 +7,7 @@ use crate::simulator::DEFAULT_SEED;
 use starknet_pq_devnet::chain_params::{
     DEFAULT_BLOCK_INTERVAL_SECS, DEVNET_PARAMS, DIFFICULTY_PERIOD_BLOCKS,
 };
-use starknet_pq_devnet::cli::{USAGE, default_config};
+use starknet_pq_devnet::cli::{USAGE, default_config, parse_args};
 
 fn parse(args: &[&str]) -> Result<Command<TxSimulatorConfig>, CliError> {
     parse_tx_simulator_args(args.iter().map(OsString::from))
@@ -211,6 +211,28 @@ fn test_simulator_settings_do_not_change_the_chain() {
             ..SimulatorConfig::default()
         }
     );
+}
+
+#[test]
+fn the_source_key_file_is_the_simulator_s_own_flag() {
+    let config = parsed(&["--source-key-file", "/keys/source-key"]);
+    assert_eq!(
+        config.simulator.source_key_file,
+        Some(PathBuf::from("/keys/source-key"))
+    );
+    assert_eq!(parsed(&[]).simulator.source_key_file, None);
+    assert_eq!(
+        parse(&["--source-key-file"]),
+        Err(CliError::MissingValue {
+            flag: "--source-key-file".to_string()
+        })
+    );
+    // A node takes no private key.
+    assert_eq!(
+        parse_args(["run", "--source-key-file", "/keys/source-key"].map(OsString::from)),
+        Err(CliError::UnknownFlag("--source-key-file".to_string()))
+    );
+    assert!(!USAGE.contains("--source-key-file"));
 }
 
 #[test]

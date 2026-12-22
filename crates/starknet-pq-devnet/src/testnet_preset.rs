@@ -12,7 +12,7 @@ use starknet_pq_p2p::units::NetworkId;
 
 use crate::chain_params::{
     ChainParams, DEFAULT_BLOCK_INTERVAL_SECS, DEFAULT_FEE_PARAMS, DIFFICULTY_PERIOD_BLOCKS,
-    FUNDED_BALANCE,
+    FUNDED_BALANCE, FundedAccounts,
 };
 
 /// Which network a node joins.
@@ -24,6 +24,18 @@ pub enum NetworkChoice {
     /// A development network (`--devnet`): of the node's own parameters, funding the accounts
     /// whose keys anyone can derive from them.
     Devnet,
+}
+
+impl NetworkChoice {
+    /// What the network's genesis funds, each account with its balance: the preset's for
+    /// [`Self::Testnet`], deriving no key, else the funded accounts of `params`. The simulator's
+    /// source is at [`SIMULATOR_SOURCE`](crate::chain_params::SIMULATOR_SOURCE).
+    pub fn genesis_accounts(self, params: &ChainParams) -> Vec<(Address, Amount)> {
+        match self {
+            Self::Testnet => TESTNET_GENESIS_ACCOUNTS.to_vec(),
+            Self::Devnet => FundedAccounts::new(params).genesis_accounts(),
+        }
+    }
 }
 
 /// The testnet's parameters.

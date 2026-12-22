@@ -5,8 +5,10 @@
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
-pub use starknet_pq_devnet_accounts::{FUNDED_KEY_TAG, RECOVERED_ACCOUNT_INDEX, has_long_delay};
-use starknet_pq_devnet_accounts::{devnet_seed, funded_policy, funded_seed};
+pub use starknet_pq_devnet_accounts::{
+    FUNDED_KEY_TAG, RECOVERED_ACCOUNT_INDEX, SeedSource, has_long_delay,
+};
+use starknet_pq_devnet_accounts::{funded_policy, funded_seed};
 use starknet_pq_ledger_core::{
     AccountPolicy, Amount, BLOCK_GAS_LIMIT, DelayParams, FeeParams, GasPrice, SigningKey,
     UNIT_DECIMALS,
@@ -70,9 +72,8 @@ pub const FUNDED_BALANCE: Amount = Amount(10_000_000_000 * 10_u128.pow(UNIT_DECI
 /// Each simulator worker starts with this amount.
 pub const WORKER_BALANCE: Amount = Amount(1_000 * 10_u128.pow(UNIT_DECIMALS));
 const WORKER_KEY_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-WORKER/v0");
-/// Domain tag of the seed of the key a recovery of [`RECOVERED_ACCOUNT_INDEX`] installs,
-/// `H(tag, network id, index, counter)` as a funded account's key seed is under
-/// [`FUNDED_KEY_TAG`], so that anyone can derive it too.
+/// Domain tag of the seed of the key a recovery of [`RECOVERED_ACCOUNT_INDEX`] installs, which
+/// [`SeedSource::seed`] derives. Anyone can derive it too under [`SeedSource::Public`].
 pub const RECOVERY_KEY_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-RECOVERY-KEY/v0");
 
 // What a devnet node chooses for itself, which other nodes need not share: in the order of
@@ -206,10 +207,10 @@ impl ChainParams {
         funded_seed(self.network.0, scheme_index, scheme)
     }
 
-    /// The worker key for this network, stable instance and index.
-    pub fn worker_key(&self, id: u32, index: usize) -> SigningKey {
+    /// The worker key for this network, stable instance and index, its seed from `seeds`.
+    pub fn worker_key(&self, seeds: &SeedSource, id: u32, index: usize) -> SigningKey {
         let (scheme, _) = self.funded_account(account_index(index));
-        let seed = devnet_seed(
+        let seed = seeds.seed(
             WORKER_KEY_TAG,
             self.network.0,
             simulator_index(id, index),
@@ -318,7 +319,8 @@ pub const DEVNET_PARAMS: ChainParams = ChainParams {
 };
 
 /// Deterministic development keys, including the policies workers install at nonce zero.
-/// All of these keys are public test fixtures.
+/// All of these keys are public test fixtures, except those of workers whose seeds come from a
+/// secret ([`SeedSource::Secret`]).
 #[derive(Default)]
 pub struct FundedAccounts {
     keys: Vec<Arc<SigningKey>>,
@@ -334,21 +336,28 @@ impl FundedAccounts {
         Self::derive(params, NUM_FUNDED_ACCOUNTS, None)
     }
 
-    /// The first `count` accounts: the funded ones for `instance` `None`, or the workers of
-    /// transaction simulator `instance`.
-    pub fn derive(params: &ChainParams, count: usize, instance: Option<u32>) -> Self {
+    /// The first `count` accounts: the funded ones for `workers` `None`, whose keys anyone can
+    /// derive, or the workers of the transaction simulator instance it names, their seeds from
+    /// the source beside it.
+    pub fn derive(params: &ChainParams, count: usize, workers: Option<(&SeedSource, u32)>) -> Self {
         let mut accounts = Self::default();
-        accounts.extend(params, instance, count);
+        accounts.extend(params, workers, count);
         accounts
     }
 
-    /// Grows the workers of transaction simulator `instance` to `count`, keeping the keys it
-    /// holds.
-    pub fn extend_workers(&mut self, params: &ChainParams, instance: u32, count: usize) {
-        self.extend(params, Some(instance), count);
+    /// Grows the workers of transaction simulator `instance` to `count`, the new seeds from
+    /// `seeds`, keeping the keys it holds.
+    pub fn extend_workers(
+        &mut self,
+        params: &ChainParams,
+        seeds: &SeedSource,
+        instance: u32,
+        count: usize,
+    ) {
+        self.extend(params, Some((seeds, instance)), count);
     }
 
-    fn extend(&mut self, params: &ChainParams, instance: Option<u32>, count: usize) {
+    fn extend(&mut self, params: &ChainParams, workers: Option<(&SeedSource, u32)>, count: usize) {
         let start = self.len();
         let Some(num_accounts) = count.checked_sub(start).filter(|&num| num > 0) else {
             return;
@@ -357,8 +366,8 @@ impl FundedAccounts {
             let index = start
                 .checked_add(offset)
                 .expect("below the requested count");
-            if let Some(id) = instance {
-                return Arc::new(params.worker_key(id, index));
+            if let Some((seeds, id)) = workers {
+                return Arc::new(params.worker_key(seeds, id, index));
             }
             let (scheme, scheme_index) = params.funded_account(account_index(index));
             let seed = params.funded_seed(scheme, scheme_index);
@@ -401,14 +410,15 @@ impl FundedAccounts {
         }
         if (account_index(start)..account_index(count)).contains(&RECOVERED_ACCOUNT_INDEX) {
             let (scheme, _) = params.funded_account(RECOVERED_ACCOUNT_INDEX);
-            let index = instance.map_or(RECOVERED_ACCOUNT_INDEX, |id| {
-                simulator_index(
-                    id,
-                    usize::try_from(RECOVERED_ACCOUNT_INDEX)
-                        .expect("the recovered account fits in memory"),
-                )
-            });
-            let seed = devnet_seed(RECOVERY_KEY_TAG, params.network.0, index, scheme);
+            let (seeds, index) = workers.map_or(
+                (&SeedSource::Public, RECOVERED_ACCOUNT_INDEX),
+                |(seeds, id)| {
+                    let position = usize::try_from(RECOVERED_ACCOUNT_INDEX)
+                        .expect("the recovered account fits in memory");
+                    (seeds, simulator_index(id, position))
+                },
+            );
+            let seed = seeds.seed(RECOVERY_KEY_TAG, params.network.0, index, scheme);
             self.recovery_key = Some(Arc::new(
                 SigningKey::from_seed(scheme, &seed).expect("the seed has the scheme's length"),
             ));

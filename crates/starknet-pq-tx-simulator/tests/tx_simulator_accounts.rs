@@ -5,12 +5,15 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use starknet_pq_devnet::chain_params::{
-    ChainParams, DEFAULT_FEE_PARAMS, FUNDED_BALANCE, FundedAccounts, reward_address,
+    ChainParams, DEFAULT_FEE_PARAMS, FUNDED_BALANCE, FundedAccounts, SeedSource, reward_address,
+    simulator_index,
 };
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_devnet::testnet_preset::NetworkChoice;
-use starknet_pq_ledger_core::{FeeParams, GasPrice};
+use starknet_pq_devnet_accounts::funded_seed;
+use starknet_pq_key_file::AccountKeyFile;
+use starknet_pq_ledger_core::{Amount, DomainTag, FeeParams, GasPrice, SigningKey, UNIT_DECIMALS};
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::AccountRecord;
 use starknet_pq_p2p::transaction::{Nonce, SignatureScheme};
@@ -19,15 +22,19 @@ use starknet_pq_producer::runner::RunError;
 use starknet_pq_tx_simulator::simulator::SimulatorConfig;
 use starknet_pq_tx_simulator::tx_simulator::{self, TxSimulator, TxSimulatorConfig};
 use tempfile::tempdir;
+use zeroize::Zeroizing;
 
 const WAIT: Duration = Duration::from_secs(120);
+const SCHEME: SignatureScheme = SignatureScheme::SlhBlake2s128s;
+/// What the source gives each distributor: 1,000,000 STRK.
+const DISTRIBUTOR_BALANCE: Amount = Amount(1_000_000 * 10_u128.pow(UNIT_DECIMALS));
 const PARAMS: ChainParams = ChainParams {
     network: NetworkId(46),
     // Tests run unoptimized but for the hash itself: a block every few hundred milliseconds.
     difficulty: 100_000,
     fee_params: DEFAULT_FEE_PARAMS,
     // One scheme: the test does not depend on it.
-    schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
+    schemes: SchemeSet::single(SCHEME),
     block_interval_secs: 10,
     difficulty_period_blocks: None,
 };
@@ -66,8 +73,15 @@ fn tx_simulator_config(peers: Vec<SocketAddr>, id: u32) -> TxSimulatorConfig {
             payment_interval: Duration::from_millis(50),
             split_accounts: false,
             seed: 3,
+            source_key_file: None,
         },
     }
+}
+
+/// The key of the devnet's genesis account `index`: 0 is the faucet, 1 the simulator's source.
+fn genesis_key(index: u64) -> AccountKeyFile {
+    AccountKeyFile::from_seed(SCHEME, &funded_seed(PARAMS.network.0, index, SCHEME))
+        .expect("funded_seed gives a seed of the scheme's length")
 }
 
 async fn wait_for(simulator: &TxSimulator, num_active_accounts: usize, confirmed: u64) {
@@ -137,7 +151,7 @@ async fn test_two_simulators_fund_independent_accounts_and_reload_without_a_rese
     // A bad reload must not resume a paused simulator.
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert_eq!(first.stats().sent, before.sent);
-    let new_worker = PARAMS.worker_key(1, 4).address();
+    let new_worker = PARAMS.worker_key(&SeedSource::Public, 1, 4).address();
     assert_eq!(
         producer.handle().account(new_worker).await.unwrap(),
         AccountRecord::default()
@@ -184,4 +198,103 @@ async fn the_simulator_refuses_a_price_its_funded_accounts_cannot_afford() {
         error.to_string(),
         "the worker balance cannot cover the first simulator cycle at this minimum price"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_simulator_with_a_source_key_funds_no_account_anyone_can_derive() {
+    let producer = launch(&config(vec![], true)).await.unwrap();
+    let address = producer.handle().local_addr().unwrap();
+    let miner = LocalMiner::launch(&producer, reward_address(1))
+        .await
+        .unwrap();
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("source-key");
+    let source_key = genesis_key(1);
+    fs::write(&path, source_key.to_line().as_bytes()).unwrap();
+    let mut simulator_config = tx_simulator_config(vec![address], 1);
+    simulator_config.simulator.source_key_file = Some(path);
+    let simulator = tx_simulator::launch(&simulator_config).await.unwrap();
+    wait_for(&simulator, 3, 4).await;
+
+    let source = source_key.signing_key().address();
+    assert_eq!(
+        producer.handle().account(source).await.unwrap().nonce,
+        Nonce(1)
+    );
+    let seeds = SeedSource::Secret(Zeroizing::new(source_key.seed().to_vec()));
+    for index in 0..3 {
+        let worker = PARAMS.worker_key(&seeds, 1, index).address();
+        let record = producer.handle().account(worker).await.unwrap();
+        assert!(record.balance > Amount(0), "worker {index} has no funds");
+        let public_worker = PARAMS.worker_key(&SeedSource::Public, 1, index).address();
+        assert_eq!(
+            producer.handle().account(public_worker).await.unwrap(),
+            AccountRecord::default(),
+            "worker {index}"
+        );
+    }
+    // The money passed through the secret distributors, not those anyone can derive.
+    let distributor = |seeds: &SeedSource, index| {
+        let seed = seeds.seed(
+            DomainTag::new("SNPQ/DEVNET-DISTRIBUTOR/v0"),
+            PARAMS.network.0,
+            simulator_index(1, index),
+            SCHEME,
+        );
+        SigningKey::from_seed(SCHEME, &seed).unwrap().address()
+    };
+    for index in 0..16 {
+        let record = producer
+            .handle()
+            .account(distributor(&seeds, index))
+            .await
+            .unwrap();
+        // Distributor 0 paid the three workers, and the others paid nobody.
+        if index == 0 {
+            assert!(
+                (Amount(1)..DISTRIBUTOR_BALANCE).contains(&record.balance),
+                "distributor 0 has {:?}",
+                record.balance
+            );
+        } else {
+            assert_eq!(record.balance, DISTRIBUTOR_BALANCE, "distributor {index}");
+        }
+        assert_eq!(
+            producer
+                .handle()
+                .account(distributor(&SeedSource::Public, index))
+                .await
+                .unwrap(),
+            AccountRecord::default(),
+            "distributor {index}"
+        );
+    }
+    simulator.shutdown().await;
+    miner.shutdown().await;
+    producer.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_simulator_with_another_account_s_key_stops_before_it_opens_storage() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("source-key");
+    let faucet_key = genesis_key(0);
+    fs::write(&path, faucet_key.to_line().as_bytes()).unwrap();
+    let data_dir = directory.path().join("data");
+    let mut simulator_config = tx_simulator_config(vec![], 1);
+    simulator_config.node.data_dir = Some(data_dir.clone());
+    simulator_config.simulator.source_key_file = Some(path);
+    let Err(error) = tx_simulator::launch(&simulator_config).await else {
+        panic!("the simulator started with the faucet's key");
+    };
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "the source key file holds the key of {}, but this network's genesis funds the \
+             simulator at {}",
+            faucet_key.signing_key().address(),
+            genesis_key(1).signing_key().address()
+        )
+    );
+    assert!(!data_dir.exists());
 }

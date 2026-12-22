@@ -312,11 +312,11 @@ fn test_growing_a_simulator_keeps_its_keys_and_separates_instances() {
     let params = params(7, 10);
     let genesis = FundedAccounts::derive(&params, 8, None);
     let mut first = FundedAccounts::default();
-    first.extend_workers(&params, 1, 2);
+    first.extend_workers(&params, &SeedSource::Public, 1, 2);
     let before = first.shared_key(0);
-    first.extend_workers(&params, 1, 6);
-    let restarted = FundedAccounts::derive(&params, 6, Some(1));
-    let other = FundedAccounts::derive(&params, 6, Some(2));
+    first.extend_workers(&params, &SeedSource::Public, 1, 6);
+    let restarted = FundedAccounts::derive(&params, 6, Some((&SeedSource::Public, 1)));
+    let other = FundedAccounts::derive(&params, 6, Some((&SeedSource::Public, 2)));
     assert!(Arc::ptr_eq(&before, &first.shared_key(0)));
     assert_eq!(first.len(), 6);
     for index in 0..6 {

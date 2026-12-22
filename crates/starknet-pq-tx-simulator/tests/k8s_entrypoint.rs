@@ -235,6 +235,32 @@ fn test_simulator_pods_isolate_their_keys_and_mount_live_settings() {
     }
 }
 
+#[test]
+fn only_the_simulator_s_pod_is_given_the_source_key_file() {
+    let source_key = ("SOURCE_KEY_FILE", "/keys/source-key");
+    let simulator = parsed_simulator(&[("ROLE", "tx-simulator"), source_key]);
+    assert_eq!(
+        simulator.source_key_file,
+        Some(PathBuf::from("/keys/source-key"))
+    );
+    // Unset and empty alike, the simulator keeps to the keys anyone can derive.
+    for env in [
+        &[("ROLE", "tx-simulator")][..],
+        &[("ROLE", "tx-simulator"), ("SOURCE_KEY_FILE", "")],
+    ] {
+        assert_eq!(parsed_simulator(env).source_key_file, None);
+    }
+    for role in ["producer", "miner", "sync", "prover", "prover-worker"] {
+        let env = [("ROLE", role), ("POD_NAME", "producer-0")];
+        assert_eq!(
+            command_line(&[env[0], env[1], source_key]),
+            command_line(&env),
+            "{role}"
+        );
+        assert!(command_line(&env).is_ok(), "{role}");
+    }
+}
+
 /// A producer serves the API, where API_PORT says; no other pod does, and there is no pod of its
 /// own for it.
 #[test]

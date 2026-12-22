@@ -22,6 +22,7 @@ const SIMULATOR_FLAGS_WITH_VALUES: &[&str] = &[
     "--simulator-id",
     "--simulator-settings",
     "--seed",
+    "--source-key-file",
 ];
 
 /// The usage text of `spq-tx-simulator`.
@@ -30,6 +31,7 @@ pub const TX_SIMULATOR_USAGE: &str = concat!(
 usage: spq-tx-simulator [--listen ADDR] [--peer ADDR]... [--txs-per-block N]
                         [--seed N] [--split-accounts] [--simulator-id N]
                         [--simulator-settings FILE] [--tx-simulator-accounts N]
+                        [--source-key-file FILE]
                         [--data-dir DIR] [--devnet] [--block-interval-secs N] [--difficulty N]
                         [--fixed-difficulty] [--min-price N] [--max-price N] [--scheme NAME[,NAME]]
                         [--network N] [--metrics-listen ADDR] [--api-listen ADDR]
@@ -39,8 +41,9 @@ usage: spq-tx-simulator [--listen ADDR] [--peer ADDR]... [--txs-per-block N]
 
 `spq-tx-simulator` runs the transaction simulator of a Starknet L1 development network: a node
 that follows the chain, keeps no pool of other people's transactions, and sends fabricated
-payments signed with keys anyone can derive. It funds its own workers from a shared genesis
-source. Give each instance a stable, unique --simulator-id on the network.
+payments. It funds its own workers from a shared genesis source. Anyone can derive all of its
+keys, unless it is given the source's key with --source-key-file; for now anyone can derive that
+one too. Give each instance a stable, unique --simulator-id on the network.
 
 ",
     starknet_pq_devnet::network_rule!(),
@@ -64,6 +67,11 @@ source. Give each instance a stable, unique --simulator-id on the network.
                         Changing either setting requires a restart and can change addresses.
                         Overrides --tx-simulator-accounts and --txs-per-block. Zero pauses load
   --seed N              seed of the fabricated payments (default 2026)
+  --source-key-file FILE
+                        the private key of the genesis account that funds the simulator, as
+                        spq-keygen writes it. The simulator derives all its other keys from it,
+                        so its accounts are others than without the flag. Read once, at startup.
+                        A key of another account is refused
 ",
     starknet_pq_devnet::node_flags!(),
     starknet_pq_devnet::run_and_proof_flags!(),
@@ -130,6 +138,7 @@ pub fn parse_tx_simulator_args(
                     .expect("checked against the simulator id limit");
             }
             "--simulator-settings" => simulator.settings = Some(PathBuf::from(value)),
+            "--source-key-file" => simulator.source_key_file = Some(PathBuf::from(value)),
             _ => simulator.seed = parse_in_range(&flag, value, 0, u64::MAX)?,
         }
     }

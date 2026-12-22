@@ -15,6 +15,13 @@ images:
   prover: {repository: "", tag: ""}
   pullPolicy: IfNotPresent
 
+# Private keys come from a secret store through the External Secrets Operator, which the cluster
+# must then run; the chart itself never holds one.
+externalSecrets:
+  # The name of the ClusterSecretStore to read them from. Required with
+  # simulator.sourceKeySecret.
+  store: ""
+
 # The network's parameters, in the ConfigMap every pod reads. They MUST be identical in the
 # values of every cluster of the network: a node with another one is on another chain.
 network:
@@ -100,6 +107,12 @@ simulator:
   #   schemeProbabilities: {SLH-BLAKE2s-128s: 80, SLH-BLAKE2s-128f: 20}
   schemeProbabilities: {}
   splitAccounts: true
+  # The name, in externalSecrets.store, of the secret that holds the private key of the genesis
+  # account that funds the simulator, one line as spq-keygen writes it. The simulator derives all
+  # its other keys from it, and reads it only when it starts. Empty: anyone can derive its keys.
+  # For now anyone can derive that account's own key too, so the keys are public either way
+  # (docs/DEVNET.md).
+  sourceKeySecret: ""
   storage:
     size: 20Gi
     className: ""

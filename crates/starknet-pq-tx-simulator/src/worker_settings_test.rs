@@ -12,14 +12,14 @@ fn scheme_selection_is_independent_of_the_policy() {
         single_key: true,
         ..WorkerSettings::default()
     };
-    let workers = single.accounts(&params, 0, 0..2);
+    let workers = single.accounts(&params, &SeedSource::Public, 0, 0..2);
     assert_eq!(workers[0].key().scheme(), blake);
     assert_eq!(workers[1].key().scheme(), sha);
     let mixed = WorkerSettings {
         single_key: false,
         scheme_probabilities: serde_json::from_str(r#"{"SLH-DSA-SHA2-128f":100}"#).unwrap(),
     };
-    let workers = mixed.accounts(&params, 0, 0..6);
+    let workers = mixed.accounts(&params, &SeedSource::Public, 0, 0..6);
     assert_eq!(
         workers.iter().map(|w| w.key().scheme()).collect::<Vec<_>>(),
         [sha; 6]
@@ -30,7 +30,7 @@ fn scheme_selection_is_independent_of_the_policy() {
         Some(workers[0].address())
     );
     assert_eq!(workers[5].recovery_key().unwrap().scheme(), sha);
-    let suffix = mixed.accounts(&params, 0, 3..6);
+    let suffix = mixed.accounts(&params, &SeedSource::Public, 0, 3..6);
     assert_eq!(suffix[0].policy(), workers[3].policy());
     assert_eq!(
         suffix[2].recovery_key().unwrap().address(),

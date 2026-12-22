@@ -2,7 +2,7 @@
 //! simulator's wallet sending fabricated payments on it, built on the node's run loop as any
 //! process built on the devnet is ([`RunExtras`]).
 
-use std::io::Write;
+use std::io::{self, Write};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -57,9 +57,10 @@ impl TxSimulator {
 /// # Errors
 ///
 /// The simulator's settings are invalid, its workers' balance cannot cover the first cycle at
-/// the network's minimum price, or the node could not be launched.
+/// the network's minimum price or its source key was refused, all before the node opens its
+/// storage; or the node could not be launched.
 pub async fn launch(config: &TxSimulatorConfig) -> Result<TxSimulator, RunError> {
-    let workload = Workload::new(&config.simulator, config.node.params)?;
+    let workload = workload(config).await?;
     let simulator = workload.simulator();
     let node = launch_node(&config.node).await?;
     let task = workload.spawn(node.handle().clone());
@@ -76,13 +77,13 @@ pub async fn launch(config: &TxSimulatorConfig) -> Result<TxSimulator, RunError>
 /// # Errors
 ///
 /// The simulator's settings are invalid, its workers' balance cannot cover the first cycle at
-/// the network's minimum price, the payments stopped because the node did, or as
-/// [`starknet_pq_devnet::devnet_producer::run`].
+/// the network's minimum price, its source key was refused, the payments stopped because the node
+/// did, or as [`starknet_pq_devnet::devnet_producer::run`].
 pub async fn run(
     config: &TxSimulatorConfig,
     out: &mut (impl Write + ?Sized),
 ) -> Result<Status, RunError> {
-    let workload = Workload::new(&config.simulator, config.node.params)?;
+    let workload = workload(config).await?;
     let metrics_of = workload.simulator();
     let status_of = workload.simulator();
     let extras = RunExtras {
@@ -99,6 +100,15 @@ pub async fn run(
         on_launch: Some(Box::new(move |handle| workload.spawn(handle))),
     };
     run_with(&config.node, out, extras).await
+}
+
+/// The workload of `config`, made on a thread that may block: it reads files and derives keys.
+async fn workload(config: &TxSimulatorConfig) -> io::Result<Workload> {
+    let simulator = config.simulator.clone();
+    let (network, params) = (config.node.network, config.node.params);
+    tokio::task::spawn_blocking(move || Workload::new(&simulator, network, params))
+        .await
+        .expect("making a workload does not panic")
 }
 
 /// What the simulator adds to its node's status line: its figures `stats`.

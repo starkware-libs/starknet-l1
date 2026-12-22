@@ -9,7 +9,7 @@ use std::sync::Arc;
 use super::*;
 use crate::wallet::{Wallet, WalletConfig, wallet_accounts_from};
 use starknet_pq_devnet::chain_params::{
-    ChainParams, DEFAULT_FEE_PARAMS, FundedAccounts, WORKER_BALANCE,
+    ChainParams, DEFAULT_FEE_PARAMS, FundedAccounts, SeedSource, WORKER_BALANCE,
 };
 
 /// The gas of a fabricated payment signed by the owner alone: one signature verification, the
@@ -37,7 +37,7 @@ fn accounts() -> Arc<FundedAccounts> {
             difficulty_period_blocks: None,
         },
         32,
-        Some(0),
+        Some((&SeedSource::Public, 0)),
     ))
 }
 

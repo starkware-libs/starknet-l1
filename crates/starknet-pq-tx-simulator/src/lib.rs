@@ -1,6 +1,7 @@
 //! `spq-tx-simulator`, the transaction simulator of a Starknet L1 development network: a devnet
-//! node that produces no blocks, with a wallet that signs and sends fabricated payments from the
-//! accounts anyone can derive, in place of real users.
+//! node that produces no blocks, with a wallet that signs and sends fabricated payments in place
+//! of real users, from accounts anyone can derive or, given its source account's key in a file,
+//! from accounts only that key's holder can derive.
 //!
 //! It is its own crate so that the node, `starknet-pq-devnet`, links none of it (CI checks):
 //!
@@ -16,6 +17,7 @@
 pub mod fake_payments;
 pub mod simulator;
 mod simulator_funding;
+mod simulator_keys;
 pub mod tx_simulator;
 pub mod tx_simulator_cli;
 pub mod wallet;

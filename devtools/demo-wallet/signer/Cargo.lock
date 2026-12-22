@@ -595,6 +595,7 @@ name = "starknet-pq-devnet-accounts"
 version = "0.1.0"
 dependencies = [
  "starknet-pq-ledger-core",
+ "zeroize",
 ]
 
 [[package]]

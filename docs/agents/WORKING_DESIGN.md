@@ -321,7 +321,11 @@ through them (`Executor::apply_kinds`, item 34):
       entire signed copy when a signer does not resolve to a key of the policy in force
       or the proof scheme cannot cover every signature (8.2–8.3).
     - **Devnet.** Genesis gives the demo faucet and the simulator source 10 billion STRK each.
-      Each simulator funds its own worker accounts using transfers. Worker
+      Each simulator funds its own worker accounts using transfers. Anyone can derive the keys of
+      its accounts, unless it is given the source's private key in a file (`--source-key-file`): it
+      then derives the seeds of all its other keys from that key's seed
+      (`SeedSource` in `starknet-pq-devnet-accounts`). For now anyone can derive the source's key
+      too, on a devnet and on the testnet, so those accounts are no safer yet. Worker
       indices start at zero in each instance. By default, even accounts keep the
       initial policy and odd accounts install a policy with account 0 as guardian for transfers.
       The first transfer and change rows wait ten minutes at indices 1 modulo 4

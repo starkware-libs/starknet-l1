@@ -8,9 +8,9 @@ use std::thread;
 use serde::de::{Error, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use starknet_pq_devnet::chain_params::{
-    ChainParams, RECOVERED_ACCOUNT_INDEX, account_index, simulator_index,
+    ChainParams, RECOVERED_ACCOUNT_INDEX, SeedSource, account_index, simulator_index,
 };
-use starknet_pq_devnet_accounts::{devnet_seed, funded_policy};
+use starknet_pq_devnet_accounts::funded_policy;
 use starknet_pq_ledger_core::{
     AccountPolicy, DomainTag, LedgerHash, LedgerHasher, SchemeSet, SignatureScheme, SigningKey,
 };
@@ -33,10 +33,12 @@ pub(crate) struct WorkerSettings {
 
 impl WorkerSettings {
     /// Derive only the new suffix. A configured worker has its own key space so it
-    /// never inherits an incompatible policy from a previous workload.
+    /// never inherits an incompatible policy from a previous workload. Every key's seed is
+    /// from `seeds`.
     pub(crate) fn accounts(
         self,
         params: &ChainParams,
+        seeds: &SeedSource,
         instance: u32,
         range: Range<usize>,
     ) -> Vec<WalletAccount> {
@@ -48,7 +50,7 @@ impl WorkerSettings {
             // The lower 16 bits hold the bounded worker index.
             let key_position =
                 guardian_tag.map_or(index, |tag_byte| (usize::from(tag_byte) << 16) | index);
-            let seed = devnet_seed(
+            let seed = seeds.seed(
                 tag,
                 params.network.0,
                 simulator_index(instance, key_position),

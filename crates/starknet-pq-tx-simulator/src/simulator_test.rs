@@ -1,6 +1,7 @@
 use super::*;
 use crate::wallet::WalletAccount;
 use crate::wallet_loop::OrderSource;
+use starknet_pq_devnet::chain_params::SeedSource;
 use starknet_pq_devnet::cli::default_config;
 use starknet_pq_ledger_core::{
     AccountRecord, Action, NetworkId, Nonce, RoleLists, SchemeSet, SignatureScheme,
@@ -243,7 +244,7 @@ fn invalid_worker_settings_are_rejected_before_launch() {
             format!(r#"{{"active_accounts":2,"target_tps":1,{entry}}}"#),
         )
         .unwrap();
-        let Err(error) = Workload::new(&config, params) else {
+        let Err(error) = Workload::new(&config, NetworkChoice::Devnet, params) else {
             panic!("accepted invalid setting {entry}");
         };
         assert_eq!(error.kind(), kind, "{entry}");
@@ -295,10 +296,10 @@ fn weighted_workers_keep_their_scheme_on_growth_and_restart_and_sign_alone() {
         schemes: SchemeSet::new(&[blake, sha]).unwrap(),
         ..default_config().params
     };
-    let mut workload = Workload::new(&config, params).unwrap();
+    let mut workload = Workload::new(&config, NetworkChoice::Devnet, params).unwrap();
     let settings = workload.load.workers;
-    let mut accounts = settings.accounts(&params, config.id, 0..2);
-    accounts.extend(settings.accounts(&params, config.id, 2..6));
+    let mut accounts = settings.accounts(&params, &SeedSource::Public, config.id, 0..2);
+    accounts.extend(settings.accounts(&params, &SeedSource::Public, config.id, 2..6));
     let addresses = |workers: &[WalletAccount]| {
         workers
             .iter()
@@ -307,7 +308,7 @@ fn weighted_workers_keep_their_scheme_on_growth_and_restart_and_sign_alone() {
     };
     assert_eq!(
         addresses(&accounts),
-        addresses(&settings.accounts(&params, config.id, 0..6))
+        addresses(&settings.accounts(&params, &SeedSource::Public, config.id, 0..6))
     );
     assert_eq!(
         accounts

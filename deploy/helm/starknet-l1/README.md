@@ -29,6 +29,7 @@ Required, with no default. The render fails without them:
 - `api.globalStaticIPName`, while `api.ingress.enabled` is on, and `api.tls.secretName` with
   `api.tls.enabled`. With `api.tls.clusterIssuer`, a cert-manager ClusterIssuer fills that Secret
   for `api.tls.hosts`, which it then requires.
+- `externalSecrets.store`, with `simulator.sourceKeySecret`.
 
 Usually set: `peers`, the `IPv4:port` P2P addresses of the other clusters' producers.
 
@@ -56,6 +57,17 @@ the simulator picks up the settings without a restart. Set accounts or targetTps
 to pause. `simulator.schemeProbabilities` sets the percentage of accounts that sign with
 each scheme and restarts the simulator when it changes. Left empty, the accounts take the
 network's schemes in turn. See [simulator settings](../../../docs/DEVNET.md#configure-a-simulator).
+
+**The simulator's keys.** Anyone can derive them, unless `simulator.sourceKeySecret` names a
+secret that holds the private key of the genesis account that funds the simulator
+([making one](../../../docs/DEVNET.md#making-an-account-key)). The chart then makes an
+`ExternalSecret`, for which the cluster must run the External Secrets Operator with a
+`ClusterSecretStore` named `externalSecrets.store`, and mounts the key in the simulator's pod
+alone, at `/keys`. The simulator derives all its other keys from it, so its accounts are others
+than without it, and does not start with the key of another account. It reads the key only when it
+starts: naming another secret restarts it, a new version of the same secret does not. For now anyone can derive that account's own key too, on a devnet and on the testnet, so
+the simulator's accounts are no safer with it
+([more](../../../docs/DEVNET.md#configure-a-simulator)).
 
 Leave `prover.enabled: false` in all clusters but one so only one prover handles
 each range.

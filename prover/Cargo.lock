@@ -396,6 +396,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "base16ct"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd307490d624467aa6f74b0eabb77633d1f758a7b25f12bceb0b22e08d9726f6"
+
+[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3096,6 +3102,18 @@ name = "starknet-pq-devnet-accounts"
 version = "0.1.0"
 dependencies = [
  "starknet-pq-ledger-core",
+ "zeroize",
+]
+
+[[package]]
+name = "starknet-pq-key-file"
+version = "0.1.0"
+dependencies = [
+ "base16ct",
+ "getrandom 0.3.4",
+ "starknet-pq-devnet-accounts",
+ "starknet-pq-ledger-core",
+ "zeroize",
 ]
 
 [[package]]
@@ -3247,6 +3265,7 @@ dependencies = [
  "serde_json",
  "starknet-pq-devnet",
  "starknet-pq-devnet-accounts",
+ "starknet-pq-key-file",
  "starknet-pq-ledger-core",
  "starknet-pq-metrics",
  "starknet-pq-net",
@@ -3254,6 +3273,7 @@ dependencies = [
  "starknet-pq-producer",
  "tokio",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use starknet_pq_devnet_accounts::devnet_seed;
+use crate::simulator_keys::SimulatorKeys;
 use starknet_pq_ledger_core::transaction::MAX_RECIPIENTS;
 use starknet_pq_ledger_core::{
     AccountRecord, Action, Amount, BlockHash, DomainTag, Nonce, RoleLists, SigningKey, Transaction,
@@ -13,7 +13,7 @@ use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_p2p::node::SubmitOutcome;
 use tracing::warn;
 
-use starknet_pq_devnet::chain_params::{ChainParams, simulator_index};
+use starknet_pq_devnet::chain_params::{ChainParams, SeedSource, simulator_index};
 
 const DISTRIBUTOR_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-DISTRIBUTOR/v0");
 /// At maximum load, 16 distributors split 8,192 workers and pay their batch fees.
@@ -28,16 +28,16 @@ pub(crate) fn missing_credit(record: &AccountRecord, target: Amount) -> Option<A
 }
 
 pub(crate) struct Funding {
-    source: Arc<SigningKey>,
+    keys: SimulatorKeys,
     params: ChainParams,
     instance: u32,
     distributors: Vec<Arc<SigningKey>>,
 }
 
 impl Funding {
-    pub(crate) fn new(source: Arc<SigningKey>, params: ChainParams, instance: u32) -> Self {
+    pub(crate) fn new(keys: SimulatorKeys, params: ChainParams, instance: u32) -> Self {
         Self {
-            source,
+            keys,
             params,
             instance,
             distributors: Vec::new(),
@@ -53,27 +53,13 @@ impl Funding {
         missing_credits: &[(usize, Transfer)],
     ) -> Result<(), ServiceStopped> {
         if self.distributors.is_empty() {
-            let scheme = self.params.schemes.first();
-            let network = self.params.network.0;
+            let params = self.params;
+            let seeds = Arc::clone(&self.keys.seeds);
             let instance = self.instance;
-            self.distributors = tokio::task::spawn_blocking(move || {
-                (0..MAX_RECIPIENTS)
-                    .map(|index| {
-                        let seed = devnet_seed(
-                            DISTRIBUTOR_TAG,
-                            network,
-                            simulator_index(instance, index),
-                            scheme,
-                        );
-                        Arc::new(
-                            SigningKey::from_seed(scheme, &seed)
-                                .expect("the seed has the scheme's length"),
-                        )
-                    })
-                    .collect()
-            })
-            .await
-            .expect("deriving distributor keys does not panic");
+            self.distributors =
+                tokio::task::spawn_blocking(move || distributor_keys(&params, &seeds, instance))
+                    .await
+                    .expect("deriving distributor keys does not panic");
         }
         let mut to_fund = Vec::new();
         let mut batches = Vec::new();
@@ -100,11 +86,11 @@ impl Funding {
             }
         }
         if !to_fund.is_empty() {
-            let source = handle.account_at_head(self.source.address()).await?;
+            let source = handle.account_at_head(self.keys.source.address()).await?;
             if source.head.hash != head {
                 return Ok(());
             }
-            batches.push((Arc::clone(&self.source), source.record.nonce, to_fund));
+            batches.push((Arc::clone(&self.keys.source), source.record.nonce, to_fund));
         }
         for (key, nonce, transfers) in batches {
             self.pay(handle, key, nonce, transfers).await?;
@@ -156,4 +142,27 @@ impl Funding {
         }
         Ok(())
     }
+}
+
+/// The keys of simulator `instance`'s distributors, of the network's first scheme, their seeds
+/// from `seeds`.
+pub(crate) fn distributor_keys(
+    params: &ChainParams,
+    seeds: &SeedSource,
+    instance: u32,
+) -> Vec<Arc<SigningKey>> {
+    let scheme = params.schemes.first();
+    (0..MAX_RECIPIENTS)
+        .map(|index| {
+            let seed = seeds.seed(
+                DISTRIBUTOR_TAG,
+                params.network.0,
+                simulator_index(instance, index),
+                scheme,
+            );
+            Arc::new(
+                SigningKey::from_seed(scheme, &seed).expect("the seed has the scheme's length"),
+            )
+        })
+        .collect()
 }

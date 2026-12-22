@@ -279,8 +279,9 @@ jobs:
         run: '"$BIN_DIR/gitleaks" detect --source . --redact -v --log-opts="--full-history --diff-filter=tuxdb HEAD"'
 
   # The Helm chart of a devnet's cluster (deploy/helm/starknet-l1) lints, renders with the
-  # example values, and renders to manifests the Kubernetes API accepts. GKE's kinds
-  # (BackendConfig, FrontendConfig, PodMonitoring) have no schema here and are skipped.
+  # example values, and renders to manifests the Kubernetes API accepts, with a source key for
+  # the simulator and without. GKE's kinds (BackendConfig, FrontendConfig, PodMonitoring) and the
+  # External Secrets Operator's ExternalSecret have no schema here and are skipped.
   helm:
     runs-on: ubuntu-latest
     env:
@@ -315,7 +316,14 @@ jobs:
           echo "$bin_dir" >> "$GITHUB_PATH"
       - run: helm lint "$CHART" -f "$CHART/values.example.yaml"
       - run: helm template spq "$CHART" -f "$CHART/values.example.yaml" > "$RUNNER_TEMP/rendered.yaml"
-      - run: kubeconform -strict -summary -skip BackendConfig,FrontendConfig,PodMonitoring "$RUNNER_TEMP/rendered.yaml"
+      - run: >-
+          helm template spq "$CHART" -f "$CHART/values.example.yaml"
+          --set externalSecrets.store=example-store --set simulator.sourceKeySecret=example-key
+          > "$RUNNER_TEMP/source-key.yaml"
+      - run: >-
+          kubeconform -strict -summary
+          -skip BackendConfig,FrontendConfig,PodMonitoring,ExternalSecret
+          "$RUNNER_TEMP/rendered.yaml" "$RUNNER_TEMP/source-key.yaml"
       # The example values join the testnet, so the ConfigMap names no NETWORK; one that is
       # set for a devnet is passed as it is, 0 included, and one set without network.devnet
       # fails the render.
@@ -358,6 +366,40 @@ jobs:
             exit 1
           fi
           grep -F 'api.tls.hosts is required with api.tls.clusterIssuer' <<<"$refusal"
+      # Without one the simulator's keys are public, and the cluster needs no secret store.
+      - name: The simulator is given a source key only when one is named
+        run: |
+          set -euo pipefail
+          if grep -E 'ExternalSecret|SOURCE_KEY_FILE|source-key' "$RUNNER_TEMP/rendered.yaml"; then
+            echo "the example values name no source key, but the simulator is given one" >&2
+            exit 1
+          fi
+          grep -xF 'kind: ExternalSecret' "$RUNNER_TEMP/source-key.yaml"
+          grep -xF '    name: "example-store"' "$RUNNER_TEMP/source-key.yaml"
+          grep -xF '        key: "example-key"' "$RUNNER_TEMP/source-key.yaml"
+          # The Secret's data key is the mounted file's name.
+          grep -xF '    - secretKey: source-key' "$RUNNER_TEMP/source-key.yaml"
+          grep -xF '              mountPath: /keys' "$RUNNER_TEMP/source-key.yaml"
+          grep -xF -A1 '            - name: SOURCE_KEY_FILE' "$RUNNER_TEMP/source-key.yaml" |
+            grep -xF '              value: /keys/source-key'
+          grep -xF '            defaultMode: 0440' "$RUNNER_TEMP/source-key.yaml"
+          # The ExternalSecret and the volume name one Secret, and another key another one.
+          secret=$(grep -oE -m1 'spq-simulator-source-key-[0-9a-f]{8}$' "$RUNNER_TEMP/source-key.yaml")
+          [ "$(grep -cE "^ +(name|secretName): $secret\$" "$RUNNER_TEMP/source-key.yaml")" = 2 ]
+          helm template spq "$CHART" -f "$CHART/values.example.yaml" \
+            --set externalSecrets.store=example-store --set simulator.sourceKeySecret=other-key \
+            >"$RUNNER_TEMP/other-key.yaml"
+          if grep -F "$secret" "$RUNNER_TEMP/other-key.yaml"; then
+            echo "another source key keeps the Secret's name, so the simulator does not restart" >&2
+            exit 1
+          fi
+          if helm template spq "$CHART" -f "$CHART/values.example.yaml" \
+            --set simulator.sourceKeySecret=example-key \
+            >/dev/null 2>"$RUNNER_TEMP/no-store.txt"; then
+            echo "a source key rendered without a secret store" >&2
+            exit 1
+          fi
+          grep -F 'externalSecrets.store is required' "$RUNNER_TEMP/no-store.txt"
       # A running simulator refuses other probabilities, so setting them changes its pod.
       - name: Scheme probabilities reach the simulator's settings only when set
         run: |

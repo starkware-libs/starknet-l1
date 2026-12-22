@@ -3175,6 +3175,7 @@ name = "starknet-pq-devnet-accounts"
 version = "0.1.0"
 dependencies = [
  "starknet-pq-ledger-core",
+ "zeroize",
 ]
 
 [[package]]
@@ -3349,6 +3350,7 @@ dependencies = [
  "serde_json",
  "starknet-pq-devnet",
  "starknet-pq-devnet-accounts",
+ "starknet-pq-key-file",
  "starknet-pq-ledger-core",
  "starknet-pq-metrics",
  "starknet-pq-net",
@@ -3358,6 +3360,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]

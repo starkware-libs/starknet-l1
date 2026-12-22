@@ -16,7 +16,8 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use starknet_pq_devnet::chain_params::{
-    BLOCK_REWARD, ChainParams, DEFAULT_FEE_PARAMS, FUNDED_BALANCE, FundedAccounts, reward_address,
+    BLOCK_REWARD, ChainParams, DEFAULT_FEE_PARAMS, FUNDED_BALANCE, FundedAccounts, SeedSource,
+    reward_address,
 };
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
@@ -123,7 +124,7 @@ async fn a_follower_switches_to_a_heavier_chain_mined_apart_and_reverts_its_stat
     })
     .await
     .unwrap();
-    let worker = PARAMS.worker_key(0, 0).address();
+    let worker = PARAMS.worker_key(&SeedSource::Public, 0, 0).address();
     wait_for("the follower applying a worker payment", || async {
         follower.chain_watch().await.height() >= STALE_BLOCKS
             && follower.handle().account(worker).await.unwrap().nonce > Nonce(0)

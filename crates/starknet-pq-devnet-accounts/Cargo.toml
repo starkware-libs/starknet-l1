@@ -1,6 +1,6 @@
 [package]
 name = "starknet-pq-devnet-accounts"
-description = "The accounts a Starknet L1 devnet funds at genesis: their key seeds, which anyone can derive, and their policies, shared by the devnet node and the demo wallet's WebAssembly signer."
+description = "The accounts a Starknet L1 devnet funds at genesis: their key seeds, which anyone can derive, and their policies, shared by the devnet node and the demo wallet's WebAssembly signer. Also where the transaction simulator's key seeds come from: public data, or a secret."
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,7 @@ license.workspace = true
 
 [dependencies]
 starknet-pq-ledger-core = { path = "../starknet-pq-ledger-core" }
+zeroize.workspace = true
 
 [lints]
 workspace = true

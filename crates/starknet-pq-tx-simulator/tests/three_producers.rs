@@ -13,7 +13,7 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use starknet_pq_devnet::chain_params::{
-    ChainParams, DEFAULT_FEE_PARAMS, FundedAccounts, reward_address,
+    ChainParams, DEFAULT_FEE_PARAMS, FundedAccounts, SeedSource, reward_address,
 };
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
@@ -178,7 +178,7 @@ async fn three_producers_converge_on_one_chain_and_one_state() {
     // the same blocks. Read each one's head and accounts; at a moment when the heads agree, the
     // accounts must too.
     let workers: Vec<_> = (0..8)
-        .map(|index| PARAMS.worker_key(0, index).address())
+        .map(|index| PARAMS.worker_key(&SeedSource::Public, 0, index).address())
         .collect();
     wait_for("the same state at the same head", || async {
         let mut snapshots = Vec::with_capacity(producers.len());

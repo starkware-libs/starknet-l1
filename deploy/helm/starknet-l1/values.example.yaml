@@ -9,6 +9,10 @@ images:
   simulator: {repository: REGISTRY/spq-devnet-tools, tag: TAG}
   prover: {repository: REGISTRY/spq-prover, tag: TAG}
 
+# With a key of the simulator's own (below), the store that holds it.
+# externalSecrets:
+#   store: example-secret-store
+
 network:
   producers: 3
   proofs: standard
@@ -29,6 +33,7 @@ simulator:
   enabled: true
   accounts: 166
   targetTps: 2
+  # sourceKeySecret: example-simulator-source-key
 
 api:
   globalStaticIPName: example-api-address

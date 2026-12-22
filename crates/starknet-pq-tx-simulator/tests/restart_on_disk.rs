@@ -15,7 +15,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use starknet_pq_devnet::chain_params::{
-    ChainParams, DEFAULT_FEE_PARAMS, FundedAccounts, reward_address,
+    ChainParams, DEFAULT_FEE_PARAMS, FundedAccounts, SeedSource, reward_address,
 };
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
@@ -120,7 +120,7 @@ async fn snapshot(
         accounts.push(node.handle().account(address).await.unwrap());
     }
     for index in 0..8 {
-        let address = PARAMS.worker_key(0, index).address();
+        let address = PARAMS.worker_key(&SeedSource::Public, 0, index).address();
         accounts.push(node.handle().account(address).await.unwrap());
     }
     accounts.push(
@@ -302,7 +302,7 @@ async fn common_snapshot(
     devnet_accounts: &FundedAccounts,
 ) -> (ChainHead, Vec<AccountRecord>, Vec<AccountRecord>) {
     let workers: Vec<_> = (0..8)
-        .map(|index| PARAMS.worker_key(0, index).address())
+        .map(|index| PARAMS.worker_key(&SeedSource::Public, 0, index).address())
         .collect();
     let started = Instant::now();
     loop {

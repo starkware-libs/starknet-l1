@@ -1,4 +1,4 @@
-use starknet_pq_devnet::chain_params::{ChainParams, DEFAULT_FEE_PARAMS};
+use starknet_pq_devnet::chain_params::{ChainParams, DEFAULT_FEE_PARAMS, SeedSource};
 use starknet_pq_ledger_core::{
     AccountPolicyState, BLOCK_GAS_LIMIT, BoundedVec, DelayParams, Digest, FeeParams, LogicalKey,
     METADATA_BYTES, NumRequiredSignatures, PendingPolicyChange, PreparationError, PublicKey,
@@ -2062,8 +2062,8 @@ fn the_wallet_takes_each_funded_account_with_its_policy_guardian_and_recovery_ke
 fn test_a_grown_simulator_adds_the_new_workers_with_their_recovery_key() {
     let params = chain_params();
     let mut workers = FundedAccounts::default();
-    workers.extend_workers(&params, 1, 2);
-    workers.extend_workers(&params, 1, 6);
+    workers.extend_workers(&params, &SeedSource::Public, 1, 2);
+    workers.extend_workers(&params, &SeedSource::Public, 1, 6);
     let added = wallet_accounts_from(&workers, 2);
     assert_eq!(added.len(), 4);
     assert_eq!(added[0].address(), workers.address(2));

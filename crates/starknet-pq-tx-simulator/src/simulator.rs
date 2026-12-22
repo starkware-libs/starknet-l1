@@ -16,13 +16,15 @@ use tracing::{info, warn};
 
 use crate::fake_payments::{FakePayments, MIN_PAYMENT_INTERVAL, RECOVERY_NONCE};
 use crate::simulator_funding::{Funding, missing_credit};
+use crate::simulator_keys::SimulatorKeys;
 use crate::wallet::{Wallet, WalletConfig, WalletStats, WalletTimings, wallet_accounts_from};
 use crate::wallet_loop::{self, Routing, SharedWallet, WalletLoop};
 use crate::worker_settings::{SchemeProbabilities, WorkerSettings};
 use starknet_pq_devnet::chain_params::{
-    ChainParams, DEFAULT_BLOCK_INTERVAL_SECS, FundedAccounts, SIMULATOR_SOURCE, WORKER_BALANCE,
+    ChainParams, DEFAULT_BLOCK_INTERVAL_SECS, FundedAccounts, WORKER_BALANCE,
 };
 use starknet_pq_devnet::devnet_producer::TaskStopped;
+use starknet_pq_devnet::testnet_preset::NetworkChoice;
 
 /// A per-process bound on retained keys and wallet state.
 pub const MAX_SIMULATOR_ACCOUNTS: u64 = 8_192;
@@ -54,6 +56,9 @@ pub struct SimulatorConfig {
     pub split_accounts: bool,
     /// The seed of the fabricated payments.
     pub seed: u64,
+    /// The file that holds the source account's private key, from which the simulator then
+    /// derives all its others; `None` for keys anyone can derive.
+    pub source_key_file: Option<PathBuf>,
 }
 
 impl Default for SimulatorConfig {
@@ -67,6 +72,7 @@ impl Default for SimulatorConfig {
             payment_interval: payment_interval(DEFAULT_TXS_PER_BLOCK, DEFAULT_BLOCK_INTERVAL_SECS),
             split_accounts: false,
             seed: DEFAULT_SEED,
+            source_key_file: None,
         }
     }
 }
@@ -268,17 +274,24 @@ pub(crate) struct Workload {
     load: Load,
     payments: FakePayments,
     routing: Routing,
+    keys: SimulatorKeys,
     shared: Simulator,
 }
 
 impl Workload {
-    /// The workload `config` asks for on the network `params` describes.
+    /// The workload `config` asks for on `network`, which `params` describes. It derives keys,
+    /// which takes a moment.
     ///
     /// # Errors
     ///
-    /// The settings file could not be read or is invalid, or the worker balance cannot cover
-    /// the first cycle at the network's minimum price.
-    pub(crate) fn new(config: &SimulatorConfig, params: ChainParams) -> io::Result<Self> {
+    /// The settings file could not be read or is invalid, the worker balance cannot cover
+    /// the first cycle at the network's minimum price, or the source key was refused
+    /// ([`SourceKeyError`](crate::simulator_keys::SourceKeyError)).
+    pub(crate) fn new(
+        config: &SimulatorConfig,
+        network: NetworkChoice,
+        params: ChainParams,
+    ) -> io::Result<Self> {
         let load = match &config.settings {
             Some(path) => Load::read(path)?,
             None => Load::new(
@@ -298,6 +311,8 @@ impl Workload {
                 "the worker balance cannot cover the first simulator cycle at this minimum price",
             ));
         };
+        let keys = SimulatorKeys::load(config.source_key_file.as_deref(), network, &params)
+            .map_err(io::Error::other)?;
         let wallet = Arc::new(Mutex::new(Wallet::new(
             [],
             WalletConfig {
@@ -318,6 +333,7 @@ impl Workload {
             } else {
                 Routing::AllPeers
             },
+            keys,
             shared: Simulator {
                 wallet,
                 load: Arc::new(Mutex::new(load)),
@@ -343,14 +359,8 @@ impl Workload {
     async fn run(mut self, handle: &NodeHandle) -> Result<Infallible, ServiceStopped> {
         let wallet = Arc::clone(&self.shared.wallet);
         let load = Arc::clone(&self.shared.load);
-        // The genesis account that funds the workers. Deriving its key takes a moment.
-        let params = self.params;
-        let source = tokio::task::spawn_blocking(move || {
-            FundedAccounts::new(&params).shared_key(SIMULATOR_SOURCE)
-        })
-        .await
-        .expect("deriving the funded keys does not panic");
-        let mut funding = Funding::new(source, self.params, self.config.id);
+        let seeds = Arc::clone(&self.keys.seeds);
+        let mut funding = Funding::new(self.keys, self.params, self.config.id);
         let mut driver = WalletLoop::new(Arc::clone(&wallet), self.routing);
         let mut workers = FundedAccounts::default();
         let mut num_workers = 0;
@@ -401,16 +411,17 @@ impl Workload {
                 && self.load.num_active_accounts > num_workers
             {
                 let params = self.params;
+                let seeds = Arc::clone(&seeds);
                 let instance = self.config.id;
                 let count = self.load.num_active_accounts;
                 let settings = self.load.workers;
                 let mut deriving = std::mem::take(&mut workers);
                 growth = Some(tokio::task::spawn_blocking(move || {
                     let additions = if settings == WorkerSettings::default() {
-                        deriving.extend_workers(&params, instance, count);
+                        deriving.extend_workers(&params, &seeds, instance, count);
                         wallet_accounts_from(&deriving, num_workers)
                     } else {
-                        settings.accounts(&params, instance, num_workers..count)
+                        settings.accounts(&params, &seeds, instance, num_workers..count)
                     };
                     for (account, payer) in (num_workers..count).zip(&additions) {
                         if let Some(recovery_key) = payer.recovery_key() {

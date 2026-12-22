@@ -524,10 +524,20 @@ from `level_set_at`. Any strict increase takes effect immediately.
 ### Configure a simulator
 
 Give each concurrent simulator on a network a unique, stable `--simulator-id`
-(`SIMULATOR_ID`, default 0). A restart with the same worker settings reuses the same addresses. The
+(`SIMULATOR_ID`, default 0). A restart with the same worker settings and the
+same source key, or none, reuses the same addresses. The
 shared genesis source pays 16 distributors per instance 1,000,000 STRK each. Each
 funds up to 16 missing workers per batch with 1,000 STRK per worker. Workers start at nonce zero. They never
 spend from the demo faucet. Use a fresh chain when switching to this genesis.
+
+Anyone can derive the keys of the source, the distributors and the workers from public values.
+With `--source-key-file FILE` the simulator reads the source's private key from a file, as
+[`spq-keygen`](#making-an-account-key) writes it, and derives all its other keys from that key's
+seed, so only a holder of the key can derive them. Its distributors and workers are then other
+accounts than without the flag. It reads the file once, at startup, and refuses to start with the
+key of any account but the one the genesis funds for it, naming the two addresses. For now anyone
+can derive the source's key too, on a devnet and on the testnet, so the accounts are no safer until
+a genesis funds the address of a key that was made in secret.
 
 The default is 256 workers. Set `--tx-simulator-accounts` or `TX_SIMULATOR_ACCOUNTS`
 for a fixed count. For live control pass `--simulator-settings FILE` or set

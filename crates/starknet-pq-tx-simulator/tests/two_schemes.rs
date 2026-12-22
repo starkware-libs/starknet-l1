@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use starknet_pq_devnet::chain_params::{
-    ChainParams, DEFAULT_FEE_PARAMS, FundedAccounts, reward_address,
+    ChainParams, DEFAULT_FEE_PARAMS, FundedAccounts, SeedSource, reward_address,
 };
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, api_network_info, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
@@ -106,7 +106,11 @@ async fn accounts_of_both_schemes_are_funded_in_turn_and_their_payments_included
     );
     // The schemes take the workers in turn, in tag order.
     let schemes: Vec<SignatureScheme> = (0..NUM_WORKERS)
-        .map(|position| params().worker_key(0, position).scheme())
+        .map(|position| {
+            params()
+                .worker_key(&SeedSource::Public, 0, position)
+                .scheme()
+        })
         .collect();
     assert_eq!(
         schemes,
@@ -122,7 +126,11 @@ async fn accounts_of_both_schemes_are_funded_in_turn_and_their_payments_included
 
     // Every account, of either scheme, has had payments included.
     let workers: Vec<_> = (0..NUM_WORKERS)
-        .map(|position| params().worker_key(0, position).address())
+        .map(|position| {
+            params()
+                .worker_key(&SeedSource::Public, 0, position)
+                .address()
+        })
         .collect();
     let started = Instant::now();
     loop {

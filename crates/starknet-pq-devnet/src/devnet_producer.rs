@@ -35,8 +35,7 @@ use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
 use crate::chain_params::{
-    CHAIN_ID, ChainParams, FundedAccounts, MAX_FUTURE_TIMESTAMP_SECS, PROTOCOL_VERSION,
-    network_params,
+    CHAIN_ID, ChainParams, MAX_FUTURE_TIMESTAMP_SECS, PROTOCOL_VERSION, network_params,
 };
 use crate::difficulty_adjustment::DifficultyAdjustment;
 use crate::metrics_endpoint::{
@@ -45,8 +44,7 @@ use crate::metrics_endpoint::{
 };
 use crate::mining_rpc_config::MiningRpcConfig;
 use crate::testnet_preset::{
-    NetworkChoice, NotTestnetParams, TESTNET_GENESIS_ACCOUNTS, TESTNET_GENESIS_HASH,
-    TESTNET_PARAMS, check_genesis_hash,
+    NetworkChoice, NotTestnetParams, TESTNET_GENESIS_HASH, TESTNET_PARAMS, check_genesis_hash,
 };
 
 /// The database file inside a process's data directory.
@@ -221,16 +219,12 @@ impl DevnetProducer {
 /// are not [`TESTNET_PARAMS`] ([`NotTestnetParams`]), both before any storage is opened; a data
 /// directory bound to another network; or a node launch failure.
 pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
-    let genesis_accounts: Arc<[(Address, Amount)]> = match config.network {
-        NetworkChoice::Testnet => TESTNET_GENESIS_ACCOUNTS.into(),
-        NetworkChoice::Devnet => {
-            let params = config.params;
-            tokio::task::spawn_blocking(move || FundedAccounts::new(&params).genesis_accounts())
-                .await
-                .map_err(|error| RunError::Io(io::Error::other(error)))?
-                .into()
-        }
-    };
+    let (network, params) = (config.network, config.params);
+    let genesis_accounts: Arc<[(Address, Amount)]> =
+        tokio::task::spawn_blocking(move || network.genesis_accounts(&params))
+            .await
+            .map_err(|error| RunError::Io(io::Error::other(error)))?
+            .into();
     let producer = config.produce_blocks.then(ChainParams::producer_config);
     let mut node_config =
         config

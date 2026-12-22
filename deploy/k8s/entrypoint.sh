@@ -31,7 +31,8 @@
 #   PRODUCERS         number of producers in the network
 #   DEVNET            (every node) true: the network is a development network (`--devnet`),
 #                     whose settings are the six below. false (default): the node joins the
-#                     testnet, and takes none of them. The same in every process
+#                     testnet, and does not start if one of them is set. The same in every
+#                     process
 #   NETWORK, SCHEME, BLOCK_INTERVAL_SECS, DIFFICULTY, MIN_PRICE, MAX_PRICE
 #                     (every node, with DEVNET=true only) the network's id, signature schemes
 #                     (names separated by commas), block interval, starting difficulty, and
@@ -56,6 +57,10 @@
 #   SPLIT_ACCOUNTS    (tx-simulator) true: each account's payments go to one producer
 #                     (default true)
 #   SIMULATOR_SETTINGS (tx-simulator) path of the live load file
+#   SOURCE_KEY_FILE   (tx-simulator) path of the file that holds the private key of the genesis
+#                     account that funds the simulator, from which it derives all its other
+#                     keys (default: none, and anyone can derive its keys; for now that
+#                     account's own key is public too, see docs/DEVNET.md)
 #   API_PORT          (producer) the port that serves the JSON-RPC API, POST /v0 and
 #                     /v0/submit, and GET /health (default 9545)
 #   PROOFS            (every role but miner) the proof format: standard (the default),
@@ -277,6 +282,7 @@ tx-simulator)
     elif [ -n "${TXS_PER_BLOCK:-}" ]; then
         args+=(--txs-per-block "$TXS_PER_BLOCK")
     fi
+    optional_flag --source-key-file SOURCE_KEY_FILE
     dial_peers 0 "$producers"
     ;;
 sync)
