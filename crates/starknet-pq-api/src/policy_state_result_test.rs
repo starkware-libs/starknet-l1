@@ -14,7 +14,7 @@ fn test_the_initial_policy_is_written_as_null() {
     let result = PolicyStateResult::from(&PolicyStateAtHead::default());
     assert_eq!(
         serde_json::to_value(result).unwrap(),
-        json!({"in_force": null, "pending_change": null})
+        json!({"in_force": null, "pending_change": null, "history_watchers": []})
     );
 }
 
@@ -55,6 +55,7 @@ fn test_a_change_that_is_due_is_in_force_and_no_longer_pending() {
     let result = at(OWN_DUE_AT, &WatcherState::default());
     assert_eq!(result.pending_change, None);
     assert_eq!(result.in_force, Some(proposal()));
+    assert_eq!(result.history_watchers, vec![Address::from([4; 32])]);
 }
 
 #[test]
@@ -107,8 +108,13 @@ fn at(timestamp: u64, watcher: &WatcherState) -> PolicyStateResult {
     let changed =
         AccountPolicyState::request(Some(&row), proposal(), index, REQUESTED_AT, |_| &idle)
             .unwrap();
-    let view = changed.in_force(timestamp, |_| watcher.history());
+    let mut history_watchers = Vec::new();
+    let view = changed.in_force(timestamp, |address| {
+        history_watchers.push(address);
+        watcher.history()
+    });
     PolicyStateResult::from(&PolicyStateAtHead {
+        history_watchers,
         active: Some(view.active.clone()),
         pending: view
             .pending

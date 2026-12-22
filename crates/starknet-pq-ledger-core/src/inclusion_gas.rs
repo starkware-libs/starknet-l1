@@ -35,7 +35,8 @@ pub struct InclusionGasContext<'a> {
     pub delayed: bool,
 }
 
-/// Price an authorized `body` with its ordered `signers` and resolved `context`.
+/// Apply the inclusion schedule in `docs/agents/GAS_PRICING.md` to an authorized
+/// `body` with its ordered `signers` and resolved `context`.
 /// Either full authorizations or the public keys retained in a block suffice.
 ///
 /// # Errors
@@ -50,9 +51,6 @@ pub fn calculate(
     context: InclusionGasContext<'_>,
 ) -> Result<GasAmount, OverCapError> {
     let guardian = !signers.guardian().is_empty();
-    let signer_cost = signers
-        .entries()
-        .map(|(_, key)| signer_gas(key.as_ref().scheme()));
     let watchers = bounded_charge(
         WATCHER_READ,
         context.num_watchers,
@@ -69,12 +67,47 @@ pub fn calculate(
         } => policy_gas(proposed_policy.encoded_len(), context.active_policy),
         Action::Alert { .. } => ALERT,
     };
-    Ok(sum([
-        body_gas(body, guardian),
-        sum(signer_cost),
-        watchers,
-        action,
-    ]))
+    Ok(sum([signed_gas(body, signers), watchers, action]))
+}
+
+/// Bound the inclusion charge for `body` under `docs/agents/GAS_PRICING.md`
+/// when all `signers` are known and the inclusion state is still unknown.
+///
+/// As in [`calculate`], count a guardian's policy and history only when a guardian key signs.
+/// Naming a guardian or prefetching its policy does not incur a charge. Without a guardian
+/// signature a transfer can consult the sender's history and active watchers at most.
+pub fn upper_bound_with_signers(
+    body: &TxBody,
+    signers: &RoleLists<impl AsRef<PublicKey>>,
+) -> GasAmount {
+    sum([
+        signed_gas(body, signers),
+        max_state_gas(&body.action, !signers.guardian().is_empty()),
+    ])
+}
+
+fn max_state_gas(action: &Action, guardian: bool) -> GasAmount {
+    let extra = match action {
+        Action::Transfer { transfers, .. } => sum([
+            transfer_gas(transfers.len(), true),
+            times(NEW_ACCOUNT, transfers.len()),
+        ]),
+        Action::ChangePolicy {
+            proposed_policy, ..
+        } => policy_gas(proposed_policy.encoded_len(), PolicyRef::Initial),
+        Action::Alert { .. } => ALERT,
+    };
+    sum([times(WATCHER_READ, max_watchers(action, guardian)), extra])
+}
+
+fn signed_gas(body: &TxBody, signers: &RoleLists<impl AsRef<PublicKey>>) -> GasAmount {
+    let signatures = signers
+        .entries()
+        .map(|(_, key)| signer_gas(key.as_ref().scheme()));
+    sum([
+        body_gas(body, !signers.guardian().is_empty()),
+        sum(signatures),
+    ])
 }
 
 fn body_gas(body: &TxBody, guardian: bool) -> GasAmount {

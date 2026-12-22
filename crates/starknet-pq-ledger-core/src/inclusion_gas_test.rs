@@ -1,6 +1,6 @@
 //! Inclusion gas examples from `docs/agents/GAS_PRICING.md`.
 
-use crate::inclusion_gas::{InclusionGasContext, calculate, signer_gas};
+use crate::inclusion_gas::{InclusionGasContext, calculate, signer_gas, upper_bound_with_signers};
 use crate::transaction::MAX_RECIPIENTS;
 use crate::{
     AccountPolicy, Action, Address, Amount, BoundedVec, Delay, Digest, GasAmount, GasPrice,
@@ -56,6 +56,20 @@ fn test_standard_payment_charges_for_missing_accounts_even_when_delayed() {
     let body = payment(2);
     let signers = blake_signers(3, 0);
     assert_eq!(body.encoded_len(), 157);
+    assert_eq!(
+        upper_bound_with_signers(&body, &signers),
+        GasAmount(2_319_196)
+    );
+    let worst = InclusionGasContext {
+        num_watchers: 12,
+        num_new_recipients: 2,
+        delayed: true,
+        ..INITIAL
+    };
+    assert_eq!(
+        calculate(&body, &signers, worst),
+        Ok(upper_bound_with_signers(&body, &signers))
+    );
     for (num_new_recipients, delayed, gas) in [
         (0, false, 155_196),
         (1, false, 1_155_196),
@@ -83,6 +97,10 @@ fn test_moving_signatures_to_the_guardian_adds_one_lookup() {
     for (num_owners, num_guardians) in [(2, 1), (1, 2), (0, 3)] {
         let signers = blake_signers(num_owners, num_guardians);
         assert_eq!(calculate(&body, &signers, context), Ok(GasAmount(155_696)));
+        assert_eq!(
+            upper_bound_with_signers(&body, &signers),
+            GasAmount(2_343_696)
+        );
     }
 }
 
@@ -152,6 +170,26 @@ fn test_only_growth_beyond_the_active_policy_pays_the_new_byte_price() {
             calculate(&body, &blake_signers(1, 0), context),
             Ok(GasAmount(gas))
         );
+    }
+}
+
+#[test]
+fn test_known_signers_bound_for_a_policy_change_and_an_alert() {
+    let signers = blake_signers(1, 0);
+    let change = body(Action::ChangePolicy {
+        triplet_index: TripletIndex::new(0).unwrap(),
+        proposed_policy: policy(12),
+    });
+    let alert = body(Action::Alert { level: Delay::Zero });
+    // The bound maximizes policy cost and watcher reads independently.
+    // A first policy has no watchers, so it cannot incur both maxima at once.
+    for (body, num_watchers, gas) in [(change, 12, 1_967_820), (alert, 6, 79_876)] {
+        let context = InclusionGasContext {
+            num_watchers,
+            ..INITIAL
+        };
+        assert_eq!(upper_bound_with_signers(&body, &signers), GasAmount(gas));
+        assert_eq!(calculate(&body, &signers, context), Ok(GasAmount(gas)));
     }
 }
 

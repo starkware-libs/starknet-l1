@@ -599,6 +599,10 @@ block through the same head, inclusive.
 
 **`spq_getAccount`** returns `policy_state.in_force` and
 `policy_state.pending_change` even for an unused address. Initial keys are null.
+When resolving a change requires history, `policy_state.history_watchers`
+lists all watchers of this account's authorizing policy in policy order,
+including idle watchers. Otherwise it is empty. For guardian signatures,
+read the guardian account's own `policy_state.history_watchers` separately.
 A pending change reports its triplet index, full proposal, request timestamp,
 base deadline (`own_due_at`) and deadline including known watcher raises
 (`expected_activation_at`). Once active it disappears from the pending slot.

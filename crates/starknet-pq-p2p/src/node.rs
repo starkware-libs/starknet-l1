@@ -94,6 +94,9 @@ pub struct PolicyStateAtHead {
     pub active: Option<AccountPolicy>,
     /// Pending proposal and expected activation time in Unix seconds at this head.
     pub pending: Option<(PendingPolicyChange, u64)>,
+    /// When history is read, all watchers of this account's authorizing policy in order,
+    /// including idle ones. Otherwise empty. Read the guardian's own policy state separately.
+    pub history_watchers: Vec<Address>,
     /// Alerts this account has issued as a watcher.
     pub watcher: WatcherState,
 }
@@ -792,10 +795,15 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 watchers.insert(id, self.storage.watcher(id));
             }
         }
+        let mut history_watchers = Vec::new();
         let view = row.as_ref().map(|policy| {
-            policy.in_force(self.chain.head_timestamp(), |id| watchers[&id].history())
+            policy.in_force(self.chain.head_timestamp(), |id| {
+                history_watchers.push(id);
+                watchers[&id].history()
+            })
         });
         PolicyStateAtHead {
+            history_watchers,
             active: view.map(|v| v.active.clone()),
             pending: view.and_then(|v| v.pending.map(|(p, t)| (p.clone(), t))),
             // An account can watch itself. Reuse its row to avoid a second storage read.

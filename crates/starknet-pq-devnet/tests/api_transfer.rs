@@ -236,7 +236,7 @@ fn bytes_of_hex(field: &Value) -> Vec<u8> {
 }
 
 fn initial_policy_state() -> Value {
-    json!({"in_force": null, "pending_change": null})
+    json!({"in_force": null, "pending_change": null, "history_watchers": []})
 }
 
 /// A transfer of `amount` from the payer to `recipient` at `nonce`, signed with the payer's

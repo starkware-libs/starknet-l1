@@ -3,7 +3,7 @@
 //! the account is on the network's initial policy.
 
 use serde::Serialize;
-use starknet_pq_ledger_core::{AccountPolicy, PolicyRef, TripletIndex, due};
+use starknet_pq_ledger_core::{AccountPolicy, Address, PolicyRef, TripletIndex, due};
 use starknet_pq_p2p::node::PolicyStateAtHead;
 
 use crate::decimal_u64::DecimalU64;
@@ -14,6 +14,9 @@ pub struct PolicyStateResult {
     /// Policy applied at the head; `None` while the account is on the network's initial policy,
     /// which no row stores.
     pub in_force: Option<AccountPolicy>,
+    /// When history is read, all watchers of this account's authorizing policy in order,
+    /// including idle ones. Otherwise empty. Read the guardian's own policy state separately.
+    pub history_watchers: Vec<Address>,
     /// Proposed replacement, if a change is pending.
     pub pending_change: Option<PendingChangeResult>,
 }
@@ -26,6 +29,7 @@ impl From<&PolicyStateAtHead> for PolicyStateResult {
             .map_or(PolicyRef::Initial, PolicyRef::Stored);
         Self {
             in_force: policy_state.active.clone(),
+            history_watchers: policy_state.history_watchers.clone(),
             pending_change: policy_state.pending.as_ref().map(|(change, deadline)| {
                 let triplet_index = change.triplet_index();
                 let base =

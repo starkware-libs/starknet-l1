@@ -43,7 +43,8 @@ Add the common charges, one total per signer and the applicable action charges.
 Count each watchtower once across both roles, even if idle. Transfers and
 policy changes check the sender's watchtowers for delays. Any action can
 require [history reads](ACCOUNT_TX_DESIGN.md#watcher-history) to resolve pending
-policies. Caching, prefetching and log length never change the charge.
+policies. Count the guardian’s history only when a guardian key signs.
+Caching, prefetching and log length never change the charge.
 
 Owner and guardian keys cost the same per signature. Each validated key's
 scheme determines the verification cost and fixed signature size.

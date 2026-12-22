@@ -557,6 +557,16 @@ fn test_pooled_signatures_do_not_overwrite_a_proven_body_with_other_signers() {
 }
 
 #[test]
+fn a_policy_without_a_pending_change_needs_no_watcher_history() {
+    let active = policy(&[1], Delay::TenMinutes, vec![address(5)]);
+    let node = node_with_policy(funded(&[(1, FUNDS)]), 1, active.clone());
+    let state = node.account_policy_state(address(1));
+    assert_eq!(state.active, Some(active));
+    assert_eq!(state.pending, None);
+    assert!(state.history_watchers.is_empty());
+}
+
+#[test]
 fn test_account_policy_state_resolves_pending_changes_and_watcher_holds_at_the_head() {
     let mut node = new_node();
     let now = node.chain.head_timestamp();
@@ -571,6 +581,8 @@ fn test_account_policy_state_resolves_pending_changes_and_watcher_holds_at_the_h
     };
     let mut alert = WatcherState::default();
     alert.transition(Delay::TwoHours, now - 60).unwrap();
+    let mut watchers = vec![address(5), address(6)];
+    watchers.sort();
     node.storage.write(vec![
         WriteOp::PutStateRow(StateRow::AccountPolicyState(
             address(1),
@@ -578,11 +590,11 @@ fn test_account_policy_state_resolves_pending_changes_and_watcher_holds_at_the_h
         )),
         WriteOp::PutStateRow(StateRow::AccountPolicyState(
             address(2),
-            Some(request(now - 600, vec![])),
+            Some(request(now - 600, vec![address(5)])),
         )),
         WriteOp::PutStateRow(StateRow::AccountPolicyState(
             address(3),
-            Some(request(now - 600, vec![address(6)])),
+            Some(request(now - 600, watchers.clone())),
         )),
         WriteOp::PutStateRow(StateRow::Watcher(address(6), alert)),
     ]);
@@ -597,9 +609,12 @@ fn test_account_policy_state_resolves_pending_changes_and_watcher_holds_at_the_h
         2
     );
     let due = node.account_policy_state(address(2));
+    assert_eq!(due.history_watchers, vec![address(5)]);
     assert_eq!(due.active, Some(proposal));
     assert_eq!(due.pending, None);
     let held = node.account_policy_state(address(3));
+    // Only watcher 6 held the change, but both histories were read in policy order.
+    assert_eq!(held.history_watchers, watchers);
     assert_eq!(held.pending.unwrap().1, now - 600 + 7200);
 }
 

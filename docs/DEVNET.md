@@ -316,8 +316,19 @@ Triplet `delay` and alert `level` name one of the [delays](agents/ACCOUNT_TX_DES
 `two_hours` through `two_weeks`, or clears with `zero`. A cleared alert appears as `null` on
 the account.
 
-**Account.** The `policy_state` object always includes `in_force` and
-`pending_change`. `in_force` is null while the account is on the network's initial policy,
+**Account.** The `policy_state` object always includes `in_force`,
+`pending_change` and `history_watchers`. When resolving a change requires history,
+`history_watchers` lists all watchers of this account's stored authorizing
+policy in policy order, including idle ones. Otherwise it is empty. After a
+change takes effect, this list can still refer to the previous policy.
+
+To estimate gas, start with the sender's `history_watchers`. If a guardian
+signs, include the guardian account's own `policy_state.history_watchers`.
+For transfers and policy changes, also include the sender's `in_force.watchers`
+for current delay checks. Count each address once across all these lists and apply the
+[per-watcher charge](agents/GAS_PRICING.md#inclusion-gas).
+
+`in_force` is null while the account is on the network's initial policy,
 which no row stores: one key, the one whose hash is the address, signs transfers and policy
 changes alone with no delay; the account has no guardian or watchers, can act as a guardian
 with that key's signature, and cannot publish an alert. A stored policy contains `keys`,
