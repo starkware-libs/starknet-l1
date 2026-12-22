@@ -4,10 +4,10 @@
 immediate transfer to two existing accounts. The sender has one watchtower
 with no active alert. The payment has no guardian signatures or metadata.
 
-At 100 standard payments per second, a 20-second block uses 2,000 slots (49%)
-and 310,392,000 inclusion gas (69%). Only the simulator caps traffic at 100 TPS.
+The network is sized for 100 standard payments per second. At that rate, a
+20-second block uses 2,000 slots (49%) and 310,392,000 inclusion gas (69%).
 
-| Per block | Limit |
+| Per block | Default on every network |
 |---|---:|
 | Inclusion gas | 450,000,000 |
 | Release gas, independent of inclusion | 450,000,000 |
@@ -19,7 +19,7 @@ and 310,392,000 inclusion gas (69%). Only the simulator caps traffic at 100 TPS.
 can change before inclusion because gas depends on the state after releases
 and earlier transactions in the block. The producer receives the full fee.
 
-| Price bound | STRK per gas | Fee for a standard payment |
+| Default price bound | STRK per gas | Fee for a standard payment |
 |---|---:|---:|
 | Minimum | 0.0000001 | 0.0155196 STRK |
 | Maximum | 0.0013 | 201.7548 STRK |

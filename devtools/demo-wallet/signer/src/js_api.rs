@@ -191,7 +191,7 @@ pub fn seed_length(scheme_name: &str) -> Result<usize, JsError> {
     Ok(scheme_named(scheme_name)?.seed_bytes())
 }
 
-/// The chain panel measures block fill against the default devnet inclusion gas limit.
+/// The chain panel measures block fill against the default inclusion gas limit.
 /// The API does not report the network’s inclusion limit.
 #[wasm_bindgen(js_name = blockGasLimit)]
 pub fn block_gas_limit() -> u64 {

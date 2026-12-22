@@ -20,9 +20,9 @@ pub const RECORD_CREATE_GAS: GasAmount = GasAmount(20_000);
 /// State-diff gas per byte of a new policy.
 pub const POLICY_BYTE_GAS: GasAmount = GasAmount(64);
 
-/// Default devnet inclusion gas limit per block.
+/// Default inclusion gas limit per block.
 pub const BLOCK_GAS_LIMIT: GasAmount = GasAmount(450_000_000);
-/// Default number of devnet transaction slots per block. Releases use no slots.
+/// Default number of transaction slots per block. Releases use no slots.
 pub const MAX_TXS_PER_BLOCK: usize = 4_096;
 
 /// State-diff gas of the row a transfer that waits adds to the queue of delayed transfers

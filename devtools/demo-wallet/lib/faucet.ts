@@ -21,7 +21,7 @@ export const DEMO_ACCOUNTS = {
   pickable: Array.from({ length: last - first + 1 }, (_, offset) => first + offset),
 };
 
-/** Ten STRK covers thousands of ordinary transfers at the default devnet price. */
+/** Ten STRK covers hundreds of standard payments at the default minimum price. */
 export const DEFAULT_MINT_AMOUNT = 10n * 10n ** BigInt(STRK_DECIMALS);
 /** The most one Mint sends, so one click cannot empty the faucet. */
 export const MAX_MINT_AMOUNT = 1_000n * 10n ** BigInt(STRK_DECIMALS);

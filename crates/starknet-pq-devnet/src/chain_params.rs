@@ -32,12 +32,17 @@ use crate::difficulty_adjustment::DifficultyAdjustment;
 
 /// The one version of the peer protocol a devnet node speaks.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::V1;
-/// Devnet bids are in STRK base units per gas.
+/// Default bid bounds in STRK base units per gas.
 pub const DEFAULT_FEE_PARAMS: FeeParams =
     match FeeParams::new(GasPrice(100_000_000_000), GasPrice(1_300_000_000_000_000)) {
         Ok(params) => params,
         Err(_) => panic!("the default prices must be positive and ordered"),
     };
+/// Releases have their own budget, equal to the inclusion budget by default.
+pub(crate) const DEFAULT_DELAY_PARAMS: DelayParams = match DelayParams::new(BLOCK_GAS_LIMIT) {
+    Ok(params) => params,
+    Err(_) => panic!("the release budget must cover the heaviest transfer"),
+};
 /// The block interval of a network that names none, in seconds.
 pub const DEFAULT_BLOCK_INTERVAL_SECS: u64 = 20;
 /// The longest block interval a network can have, in seconds: a day.
@@ -298,9 +303,9 @@ impl ChainParams {
     }
 }
 
-/// What a development network starts from before its flags change a rule. Written apart from
-/// the testnet's, [`TESTNET_PARAMS`](crate::testnet_preset::TESTNET_PARAMS), which may change
-/// without it.
+/// Development network defaults before command-line overrides. Both this preset and
+/// [`TESTNET_PARAMS`](crate::testnet_preset::TESTNET_PARAMS) share the bid bounds,
+/// inclusion and release gas limits, and transaction slot count.
 pub const DEVNET_PARAMS: ChainParams = ChainParams {
     network: NetworkId(1),
     // Expected hashes per block at the start. About 20 seconds for three miners of 600,000
@@ -308,10 +313,7 @@ pub const DEVNET_PARAMS: ChainParams = ChainParams {
     difficulty: 36_000_000,
     fee_params: DEFAULT_FEE_PARAMS,
     block_gas_limit: BLOCK_GAS_LIMIT,
-    delay_params: match DelayParams::new(BLOCK_GAS_LIMIT) {
-        Ok(params) => params,
-        Err(_) => panic!("the devnet release budget must cover the heaviest transfer"),
-    },
+    delay_params: DEFAULT_DELAY_PARAMS,
     max_txs_per_block: MAX_TXS_PER_BLOCK,
     schemes: SchemeSet::all(),
     block_interval_secs: DEFAULT_BLOCK_INTERVAL_SECS,

@@ -4541,7 +4541,7 @@ fn test_multiple_sender_keys_are_authorized_and_relayed() {
 }
 
 #[test]
-fn the_devnet_slot_limit_binds_before_gas_for_cheap_transfers() {
+fn test_default_slot_limit_binds_before_gas_for_cheap_transfers() {
     let mut config = config();
     config.block_gas_limit = BLOCK_GAS_LIMIT;
     config.max_txs_per_block = MAX_TXS_PER_BLOCK;

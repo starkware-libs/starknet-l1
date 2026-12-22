@@ -13,8 +13,12 @@ RPC. Only miners do the proof of work. The producers adjust difficulty every
 A node, the transaction simulator's and the prover's included, joins the testnet unless it is
 given `--devnet`. Only with `--devnet` does it take the flags that set the network's rules:
 `--network`, `--scheme`, `--difficulty`, `--fixed-difficulty`, `--block-interval-secs`,
-`--min-price` and `--max-price`. The devnet defaults give a different genesis from the
-pinned testnet, so their nodes cannot be peers. `scripts/devnet.sh` passes `--devnet`.
+`--min-price` and `--max-price`. Without overrides, a devnet shares testnet's genesis
+and can peer with it. Choose a distinct `--network` ID to isolate a devnet.
+`scripts/devnet.sh` passes `--devnet`.
+
+Testnet nodes using the previous gas limits need fresh data directories. The block
+limits and price bounds are part of genesis.
 
 Genesis funds a demo faucet and a simulator source. The transaction simulator
 (`spq-tx-simulator`, its own binary in its own crate, which the node does not link) funds its
@@ -316,11 +320,10 @@ scheme position `j` is funded when `i * k + j < funded_accounts`. Devnet genesis
 funds the demo faucet at position 0 and the simulator source at 1 with 10 billion STRK each.
 `node_commit` is
 null unless built with `SPQ_NODE_COMMIT`. `fee_params` gives `min_price` and `max_price`
-as decimal strings in base units per gas. Alerts have no maximum. The testnet uses
-`10000000000` and `200000000000000`, with 1,024 transaction slots and 30,000,000 gas
-each for inclusion and release per block. The devnet defaults are `100000000000` and
-`1300000000000000`, with 4,096 slots and 450,000,000 gas each for inclusion and release.
-On both networks, `delay_params.block_release_gas_limit` gives the independent release budget.
+as decimal strings in base units per gas. Both presets default to `100000000000` and
+`1300000000000000` (0.0000001 and 0.0013 STRK per gas). Alerts have no maximum.
+Each block has 4,096 transaction slots and 450,000,000 inclusion gas. Releases use
+no slots and have a separate 450,000,000 gas budget in `delay_params.block_release_gas_limit`.
 See [gas pricing](agents/GAS_PRICING.md).
 Triplet `delay` and alert `level` name one of the [delays](agents/ACCOUNT_TX_DESIGN.md#triplet-encoding):
 `zero`, `ten_minutes`, `thirty_minutes`, `two_hours`, `six_hours`, `one_day`, `two_days`,

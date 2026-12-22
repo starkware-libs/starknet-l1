@@ -62,7 +62,7 @@ Network bid bounds:
 19. **First-price fees.** Genesis commits to `0 < min_price ≤ max_price`. Every action must
     meet the minimum. Transfers, including empty and delayed ones, and policy changes must
     also meet the inclusive maximum. Alerts require an explicitly enabled watcher role and
-    have no upper price bound. The devnet defaults are 100,000,000,000 and 1,300,000,000,000,000
+    have no upper price bound. The default bounds are 100,000,000,000 and 1,300,000,000,000,000
     base units per gas. The demo wallet and simulator start at the minimum.
 
 For authorization proofs (section 8):
@@ -2173,7 +2173,7 @@ estimate can be high or low. The producer runs releases and prices each selected
 transaction again in execution order. It drops failing transactions
 from the pool. A transaction that only exceeds the remaining gas stays in the pool.
 The header's `gas_used` sums the gas consumed by the included transactions (item 34).
-Devnet blocks allow 4,096 transactions and 450,000,000 gas. Releases have
+By default, a block allows 4,096 transactions and 450,000,000 inclusion gas. Releases have
 their own 450,000,000 gas budget and consume no transaction slots (item 30).
 
 Each signature costs at least 48,384 gas including its key and signature
@@ -2318,9 +2318,8 @@ literals in the node, which derives no key to fund them. Before it opens storage
 parameters are the testnet's and its settings give the pinned genesis hash, which covers neither the block
 interval nor the difficulty adjustment. Anyone can still derive the keys of the two accounts. A node given
 `--devnet` starts from `chain_params::DEVNET_PARAMS`, which those flags change, and derives its funded accounts
-from its parameters. The testnet retains 1,024 slots, separate 30,000,000 gas budgets for inclusion
-and release, and bids from 10,000,000,000 to 200,000,000,000,000 base units per gas (no ceiling for alerts).
-Its genesis differs from a default devnet's.
+from its parameters. Both presets use the same [gas limits and bid bounds](GAS_PRICING.md).
+Without overrides, a devnet has the same genesis as testnet. Set a different network ID to isolate it.
 
 **The state after genesis** is a config value, `genesis_accounts`: a list of (address, balance). It is **empty** on
 a real network: every account has balance 0 and nonce 0. A development network, the testnet included, may fill
@@ -3275,7 +3274,7 @@ protocol role: it is trusted by no one, and any node may run one.
   A range closes before a block that would take it over the worker limit of 16,384 covered
   signatures. No range splits a block, so the prover stops with `BlockOverSignatureCap`
   at a block that holds more. Even if every signature is covered, the
-  [devnet block bound](#62-choosing-the-transactions) stays below the worker limit.
+  [default block bound](#62-choosing-the-transactions) stays below the worker limit.
 - **Proving on several machines** (built: `spq-prover work`, `worker_pool`, `worker_protocol`). One proof
   hardly speeds up past 16 threads, so a prover gives its ranges to **proving workers**, each on a machine of
   its own. A worker has no node and no chain. It connects to the prover, proves the ranges it is given, one at

@@ -25,11 +25,10 @@ externalSecrets:
 # The network's parameters, in the ConfigMap every pod reads. They MUST be identical in the
 # values of every cluster of the network: a node with another one is on another chain.
 network:
-  # false: the nodes join the testnet, whose values are fixed. true: the network is a
-  # development network, of the values below unless overridden.
-  # Its genesis differs from the testnet's. The render fails on a value set while devnet
-  # is false. A change of a value makes another chain, which the volumes of the old one refuse
-  # (deploy/k8s/README.md, "Start over").
+  # With devnet off, nodes join testnet and the chart rejects rule overrides.
+  # With devnet on, the defaults give the same genesis. Set a distinct network.id
+  # to isolate a devnet. A new genesis needs fresh volumes (see "Start over" in
+  # deploy/k8s/README.md).
   devnet: false
   # id: "1"
   # scheme: SLH-DSA-SHA2-128s,SLH-BLAKE2s-128s,SLH-BLAKE2s-128f,SLH-DSA-SHA2-128f
