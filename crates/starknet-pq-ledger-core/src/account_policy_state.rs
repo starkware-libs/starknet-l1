@@ -93,9 +93,13 @@ impl AccountPolicyState {
         })
     }
 
-    /// The authorizing policy's watchers while a proposal is stored, or an empty slice otherwise.
-    pub fn activation_watchers(&self) -> &[Address] {
-        if self.pending.is_some() {
+    /// Watchers whose histories `in_force` needs at block `timestamp` in Unix seconds.
+    pub fn activation_watchers(&self, timestamp: u64) -> &[Address] {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|change| change.needs_watcher_history(timestamp))
+        {
             PolicyRef::Stored(&self.stored).watchers()
         } else {
             &[]

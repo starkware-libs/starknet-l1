@@ -567,6 +567,57 @@ fn a_policy_without_a_pending_change_needs_no_watcher_history() {
 }
 
 #[test]
+fn test_at_the_two_week_cutoff_only_the_self_watchers_alert_is_read() {
+    let mut node = Node::new(
+        funded(&[(1, FUNDS)]),
+        CountingStorage::default(),
+        rules(),
+        NOW,
+    )
+    .unwrap();
+    let now = node.chain.head_timestamp();
+    let requested_at = now - Delay::TwoWeeks.seconds();
+    let previous_row = configured(policy(&[1], Delay::TenMinutes, vec![address(5)]));
+    let active_policy = policy(&[1], Delay::Zero, vec![address(1)]);
+    let idle_watcher = WatcherState::default();
+    let row = AccountPolicyState::request(
+        Some(&previous_row),
+        active_policy.clone(),
+        first_row(),
+        requested_at,
+        |_| &idle_watcher,
+    )
+    .unwrap();
+    let mut alert = WatcherState::default();
+    alert.transition(Delay::TwoHours, now).unwrap();
+    node.storage.write(vec![
+        WriteOp::PutStateRow(StateRow::AccountPolicyState(address(1), Some(row))),
+        WriteOp::PutStateRow(StateRow::Watcher(address(1), alert.clone())),
+    ]);
+
+    let view = node.account_policy_state(address(1));
+    assert_eq!(view.active, Some(active_policy));
+    assert_eq!(view.pending, None);
+    assert!(view.history_watchers.is_empty());
+    assert_eq!(view.watcher, alert);
+    assert_eq!(node.storage.num_watcher_reads.take(), 1);
+
+    let signers = RoleLists::from_single_signers(Some(signing_key(1).public_key().clone()), None);
+    let outcome = node
+        .executor
+        .check_action_at_head(
+            &node.storage,
+            &node.config().execution_params(),
+            now,
+            &body(1, 0, 2, 2, 100),
+            &signers,
+        )
+        .unwrap();
+    assert_eq!(outcome.release_time, Some(now + Delay::TwoHours.seconds()));
+    assert_eq!(node.storage.num_watcher_reads.get(), 1);
+}
+
+#[test]
 fn test_account_policy_state_resolves_pending_changes_and_watcher_holds_at_the_head() {
     let mut node = new_node();
     let now = node.chain.head_timestamp();
@@ -2597,13 +2648,14 @@ fn leaving_a_block_whose_undo_record_is_gone_panics() {
     announce(&mut node, peer, &side_b);
 }
 
-/// Counts write batches and reads keyed by transaction or account.
+/// Counts write batches and reads of transactions, accounts and watcher rows.
 #[derive(Default)]
 struct CountingStorage {
     inner: MemoryStorage,
     read_only: bool,
     num_writes: usize,
     num_tx_reads: std::cell::Cell<usize>,
+    num_watcher_reads: std::cell::Cell<usize>,
     num_account_reads: std::cell::Cell<usize>,
 }
 
@@ -2622,6 +2674,7 @@ impl StateStorage for CountingStorage {
         self.inner.account_policy_state(address)
     }
     fn watcher(&self, address: Address) -> WatcherState {
+        self.num_watcher_reads.set(self.num_watcher_reads.get() + 1);
         self.inner.watcher(address)
     }
     fn first_delayed_transfer(

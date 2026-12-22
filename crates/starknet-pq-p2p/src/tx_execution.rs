@@ -172,22 +172,13 @@ pub(crate) fn execute_signed_tx(
     outcome
 }
 
-fn load_watchers(
-    state: &mut BlockState<'_, impl StateStorage>,
-    policy: &AccountPolicyState,
-    watchers: &mut HashMap<Address, WatcherState>,
-) {
-    for address in policy.watcher_addresses() {
-        load_watcher(state, address, watchers);
-    }
-}
-
 fn load_activation_watchers(
     state: &mut BlockState<'_, impl StateStorage>,
     policy: &AccountPolicyState,
+    now: u64,
     watchers: &mut HashMap<Address, WatcherState>,
 ) {
-    for &address in policy.activation_watchers() {
+    for &address in policy.activation_watchers(now) {
         load_watcher(state, address, watchers);
     }
 }
@@ -218,18 +209,17 @@ fn execute_action(
     }
     let row = state.account_policy_state(body.sender);
     let mut watchers = HashMap::new();
-    if matches!(body.action, Action::Alert { .. }) {
-        load_watcher(state, body.sender, &mut watchers);
-        if let Some(policy) = &row {
-            load_activation_watchers(state, policy, &mut watchers);
-        }
-    } else if let Some(policy) = &row {
-        load_watchers(state, policy, &mut watchers);
-    }
-
     let active = row.as_ref().map_or(PolicyRef::Initial, |policy| {
+        load_activation_watchers(state, policy, now, &mut watchers);
         PolicyRef::Stored(policy.in_force(now, |id| watchers[&id].history()).active)
     });
+    if matches!(body.action, Action::Alert { .. }) {
+        load_watcher(state, body.sender, &mut watchers);
+    } else {
+        for &address in active.watchers() {
+            load_watcher(state, address, &mut watchers);
+        }
+    }
     // This only selects rows to load. Authorization below rejects a missing triplet.
     let guardian = if let Some(address) = active.guardian()
         && let Ok(Some(rule)) = body.action.policy_action().triplet(active)
@@ -240,7 +230,7 @@ fn execute_action(
         None
     };
     if let Some(policy) = &guardian {
-        load_activation_watchers(state, policy, &mut watchers);
+        load_activation_watchers(state, policy, now, &mut watchers);
     }
     let prepared = prepare_action(
         body,

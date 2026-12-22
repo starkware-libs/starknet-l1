@@ -53,7 +53,7 @@ fn test_removing_a_watcher_uses_its_raises_until_the_extended_deadline() {
     let second = policy(Delay::Zero, vec![Address::from([3; 32])]);
     let row =
         AccountPolicyState::request(None, first.clone(), index, 0, |_| unreachable!()).unwrap();
-    assert!(row.activation_watchers().is_empty());
+    assert!(row.activation_watchers(0).is_empty());
     let mut watcher = WatcherState::default();
     watcher.transition(Delay::TwoHours, 10).unwrap();
     let row = AccountPolicyState::request(Some(&row), second.clone(), index, 100, |id| {
@@ -62,7 +62,9 @@ fn test_removing_a_watcher_uses_its_raises_until_the_extended_deadline() {
     })
     .unwrap();
     let saved = decode_exact::<AccountPolicyState>(&row.encode()).unwrap();
-    assert_eq!(saved.activation_watchers(), &[address]);
+    let cutoff = 100 + Delay::TwoWeeks.seconds();
+    assert_eq!(saved.activation_watchers(cutoff - 1), &[address]);
+    assert!(saved.activation_watchers(cutoff).is_empty());
     watcher.transition(Delay::SixHours, 7299).unwrap();
     let before = saved.in_force(21699, |_| watcher.history());
     assert_eq!(before.active, &first);
@@ -71,6 +73,30 @@ fn test_removing_a_watcher_uses_its_raises_until_the_extended_deadline() {
     assert_eq!(after.active, &second);
     assert_eq!(after.pending, None);
     assert_eq!(watcher.current().unwrap().level(), Delay::SixHours);
+}
+
+#[test]
+fn test_initial_waits_at_least_two_weeks_need_no_history_even_while_pending() {
+    let index = TripletIndex::new(0).unwrap();
+    let idle_watcher = WatcherState::default();
+    for delay in [Delay::TwoWeeks, Delay::FourWeeks] {
+        let active_policy = policy(delay, vec![Address::from([2; 32])]);
+        let row =
+            AccountPolicyState::request(None, active_policy.clone(), index, 0, |_| unreachable!())
+                .unwrap();
+        let row = AccountPolicyState::request(
+            Some(&row),
+            policy(Delay::Zero, vec![]),
+            index,
+            100,
+            |_| &idle_watcher,
+        )
+        .unwrap();
+        assert!(row.activation_watchers(100).is_empty());
+        let view = row.in_force(100, |_| unreachable!());
+        assert_eq!(view.active, &active_policy);
+        assert_eq!(view.pending.unwrap().1, 100 + delay.seconds());
+    }
 }
 
 #[test]

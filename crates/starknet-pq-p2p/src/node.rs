@@ -800,16 +800,17 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// Resolve the policy and any pending change at the canonical head.
     pub fn account_policy_state(&self, address: Address) -> PolicyStateAtHead {
+        let now = self.chain.head_timestamp();
         let row = self.storage.account_policy_state(address);
         let mut watchers = HashMap::new();
         if let Some(policy) = &row {
-            for &id in policy.activation_watchers() {
+            for &id in policy.activation_watchers(now) {
                 watchers.insert(id, self.storage.watcher(id));
             }
         }
         let mut history_watchers = Vec::new();
         let view = row.as_ref().map(|policy| {
-            policy.in_force(self.chain.head_timestamp(), |id| {
+            policy.in_force(now, |id| {
                 history_watchers.push(id);
                 watchers[&id].history()
             })
@@ -818,7 +819,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             history_watchers,
             active: view.map(|v| v.active.clone()),
             pending: view.and_then(|v| v.pending.map(|(p, t)| (p.clone(), t))),
-            // An account can watch itself. Reuse its row to avoid a second storage read.
+            // If the account watches itself and we read its history, reuse that row.
             watcher: watchers
                 .remove(&address)
                 .unwrap_or_else(|| self.storage.watcher(address)),

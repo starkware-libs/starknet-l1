@@ -136,6 +136,13 @@ impl PendingPolicyChange {
         due(self.requested_at, self.initial_effective_delay.seconds())
     }
 
+    /// Whether a raise could still affect the deadline at block `timestamp` in Unix seconds.
+    pub(crate) fn needs_watcher_history(&self, timestamp: u64) -> bool {
+        self.initial_effective_delay() > Delay::Zero
+            && self.initial_effective_delay() < Delay::TwoWeeks
+            && timestamp < due(self.requested_at(), Delay::TwoWeeks.seconds())
+    }
+
     /// The expected deadline in Unix seconds at block `timestamp`, or `None` once in force.
     /// Use the authorizing policy and its watcher histories at that point. Include
     /// increases already visible in the request block. Later increases can
@@ -146,15 +153,12 @@ impl PendingPolicyChange {
         active: PolicyRef<'_>,
         mut history: impl FnMut(Address) -> &'a WatcherHistory,
     ) -> Option<u64> {
-        let requested_at = self.requested_at();
         let mut deadline = self.initial_deadline();
-        if self.initial_effective_delay() == Delay::Zero
-            || self.initial_effective_delay() >= Delay::TwoWeeks
-            || timestamp >= due(requested_at, Delay::TwoWeeks.seconds())
-        {
+        if !self.needs_watcher_history(timestamp) {
             return (timestamp < deadline).then_some(deadline);
         }
 
+        let requested_at = self.requested_at();
         // At most six bounded rows. Equal timestamps commute because a raise
         // only increases the remaining wait.
         let mut increases: Vec<_> = active
