@@ -3,8 +3,8 @@ use starknet_pq_devnet::chain_params::{
 };
 use starknet_pq_ledger_core::{
     AccountPolicyState, BLOCK_GAS_LIMIT, BoundedVec, DelayParams, Digest, FeeParams, LogicalKey,
-    METADATA_BYTES, NumRequiredSignatures, PendingPolicyChange, PreparationError, PublicKey,
-    SchemeSet, SignaturePosition, SignatureScheme, SignerError, Transfer, Triplet,
+    METADATA_BYTES, PendingPolicyChange, PreparationError, PublicKey, SchemeSet, SignaturePosition,
+    SignatureScheme, SignerError, Transfer, Triplet,
 };
 use starknet_pq_p2p::executor::Executor;
 use starknet_pq_p2p::hash::BlockHash;
@@ -197,12 +197,8 @@ fn test_the_balance_of_a_payment_with_metadata_covers_the_gas_of_its_32_bytes() 
     };
     let mut wallet = configured_wallet(vec![account(1)], CONFIG);
     wallet.observe(0, record(FUNDS, 0), 1_000);
-    // The most the payment costs: its amount, and its gas at its price of 3. With no
-    // metadata that is one signature, a body of 109 bytes, the payer's balance change, and a
-    // row, a credit and a new record should the transfer wait; the metadata adds 32 bytes.
-    let max_cost_without = 100 + 3 * (50_000 + 109 * 16 + 500 + 20_000 + 500 + 20_000);
+    let max_cost_without = max_cost_of(&wallet, 0, payment(100));
     let max_cost_with = max_cost_without + 3 * 32 * 16;
-    assert_eq!(max_cost_with, 279_868);
     // A balance that covers the payment with no metadata is short of the one with.
     wallet.observe(0, record(max_cost_without, 0), 1_000);
     assert!(wallet.prepare(0, payment(100)).is_ok());
@@ -321,12 +317,12 @@ fn test_the_balance_of_an_account_with_a_guardian_covers_both_signatures() {
     let mut wallet = configured_wallet(vec![account], CONFIG);
     wallet.observe(0, record(FUNDS, 0), 1_000);
     let unsigned = wallet.prepare(0, payment(100)).unwrap();
-    let max_gas = action_max_gas(&unsigned.body, signatures(true));
+    let max_gas = upper_bound_with_signers(&unsigned.body, &signers(true));
     let max_cost = action_max_cost(&unsigned.body, max_gas).unwrap().0;
     // The owner's signature alone costs less: a balance that covers only that is short.
     let owner_alone = action_max_cost(
         &unsigned.body,
-        action_max_gas(&unsigned.body, signatures(false)),
+        upper_bound_with_signers(&unsigned.body, &signers(false)),
     )
     .unwrap()
     .0;
@@ -456,7 +452,7 @@ fn the_balance_must_cover_the_most_the_payment_can_cost() {
         metadata: None,
     };
     // The wallet budgets for the recipient being a new record, under its one signature.
-    let max_gas = action_max_gas(&draft, signatures(false));
+    let max_gas = upper_bound_with_signers(&draft, &signers(false));
     let max_cost = 100 + 3 * u128::from(max_gas.0);
     wallet.observe(0, record(max_cost - 1, 0), 1_000);
     assert_eq!(
@@ -1190,12 +1186,9 @@ fn policy(
     )
     .unwrap()
 }
-fn signatures(guardian: bool) -> NumRequiredSignatures {
+fn signers(guardian: bool) -> RoleLists<PublicKey> {
     let public = |byte| PublicKey::new(SignatureScheme::SlhBlake2s128s, &[byte; 32]).unwrap();
-    num_required_signatures(&RoleLists::from_single_signers(
-        Some(public(1)),
-        guardian.then(|| public(2)),
-    ))
+    RoleLists::from_single_signers(Some(public(1)), guardian.then(|| public(2)))
 }
 
 fn configured_in_force(policy: AccountPolicy) -> PolicyStateAtHead {
@@ -1520,16 +1513,17 @@ fn test_a_recovery_key_is_for_an_account_with_a_guardian_and_a_recovery_delay() 
 fn test_a_recovery_is_signed_by_the_guardian_alone_and_paid_at_its_threshold_alone() {
     let mut wallet = recovery_wallet(CONFIG);
     let unsigned = wallet.prepare(1, RECOVER).unwrap();
-    let max_cost = |both| {
+    let guardian_only = RoleLists::from_single_signers(None, Some(key(1).public_key().clone()));
+    let max_cost = |roles: &RoleLists<PublicKey>| {
         action_max_cost(
             &unsigned.body,
-            action_max_gas(&unsigned.body, signatures(both)),
+            upper_bound_with_signers(&unsigned.body, roles),
         )
         .unwrap()
         .0
     };
-    let recovery_cost = max_cost(false);
-    assert!(recovery_cost < max_cost(true));
+    let recovery_cost = max_cost(&guardian_only);
+    assert!(recovery_cost < max_cost(&signers(true)));
     wallet.observe(1, record(recovery_cost - 1, 4), 1_000);
     assert_eq!(
         wallet.send(1, RECOVER, 1_000),
@@ -1890,8 +1884,11 @@ fn test_a_policy_in_force_naming_no_guardian_has_payments_signed_by_the_owner_al
     wallet.observe_policy_state(1, configured_in_force(current.clone()));
     let alone = signed(&wallet, 1, payment(100));
     assert_roles(&alone, Some(3), None);
-    let cost =
-        action_max_cost(&alone.body, action_max_gas(&alone.body, signatures(false))).unwrap();
+    let cost = action_max_cost(
+        &alone.body,
+        upper_bound_with_signers(&alone.body, &signers(false)),
+    )
+    .unwrap();
     wallet.observe(1, record(cost.0, 4), 1000);
     assert!(wallet.prepare(1, payment(100)).is_ok());
     let mut storage = MemoryStorage::new();
@@ -2001,7 +1998,7 @@ fn dropped(reason: DropReason) -> Option<DelayedStatus> {
 /// The most `order` from `account`, which has no guardian, can cost at its next nonce.
 fn max_cost_of(wallet: &Wallet, account: usize, order: impl Into<Order>) -> u128 {
     let unsigned = wallet.prepare(account, order).unwrap();
-    let max_gas = action_max_gas(&unsigned.body, signatures(false));
+    let max_gas = upper_bound_with_signers(&unsigned.body, &signers(false));
     action_max_cost(&unsigned.body, max_gas).unwrap().0
 }
 
@@ -2017,7 +2014,7 @@ const OVERDRAW: Order = Order::Overdraw {
 /// The most `body`, of `account`, which has no guardian, can cost in fees: its most gas at
 /// its price.
 fn most_fees(body: &TxBody) -> u128 {
-    let max_gas = action_max_gas(body, signatures(false));
+    let max_gas = upper_bound_with_signers(body, &signers(false));
     max_gas.checked_mul(body.price).unwrap().0
 }
 

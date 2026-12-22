@@ -3,6 +3,8 @@ use crate::wallet::WalletAccount;
 use crate::wallet_loop::OrderSource;
 use starknet_pq_devnet::chain_params::SeedSource;
 use starknet_pq_devnet::cli::default_config;
+use starknet_pq_ledger_core::FeeParams;
+use starknet_pq_ledger_core::GasPrice;
 use starknet_pq_ledger_core::{
     AccountRecord, Action, NetworkId, Nonce, RoleLists, SchemeSet, SignatureScheme,
 };
@@ -250,6 +252,23 @@ fn invalid_worker_settings_are_rejected_before_launch() {
         assert_eq!(error.kind(), kind, "{entry}");
         assert!(error.to_string().contains(message), "{entry}: {error}");
     }
+}
+
+#[test]
+fn growing_the_worker_set_checks_the_first_long_delay_cycle() {
+    let mut params = default_config().params;
+    params.schemes = SchemeSet::single(SignatureScheme::SlhBlake2s128s);
+    // At 0.0002 STRK per gas the first three workers can pay their fees.
+    // Worker 3 also needs a cancellation, a second payment and an overdraft.
+    let price = GasPrice(200_000_000_000_000);
+    params.fee_params = FeeParams::new(price, price).unwrap();
+    let budget = |count| {
+        Load::new(count, MIN_PAYMENT_INTERVAL, 1)
+            .unwrap()
+            .check_budget(&params, 0)
+    };
+    budget(3).unwrap();
+    assert_eq!(budget(4).unwrap_err().kind(), io::ErrorKind::InvalidInput);
 }
 
 #[test]

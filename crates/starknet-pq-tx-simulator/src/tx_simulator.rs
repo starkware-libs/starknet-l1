@@ -116,9 +116,9 @@ fn status_line_part(stats: &WalletStats) -> String {
     format!("tx-simulator: {stats}")
 }
 
-/// The simulator's figures `stats`, its target interval between payments `payment_interval`
-/// (zero when paused), the gas of each payment `payment_gas` and its `timings`, in the
-/// Prometheus text exposition format: what a scrape of its process adds to its node's.
+/// Renders `stats`, `payment_interval` (zero when paused), `payment_gas` and `timings` in
+/// the Prometheus text exposition format. The reference `payment_gas` is for one immediate
+/// BLAKE2s-128s payment to a funded worker.
 pub(crate) fn render_metrics(
     stats: &WalletStats,
     payment_interval: Duration,
@@ -185,10 +185,7 @@ pub(crate) fn render_metrics(
     );
     out.gauge(
         "spq_tx_simulator_payment_gas",
-        "Gas of each of the transaction simulator's payments from an account that pays in \
-         its block; one from an account whose transfers wait has its guardian's signature \
-         and the charge for queuing it on top. Times the payments per block, about the gas \
-         per block the simulator asks for.",
+        "Reference gas of one immediate BLAKE2s-128s payment to a funded worker.",
         payment_gas,
     );
     out.histogram(

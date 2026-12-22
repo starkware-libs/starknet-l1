@@ -40,9 +40,10 @@ maximum must cover the minimum. Changing either creates a different chain and
 requires fresh data directories. The demo wallet and simulator bid the minimum by default.
 
 Inclusion pays `gas × price` to the block's reward address. The simulator checks that
-each worker can afford the first cycle at the network minimum. The default mixed workload
-budgets for a 1 STRK transfer and five fees. With `single_key: true` it budgets for the
-largest ordinary payment and one fee. Each distributor gets 1,000,000 STRK and funds
+each worker can afford its first cycle at the network minimum. The check uses the
+worker's signing schemes and a conservative fee bound for each order, including
+policy setup, cancellation and recovery. Delayed payments also need their principal.
+The intentional overdraft needs only its fee. Each distributor gets 1,000,000 STRK and funds
 each worker once with 1,000 STRK. Spent balances are left alone to preserve low-balance
 and overdraft scenarios.
 High prices can exhaust that allocation quickly and reduce the number of

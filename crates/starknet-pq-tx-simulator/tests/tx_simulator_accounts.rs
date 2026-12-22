@@ -183,8 +183,7 @@ async fn test_two_simulators_fund_independent_accounts_and_reload_without_a_rese
 #[tokio::test]
 async fn the_simulator_refuses_a_price_its_funded_accounts_cannot_afford() {
     let mut simulator = tx_simulator_config(vec![], 0);
-    // At 0.002 STRK per gas, five owner-only orders fit the worker's 1,000 STRK balance.
-    // With the guardian, budgeting 142,744 gas per order takes 1,427.44 STRK in fees alone.
+    // At 0.002 STRK per gas, the first policy installation alone costs over 1,000 STRK.
     simulator.node.params.fee_params =
         FeeParams::new(GasPrice(2_000_000_000_000_000), GasPrice(u128::MAX)).unwrap();
     let Err(error) = tx_simulator::launch(&simulator).await else {

@@ -321,6 +321,9 @@ through them (`Executor::apply_block`, item 34):
       The first transfer and change rows wait ten minutes at indices 1 modulo 4
       and thirty minutes at indices 3 modulo 4. The first change row requires
       only the owner. Account 5 adds a guardian-only recovery row.
+      Before funding workers, the simulator checks their first cycle at the minimum
+      price. It bounds each order using its signing schemes and accounts for principal
+      promised to queued payments. An intentional overdraft needs only its fee.
       With `single_key` enabled, every worker keeps its own initial key and sends
       only immediate transfers. The simulator signs and submits them normally.
       Workers cycle through the network schemes unless `scheme_probabilities`

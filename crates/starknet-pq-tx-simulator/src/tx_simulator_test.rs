@@ -64,7 +64,7 @@ fn the_metrics_hold_every_figure_under_its_own_name_with_help_and_type_lines() {
     let exposition = render_metrics(
         &stats,
         Duration::from_millis(1_276),
-        GasAmount(53_048),
+        GasAmount(52_660),
         &timings(),
     );
     let samples: Vec<&str> = exposition
@@ -83,7 +83,7 @@ fn the_metrics_hold_every_figure_under_its_own_name_with_help_and_type_lines() {
         "spq_tx_simulator_transfers_released 40",
         "spq_tx_simulator_transfers_dropped 2",
         "spq_tx_simulator_payment_interval_seconds 1.276",
-        "spq_tx_simulator_payment_gas 53048",
+        "spq_tx_simulator_payment_gas 52660",
     ]
     .map(str::to_string)
     .to_vec();

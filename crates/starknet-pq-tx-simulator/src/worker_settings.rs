@@ -112,7 +112,12 @@ impl WorkerSettings {
         workers
     }
 
-    fn scheme(self, params: &ChainParams, instance: u32, index: usize) -> SignatureScheme {
+    pub(crate) fn scheme(
+        self,
+        params: &ChainParams,
+        instance: u32,
+        index: usize,
+    ) -> SignatureScheme {
         let Some(weights) = self.scheme_probabilities.0 else {
             return params.funded_account(account_index(index)).0;
         };

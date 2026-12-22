@@ -17,8 +17,8 @@ use starknet_pq_ledger_core::transaction::{
 use starknet_pq_ledger_core::{
     AccountPolicy, AccountRecord, Action, Address, Amount, Delay, GasPrice, KeyHash, Metadata,
     NetworkId, Nonce, PolicyRef, RoleLists, SigningError, SigningKey, TransactionVersion, Transfer,
-    Transfers, Triplet, TripletIndex, TxBody, TxHash, action_max_cost, action_max_gas,
-    num_required_signatures,
+    Transfers, Triplet, TripletIndex, TxBody, TxHash, action_max_cost,
+    inclusion_gas::upper_bound_with_signers,
 };
 use starknet_pq_metrics::histogram::Histogram;
 use starknet_pq_p2p::node::PolicyStateAtHead;
@@ -1095,7 +1095,6 @@ impl Wallet {
             owner.as_ref().map(|key| key.public_key().clone()),
             guardian.as_ref().map(|key| key.public_key().clone()),
         );
-        let num_signatures = num_required_signatures(&keys);
         let body = TxBody {
             version: TransactionVersion::V1,
             sender: entry.address,
@@ -1107,7 +1106,7 @@ impl Wallet {
         if let Action::Transfer { transfers, .. } = &body.action {
             check_recipients(entry.address, transfers).map_err(OrderError::InvalidBody)?;
         }
-        let max_gas = action_max_gas(&body, num_signatures);
+        let max_gas = upper_bound_with_signers(&body, &keys);
         let (cost, promised_amount) = if is_overdraft {
             // The overdraft is meant to fail at release. Only its inclusion fee must fit.
             (max_gas.checked_mul(price), Some(Amount(0)))

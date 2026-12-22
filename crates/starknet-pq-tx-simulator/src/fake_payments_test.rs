@@ -12,16 +12,13 @@ use starknet_pq_devnet::chain_params::{
     ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, FundedAccounts, SeedSource, WORKER_BALANCE,
 };
 
-/// The gas of a fabricated payment signed by the owner alone: one signature verification, the
-/// fee's balance change and the transfer's, and a body of 109 bytes at 16 gas a byte.
-const PINNED_GAS: u64 = 50_000 + 2 * 500 + 109 * 16;
-/// A delayed row and a new recipient on top of the ordinary payment.
-const MAX_OWNER_GAS: u64 = PINNED_GAS + 20_000 + 20_000;
-/// One additional guardian signature.
-const MAX_GUARDED_GAS: u64 = MAX_OWNER_GAS + 50_000;
+// BLAKE2s-128s verification (40,000) and signature bytes (7,856), plus
+// 16 gas per byte for the body (109), role counts (2) and tagged key (33).
+// The sender update, policy read and recipient credit add 1,000 + 500 + 1,000.
+const PINNED_GAS: u64 = 52_660;
 
 fn default_payments(accounts: Arc<FundedAccounts>, range: Range<usize>, seed: u64) -> FakePayments {
-    let mut payments = FakePayments::new(seed, DEFAULT_FEE_PARAMS.min_price(), false).unwrap();
+    let mut payments = FakePayments::new(seed, DEFAULT_FEE_PARAMS.min_price(), false);
     payments.recipients = range.map(|index| accounts.address(index)).collect();
     payments
 }
@@ -45,7 +42,7 @@ fn accounts() -> Arc<FundedAccounts> {
 #[test]
 #[should_panic(expected = "a payment requires a ready sender and a distinct recipient")]
 fn test_a_single_ready_worker_cannot_make_a_payment() {
-    let mut payments = FakePayments::new(1, GasPrice(1), false).unwrap();
+    let mut payments = FakePayments::new(1, GasPrice(1), false);
     payments.recipients.push(Address::from([1; 32]));
     payments.payment(0, Nonce(0));
 }
@@ -65,22 +62,44 @@ fn the_same_seed_account_and_nonce_give_the_same_payment() {
 
 #[test]
 fn each_workload_accepts_its_highest_affordable_price_and_rejects_higher_bids() {
-    let single_key_limit =
-        (WORKER_BALANCE.0 - MAX_PAYMENT_AMOUNT.0 - 1) / u128::from(MAX_OWNER_GAS);
-    let mixed_limit = (WORKER_BALANCE.0 - OVERDRAWN_AMOUNT.0 - 1)
-        / (NUM_FIRST_CYCLE_ORDERS * u128::from(MAX_GUARDED_GAS));
-    for (single_key, limit) in [(true, single_key_limit), (false, mixed_limit)] {
-        let accepts_price = |price| FakePayments::new(1, GasPrice(price), single_key).is_some();
-        assert!(accepts_price(limit));
-        assert!(!accepts_price(limit + 1));
-        assert!(!accepts_price(u128::MAX));
+    let scheme = SignatureScheme::SlhBlake2s128s;
+    // The maximum for a payment includes delay, watcher reads and a new record.
+    let single = 1_185_660;
+    let guarded = 1_258_544;
+    let setup = 1_263_996;
+    let recovery_setup = 1_270_188;
+    let guardian_only_recovery = 1_294_688;
+    let sha2_128f_extra_gas = 104_232;
+    for (index, guardian, gas, principal) in [
+        (0, None, single, MAX_PAYMENT_AMOUNT),
+        (1, Some(scheme), setup + guarded, MAX_PAYMENT_AMOUNT),
+        (3, Some(scheme), 2 * setup + 3 * guarded, OVERDRAWN_AMOUNT),
+        (
+            5,
+            Some(scheme),
+            recovery_setup + guardian_only_recovery + guarded,
+            MAX_PAYMENT_AMOUNT,
+        ),
+        (
+            1,
+            Some(SignatureScheme::SlhDsaSha2_128f),
+            setup + guarded + sha2_128f_extra_gas,
+            MAX_PAYMENT_AMOUNT,
+        ),
+    ] {
+        let limit = (WORKER_BALANCE.0 - principal.0 - 1) / gas;
+        let cost = |price| first_cycle_cost(GasPrice(price), scheme, guardian, index);
+        assert_eq!(cost(1), Some(Amount(gas + principal.0)));
+        assert!(cost(limit).unwrap() < WORKER_BALANCE);
+        assert!(cost(limit + 1).unwrap() >= WORKER_BALANCE);
+        assert_eq!(cost(u128::MAX), None);
     }
 }
 
 #[test]
 fn payments_are_within_the_fake_limits_and_go_to_another_funded_account() {
     let accounts = accounts();
-    let mut payments = FakePayments::new(1, GasPrice(7), false).unwrap();
+    let mut payments = FakePayments::new(1, GasPrice(7), false);
     payments.recipients = (0..accounts.len())
         .map(|index| accounts.address(index))
         .collect();
@@ -102,7 +121,7 @@ fn payments_are_within_the_fake_limits_and_go_to_another_funded_account() {
 }
 
 #[test]
-fn every_payment_has_the_fake_payment_gas() {
+fn initial_payments_to_one_funded_recipient_match_the_reference_gas() {
     assert_eq!(fake_payment_gas(), GasAmount(PINNED_GAS));
     let accounts = accounts();
     let payments = default_payments(Arc::clone(&accounts), 0..accounts.len(), 5);
@@ -120,11 +139,14 @@ fn every_payment_has_the_fake_payment_gas() {
             metadata: None,
         }
     };
-    for account in 0..accounts.len() {
+    // Only even workers in the mixed workload pay immediately with one key.
+    for account in (0..accounts.len()).step_by(2) {
+        let signers =
+            RoleLists::from_single_signers(Some(accounts.key(account).public_key()), None);
         for nonce in [0, 1, 2, 1_000_000] {
             assert_eq!(
-                action_least_gas(&body_of(account, nonce)),
-                fake_payment_gas()
+                calculate(&body_of(account, nonce), &signers, INITIAL_PAYMENT_CONTEXT),
+                Ok(fake_payment_gas())
             );
         }
     }
@@ -362,7 +384,7 @@ fn test_a_worker_can_pay_the_overdraft_fee_at_the_default_price() {
 
 #[test]
 fn single_key_workers_only_pay_even_at_setup_recovery_and_overdraft_nonces() {
-    let mut payments = FakePayments::new(1, DEFAULT_FEE_PARAMS.min_price(), true).unwrap();
+    let mut payments = FakePayments::new(1, DEFAULT_FEE_PARAMS.min_price(), true);
     payments.recipients = (0..6).map(|index| Address::from([index; 32])).collect();
     for account in [1, 3, 5] {
         for nonce in (0..=5).map(Nonce) {

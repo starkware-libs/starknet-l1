@@ -14,7 +14,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tracing::{info, warn};
 
-use crate::fake_payments::{FakePayments, MIN_PAYMENT_INTERVAL, RECOVERY_NONCE};
+use crate::fake_payments::{FakePayments, MIN_PAYMENT_INTERVAL, RECOVERY_NONCE, affordable};
 use crate::simulator_funding::{Funding, missing_credit};
 use crate::simulator_keys::SimulatorKeys;
 use crate::wallet::{Wallet, WalletConfig, WalletStats, WalletTimings, wallet_accounts_from};
@@ -191,6 +191,16 @@ impl Load {
         Ok(load)
     }
 
+    fn check_budget(self, params: &ChainParams, instance: u32) -> io::Result<Self> {
+        if !affordable(self.workers, params, instance, self.num_active_accounts) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the worker balance cannot cover the first simulator cycle at this minimum price",
+            ));
+        }
+        Ok(self)
+    }
+
     fn reload(self, path: &Path) -> io::Result<Self> {
         let updated = Self::read(path)?;
         if updated.workers != self.workers {
@@ -301,16 +311,12 @@ impl Workload {
             )?,
         };
         load.workers.scheme_probabilities.validate(params.schemes)?;
-        let Some(payments) = FakePayments::new(
+        load.check_budget(&params, config.id)?;
+        let payments = FakePayments::new(
             config.seed,
             params.fee_params.min_price(),
             load.workers.single_key,
-        ) else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "the worker balance cannot cover the first simulator cycle at this minimum price",
-            ));
-        };
+        );
         let keys = SimulatorKeys::load(config.source_key_file.as_deref(), network, &params)
             .map_err(io::Error::other)?;
         let wallet = Arc::new(Mutex::new(Wallet::new(
@@ -382,7 +388,13 @@ impl Workload {
             if Instant::now() >= next_reload {
                 next_reload = Instant::now() + RELOAD_INTERVAL;
                 if let Some(path) = &self.config.settings {
-                    match self.load.reload(path) {
+                    match self.load.reload(path).and_then(|updated| {
+                        if updated.num_active_accounts > self.load.num_active_accounts {
+                            updated.check_budget(&self.params, self.config.id)
+                        } else {
+                            Ok(updated)
+                        }
+                    }) {
                         Ok(updated) if updated != self.load => {
                             self.load = updated;
                             *load.lock().expect("the load lock is never poisoned") = updated;
