@@ -7,6 +7,9 @@
     reason = "a helper of a flow test fails the test by panicking"
 )]
 
+#[path = "common/test_config.rs"]
+mod test_config;
+
 use starknet_pq_p2p::peer::PeerCounts;
 use starknet_pq_pow::compact_target::CompactTarget;
 use std::net::SocketAddr;
@@ -16,8 +19,7 @@ use std::time::{Duration, Instant};
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_authorization_proof::{AuthorizationEntry, ProofBytes, ProofOutput};
 use starknet_pq_ledger_core::{
-    BLOCK_GAS_LIMIT, DelayParams, FeeParams, GasAmount, GasPrice, RoleLists, SigningKey,
-    TransactionVersion, TripletIndex,
+    GasAmount, GasPrice, RoleLists, SigningKey, TransactionVersion, TripletIndex,
     inclusion_gas::{self, InclusionGasContext},
 };
 use starknet_pq_net::framing::{read_message, write_message};
@@ -28,7 +30,7 @@ use starknet_pq_net::service::{
 use starknet_pq_net::transport::{NoSessionAuth, dial};
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::candidate_book::{CandidateCap, CandidateRefreshSecs};
-use starknet_pq_p2p::config::{GenesisParams, NodeConfig, ProducerConfig};
+use starknet_pq_p2p::config::{NodeConfig, ProducerConfig};
 use starknet_pq_p2p::hash::{Address, BlockHash, Digest};
 use starknet_pq_p2p::interval_size::IntervalSize;
 use starknet_pq_p2p::message::{Channel, Handshake, MAX_TX_HASHES_PER_REQUEST, Message, TxsReply};
@@ -36,14 +38,12 @@ use starknet_pq_p2p::node::{
     AuxProofRefusal, CandidateRefusal, ExtendProvenChainError, Node, PolicyStateAtHead,
     ProvenEndProof, ProvenHead, Refusal, SubmitOutcome,
 };
-use starknet_pq_p2p::pool::PoolLimits;
 use starknet_pq_p2p::proven_ranges_reply::{ListedRange, RangeListing};
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::rules::FixedTargetRules;
-use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::{AccountRecord, MemoryStorage, Storage, WriteOp};
 use starknet_pq_p2p::transaction::{
-    Action, Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers, TxBody,
+    Action, Amount, Nonce, Transaction, Transfer, Transfers, TxBody,
 };
 use starknet_pq_p2p::tx_list_entry::listed_tx_hashes;
 use starknet_pq_p2p::units::{Height, NetworkId, ProtocolVersion};
@@ -51,7 +51,8 @@ use starknet_pq_pow::aux_pow::{AuxPow, AuxPowError, ChainId};
 use starknet_pq_pow::bitcoin_job::BitcoinJob;
 use starknet_pq_pow::work::Work;
 
-const NETWORK: NetworkId = NetworkId(7);
+use crate::test_config::{NETWORK, default_node_config};
+
 const WAIT: Duration = Duration::from_secs(20);
 /// The key of the account the genesis state funds.
 static PAYER: LazyLock<SigningKey> = LazyLock::new(|| SigningKey::slh_blake2s_128s(&[1; 48]));
@@ -68,59 +69,17 @@ fn genesis() -> BlockHeader {
     node_config(true, false).genesis_header()
 }
 
-fn genesis_params() -> GenesisParams {
-    GenesisParams {
-        timestamp: 1_700_000_000,
-        difficulty_target: CompactTarget::EASIEST,
-    }
-}
-
-fn delay_params() -> DelayParams {
-    DelayParams::new(BLOCK_GAS_LIMIT).expect("a full block covers the heaviest delayed transfer")
-}
-
 fn node_config(relay_txs: bool, producer: bool) -> NodeConfig {
     NodeConfig {
-        network: NETWORK,
         relay_txs,
-        min_version: ProtocolVersion::V1,
-        max_version: ProtocolVersion::V1,
-        genesis: genesis_params(),
         genesis_accounts: vec![(payer_address(), PAYER_FUNDS)],
-        signature_schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
-        block_gas_limit: BLOCK_GAS_LIMIT,
-        fee_params: FeeParams::new(GasPrice(1), GasPrice(1_000)).unwrap(),
-        delay_params: delay_params(),
-        max_txs_per_block: 64,
-        max_headers_per_reply: 100,
-        max_pending_headers_per_peer: 200,
-        max_blocks_in_flight_per_peer: 4,
-        max_sync_txs_per_pass: 4_096,
-        max_pending_blocks_per_peer: 64,
-        max_held_bytes: 1 << 24,
-        block_interval_secs: 10,
-        max_future_timestamp_secs: 60,
-        pending_forget_intervals: 6,
-        pool_limits: PoolLimits {
-            max_txs: 100,
-            max_bytes: 1 << 24,
-        },
-        pool_tx_ttl_secs: 3_600,
-        replace_bump_percent: 10,
-        account_cache_size: 1_024,
-        ban_duration_secs: 3_600,
-        request_timeout_secs: 5,
-        inbound_tx_request_delay_millis: 300,
-        invalid_cache_size: 64,
-        known_inventory_size: 256,
         producer: producer.then_some(ProducerConfig {
             maturity_secs: 0,
             rebuild_interval_secs: 1,
             candidate_refresh: CandidateRefreshSecs::new(30).unwrap(),
             candidate_cap: CandidateCap::DEFAULT,
         }),
-        replace_proven_signatures: false,
-        checkpoint_cap: None,
+        ..default_node_config()
     }
 }
 

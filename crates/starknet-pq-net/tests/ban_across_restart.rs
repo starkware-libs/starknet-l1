@@ -7,77 +7,28 @@
     reason = "a helper of a flow test fails the test by panicking"
 )]
 
+#[path = "common/test_config.rs"]
+mod test_config;
+
 use starknet_pq_pow::compact_target::CompactTarget;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use starknet_pq_ledger_core::{Amount, BLOCK_GAS_LIMIT, DelayParams, FeeParams, GasPrice};
+use starknet_pq_ledger_core::Amount;
 use starknet_pq_net::service::{NodeHandle, ServiceConfig, start};
 use starknet_pq_net::transport::NoSessionAuth;
-use starknet_pq_p2p::config::{GenesisParams, NodeConfig};
 use starknet_pq_p2p::node::Node;
-use starknet_pq_p2p::pool::PoolLimits;
 use starknet_pq_p2p::rules::FixedTargetRules;
-use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::{MemoryStorage, Storage, WriteOp};
-use starknet_pq_p2p::transaction::SignatureScheme;
-use starknet_pq_p2p::units::{NetworkId, ProtocolVersion};
 use starknet_pq_pow::aux_pow::ChainId;
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
 
-const NETWORK: NetworkId = NetworkId(7);
-const BAN_DURATION_SECS: u64 = 3_600;
+use crate::test_config::{BAN_DURATION_SECS, NETWORK, default_node_config};
+
 const LOCALHOST: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 /// How often the service looks for addresses to dial.
 const TICK_INTERVAL: Duration = Duration::from_millis(20);
-
-fn delay_params() -> DelayParams {
-    DelayParams::new(BLOCK_GAS_LIMIT).expect("a full block covers the heaviest delayed transfer")
-}
-
-fn node_config() -> NodeConfig {
-    NodeConfig {
-        network: NETWORK,
-        relay_txs: true,
-        min_version: ProtocolVersion::V1,
-        max_version: ProtocolVersion::V1,
-        genesis: GenesisParams {
-            timestamp: 1_700_000_000,
-            difficulty_target: CompactTarget::EASIEST,
-        },
-        genesis_accounts: Vec::new(),
-        signature_schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
-        block_gas_limit: BLOCK_GAS_LIMIT,
-        fee_params: FeeParams::new(GasPrice(1), GasPrice(1_000)).unwrap(),
-        delay_params: delay_params(),
-        max_txs_per_block: 64,
-        max_headers_per_reply: 100,
-        max_pending_headers_per_peer: 200,
-        max_blocks_in_flight_per_peer: 4,
-        max_sync_txs_per_pass: 4_096,
-        max_pending_blocks_per_peer: 64,
-        max_held_bytes: 1 << 24,
-        block_interval_secs: 10,
-        max_future_timestamp_secs: 60,
-        pending_forget_intervals: 6,
-        pool_limits: PoolLimits {
-            max_txs: 100,
-            max_bytes: 1 << 24,
-        },
-        pool_tx_ttl_secs: 3_600,
-        replace_bump_percent: 10,
-        account_cache_size: 1_024,
-        ban_duration_secs: BAN_DURATION_SECS,
-        request_timeout_secs: 5,
-        inbound_tx_request_delay_millis: 300,
-        invalid_cache_size: 64,
-        known_inventory_size: 256,
-        producer: None,
-        replace_proven_signatures: false,
-        checkpoint_cap: None,
-    }
-}
 
 fn now_secs() -> u64 {
     SystemTime::now()
@@ -107,7 +58,7 @@ async fn start_listening_with_localhost_banned_at(
         target: CompactTarget::EASIEST,
         reward: Amount(1),
     };
-    let node = Node::new(node_config(), storage, rules, now_secs()).unwrap();
+    let node = Node::new(default_node_config(), storage, rules, now_secs()).unwrap();
     let mut config = ServiceConfig::new(NETWORK, listen);
     config.tick_interval = TICK_INTERVAL;
     let (handle, _service_task) = start(node, config, NoSessionAuth).await.unwrap();
