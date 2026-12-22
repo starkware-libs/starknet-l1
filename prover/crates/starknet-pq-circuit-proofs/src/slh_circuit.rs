@@ -6,8 +6,8 @@
 //! algorithm it constrains (`fors_pk_from_sig`, `wots_pk_from_sig`, `xmss_pk_from_sig`,
 //! `ht_root`), with one change a circuit needs: a circuit has a fixed shape, but a WOTS+ chain
 //! runs a number of steps its digit chooses. Each chain therefore runs all w − 1 steps from its
-//! signature value, hash addresses `digit` to `digit + 14`, and a one-hot selector picks the value
-//! after `w − 1 − digit` of them; the steps past it are unused (`chain`). Under BLAKE2s every
+//! signature value, hash addresses `digit` to `digit + 14`, and a multiplexer on the digit's bits
+//! picks the value after `w − 1 − digit` of them; the steps past it are unused (`chain`). Under BLAKE2s every
 //! hash is the native BLAKE2s gadget over word-aligned inputs, F in one block.
 //!
 //! At BLAKE2s-128s, about four thousand BLAKE2s compressions per signature: 3,689 F calls, 231 H
@@ -16,19 +16,21 @@
 use circuits::blake::blake2s_u32s;
 use circuits::context::{Context, Var};
 use circuits::ivalue::{IValue, qm31_from_u32s};
-use circuits::ops::{add, cond_flip_u32, eq, guess, mul, sub};
-use circuits::utils::le_u32s_from_bytes;
+use circuits::ops::{add, cond_flip_u32, sub};
+use circuits::utils::{le_u32s_from_bytes, select_by_index};
 use circuits::wrappers::{U32_N_BYTES, U32Wrapper};
 use starknet_pq_ledger_core::hash::domain_prefix;
 use starknet_pq_ledger_core::slh_blake2s::{
     ADRS_WORDS, F_TAG, H_MSG_MGF1_TAG, H_MSG_TAG, H_TAG, T_TAG,
 };
-use starknet_pq_ledger_core::slh_dsa::{AdrsType, FAST_128, LEN, LEN1, N, Params, SMALL_128, W};
+use starknet_pq_ledger_core::slh_dsa::{
+    AdrsType, FAST_128, LEN, LEN1, LG_W, N, Params, SMALL_128, W,
+};
 use starknet_pq_ledger_core::{DIGEST_BYTES, DomainTag};
 
 use crate::byte_wires::{
-    Byte, Message, Word, assert_bit, assert_equal_words, bits, constant_bytes, from_bits,
-    pack_limbs, small_word, word_bits, word_from_bits, word_limbs, words,
+    Byte, Message, Word, assert_equal_words, bits, constant_bytes, from_bits, pack_limbs,
+    small_word, word_bits, word_from_bits, word_limbs, words,
 };
 use crate::slh_sha2::{self, Sha2Hashes};
 
@@ -526,7 +528,7 @@ fn wots_pk_from_sig<Value: IValue>(
         .map(|(chain_index, (digit, value))| {
             let chain_constant = constant(context, chain_index);
             let pair = pack_limbs(context, leaf, chain_constant);
-            chain(context, hashes, &chain_address, pair, *digit, value)
+            chain(context, hashes, &chain_address, pair, digit, value)
         })
         .collect();
     let pk_address = TreeAddress::new(context, layer, AdrsType::WotsPk, tree);
@@ -544,19 +546,19 @@ fn chain<Value: IValue>(
     hashes: &Hashes,
     chain_address: &TreeAddress,
     pair: Word,
-    digit: Var,
+    digit: &Digit,
     value: &NodeWords,
 ) -> NodeWords {
     let mut values = Vec::with_capacity(W);
     values.push(*value);
     for step in 0..W - 1 {
         let step_constant = constant(context, step);
-        let hash_address = add(context, digit, step_constant);
+        let hash_address = add(context, digit.value, step_constant);
         let adrs = chain_address.with(pair, small_word(hash_address));
         let next = hashes.f(context, &adrs, &values[step]);
         values.push(next);
     }
-    select_chain_end(context, digit, &values)
+    select_chain_end(context, &digit.bits, &values)
 }
 
 /// `(node, sibling)` if `node_is_right` is 0, `(sibling, node)` if it is 1: the children in order.
@@ -575,17 +577,34 @@ fn cond_flip_node<Value: IValue>(
     (left, right)
 }
 
+/// A WOTS+ digit: a value below w, and its lg_w bits, least significant first, which constrain
+/// it there.
+struct Digit {
+    value: Var,
+    bits: [Var; LG_W],
+}
+
+impl Digit {
+    /// The digit with `bits`, least significant first, as `from_bits` sums them.
+    fn from_bits<Value: IValue>(context: &mut Context<Value>, bits: &[Var]) -> Self {
+        Self {
+            value: from_bits(context, bits),
+            bits: bits.try_into().expect("a digit has lg_w bits"),
+        }
+    }
+}
+
 /// The len WOTS+ digits of `message`: its 32 nibbles, high nibble of each byte first, then the
 /// three nibbles of its checksum (FIPS 205 Algorithm 8, lines 1 to 9).
-fn wots_digits<Value: IValue>(context: &mut Context<Value>, message: &NodeWords) -> [Var; LEN] {
+fn wots_digits<Value: IValue>(context: &mut Context<Value>, message: &NodeWords) -> [Digit; LEN] {
     let mut digits = Vec::with_capacity(LEN);
     for word in message {
         for limb in word_limbs(context, *word) {
             let limb_bits = bits(context, limb, 16);
             // A limb is two little-endian bytes; each byte is its high nibble, then its low one.
             for byte in limb_bits.as_chunks::<8>().0 {
-                digits.push(from_bits(context, &byte[4..]));
-                digits.push(from_bits(context, &byte[..4]));
+                digits.push(Digit::from_bits(context, &byte[LG_W..]));
+                digits.push(Digit::from_bits(context, &byte[..LG_W]));
             }
         }
     }
@@ -594,55 +613,37 @@ fn wots_digits<Value: IValue>(context: &mut Context<Value>, message: &NodeWords)
     let total = constant(context, LEN1 * (W - 1));
     let mut checksum = total;
     for digit in &digits {
-        checksum = sub(context, checksum, *digit);
+        checksum = sub(context, checksum, digit.value);
     }
     let checksum_bits = bits(context, checksum, 12);
     for nibble in (0..3).rev() {
-        digits.push(from_bits(
+        digits.push(Digit::from_bits(
             context,
-            &checksum_bits[4 * nibble..4 * nibble + 4],
+            &checksum_bits[LG_W * nibble..LG_W * (nibble + 1)],
         ));
     }
     digits
         .try_into()
-        .expect("len1 digits of the message and len2 of the checksum")
+        .unwrap_or_else(|_| panic!("len1 digits of the message and len2 of the checksum"))
 }
 
-/// The chain end among `values`, the chain after 0 to w − 1 steps: the one after w − 1 − `digit`
-/// steps. The prover guesses a one-hot selector; the constraints fix it to that position.
+/// The chain end among `values`, the chain after 0 to w − 1 steps: the one after w − 1 − digit
+/// steps, for the digit with `digit_bits`. A multiplexer on the bits over the values in reverse
+/// order, so the digit indexes the value after w − 1 − digit steps.
 fn select_chain_end<Value: IValue>(
     context: &mut Context<Value>,
-    digit: Var,
+    digit_bits: &[Var; LG_W],
     values: &[NodeWords],
 ) -> NodeWords {
-    let digit_value = usize::try_from(Value::unpack_u32(&context.get(digit)))
-        .expect("the prover supports at least 32-bit indices");
-    let end_position = (W - 1).wrapping_sub(digit_value);
-    let mut num_selected = context.zero();
-    let mut selected_position = context.zero();
-    let zero_word = constant(context, 0);
-    let mut end: [Var; NODE_WORDS] = [zero_word; NODE_WORDS];
-    for (position, value) in values.iter().enumerate() {
-        let selector = guess(
-            context,
-            Value::from_qm31(qm31_from_u32s(u32::from(position == end_position), 0, 0, 0)),
-        );
-        assert_bit(context, selector);
-        num_selected = add(context, num_selected, selector);
-        let position_constant = constant(context, position);
-        let weighted = mul(context, selector, position_constant);
-        selected_position = add(context, selected_position, weighted);
-        for (end_word, word) in end.iter_mut().zip(value) {
-            let term = mul(context, selector, *word.raw());
-            *end_word = add(context, *end_word, term);
-        }
-    }
-    let one = context.one();
-    eq(context, num_selected, one);
-    let last = constant(context, W - 1);
-    let expected_position = sub(context, last, digit);
-    eq(context, selected_position, expected_position);
-    end.map(U32Wrapper::new_unsafe)
+    assert_eq!(values.len(), W, "the chain after 0 to w − 1 steps");
+    std::array::from_fn(|word_index| {
+        let word_values: Vec<Var> = values
+            .iter()
+            .rev()
+            .map(|value| *value[word_index].raw())
+            .collect();
+        U32Wrapper::new_unsafe(select_by_index(context, &word_values, digit_bits))
+    })
 }
 
 #[cfg(test)]

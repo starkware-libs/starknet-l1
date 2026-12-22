@@ -95,7 +95,7 @@ fn test_circuit_digits_are_the_native_digits() {
         let digits = wots_digits(&mut context, &words.try_into().expect("four words"));
         let values: Vec<u32> = digits
             .iter()
-            .map(|digit| QM31::unpack_u32(&context.get(*digit)))
+            .map(|digit| QM31::unpack_u32(&context.get(digit.value)))
             .collect();
         assert_eq!(values, slh_dsa::wots_digits(&node).to_vec(), "{node:?}");
         assert!(context.finalize(false).is_circuit_valid());
