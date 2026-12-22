@@ -19,6 +19,7 @@ use circuits::ivalue::{IValue, qm31_from_u32s};
 use circuits::ops::{add, cond_flip_u32, sub};
 use circuits::utils::{le_u32s_from_bytes, select_by_index, words_from_bytes};
 use circuits::wrappers::{U32_N_BYTES, U32Wrapper};
+use itertools::zip_eq;
 use starknet_pq_ledger_core::hash::domain_prefix;
 use starknet_pq_ledger_core::slh_blake2s::{
     ADRS_WORDS, F_TAG, H_MSG_MGF1_TAG, H_MSG_TAG, H_TAG, T_TAG,
@@ -88,12 +89,11 @@ impl Blake2sHashes {
         adrs: &[Word; ADRS_WORDS],
         values: &[NodeWords],
     ) -> NodeWords {
-        let mut message: Vec<Word> = prefix.to_vec();
-        message.extend_from_slice(&self.pk_seed);
-        message.extend_from_slice(adrs);
-        for value in values {
-            message.extend_from_slice(value);
-        }
+        // The FIPS 205 `chain` is a function of this module, so the macro keeps its path.
+        let message: Vec<Word> =
+            itertools::chain!(prefix, &self.pk_seed, adrs, values.iter().flatten())
+                .copied()
+                .collect();
         let num_bytes = message.len() * U32_N_BYTES;
         let digest = blake2s_u32s(context, message, num_bytes);
         std::array::from_fn(|index| digest.0[index])
@@ -396,36 +396,35 @@ fn fors_pk_from_sig<Value: IValue>(
     let leaf = from_bits(context, &digest.leaf_bits);
     let tree_address = TreeAddress::new(context, 0, AdrsType::ForsTree, tree);
     let zero = context.zero();
-    let roots: Vec<NodeWords> = digest
-        .fors_indices
-        .iter()
-        .zip(signature.chunks_exact(1 + params.fors_height))
-        .enumerate()
-        .map(|(tree_index, (index_bits, tree_signature))| {
-            let [secret, auth @ ..] = tree_signature else {
-                panic!("a FORS tree's signature starts with its secret value");
-            };
-            let base = constant(context, tree_index << params.fors_height);
-            let index = from_bits(context, index_bits);
-            let leaf_position = add(context, base, index);
-            let pair = pack_limbs(context, leaf, zero);
-            let adrs = tree_address.with(pair, small_word(leaf_position));
-            let mut node = hashes.f(context, &adrs, secret);
-            for (height, sibling) in auth.iter().enumerate() {
-                let (left, right) = cond_flip_node(context, index_bits[height], &node, sibling);
-                // The parent's index: tree_index · 2^(a − height − 1) + (index >> (height + 1)).
-                let parent_base =
-                    constant(context, tree_index << (params.fors_height - height - 1));
-                let parent_offset = from_bits(context, &index_bits[height + 1..]);
-                let parent_index = add(context, parent_base, parent_offset);
-                let parent_height = constant(context, height + 1);
-                let pair = pack_limbs(context, leaf, parent_height);
-                let adrs = tree_address.with(pair, small_word(parent_index));
-                node = hashes.h(context, &adrs, &left, &right);
-            }
-            node
-        })
-        .collect();
+    let roots: Vec<NodeWords> = zip_eq(
+        &digest.fors_indices,
+        signature.chunks_exact(1 + params.fors_height),
+    )
+    .enumerate()
+    .map(|(tree_index, (index_bits, tree_signature))| {
+        let [secret, auth @ ..] = tree_signature else {
+            panic!("a FORS tree's signature starts with its secret value");
+        };
+        let base = constant(context, tree_index << params.fors_height);
+        let index = from_bits(context, index_bits);
+        let leaf_position = add(context, base, index);
+        let pair = pack_limbs(context, leaf, zero);
+        let adrs = tree_address.with(pair, small_word(leaf_position));
+        let mut node = hashes.f(context, &adrs, secret);
+        for (height, sibling) in auth.iter().enumerate() {
+            let (left, right) = cond_flip_node(context, index_bits[height], &node, sibling);
+            // The parent's index: tree_index · 2^(a − height − 1) + (index >> (height + 1)).
+            let parent_base = constant(context, tree_index << (params.fors_height - height - 1));
+            let parent_offset = from_bits(context, &index_bits[height + 1..]);
+            let parent_index = add(context, parent_base, parent_offset);
+            let parent_height = constant(context, height + 1);
+            let pair = pack_limbs(context, leaf, parent_height);
+            let adrs = tree_address.with(pair, small_word(parent_index));
+            node = hashes.h(context, &adrs, &left, &right);
+        }
+        node
+    })
+    .collect();
     let roots_address = TreeAddress::new(context, 0, AdrsType::ForsRoots, tree);
     let pair = pack_limbs(context, leaf, zero);
     let adrs = roots_address.with(pair, small_word(zero));
@@ -523,9 +522,7 @@ fn wots_pk_from_sig<Value: IValue>(
 ) -> NodeWords {
     let digits = wots_digits(context, message);
     let chain_address = TreeAddress::new(context, layer, AdrsType::WotsHash, tree);
-    let ends: Vec<NodeWords> = digits
-        .iter()
-        .zip(signature)
+    let ends: Vec<NodeWords> = zip_eq(&digits, signature)
         .enumerate()
         .map(|(chain_index, (digit, value))| {
             let chain_constant = constant(context, chain_index);

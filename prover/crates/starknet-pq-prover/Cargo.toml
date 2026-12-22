@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 circuit-common.workspace = true
+itertools.workspace = true
 starknet-pq-circuit-proofs.workspace = true
 starknet-pq-ledger-core.workspace = true
 starknet-pq-authorization-proof.workspace = true

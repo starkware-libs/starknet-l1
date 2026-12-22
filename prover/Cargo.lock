@@ -3067,6 +3067,7 @@ dependencies = [
  "circuit-verifier",
  "circuits",
  "circuits-stark-verifier",
+ "itertools 0.12.1",
  "num-traits",
  "starknet-pq-authorization-proof",
  "starknet-pq-ledger-core",
@@ -3223,6 +3224,7 @@ name = "starknet-pq-prover"
 version = "0.1.0"
 dependencies = [
  "circuit-common",
+ "itertools 0.12.1",
  "starknet-pq-authorization-proof",
  "starknet-pq-circuit-proofs",
  "starknet-pq-devnet",

@@ -2,6 +2,7 @@
 //! the signatures a proof covers. A transaction needs both a representable signer
 //! layout and signatures entirely under [`PROVEN_SCHEME`]. Other transactions travel whole.
 
+use itertools::zip_eq;
 use starknet_pq_circuit_proofs::TxSignature;
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, SignerKeys, record_of};
 use starknet_pq_p2p::transaction::Transaction;
@@ -32,16 +33,12 @@ pub(crate) fn block_authorizations(
         block_signer_keys.len(),
         "the caller checks the signer keys are one per transaction"
     );
-    let records: Vec<AuthorizationRecord> = transactions
-        .iter()
-        .zip(block_signer_keys)
+    let records: Vec<AuthorizationRecord> = zip_eq(transactions, block_signer_keys)
         .map(|(transaction, &signer_keys)| {
             record_of(transaction, signer_keys, |scheme| scheme == PROVEN_SCHEME)
         })
         .collect();
-    let signatures = transactions
-        .iter()
-        .zip(&records)
+    let signatures = zip_eq(transactions, &records)
         .filter(|(_, record)| **record != AuthorizationRecord::NotCovered)
         .flat_map(|(transaction, _)| {
             let tx_hash = transaction.tx_hash(network);

@@ -28,6 +28,7 @@ use circuits::ivalue::{IValue, NoValue};
 use circuits::ops::Guess;
 use circuits::utils::{le_u32s_from_bytes, words_from_bytes};
 use circuits::wrappers::{U8Wrapper, U32_N_BYTES};
+use itertools::chain;
 use starknet_pq_ledger_core::authorization::TX_AUTHORIZATION_CONTEXT;
 use starknet_pq_ledger_core::domain_tags::{ADDRESS_TAG, AUTHORIZATION_LIST_TAG};
 use starknet_pq_ledger_core::slh_dsa::{N, SMALL_128, pure_message};
@@ -155,7 +156,7 @@ fn verify_signature_of_key<Value: IValue>(
     wires: &AuthorizationWires,
 ) {
     let scheme_tag = constant_bytes(context, &SignatureScheme::SlhBlake2s128s.encode());
-    let encoded_key = [scheme_tag.as_slice(), &wires.public_key].concat();
+    let encoded_key: Vec<Byte> = chain!(&scheme_tag, &wires.public_key).copied().collect();
     let hash_of_key = ledger_hash(context, ADDRESS_TAG, &encoded_key);
     let key_hash_words = words_from_bytes(context, &wires.key_hash);
     assert_equal_words(context, &hash_of_key.0, &key_hash_words);
@@ -165,7 +166,7 @@ fn verify_signature_of_key<Value: IValue>(
     let message_prefix = pure_message(TX_AUTHORIZATION_CONTEXT, &[])
         .expect("the transaction context is under 256 bytes");
     let message_prefix = constant_bytes(context, &message_prefix);
-    let message = [message_prefix.as_slice(), &wires.tx_hash].concat();
+    let message: Vec<Byte> = chain!(&message_prefix, &wires.tx_hash).copied().collect();
     verify_blake2s_signature(context, &SMALL_128, &key, &wires.signature, &message);
 }
 

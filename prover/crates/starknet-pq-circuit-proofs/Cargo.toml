@@ -15,6 +15,7 @@ circuit-serialize.workspace = true
 circuit-verifier.workspace = true
 circuits.workspace = true
 circuits-stark-verifier.workspace = true
+itertools.workspace = true
 starknet-pq-ledger-core.workspace = true
 starknet-pq-authorization-proof.workspace = true
 starknet-pq-proof-verifier.workspace = true

@@ -6,6 +6,7 @@ use circuits::ivalue::{IValue, qm31_from_u32s};
 use circuits::ops::{Guess, guess};
 use circuits::utils::le_u32s_from_bytes;
 use circuits::wrappers::U8Wrapper;
+use itertools::chain;
 use starknet_pq_ledger_core::authorization::TX_AUTHORIZATION_CONTEXT;
 use starknet_pq_ledger_core::slh_blake2s::Blake2sSlh;
 use starknet_pq_ledger_core::slh_dsa::{
@@ -168,8 +169,8 @@ fn signed(params: &Params, message: &[u8]) -> ([u8; 32], Vec<u32>) {
         &key.pk_seed,
         &key.pk_root
     ));
-    let public_key = [key.pk_seed, key.pk_root]
-        .concat()
+    let public_key = chain!(key.pk_seed, key.pk_root)
+        .collect::<Vec<u8>>()
         .try_into()
         .expect("32 bytes");
     (public_key, node_words(&signature))

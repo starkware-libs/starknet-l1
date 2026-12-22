@@ -1,3 +1,4 @@
+use itertools::chain;
 use starknet_pq_authorization_proof::AuthorizationEntry;
 use starknet_pq_ledger_core::{Decode, DecodeError, Encode, SignatureScheme, decode_exact};
 use starknet_pq_test_utils::{FAKE_NETWORK, FakeTxGenerator};
@@ -58,11 +59,11 @@ fn test_the_encoding_is_the_transaction_hash_then_the_authorization_and_round_tr
     for scheme in SignatureScheme::ALL {
         let signature = signature(scheme);
         let encoded = signature.encode();
-        let expected = [
-            signature.tx_hash.as_bytes().to_vec(),
-            signature.authorization.encode(),
-        ]
-        .concat();
+        let expected: Vec<u8> = chain!(
+            *signature.tx_hash.as_bytes(),
+            signature.authorization.encode()
+        )
+        .collect();
         assert_eq!(encoded, expected);
         assert_eq!(decode_exact::<TxSignature>(&encoded), Ok(signature));
     }

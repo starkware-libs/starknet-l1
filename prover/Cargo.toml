@@ -65,6 +65,8 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 
 blake2 = "0.10.6"
 num-traits = { version = "0.2.19", default-features = false }
+# The version the proving revision uses, so no second one enters the build.
+itertools = { version = "0.12.1", default-features = false, features = ["use_alloc"] }
 
 # The public proving repo, pinned to one revision. Every crate below must use the same `rev`.
 circuit-common = { git = "https://github.com/starkware-libs/proving", rev = "b083a6a72a36a6ae78d0622f287febeca8eb49a1", features = ["prover"] }

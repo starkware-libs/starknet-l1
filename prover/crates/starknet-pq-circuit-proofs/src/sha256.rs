@@ -8,6 +8,7 @@ use circuits::blake::triple_xor;
 use circuits::context::{Context, Var};
 use circuits::ivalue::{IValue, qm31_from_u32s};
 use circuits::ops::{Guess, add, eq, guess, mul, pointwise_mul, sub};
+use itertools::zip_eq;
 
 use crate::byte_wires::{Word, bits, pack_limbs};
 
@@ -52,7 +53,7 @@ pub fn compress<Value: IValue>(
 
     let mut working_state = state;
     let zero = Word::const_u32(context, 0);
-    for (constant, word) in ROUND_CONSTANTS.into_iter().zip(schedule) {
+    for (constant, word) in zip_eq(ROUND_CONSTANTS, schedule) {
         let [a, b, c, d, e, f, g, h] = working_state;
         let sigma1 = big_sigma(context, e, 6, 11, 25);
         // Ch(e, f, g) = g XOR (e AND (f XOR g)).

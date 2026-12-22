@@ -11,6 +11,7 @@ use circuits::context::{Context, Var};
 use circuits::hash::HashValue;
 use circuits::ivalue::IValue;
 use circuits::utils::words_from_bytes;
+use itertools::chain;
 use starknet_pq_ledger_core::DomainTag;
 use starknet_pq_ledger_core::hash::domain_prefix;
 
@@ -24,7 +25,7 @@ pub(crate) fn ledger_hash<Value: IValue>(
     data: &[Byte],
 ) -> HashValue<Var> {
     let prefix = constant_bytes(context, &domain_prefix(domain));
-    let preimage = [prefix.as_slice(), data].concat();
+    let preimage: Vec<Byte> = chain!(&prefix, data).copied().collect();
     let message_words = words_from_bytes(context, &preimage);
     blake2s_u32s(context, message_words, preimage.len())
 }

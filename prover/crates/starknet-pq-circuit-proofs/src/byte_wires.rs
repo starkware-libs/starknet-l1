@@ -12,6 +12,7 @@ use circuits::ivalue::{IValue, qm31_from_u32s};
 use circuits::ops::{Constant, Guess, add, eq, guess, mul};
 use circuits::utils::words_from_bytes;
 use circuits::wrappers::{U8Wrapper, U16Wrapper, U32_N_BYTES, U32Wrapper};
+use itertools::zip_eq;
 
 /// A `u32` word wire.
 pub type Word = U32Wrapper<Var>;
@@ -168,8 +169,7 @@ pub fn assert_equal_words<Value: IValue>(
     left: &[Word],
     right: &[Word],
 ) {
-    assert_eq!(left.len(), right.len(), "words compared pairwise");
-    for (left_word, right_word) in left.iter().zip(right) {
+    for (left_word, right_word) in zip_eq(left, right) {
         eq(context, *left_word.raw(), *right_word.raw());
     }
 }

@@ -12,6 +12,7 @@ use circuits::ivalue::{IValue, qm31_from_u32s};
 use circuits::ops::{Guess, guess};
 use circuits::utils::words_from_bytes;
 use circuits::wrappers::U8Wrapper;
+use itertools::chain;
 use starknet_pq_ledger_core::domain_tags::TX_HASH_TAG;
 use starknet_pq_ledger_core::hash::domain_prefix;
 use stwo::core::fields::qm31::QM31;
@@ -94,10 +95,8 @@ fn test_words_after_a_partial_word_are_refused() {
 #[test]
 fn test_packed_words_hash_under_a_ledger_tag_framing() {
     let mut context = Context::<QM31>::default();
-    let preimage = constant_bytes(
-        &mut context,
-        &[domain_prefix(TX_HASH_TAG), b"x".to_vec()].concat(),
-    );
+    let preimage_bytes: Vec<u8> = chain!(domain_prefix(TX_HASH_TAG), *b"x").collect();
+    let preimage = constant_bytes(&mut context, &preimage_bytes);
     let packed = words_from_bytes(&mut context, &preimage);
     // The tag's 4-byte length, the tag, and one byte of data.
     assert_eq!(
@@ -105,8 +104,7 @@ fn test_packed_words_hash_under_a_ledger_tag_framing() {
         (4 + TX_HASH_TAG.as_str().len() + 1).div_ceil(4)
     );
     let digest = blake2s_u32s(&mut context, packed, preimage.len());
-    let expected: [u8; 32] =
-        Blake2s256::digest([domain_prefix(TX_HASH_TAG), b"x".to_vec()].concat()).into();
+    let expected: [u8; 32] = Blake2s256::digest(&preimage_bytes).into();
     for (index, word) in expected.as_chunks::<4>().0.iter().enumerate() {
         let word = u32::from_le_bytes(*word);
         assert_eq!(
