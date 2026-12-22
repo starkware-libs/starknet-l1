@@ -3,7 +3,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ActiveAccount } from "@/lib/accounts";
-import { type AccountState, DELAY_NAMES, NodeApi, initialPolicy, parsePolicy, withOwnerKey } from "@/lib/nodeApi";
+import * as guardian from "@/lib/guardian";
+import { type AccountState, DELAY_NAMES, NodeApi, initialPolicy, parsePolicy } from "@/lib/nodeApi";
 import type { SentTransaction } from "@/lib/sentLog";
 import { type SignedTransfer, type TransferPreview, paymentAction } from "@/lib/signer/protocol";
 import type { SignerClient } from "@/lib/signer/signerClient";
@@ -23,7 +24,7 @@ const me: ActiveAccount = {
 };
 const recipient = "0x" + "bb".repeat(32);
 /** An account still on the network's initial policy, as `spq_getAccount` gives it. */
-const SINGLE_KEY_POLICY_STATE = { in_force: null, pending_change: null };
+const SINGLE_KEY_POLICY_STATE = { history_watchers: [], in_force: null, pending_change: null };
 /** The account as the last poll read it: before its transfer at nonce 1 reached a block. */
 const polled: AccountState = {
   address: me.address,
@@ -32,20 +33,20 @@ const polled: AccountState = {
   nonce: 1,
   headHeight: 118,
   headHash: "0x" + "21".repeat(32),
-  policyState: { inForce: initialPolicy(), pendingChange: undefined },
+  policyState: { historyWatchers: [], inForce: initialPolicy(), pendingChange: undefined },
 };
 
 /** One transfer to an account that has a record, from an account past its first transaction. */
 const preview: TransferPreview = {
+  signersPending: false, newAccountGas: 0,
   waits: false,
   bodyBytes: 109,
-  gas: 52_744,
-  leastGas: 52_744,
-  maxGas: 92_744,
+  gas: 52_660,
+  maxGas: 1_185_660,
   totalAmount: "1",
-  maxFee: "92744",
-  estimatedFee: "52744",
-  balanceAfter: "999841158",
+  maxFee: "1185660",
+  estimatedFee: "52660",
+  balanceAfter: "999841242",
 };
 const signed: SignedTransfer = {
   hash: "0x" + "cd".repeat(32),
@@ -144,7 +145,7 @@ describe("SendSheet", () => {
       me.key,
       signAction.mock.calls[0]?.[1],
       {
-        policy: withOwnerKey(initialPolicy(), me.keySlot), newRecipients: [], balance: "999893903",
+        numWatchers: 0, signers: { owners: [me.key], guardians: [] }, newRecipients: [], balance: "999893903",
         numOwnerSignatures: 1, numGuardianSignatures: 0,
       },
     ]);
@@ -182,9 +183,9 @@ describe("SendSheet", () => {
   it("shows the gas, estimate and maximum fee of the payment", async () => {
     renderSheet({ previewAction: vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview) }, node());
     fillAndReview();
-    await screen.findByText("52,744");
-    expect(screen.getByText("0.000000000000052744 STRK")).toBeDefined();
-    expect(screen.getByText("0.000000000000092744 STRK")).toBeDefined();
+    await screen.findByText("52,660");
+    expect(screen.getByText("0.00000000000005266 STRK")).toBeDefined();
+    expect(screen.getByText("0.00000000000118566 STRK")).toBeDefined();
   });
 
   it("prices and signs the metadata typed, in lower case, and shows it in the review", async () => {
@@ -260,7 +261,9 @@ describe("SendSheet", () => {
       setup: null,
       loadMs: 0,
     });
-    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
+    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue({
+      ...preview, gas: 1_054_428, newAccountGas: 1_000_000,
+    });
     const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
     const onSent = renderSheet({ loadKey, previewAction, signAction }, node(new Set([fresh])));
 
@@ -278,7 +281,7 @@ describe("SendSheet", () => {
     await screen.findByText(/Amounts for repeated recipients have been combined/);
     expect(screen.getByText("0.000000000000001023 STRK")).toBeDefined();
     expect(previewAction.mock.calls[0]?.[2].newRecipients).toEqual([fresh]);
-    expect(screen.getByText(/20,000 of it for a new account/)).toBeDefined();
+    expect(screen.getByText(/1,000,000 of it for a new account/)).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
 
@@ -571,6 +574,7 @@ describe("SendSheet on an account with a guardian", () => {
   const policyStateOf = (inForce: object) => ({
     timestamp: 1,
     stored: inForce,
+    history_watchers: [],
     in_force: inForce,
     pending_change: null,
     transfers_blocked: false,
@@ -688,6 +692,37 @@ describe("SendSheet on an account with a guardian", () => {
     expect(entry).toMatchObject({ waits: true, coSignedBy: "Account 0", nonce: 4 });
   });
 
+  it("updates the unchecked prediction when guardian approval makes the fee affordable", async () => {
+    const plan = vi.spyOn(guardian, "prepareSigning").mockImplementationOnce(async (_, _account, request) => ({
+      owner: guarded,
+      guardian: { address: guardianAddress, label: "External", threshold: 1, keys: [] },
+      request,
+      counts: { numOwnerSignatures: 1, numGuardianSignatures: 1 },
+      preview: async () => ({ waits: true, signersPending: true, balanceAfter: null }),
+      external: {
+        download: async () => signed.hash,
+        verify: async (_file, onPreview) => {
+          onPreview?.({ ...preview, waits: true });
+          return signed.raw;
+        },
+      },
+      sign: async () => signed,
+    }));
+    try {
+      renderSheet({}, guardedNode(), vi.fn(), true, guardedPoll, guarded);
+      fillAndReview();
+      await screen.findByText("Awaiting approval");
+      fireEvent.click(await screen.findByRole("button", { name: "Request approval" }));
+      const input = await screen.findByLabelText("Import approval file");
+      fireEvent.change(input, { target: { files: [new File(["{}"], "approval.json")] } });
+      await screen.findByText("Accepted.");
+      fireEvent.click(await screen.findByRole("button", { name: "Send unchecked" }));
+      await screen.findByText("As expected");
+    } finally {
+      plan.mockRestore();
+    }
+  });
+
   it("predicts a count mismatch when the transfer omits its required guardian", async () => {
     const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue({ ...preview, waits: true });
     const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
@@ -730,6 +765,7 @@ describe("SendSheet on an account that follows a watchtower", () => {
                 policy_state: {
                   timestamp: 1_050,
                   stored: followerInForce,
+                  history_watchers: [],
                   in_force: followerInForce,
                   pending_change: null,
                   transfers_blocked: false,

@@ -21,7 +21,7 @@ import {
   levelText,
 } from "@/lib/alerts";
 import { type Expectation, pendingStop, tamperRaw } from "@/lib/faults";
-import { type AccountState, type FeeParams, type NodeApi, withOwnerKey } from "@/lib/nodeApi";
+import { type AccountState, type FeeParams, type NodeApi } from "@/lib/nodeApi";
 import { type SentTransaction, describeSent, utcTime } from "@/lib/sentLog";
 import type { ActionPreview, ActionRequest } from "@/lib/signer/protocol";
 import type { SignerClient } from "@/lib/signer/signerClient";
@@ -108,12 +108,8 @@ export function AlertSheet(props: AlertSheetProps) {
       const draft = applyAlertFault(fault, built, read.nonce, nowActive);
       const request = withSender(props.me, actionOf(draft, props.networkId, props.feeParams.minPrice));
       const plan = await prepareSigning(props, read, request);
-      const preview = await props.signer.previewAction(props.me.key, request, {
-        // A key that signs for an account not its own prices by that account's policy.
-        ...(props.me.sender === undefined ? {} : { policy: withOwnerKey(read.policyState.inForce, props.me.keySlot) }),
-        balance: read.balance,
-        ...plan.counts,
-      });
+      const preview = await plan.preview();
+      if (preview.signersPending) return fail("The signing keys are unavailable.");
       setStep({
         kind: "review",
         review: {

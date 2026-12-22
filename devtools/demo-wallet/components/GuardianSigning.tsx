@@ -4,6 +4,7 @@ import { formatAmount } from "@/lib/amounts";
 import { errorText } from "@/lib/errorText";
 import { type GuardianWallet, type SigningPlan, reviewRequest } from "@/lib/guardian";
 import { describeRule } from "@/lib/policyChange";
+import type { ActionPreview, ReviewPreview } from "@/lib/signer/protocol";
 import { CopyChip, CopyFull } from "./Copy";
 import { ExplorerLink } from "./ExplorerLink";
 import { Icon } from "./Icons";
@@ -54,8 +55,18 @@ function SignerLine({
   );
 }
 
+export function FeeEstimate({ preview }: { preview: ReviewPreview }) {
+  return (
+    <>
+      <dt>{preview.signersPending ? "Fee" : "Estimated fee"}</dt>
+      <dd>{preview.signersPending ? "Awaiting signing keys" : formatAmount(preview.estimatedFee)}</dd>
+    </>
+  );
+}
+
 export function SigningActions(props: {
   plan: SigningPlan;
+  onPreview: (preview: ActionPreview) => void;
   signing: boolean;
   disabled: boolean;
   unchecked: boolean;
@@ -79,7 +90,7 @@ export function SigningActions(props: {
     setReading(true);
     setError(undefined);
     try {
-      if (file) setApproval(await external.verify(file));
+      if (file) setApproval(await external.verify(file, props.onPreview));
       else setHash(await external.download());
     } catch (e) {
       setError(errorText(e));
@@ -269,7 +280,7 @@ export function GuardianApproval({
             <dl className="facts">
               <dt>Rule {(tx.tripletIndex ?? 0) + 1}</dt>
               <dd>{describeRule(review.row)}</dd>
-              {review.waits && (
+              {review.preview.waits && (
                 <>
                   <dt>Payment</dt>
                   <dd>Delayed</dd>
@@ -279,14 +290,13 @@ export function GuardianApproval({
               <dd>{review.numGuardianSignatures}</dd>
               <dt>Price per gas</dt>
               <dd>{formatAmount(tx.price)}</dd>
-              {tx.action === "transfer" && (
+              <FeeEstimate preview={review.preview} />
+              {!review.preview.signersPending && (
                 <>
-                  <dt>Estimated fee</dt>
-                  <dd>{formatAmount(review.estimatedFee)}</dd>
+                  <dt>Maximum fee</dt>
+                  <dd>{formatAmount(review.preview.maxFee)}</dd>
                 </>
               )}
-              <dt>Maximum fee</dt>
-              <dd>{formatAmount(review.maxFee)}</dd>
               <dt>Nonce</dt>
               <dd>{tx.nonce}</dd>
             </dl>

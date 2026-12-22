@@ -2,7 +2,7 @@
 
 import { CopyFull } from "./Copy";
 import { type GuardianWallet, type SigningPlan, prepareSigning } from "@/lib/guardian";
-import { SigningActions } from "./GuardianSigning";
+import { FeeEstimate, SigningActions } from "./GuardianSigning";
 
 import { useState } from "react";
 
@@ -26,7 +26,7 @@ import {
   theNewKeys,
 } from "@/lib/recovery";
 import { type SentTransaction, describeSent, utcTime } from "@/lib/sentLog";
-import type { ActionPreview, ActionRequest } from "@/lib/signer/protocol";
+import type { ActionPreview, ReviewPreview, ActionRequest } from "@/lib/signer/protocol";
 import type { SignerClient } from "@/lib/signer/signerClient";
 
 import { NodeAnswer } from "./NodeAnswer";
@@ -81,8 +81,8 @@ interface Review {
   delaySeconds: number;
   /** The head's timestamp when it was reviewed: the earliest its block can be stamped. */
   now: number;
-  preview: ActionPreview;
-  expectation: Expectation | undefined;
+  preview: ReviewPreview;
+  predict: ((preview: ActionPreview) => Expectation) | undefined;
   warnings: string[];
   /** Whether it replaces a change that waits. */
   replaces: boolean;
@@ -165,11 +165,7 @@ export function RecoverSheet(props: RecoverSheetProps) {
           return download();
         };
       }
-      const preview = await props.signer.previewAction(props.me.key, request, {
-        policy: current,
-        balance: mine.balance,
-        ...plan.counts,
-      });
+      const preview = await plan.preview();
       const row = current.changePolicyTriplets[tripletIndex];
       setStep({
         kind: "review",
@@ -183,8 +179,8 @@ export function RecoverSheet(props: RecoverSheetProps) {
           delaySeconds: DELAY_SECONDS[row?.delay ?? 0]!,
           now,
           preview,
-          expectation: props.checksOff
-            ? expectRecoveryAnswer(tripletIndex, props.feeParams.minPrice, context, preview.balanceAfter !== null, hasPending)
+          predict: props.checksOff
+            ? (preview) => expectRecoveryAnswer(tripletIndex, props.feeParams.minPrice, context, preview.balanceAfter !== null, hasPending)
             : undefined,
           warnings,
           replaces: mine.policyState.pendingChange !== undefined,
@@ -196,6 +192,7 @@ export function RecoverSheet(props: RecoverSheetProps) {
   }
 
   async function confirm(review: Review, approval?: string) {
+    if (review.preview.signersPending) return;
     setStep({ kind: "signing", review });
     try {
       const signed = await review.plan.sign(approval);
@@ -223,7 +220,8 @@ export function RecoverSheet(props: RecoverSheetProps) {
       };
       props.onSent(sent);
       setStep({
-        kind: "done", sent, external: !!review.plan.external, expectation: review.expectation, numNewKeys: review.numNewKeys,
+        kind: "done", sent, external: !!review.plan.external,
+        expectation: review.predict?.(review.preview), numNewKeys: review.numNewKeys,
       });
     } catch (error) {
       setStep({ kind: "form", error: errorText(error), busy: false });
@@ -288,6 +286,7 @@ export function RecoverSheet(props: RecoverSheetProps) {
             signing={step.kind === "signing"}
             canSign={guardian !== undefined && guardian.address === step.review.plan.guardian?.address}
             onBack={() => setStep({ kind: "form", error: undefined, busy: false })}
+            onPreview={(preview) => setStep({ kind: "review", review: { ...step.review, preview } })}
             onConfirm={(approval) => confirm(step.review, approval)}
           />
         )}
@@ -334,12 +333,13 @@ function RecoverReview(props: {
   /** Whether the wallet still holds the guardian's key: the guardian in force may change after Review. */
   canSign: boolean;
   onBack: () => void;
+  onPreview: (preview: ActionPreview) => void;
   onConfirm: (approval?: string) => void;
 }) {
   const { review } = props;
   const preview = review.preview;
   const covered = preview.balanceAfter !== null;
-  const unchecked = review.expectation !== undefined;
+  const unchecked = review.predict !== undefined;
   return (
     <>
       <h2 id="recover-title">Review</h2>
@@ -358,14 +358,19 @@ function RecoverReview(props: {
       <dl className="facts">
         <dt>Price per gas</dt>
         <dd>{formatAmount(review.request.price)}</dd>
-        <dt>Fee</dt>
-        <dd>{formatAmount(preview.estimatedFee)}</dd>
-        <dt className="small">Gas</dt>
-        <dd className="small">{formatCount(preview.gas)}</dd>
-        <dt>Balance after</dt>
-        <dd>{covered ? formatAmount(preview.balanceAfter ?? "0") : "Not enough"}</dd>
+        <FeeEstimate preview={preview} />
+        {!preview.signersPending && (
+          <>
+            <dt>Maximum fee</dt>
+            <dd>{formatAmount(preview.maxFee)}</dd>
+            <dt className="small">Gas</dt>
+            <dd className="small">{formatCount(preview.gas)}</dd>
+            <dt>Balance after</dt>
+            <dd>{covered ? formatAmount(preview.balanceAfter ?? "0") : "Not enough"}</dd>
+          </>
+        )}
       </dl>
-      {!covered && (
+      {!preview.signersPending && !covered && (
         <p className={unchecked ? "note warn" : "error"}>The balance does not cover a fee of {formatAmount(preview.estimatedFee)}.</p>
       )}
       {review.warnings.map((warning) => (
@@ -373,21 +378,21 @@ function RecoverReview(props: {
           {warning}
         </p>
       ))}
-      {review.expectation !== undefined && (
+      {review.predict !== undefined && (
         <dl className="facts unchecked">
           <dt>Nonce, signers</dt>
           <dd className="num">
             {review.request.nonce} · guardian
           </dd>
           <dt>Expected</dt>
-          <dd>{review.expectation.text}</dd>
+          <dd>{preview.signersPending ? "Awaiting approval" : review.predict(preview).text}</dd>
         </dl>
       )}
       {!props.canSign && (
         <p className="error">The guardian in force changed: this wallet cannot sign as it. Go back and review again.</p>
       )}
-      <SigningActions plan={review.plan} signing={props.signing} unchecked={unchecked}
-        disabled={!props.canSign || (!covered && !unchecked)} onBack={props.onBack} onConfirm={props.onConfirm} />
+      <SigningActions plan={review.plan} onPreview={props.onPreview} signing={props.signing} unchecked={unchecked}
+        disabled={!props.canSign || (!preview.signersPending && !covered && !unchecked)} onBack={props.onBack} onConfirm={props.onConfirm} />
     </>
   );
 }

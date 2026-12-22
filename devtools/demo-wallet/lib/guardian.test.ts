@@ -51,7 +51,7 @@ function account(address: string): AccountState {
     exists: true,
     headHash: hex("cc"),
     headHeight: 10,
-    policyState: { inForce: initialPolicy(), pendingChange: undefined },
+    policyState: { historyWatchers: [], inForce: initialPolicy(), pendingChange: undefined },
   };
 }
 
@@ -113,6 +113,25 @@ function file(genesis = network.genesisHash) {
 }
 
 describe("guardian approval", () => {
+  it("counts each watchtower once and reprices using the verified guardian keys", async () => {
+    const { plan, previewAction, sender, role } = fixture();
+    sender.policyState.historyWatchers = [hex("31"), hex("32")];
+    sender.policyState.inForce.watchers = [hex("31"), hex("33")];
+    role.policyState.historyWatchers = [hex("32"), hex("34")];
+    role.policyState.inForce = { ...initialPolicy(), keys: keysOf([sig.publicKey]) };
+    const review = await plan();
+    await review.preview();
+    expect(previewAction).toHaveBeenCalledWith(me.key, request, expect.objectContaining({
+      numWatchers: 4, signers: { owners: [me.key], guardians: [{ schemeType: 2, publicKey: sig.publicKey }] },
+    }));
+    const reprice = vi.fn();
+    await review.external!.verify(file(), reprice);
+    expect(previewAction).toHaveBeenLastCalledWith(me.key, request, expect.objectContaining({
+      numWatchers: 4, signers: { owners: [me.key], guardians: [{ schemeType: 2, publicKey: sig.publicKey }] },
+    }));
+    expect(reprice).toHaveBeenCalledOnce();
+  });
+
   it("checks the exact reply, then checks again before signing", async () => {
     const { plan, signAction, sender } = fixture();
     const review = await plan();
@@ -175,14 +194,24 @@ describe("guardian approval", () => {
   });
 
   it("uses the active replacement slot instead of the original key hash", async () => {
-    const { plan, role, signAction, tx } = fixture();
+    const { plan, role, signAction, tx, previewAction } = fixture();
     const review = await plan();
     const replacement = hex("88");
     role.policyState.inForce = withOwnerKey(initialPolicy(), { schemeType: 2, publicKey: replacement });
     await expect(review.external!.verify(file())).rejects.toThrow("current guardian");
     tx.guardianSigners = [{ ...sig, publicKey: replacement, keyHash: hex("66") }];
-    await review.sign(await review.external!.verify(file()));
+    const approval = await review.external!.verify(file(), vi.fn());
+    expect(previewAction).toHaveBeenLastCalledWith(me.key, request, expect.objectContaining({
+      signers: { owners: [me.key], guardians: [{ schemeType: 2, publicKey: replacement }] },
+    }));
+    await review.sign(approval);
     expect(signAction).toHaveBeenCalledWith(key, request, { owners: [key], guardians: [] }, "0x02");
+  });
+
+  it("rejects a stored guardian policy with too few enabled keys instead of waiting for an approval", async () => {
+    const { plan, role } = fixture();
+    role.policyState.inForce = withOwnerKey(initialPolicy(), { schemeType: 1, publicKey: sig.publicKey });
+    await expect(plan()).rejects.toThrow("Too few keys are enabled");
   });
 
   it("only accepts the first enabled slot of a logical key", async () => {
@@ -212,6 +241,24 @@ describe("guardian approval", () => {
     expect(signAction).toHaveBeenCalledTimes(1);
   });
 
+  it("prices the required owner slot as guardian and leaves an ambiguous subset pending", async () => {
+    const { guardians, tx, sender, previewAction } = fixture();
+    tx.guardianSigners = [];
+    const wallet = { ...guardians, resolve: () => guardians.resolve(address, 506) };
+    const policy = sender.policyState.inForce;
+    policy.keys = [{ slots: [{ schemeType: 1, publicKey: hex("99") }, me.keySlot] }];
+    await reviewRequest(wallet, file(), { ...me, address });
+    const expected = (owners: typeof me.keySlot[]) => expect.objectContaining({
+      numOwnerSignatures: 1, signers: { owners, guardians: [expect.objectContaining({ index: 506 })] },
+    });
+    expect(previewAction).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), expected([me.keySlot]));
+
+    policy.keys.push(...keysOf([hex("88")]));
+    const ambiguous = await reviewRequest(wallet, file(), { ...me, address });
+    expect(ambiguous.preview).toEqual({ signersPending: true, waits: false, balanceAfter: null });
+    expect(previewAction).toHaveBeenCalledOnce();
+  });
+
   it("only lets the current guardian approve an unsigned request under a matching rule", async () => {
     const { guardians, tx, sender, signAction } = fixture();
     const selected = { ...me, address };
@@ -220,7 +267,7 @@ describe("guardian approval", () => {
     tx.guardianSigners = [];
     await expect(reviewRequest(wallet, file(), me)).rejects.toThrow("active guardian");
     const review = await reviewRequest(wallet, file(), selected);
-    expect(review).toMatchObject({ estimatedFee: "205488", maxFee: "285488" });
+    expect(review.preview).toMatchObject({ estimatedFee: "205488", maxFee: "285488" });
     sender.policyState.inForce = { ...sender.policyState.inForce, transferTriplets: initialPolicy().transferTriplets };
     await expect(review.approve()).rejects.toThrow("policy changed");
     await expect(reviewRequest(wallet, file(), selected)).rejects.toThrow("does not support");
@@ -295,6 +342,7 @@ describe("several keys per role", () => {
     role.policyState.inForce = { ...initialPolicy(), keys: keysOf(seeds), thresholdAsGuardian: 2 };
     sender.policyState.inForce = {
       ...sender.policyState.inForce,
+      keys: keysOf([hex("a1"), hex("a2"), hex("a3")]),
       transferTriplets: [{ guardianRequired: true, ownerThreshold: 3, delay: 0 }],
     };
     tx.guardianSigners = [];

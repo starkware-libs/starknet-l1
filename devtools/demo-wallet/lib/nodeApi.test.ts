@@ -56,7 +56,7 @@ const policy = {
   keys: [[slot, null]], transfer_triplets: [row], change_policy_triplets: [row],
   guardian: null, watchers: [], threshold_as_guardian: 1, threshold_as_watcher: null,
 };
-const policy_state = { in_force: policy, pending_change: null };
+const policy_state = { history_watchers: [], in_force: policy, pending_change: null };
 /** An account as `spq_getAccount` gives it, with `fields` in place of its own. */
 function accountAnswer(fields: Record<string, unknown> = {}): Record<string, unknown> {
   return { head: { hash, height: "1234" }, exists: true, balance: "10", nonce: "1", policy_state, alert: null, ...fields };
@@ -65,7 +65,7 @@ function accountAnswer(fields: Record<string, unknown> = {}): Record<string, unk
 function accountRead(address: string) {
   return {
     address, exists: true, balance: "10", nonce: 1, headHeight: 1234, headHash: hash,
-    policyState: { inForce: parsePolicy(policy), pendingChange: undefined }, alert: undefined,
+    policyState: { historyWatchers: [], inForce: parsePolicy(policy), pendingChange: undefined }, alert: undefined,
   };
 }
 /** A network as `spq_getNetwork` gives it. */
@@ -284,8 +284,15 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
     }
   });
 
+  it("requires the watchtowers used to resolve policy history", () => {
+    const answer = (history_watchers: unknown) => accountAnswer({ policy_state: { ...policy_state, history_watchers } });
+    expect(parseAccount(hash, answer([hash])).policyState.historyWatchers).toEqual([hash]);
+    expect(() => parseAccount(hash, answer(undefined))).toThrow("history watchers");
+    expect(() => parseAccount(hash, answer(Array(7).fill(hash)))).toThrow("history watchers");
+  });
+
   it("supplies the initial policy for a null in force, its key locally, and keeps stored keys", () => {
-    const initial = parseAccount(hash, accountAnswer({ policy_state: { in_force: null, pending_change: null } })).policyState.inForce;
+    const initial = parseAccount(hash, accountAnswer({ policy_state: { history_watchers: [], in_force: null, pending_change: null } })).policyState.inForce;
     const stored = parsePolicy(policy);
     expect(initial).toEqual({ ...stored, keys: null });
     expect(withOwnerKey(initial, { schemeType: 2, publicKey: hash })).toEqual(stored);
@@ -297,12 +304,13 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
 
   it("reads a full pending proposal, its index and both deadlines", () => {
     const pending = { triplet_index: 0, proposed_policy: policy, requested_at: "100", own_due_at: "700", expected_activation_at: "7300" };
-    const account = accountAnswer({ policy_state: { in_force: policy, pending_change: pending } });
+    const account = accountAnswer({ policy_state: { history_watchers: [], in_force: policy, pending_change: pending } });
     expect(parseAccount(hash, account).policyState).toEqual({
+      historyWatchers: [],
       inForce: parsePolicy(policy),
       pendingChange: { tripletIndex: 0, proposedPolicy: parsePolicy(policy), requestedAt: 100, ownDueAt: 700, expectedActivationAt: 7300 },
     });
-    expect(() => parseAccount(hash, accountAnswer({ policy_state: { in_force: policy, pending_change: { ...pending, proposed_policy: { ...policy, keys: null } } } }))).toThrow("the node's keys is not a list");
+    expect(() => parseAccount(hash, accountAnswer({ policy_state: { history_watchers: [], in_force: policy, pending_change: { ...pending, proposed_policy: { ...policy, keys: null } } } }))).toThrow("the node's keys is not a list");
   });
 
   it("requires ordered positive price bounds", () => {

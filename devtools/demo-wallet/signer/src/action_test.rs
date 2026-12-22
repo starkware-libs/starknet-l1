@@ -2,9 +2,9 @@ use starknet_pq_ledger_core::transaction::Transaction;
 use starknet_pq_ledger_core::{
     AccountPolicy, Action, Address, Amount, BoundedVec, Delay, Digest, Encode, GasPrice,
     LogicalKey, MAX_GUARDIAN_SIGNATURES, MAX_LOGICAL_KEYS, Metadata, NetworkId, Nonce,
-    PolicyAction, PolicyRef, PublicKey, RoleListError, RoleLists, SchemeSet, SignaturePosition,
-    SignatureScheme, SigningKey, TransactionVersion, Transfer, Transfers, Triplet, TripletIndex,
-    TxBody, TxBodyError, decode_exact,
+    OverCapError, PolicyAction, PolicyRef, PublicKey, RoleListError, RoleLists, SchemeSet,
+    SignaturePosition, SignatureScheme, SigningKey, TransactionVersion, Transfer, Transfers,
+    Triplet, TripletIndex, TxBody, TxBodyError, decode_exact,
 };
 
 use super::{
@@ -14,7 +14,7 @@ use super::{
 };
 use crate::decimal_amount::AmountError;
 use crate::hex_bytes::{HexError, from_hex, to_hex};
-use crate::transaction_view::policy_view;
+use crate::transaction_view::{KeyView, policy_view};
 use crate::wallet_account::WalletAccount;
 
 const NETWORK: u64 = 45;
@@ -82,10 +82,22 @@ fn body(nonce: u64, transfers: &[(u8, &str)]) -> TxBody {
     tx_body(sender(), &request(nonce, transfers)).unwrap()
 }
 
+fn preview_keys(count: u8) -> Vec<KeyView> {
+    (1..=count)
+        .map(|index| KeyView {
+            scheme_type: SignatureScheme::SlhBlake2s128s.tag(),
+            public_key: address_hex(index),
+        })
+        .collect()
+}
+
 /// The sender uses its initial policy and the recipients `new_recipients` have no record.
 fn context(new_recipients: &[Address], balance: u128) -> PreviewContext {
     PreviewContext {
         policy: None,
+        owner_keys: preview_keys(1),
+        guardian_keys: preview_keys(1),
+        num_watchers: 0,
         new_recipients: new_recipients
             .iter()
             .map(|recipient| to_hex(recipient.as_bytes()))
@@ -303,12 +315,11 @@ fn test_a_request_carries_the_metadata_it_names_and_none_otherwise() {
     // It costs the gas of its 32 bytes, at 16 a byte, and nothing else.
     let preview = preview_transfer(sender(), &body, &[], 1_000_000).unwrap();
     assert_eq!(preview.body_bytes, 141);
-    assert_eq!(preview.gas, 50_000 + 141 * 16 + 500 + 500);
-    assert_eq!(preview.gas, 53_256);
-    assert_eq!(preview.least_gas, 53_256);
-    assert_eq!(preview.max_gas, 53_256 + 20_000 + 20_000);
+    assert_eq!(preview.gas, 48_384 + 143 * 16 + 1_500 + 1_000);
+    assert_eq!(preview.gas, 53_172);
+    assert_eq!(preview.max_gas, 53_172 + 1_000_000 + 85_000 + 48_000);
     assert_eq!(preview.total_amount, "250000");
-    assert_eq!(preview.estimated_fee, "106512");
+    assert_eq!(preview.estimated_fee, "106344");
 
     // It is signed with the rest of the body, and the node reads it back.
     let account = slh_sha2_account();
@@ -413,31 +424,23 @@ fn test_reads_the_request_the_page_sends_and_no_other_field() {
 
 #[test]
 fn test_prices_a_later_payment_as_the_node_does() {
-    // The body has 75 fixed bytes, a one-byte count, 48 bytes per transfer and a byte for
-    // absent metadata. Gas includes one signature
-    // (50,000), 16 per body byte, the sender's balance change and one per transfer (500 each),
-    // and 20,000 per record the payment creates. `starknet-pq-ledger-core`'s bound on the most it
-    // can cost, over every state at this policy's one signature, counts a new record for every
-    // recipient and the 20,000 of a row in the queue of delayed transfers, though this account,
-    // with no delay and no watchtowers, never waits.
-
+    // One BLAKE2s-128s key, two role counts, a sender update, policy read and credit.
     let body = body(LATER_NONCE, &[(2, "250000")]);
     let preview = preview_transfer(sender(), &body, &[], 1_000_000).unwrap();
     assert_eq!(preview.body_bytes, 109);
-    assert_eq!(preview.gas, 50_000 + 109 * 16 + 500 + 500);
-    assert_eq!(preview.gas, 52_744);
-    assert_eq!(preview.least_gas, 52_744);
-    assert_eq!(preview.max_gas, 52_744 + 20_000 + 20_000);
+    assert_eq!(preview.gas, 48_384 + 111 * 16 + 1_500 + 1_000);
+    assert_eq!(preview.gas, 52_660);
+    assert_eq!(preview.max_gas, 52_660 + 1_000_000 + 85_000 + 48_000);
     assert_eq!(preview.total_amount, "250000");
-    assert_eq!(preview.estimated_fee, "105488");
-    assert_eq!(preview.balance_after.as_deref(), Some("644512"));
+    assert_eq!(preview.estimated_fee, "105320");
+    assert_eq!(preview.balance_after.as_deref(), Some("644680"));
 
     let creating = preview_transfer(sender(), &body, &[address(2)], 1_000_000).unwrap();
-    assert_eq!(preview.max_fee, "185488");
-    assert_eq!(creating.gas, 72_744);
-    assert_eq!(creating.least_gas, 52_744);
-    assert_eq!(creating.max_gas, 92_744);
-    assert_eq!(creating.estimated_fee, "145488");
+    assert_eq!(preview.max_fee, "2371320");
+    assert_eq!(creating.gas, 1_052_660);
+    assert_eq!(creating.new_account_gas, 1_000_000);
+    assert_eq!(creating.max_gas, 1_185_660);
+    assert_eq!(creating.estimated_fee, "2105320");
 }
 
 #[test]
@@ -445,48 +448,50 @@ fn test_prices_the_first_payment_at_the_regular_rate() {
     let body = body(0, &[(2, "250000")]);
     let preview = preview_transfer(sender(), &body, &[], 1_000_000).unwrap();
     assert_eq!(preview.body_bytes, 109);
-    assert_eq!(preview.gas, 52_744);
-    assert_eq!(preview.least_gas, 52_744);
-    assert_eq!(preview.max_gas, 52_744 + 20_000 + 20_000);
-    assert_eq!(preview.estimated_fee, "105488");
-    assert_eq!(preview.balance_after.as_deref(), Some("644512"));
+    assert_eq!(preview.gas, 52_660);
+    assert_eq!(preview.max_gas, 52_660 + 1_000_000 + 85_000 + 48_000);
+    assert_eq!(preview.estimated_fee, "105320");
+    assert_eq!(preview.balance_after.as_deref(), Some("644680"));
 }
 
 #[test]
 fn test_charges_a_new_record_once_per_distinct_recipient_the_payment_names() {
     let body = body(LATER_NONCE, &[(2, "1003"), (3, "20")]);
-    let two_transfers = 52_744 + 48 * 16 + 500;
+    let two_transfers = 52_660 + 48 * 16 + 1_000;
     let gas = |new_recipients: &[Address]| {
         preview_transfer(sender(), &body, new_recipients, 1_000_000)
             .unwrap()
             .gas
     };
     assert_eq!(gas(&[]), two_transfers);
-    assert_eq!(gas(&[address(2)]), two_transfers + 20_000);
-    assert_eq!(gas(&[address(3)]), two_transfers + 20_000);
-    assert_eq!(gas(&[address(2), address(3)]), two_transfers + 40_000);
+    assert_eq!(gas(&[address(2)]), two_transfers + 1_000_000);
+    assert_eq!(gas(&[address(3)]), two_transfers + 1_000_000);
+    assert_eq!(gas(&[address(2), address(3)]), two_transfers + 2_000_000);
     // A new address the payment does not name, and one listed twice, change nothing.
     assert_eq!(gas(&[address(9)]), two_transfers);
-    assert_eq!(gas(&[address(2), address(2)]), two_transfers + 20_000);
+    assert_eq!(gas(&[address(2), address(2)]), two_transfers + 1_000_000);
     let preview = preview_transfer(sender(), &body, &[], 1_000_000).unwrap();
     assert_eq!(preview.total_amount, "1023");
     // Two new records, and the row of a transfer that waits, which `starknet-pq-ledger-core`'s
     // bound counts whatever the account's delays.
-    assert_eq!(preview.max_gas, two_transfers + 40_000 + 20_000);
+    assert_eq!(
+        preview.max_gas,
+        two_transfers + 2_000_000 + 120_000 + 48_000
+    );
 }
 
 #[test]
 fn test_preview_checks_the_balance_at_the_estimated_fee() {
     let body = body(LATER_NONCE, &[(2, "250000")]);
-    let short = preview_transfer(sender(), &body, &[], 355_487).unwrap();
+    let short = preview_transfer(sender(), &body, &[], 355_319).unwrap();
     assert_eq!(short.balance_after, None);
-    let exact = preview_transfer(sender(), &body, &[], 355_488).unwrap();
+    let exact = preview_transfer(sender(), &body, &[], 355_320).unwrap();
     assert_eq!(exact.balance_after.as_deref(), Some("0"));
 }
 
 #[test]
 fn test_refuses_a_payment_whose_amount_and_fee_do_not_fit_a_u128() {
-    // The amount fits, and so does the most the fee can be, 105,488; their sum does not.
+    // The amount and the estimated fee of 105,320 each fit. Their sum overflows.
     let amount = (u128::MAX - 100_000).to_string();
     let body = body(LATER_NONCE, &[(2, &amount)]);
     assert_eq!(
@@ -667,9 +672,9 @@ fn test_counts_the_guardian_s_signature_beside_the_owner_s() {
     };
     assert_eq!(
         gas_of(SigningMode::Both),
-        gas_of(SigningMode::Owner) + 50_000
+        gas_of(SigningMode::Owner) + 48_384 + 500
     );
-    assert_eq!(gas_of(SigningMode::Both), 102_744);
+    assert_eq!(gas_of(SigningMode::Both), 101_544);
 }
 
 #[test]
@@ -677,6 +682,8 @@ fn test_prices_each_signature_the_context_counts_in_the_lists_the_mode_names() {
     let body = body(LATER_NONCE, &[(2, "1")]);
     let preview = |mode, num_owner_signatures, num_guardian_signatures| {
         let counted = PreviewContext {
+            owner_keys: preview_keys(num_owner_signatures),
+            guardian_keys: preview_keys(num_guardian_signatures),
             num_owner_signatures,
             num_guardian_signatures,
             ..context(&[], 1_000_000)
@@ -688,19 +695,19 @@ fn test_prices_each_signature_the_context_counts_in_the_lists_the_mode_names() {
     let max_gas =
         |mode, num_owners, num_guardians| preview(mode, num_owners, num_guardians).unwrap().max_gas;
     let one = gas(SigningMode::Owner, 1, 1);
-    assert_eq!(gas(SigningMode::Both, 3, 2), one + 4 * 50_000);
-    assert_eq!(gas(SigningMode::Guardian, 1, 6), one + 5 * 50_000);
+    assert_eq!(gas(SigningMode::Both, 3, 2), one + 4 * 48_384 + 500);
+    assert_eq!(gas(SigningMode::Guardian, 1, 6), one + 5 * 48_384 + 500);
     assert_eq!(
         max_gas(SigningMode::Both, 12, 6),
-        max_gas(SigningMode::Owner, 1, 1) + 17 * 50_000
+        max_gas(SigningMode::Owner, 1, 1) + 17 * 48_384 + 500 + 24_000
     );
     // A count of a list the mode leaves out is not read, whatever it is.
-    assert_eq!(gas(SigningMode::Owner, 2, 0), one + 50_000);
-    assert_eq!(gas(SigningMode::Owner, 2, 7), one + 50_000);
-    assert_eq!(gas(SigningMode::Guardian, 0, 1), one);
-    assert_eq!(gas(SigningMode::Guardian, 13, 1), one);
+    assert_eq!(gas(SigningMode::Owner, 2, 0), one + 48_384);
+    assert_eq!(gas(SigningMode::Owner, 2, 7), one + 48_384);
+    assert_eq!(gas(SigningMode::Guardian, 0, 1), one + 500);
+    assert_eq!(gas(SigningMode::Guardian, 13, 1), one + 500);
     // A list the mode names holds one key to its cap.
-    assert_eq!(gas(SigningMode::Owner, 12, 1), one + 11 * 50_000);
+    assert_eq!(gas(SigningMode::Owner, 12, 1), one + 11 * 48_384);
     for (mode, num_owners, num_guardians, role, count) in [
         (SigningMode::Owner, 0, 1, SignerRole::Owner, 0),
         (SigningMode::Both, 13, 1, SignerRole::Owner, 13),
@@ -710,6 +717,73 @@ fn test_prices_each_signature_the_context_counts_in_the_lists_the_mode_names() {
         assert_eq!(
             preview(mode, num_owners, num_guardians),
             Err(ActionError::SignatureCount { role, count })
+        );
+    }
+}
+
+#[test]
+fn test_preview_prices_the_actual_keys_and_distinct_watchers() {
+    let body = body(LATER_NONCE, &[(2, "1"), (3, "2")]);
+    let mut values = PreviewContext {
+        num_owner_signatures: 3,
+        owner_keys: preview_keys(3),
+        num_watchers: 1,
+        ..context(&[], 1_000_000)
+    };
+    let preview =
+        |values: &PreviewContext| preview_action(sender(), &body, SigningMode::Owner, values);
+    assert_eq!(preview(&values).unwrap().gas, 155_196);
+    values.owner_keys[0].scheme_type = SignatureScheme::SlhDsaSha2_128s.tag();
+    assert_eq!(preview(&values).unwrap().gas, 165_196);
+    values.owner_keys[0] = values.owner_keys[1].clone();
+    assert_eq!(
+        preview(&values),
+        Err(ActionError::Signers(RoleListError::DuplicateSigner(
+            SignaturePosition::Sender(1)
+        )))
+    );
+}
+
+#[test]
+fn test_preview_limits_watcher_reads_for_each_signing_mode() {
+    let body = body(LATER_NONCE, &[(2, "1")]);
+    for (mode, cap, gas) in [
+        (SigningMode::Owner, 12, 100_660),
+        (SigningMode::Both, 18, 173_544),
+        (SigningMode::Guardian, 18, 125_160),
+    ] {
+        let preview = |num_watchers| {
+            let values = PreviewContext {
+                num_watchers,
+                ..context(&[], 1_000_000)
+            };
+            preview_action(sender(), &body, mode, &values)
+        };
+        assert_eq!(preview(cap).unwrap().gas, gas);
+        assert_eq!(
+            preview(cap + 1),
+            Err(ActionError::Reads(OverCapError { len: cap + 1, cap }))
+        );
+    }
+}
+
+#[test]
+fn test_preview_needs_all_signing_keys_before_quoting_a_fee() {
+    let body = body(LATER_NONCE, &[(2, "1")]);
+    let preview =
+        |values: &PreviewContext| preview_action(sender(), &body, SigningMode::Both, values);
+    let known = context(&[], 1_000_000);
+    // Two BLAKE2s-128s signatures, a queued credit to a new account and 18 reads.
+    assert_eq!(preview(&known).unwrap().max_gas, 1_258_544);
+    for role in [SignerRole::Owner, SignerRole::Guardian] {
+        let mut pending = known.clone();
+        match role {
+            SignerRole::Owner => pending.owner_keys.clear(),
+            SignerRole::Guardian => pending.guardian_keys.clear(),
+        }
+        assert_eq!(
+            preview(&pending),
+            Err(ActionError::MissingKeys { role, count: 1 })
         );
     }
 }
@@ -999,12 +1073,22 @@ fn test_prices_a_change_by_the_policy_it_leaves() {
     .unwrap();
     assert_eq!(
         preview.gas,
-        50_000
-            + 16 * u64::try_from(preview.body_bytes).unwrap()
-            + 500
-            + 64 * u64::try_from(changed.encode().len()).unwrap()
+        48_384
+            + 16 * (u64::try_from(preview.body_bytes).unwrap() + 2)
+            + 1_500
+            + 1_000_000
+            + 2_048 * u64::try_from(changed.encode().len()).unwrap()
     );
     assert_eq!(preview.total_amount, "0");
+    let replacement = PreviewContext {
+        policy: Some(proposed_policy.clone()),
+        ..context(&[], 1_000_000)
+    };
+    let replacing = preview_action(sender(), &body, SigningMode::Owner, &replacement).unwrap();
+    assert_eq!(
+        preview.gas - replacing.gas,
+        1_000_000 + (2_048 - 256) * u64::try_from(changed.encode().len()).unwrap()
+    );
     proposed_policy.transfer_triplets[0].owner_threshold = 2;
     assert!(matches!(
         proposal(proposed_policy),
@@ -1013,7 +1097,7 @@ fn test_prices_a_change_by_the_policy_it_leaves() {
 }
 
 #[test]
-fn test_an_alert_names_a_level_and_costs_what_every_action_costs() {
+fn test_an_alert_prices_the_log_and_history_reads() {
     let alert = |level| {
         tx_body(
             sender(),
@@ -1029,11 +1113,10 @@ fn test_an_alert_names_a_level_and_costs_what_every_action_costs() {
     assert_eq!(alert(2), Err(ActionError::AlertLevel { level: 2 }));
     let body = alert(3).unwrap();
     let preview = preview_action(sender(), &body, SigningMode::Owner, &context(&[], 10)).unwrap();
-    assert_eq!(preview.gas, preview.least_gas);
-    assert_eq!(preview.gas, preview.max_gas);
+    assert_eq!(preview.gas + 24_000, preview.max_gas);
     assert_eq!(
         preview.gas,
-        50_000 + 16 * u64::try_from(preview.body_bytes).unwrap() + 500
+        48_384 + 16 * (u64::try_from(preview.body_bytes).unwrap() + 2) + 1_500 + 5_000
     );
     assert_eq!(preview.total_amount, "0");
 }
@@ -1049,16 +1132,19 @@ fn test_a_transfer_that_waits_pays_for_its_row_of_the_queue() {
     // `starknet-pq-ledger-core`'s bound is the dearest effect: transfers that wait and pay for a
     // record for every distinct recipient. Waiting with both recipients new is exactly that.
     let both_new = preview(waiting(&[address(2), address(3)]));
-    assert_eq!(both_new.gas, both_new.max_gas);
+    assert_eq!(both_new.gas + 48_000, both_new.max_gas);
     // Each recipient that has a record saves the record the row pays for.
-    assert_eq!(preview(waiting(&[address(2)])).gas, both_new.gas - 20_000);
-    assert_eq!(preview(waiting(&[])).gas, both_new.gas - 40_000);
+    assert_eq!(
+        preview(waiting(&[address(2)])).gas,
+        both_new.gas - 1_000_000
+    );
+    assert_eq!(preview(waiting(&[])).gas, both_new.gas - 2_000_000);
     // A transfer that waits costs more than one that pays in its block.
     assert!(preview(waiting(&[])).gas > preview(context(&[], 1_000_000)).gas);
-    // Admission needs exactly the maximum fee. Release checks the principal later.
+    // Admission needs the fee at this head. Release checks the principal later.
     assert_eq!(both_new.total_amount, "1023");
     let mut at_fee = waiting(&[address(2), address(3)]);
-    at_fee.balance = both_new.max_fee;
+    at_fee.balance = both_new.estimated_fee;
     assert_eq!(preview(at_fee).balance_after.as_deref(), Some("0"));
     let mut short = waiting(&[address(2), address(3)]);
     short.balance = (2 * u128::from(both_new.gas) - 1).to_string();

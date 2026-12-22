@@ -303,7 +303,7 @@ describe("Explorer search", () => {
   };
   const account: AccountState = {
     address: recipient, balance: "12345", nonce: 8, exists: true, headHeight: 10, headHash: head.hash,
-    policyState: { inForce: policy, pendingChange: undefined },
+    policyState: { historyWatchers: [], inForce: policy, pendingChange: undefined },
   };
 
   function setup(held: BlockInfo = block) {
@@ -437,7 +437,7 @@ describe("Explorer search", () => {
     const { api, resolveAccount } = setup();
     api.account.mockResolvedValueOnce({
       ...account, alert: { level: 3, levelSetAt: 60 }, policyState: {
-        inForce: policy, pendingChange: {
+        historyWatchers: [], inForce: policy, pendingChange: {
           tripletIndex: 0, requestedAt: 10, ownDueAt: 600, expectedActivationAt: 660,
           proposedPolicy: {
             ...policy, watchers: [], transferTriplets: [{ ...rule, delay: 1 }, { ...rule, delay: 2 }],
@@ -467,7 +467,7 @@ describe("Explorer search", () => {
   it("distinguishes an unpublished key from an unknown account", async () => {
     const { api } = setup();
     api.account.mockResolvedValueOnce({
-      ...account, policyState: { inForce: { ...policy, keys: null }, pendingChange: undefined },
+      ...account, policyState: { historyWatchers: [], inForce: { ...policy, keys: null }, pendingChange: undefined },
     });
     fireEvent.click(screen.getByText("Account"));
     search(recipient);

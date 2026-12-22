@@ -42,6 +42,7 @@ function accountJson(alert: unknown = null) {
     balance: "1000000000",
     nonce: "4",
     policy_state: {
+      history_watchers: [],
       in_force: policy,
       pending_change: null,
     },
@@ -50,10 +51,10 @@ function accountJson(alert: unknown = null) {
 }
 
 const preview: ActionPreview = {
+  signersPending: false, newAccountGas: 0,
   waits: false,
   bodyBytes: 60,
   gas: 40_000,
-  leastGas: 40_000,
   maxGas: 40_000,
   totalAmount: "0",
   maxFee: "80000",

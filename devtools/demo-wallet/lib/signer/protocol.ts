@@ -73,6 +73,9 @@ export interface PreviewContext {
   numOwnerSignatures?: number;
   /** How many guardian keys sign, 1 to 6; absent for one. Counted only when the guardian signs. */
   numGuardianSignatures?: number;
+  /** Local signing keys or the public slots fixed by the other account's policy. */
+  signers?: { owners: KeyRef[] | KeySlot[]; guardians: KeyRef[] | KeySlot[] };
+  numWatchers?: number;
 }
 
 /**
@@ -128,11 +131,12 @@ export interface ActionPreview {
   /** Whether it was priced as transfers that wait for their release; `false` for a change or an alert. */
   waits: boolean;
   bodyBytes: number;
+  signersPending?: false;
+  /** Portion of the estimate for creating new recipient records. */
+  newAccountGas: number;
   /** The gas in the state the context describes. */
   gas: number;
-  /** The least gas any state charges. */
-  leastGas: number;
-  /** The most gas any state charges for this signature count. */
+  /** Upper bound across possible states for these keys. */
   maxGas: number;
   /** The sum of the amounts; "0" for an action that is not one of transfers. */
   totalAmount: string;
@@ -140,6 +144,9 @@ export interface ActionPreview {
   estimatedFee: string;
   balanceAfter: string | null;
 }
+
+/** A request can be reviewed before the other account's public keys are known. */
+export type ReviewPreview = ActionPreview | { signersPending: true; waits: boolean; balanceAfter: null };
 
 /** A signed payment. */
 export type SignedTransfer = SignedAction;

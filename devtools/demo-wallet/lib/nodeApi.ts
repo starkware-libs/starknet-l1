@@ -104,6 +104,8 @@ export interface AccountState {
 export interface AccountPolicyState {
   /** The policy in force: what signs for the account and how long its transfers wait. */
   inForce: ActivePolicy;
+  /** Watchtowers needed to resolve pending policy history at this head. */
+  historyWatchers: string[];
   /** The policy change the account requested and still waiting; `undefined` for none. */
   pendingChange: PendingChange | undefined;
 }
@@ -988,6 +990,7 @@ function parsePolicyState(value: unknown): AccountPolicyState {
   const inForce = field(record, "inForce");
   const pending = field(record, "pendingChange");
   return {
+    historyWatchers: hexList(field(record, "historyWatchers"), "history watchers", MAX_WATCHERS),
     inForce: inForce === null ? initialPolicy() : parsePolicy(inForce),
     pendingChange: pending == null ? undefined : parsePendingChange(pending),
   };

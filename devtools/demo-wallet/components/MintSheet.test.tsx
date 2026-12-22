@@ -30,19 +30,19 @@ const faucetState: AccountState = {
   nonce: 4,
   headHeight: 10,
   headHash: "0x" + "22".repeat(32),
-  policyState: { inForce: initialPolicy(), pendingChange: undefined },
+  policyState: { historyWatchers: [], inForce: initialPolicy(), pendingChange: undefined },
 };
 
 const preview: TransferPreview = {
+  signersPending: false, newAccountGas: 0,
   waits: false,
   bodyBytes: 109,
-  gas: 52_744,
-  leastGas: 52_744,
-  maxGas: 92_744,
+  gas: 52_660,
+  maxGas: 1_185_660,
   totalAmount: "10000000000000000000",
-  maxFee: "92744",
-  estimatedFee: "52744",
-  balanceAfter: "89999999999999947256",
+  maxFee: "1185660",
+  estimatedFee: "52660",
+  balanceAfter: "89999999999999947340",
 };
 const signed: SignedTransfer = {
   hash: "0x" + "cd".repeat(32),
@@ -70,7 +70,7 @@ function fakeNodeFetch(submitResponse: () => Response): typeof fetch {
               exists: true,
               balance: faucetState.balance,
               nonce: String(faucetState.nonce),
-              policy_state: { in_force: null, pending_change: null },
+              policy_state: { history_watchers: [], in_force: null, pending_change: null },
             },
     }));
     return new Response(JSON.stringify(answers), { status: 200 });

@@ -12,7 +12,8 @@ const SENDER_UPDATE: GasAmount = GasAmount(1_000);
 const POLICY_READ: GasAmount = GasAmount(500);
 pub(crate) const WATCHER_READ: GasAmount = GasAmount(4_000);
 const CREDIT: GasAmount = GasAmount(1_000);
-const NEW_ACCOUNT: GasAmount = GasAmount(1_000_000);
+/// Additional charge for each recipient absent at inclusion.
+pub const NEW_ACCOUNT: GasAmount = GasAmount(1_000_000);
 const QUEUE_REQUEST: GasAmount = GasAmount(50_000);
 const QUEUE_RECIPIENT: GasAmount = GasAmount(35_000);
 const FIRST_POLICY: GasAmount = GasAmount(1_000_000);

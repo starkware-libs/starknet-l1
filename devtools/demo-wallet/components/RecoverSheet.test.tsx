@@ -51,6 +51,7 @@ function accountJson(recovery: boolean) {
     balance: "1000000000",
     nonce: "4",
     policy_state: {
+      history_watchers: [],
       in_force: {
         keys: [[{ scheme: "slh_blake2s_128s", public_key: ME }, null]],
         transfer_triplets: [{ guardian_required: true, owner_threshold: 1, delay: "ten_minutes" }],
@@ -79,7 +80,8 @@ const keyOfSeed = async (ref: KeyRef): Promise<KeyInfo> => {
 };
 
 const preview: ActionPreview = {
-  waits: false, bodyBytes: 100, gas: 60_000, leastGas: 60_000, maxGas: 80_000, totalAmount: "0",
+  signersPending: false, newAccountGas: 0,
+  waits: false, bodyBytes: 100, gas: 60_000, maxGas: 80_000, totalAmount: "0",
   maxFee: "120000", estimatedFee: "120000",
   balanceAfter: "999880000",
 };
@@ -299,16 +301,21 @@ describe("RecoverSheet", () => {
       static revokeObjectURL() {}
     });
     const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
-    const { onSent, onKeepReplacementKey, onDropReplacementKey } = renderSheet(true, {
+    const { onSent, onKeepReplacementKey, onDropReplacementKey, previewAction } = renderSheet(true, {
       external: true, edgeRefusesSubmit, error: { code: 5, message: "NONCE_TOO_LOW" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    expect(await screen.findByText("Awaiting signing keys")).toBeDefined();
+    expect(previewAction).not.toHaveBeenCalled();
+    expect(screen.queryByText("Estimated fee")).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: "Request approval" }));
     const input = await screen.findByLabelText("Import approval file");
     expect(onKeepReplacementKey).toHaveBeenCalledTimes(1);
     expect(onKeepReplacementKey.mock.invocationCallOrder[0]).toBeLessThan(download.mock.invocationCallOrder[0]!);
     const reply = { size: 120, text: async () => JSON.stringify({ network: 1, genesis: ME, raw: "0x02" }) };
     fireEvent.change(input, { target: { files: [reply] } });
+    expect(await screen.findByText("Estimated fee")).toBeDefined();
+    expect(screen.queryByText("Awaiting signing keys")).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: "Submit approval" }));
     if (edgeRefusesSubmit) {
       await screen.findByText(/403/);

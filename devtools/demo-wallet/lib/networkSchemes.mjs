@@ -9,6 +9,12 @@ export function schemeTag(wireName) {
   return tag > 0 ? tag : undefined;
 }
 
+export function signerTag(name) {
+  const tag = names.indexOf(name);
+  if (tag <= 0) throw new Error("Unknown signing scheme.");
+  return tag;
+}
+
 export function schemeName(tag) {
   return Number.isInteger(tag) && tag > 0 ? names[tag] : undefined;
 }

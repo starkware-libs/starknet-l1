@@ -5,7 +5,7 @@ import { ExplorerLink } from "./ExplorerLink";
 import { CopyFull } from "./Copy";
 import { type GuardianWallet, type SigningPlan, prepareSigning } from "@/lib/guardian";
 import { GuardianSettings } from "./GuardianSettings";
-import { SigningActions } from "./GuardianSigning";
+import { FeeEstimate, SigningActions } from "./GuardianSigning";
 
 import { errorText } from "@/lib/errorText";
 import { useEffect, useRef, useState } from "react";
@@ -50,7 +50,7 @@ import {
   withOwnerKey,
 } from "@/lib/nodeApi";
 import { type SentTransaction, describeSent, utcTime } from "@/lib/sentLog";
-import type { ActionPreview, ActionRequest, PolicyView, Triplet } from "@/lib/signer/protocol";
+import type { ActionPreview, ReviewPreview, ActionRequest, PolicyView, Triplet } from "@/lib/signer/protocol";
 import type { SignerClient } from "@/lib/signer/signerClient";
 
 import { Icon, MiniButton, type IconName } from "./Icons";
@@ -112,9 +112,9 @@ interface Review {
   now: number;
   /** Whether it replaces a change that waits. */
   replaces: boolean;
-  preview: ActionPreview;
+  preview: ReviewPreview;
   fault: ChangeFaultId;
-  expectation: Expectation | undefined;
+  predict: ((preview: ActionPreview) => Expectation) | undefined;
   warnings: string[];
   /** The scheme of `key`, which the review and the sent line name. */
   signingScheme: string;
@@ -319,11 +319,7 @@ function PolicyEditor(props: PolicySheetProps) {
         await props.guardians.resolve(proposedPolicy.guardian);
       }
       const plan = await prepareSigning(props, mine, request);
-      const preview = await props.signer.previewAction(props.me.key, request, {
-        policy,
-        balance: mine.balance,
-        ...plan.counts,
-      });
+      const preview = await plan.preview();
       setStep({
         kind: "review",
         review: {
@@ -339,8 +335,8 @@ function PolicyEditor(props: PolicySheetProps) {
           replaces: pending !== undefined,
           preview,
           fault,
-          expectation: props.checksOff
-            ? expectChangeAnswer(fault, draft, context, preview.balanceAfter !== null, hasPending)
+          predict: props.checksOff
+            ? (preview) => expectChangeAnswer(fault, draft, context, preview.balanceAfter !== null, hasPending)
             : undefined,
           warnings,
           plan,
@@ -367,6 +363,7 @@ function PolicyEditor(props: PolicySheetProps) {
   }
 
   async function confirm(review: Review, approval?: string) {
+    if (review.preview.signersPending) return;
     setStep({ kind: "signing", review });
     try {
       const signed = await review.plan.sign(approval);
@@ -403,7 +400,7 @@ function PolicyEditor(props: PolicySheetProps) {
       setStep({
         kind: "done",
         sent,
-        expectation: review.expectation,
+        expectation: review.predict?.(review.preview),
         numNewKeys: review.numNewKeys,
         signingScheme: review.signingScheme,
       });
@@ -782,6 +779,7 @@ function PolicyEditor(props: PolicySheetProps) {
           signing={step.kind === "signing"}
           scheme={step.review.signingScheme}
           onBack={() => setStep({ kind: "form", error: undefined, busy: false })}
+          onPreview={(preview) => setStep({ kind: "review", review: { ...step.review, preview } })}
           onConfirm={(approval) => confirm(step.review, approval)}
         />
       )}
@@ -904,12 +902,13 @@ function ReviewStep(props: {
   signing: boolean;
   scheme: string;
   onBack: () => void;
+  onPreview: (preview: ActionPreview) => void;
   onConfirm: (approval?: string) => void;
 }) {
   const { review } = props;
   const preview = review.preview;
   const covered = preview.balanceAfter !== null;
-  const unchecked = review.expectation !== undefined;
+  const unchecked = review.predict !== undefined;
   const earliestDue = review.now + review.delaySeconds;
   const authorizer = review.before.changePolicyTriplets[review.draft.tripletIndex];
   return (
@@ -934,24 +933,31 @@ function ReviewStep(props: {
           </p>
         </div>
       </div>
+      <dl className="facts">
+        <FeeEstimate preview={preview} />
+      </dl>
       <details className="policy-cost" open={!covered}>
         <summary>
           Maximum fee
           <span className="num">
-            <strong>{formatAmount(preview.maxFee)}</strong>
+            <strong>{preview.signersPending ? "—" : formatAmount(preview.maxFee)}</strong>
             <Icon name="down" size={15} />
           </span>
         </summary>
         <dl className="facts">
           <dt>Price per gas</dt>
           <dd>{formatAmount(review.draft.price)}</dd>
-          <dt>Gas</dt>
-          <dd>{formatCount(preview.gas)}</dd>
-          <dt>Balance after</dt>
-          <dd>{covered ? formatAmount(preview.balanceAfter ?? "0") : "Not enough"}</dd>
+          {!preview.signersPending && (
+            <>
+              <dt>Gas</dt>
+              <dd>{formatCount(preview.gas)}</dd>
+              <dt>Balance after</dt>
+              <dd>{covered ? formatAmount(preview.balanceAfter ?? "0") : "Not enough"}</dd>
+            </>
+          )}
         </dl>
       </details>
-      {!covered && (
+      {!preview.signersPending && !covered && (
         <p className={unchecked ? "note warn" : "error"}>
           The balance does not cover a fee of {formatAmount(preview.estimatedFee)}.
         </p>
@@ -961,7 +967,7 @@ function ReviewStep(props: {
           {warning}
         </p>
       ))}
-      {review.expectation !== undefined && (
+      {review.predict !== undefined && (
         <dl className="facts unchecked">
           <dt>Fault</dt>
           <dd>{CHANGE_FAULTS.find((fault) => fault.id === review.fault)?.label}</dd>
@@ -970,12 +976,12 @@ function ReviewStep(props: {
             {review.draft.nonce} · {review.draft.signingMode}
           </dd>
           <dt>Expected</dt>
-          <dd>{review.expectation.text}</dd>
+          <dd>{preview.signersPending ? "Awaiting approval" : review.predict(preview).text}</dd>
         </dl>
       )}
       <SigningActions
-        plan={review.plan} signing={props.signing} unchecked={unchecked}
-        disabled={(!covered && !unchecked)}
+        plan={review.plan} onPreview={props.onPreview} signing={props.signing} unchecked={unchecked}
+        disabled={!preview.signersPending && !covered && !unchecked}
         scheme={props.scheme} onBack={props.onBack} onConfirm={props.onConfirm}
       />
     </>

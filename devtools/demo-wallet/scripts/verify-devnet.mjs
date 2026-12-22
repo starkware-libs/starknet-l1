@@ -4,12 +4,14 @@
 import { webcrypto } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-import { networkSchemes, schemeTag } from "../lib/networkSchemes.mjs";
+import { networkSchemes, schemeTag, signerTag } from "../lib/networkSchemes.mjs";
 import init, { WalletKey, seedLength } from "../signer-pkg/demo_wallet_signer.js";
 
 const url = process.argv[2] ?? "http://127.0.0.1:9545/v0";
 const WALLET_TX_VERSION = 1;
 const WAIT_MS = 180_000;
+
+const slot = (key) => ({ schemeType: signerTag(key.scheme), publicKey: key.publicKey });
 let nextId = 1;
 
 /**
@@ -105,7 +107,7 @@ async function pay(what, network, key, recipient, amount) {
   const preview = JSON.parse(
     key.previewAction(
       JSON.stringify(payment),
-      JSON.stringify({ newRecipients, balance: sender.balance }),
+      JSON.stringify({ ownerKeys: [slot(key)], newRecipients, balance: sender.balance }),
     ),
   );
   check(preview.balanceAfter !== null, `${what}: the balance ${sender.balance} does not cover the payment`);
@@ -146,7 +148,7 @@ async function coSignedPay(what, network, key, guardian, recipient, amount) {
       action: { kind: "changePolicy", tripletIndex: 0, proposedPolicy: JSON.parse(key.setupChange()) },
     };
     const context = { balance: initial.balance };
-    const preview = JSON.parse(key.previewAction(JSON.stringify(request), JSON.stringify(context)));
+    const preview = JSON.parse(key.previewAction(JSON.stringify(request), JSON.stringify({ ownerKeys: [slot(key)], ...context })));
     const signed = signWith(request, [key]);
     await submitAndCheck("install guardian", key, initial, request, signed, preview.gas, 0n);
   }
@@ -160,10 +162,10 @@ async function coSignedPay(what, network, key, guardian, recipient, amount) {
   };
   const context = {
     policy: JSON.parse(key.setupChange()),
-
+    guardianKeys: [slot(guardian)],
     balance: sender.balance,
   };
-  const preview = JSON.parse(key.previewAction(JSON.stringify(request), JSON.stringify(context)));
+  const preview = JSON.parse(key.previewAction(JSON.stringify(request), JSON.stringify({ ownerKeys: [slot(key)], ...context })));
   check(preview.waits, `${what}: the signer prices a transfer that does not wait`);
   check(preview.balanceAfter !== null, `${what}: the balance does not cover the fee`);
   check(BigInt(preview.balanceAfter) === BigInt(sender.balance) - BigInt(preview.estimatedFee), "wrong delayed debit");
@@ -221,29 +223,25 @@ async function settleAction(what, address, sender, request, gas, signed, amount 
   return { status, block, after };
 }
 
-/**
- * Signs `request` with `key` alone, priced with `context`, submits it and follows it into a
- * block; checks the block took the fee of the previewed gas and moved the nonce by one, and
- * returns the preview, the status, the block and the account after it. `inBlock`, if given,
- * checks the block before the fee.
- */
+/** Check the signing wallet's preview against the fee and nonce in the next state. */
 async function sendAction(what, key, request, context) {
   const sender = await call("spq_getAccount", { address: key.address });
-  const preview = JSON.parse(key.previewAction(JSON.stringify(request), JSON.stringify(context)));
+  const preview = JSON.parse(key.previewAction(JSON.stringify(request), JSON.stringify({ ownerKeys: [slot(key)], ...context })));
+  check(Number.isSafeInteger(preview.gas), `${what}: missing signing keys`);
   check(preview.balanceAfter !== null, `${what}: the balance ${sender.balance} does not cover it`);
   const signed = signWith(request, [key]);
   const { status, block, after } = await settleAction(what, key.address, sender, request, preview.gas, signed, 0n);
   return { preview, status, block, after };
 }
 
-async function changePolicy(what, network, key, proposedPolicy) {
+async function changePolicy(what, network, key, proposedPolicy, policy) {
   const sender = await call("spq_getAccount", { address: key.address });
   const request = {
     network: network.network_id, nonce: sender.nonce, price: network.fee_params.min_price,
     signingMode: "owner", action: { kind: "changePolicy", tripletIndex: 0, proposedPolicy },
   };
   const { after, status, block, preview } = await sendAction(what, key, request, {
-    balance: sender.balance,
+    policy, balance: sender.balance,
   });
   check(!preview.waits && preview.totalAmount === "0", "unexpected payment in policy preview");
   check(!("cancel_count" in after.policy_state), "the account view exposed the cancellation counter");
@@ -279,13 +277,13 @@ console.log(`ok  funded account ${faucetIndex} holds ${faucetState.balance} at $
 
 const own = freshKey();
 // Cover each account's setup and payments, including the eighteen-signature transfer.
-const funding = 2_000_000n * BigInt(network.fee_params.min_price);
+const funding = 10_000_000n * BigInt(network.fee_params.min_price);
 const mint = await pay("mint to a new account", network, faucet, own.address, funding);
 const first = await pay("the account's first payment", network, own, faucet.address, 1_000n);
 const second = await pay("the account's second payment", network, own, faucet.address, 1_000n);
 check(first.gas === second.gas, "first and second payments must cost the same");
-// 20,000 of gas for the record the mint creates, whatever nonce the faucet is at.
-check(mint.gas === second.gas + 20_000, "the mint costs a new record more than a payment");
+// The faucet and the new account can use different schemes.
+check(mint.newAccountGas === 1_000_000 && second.newAccountGas === 0, "only the mint creates a record");
 
 const oddIndex = 501;
 const odd = fundedKey(oddIndex);
@@ -302,7 +300,8 @@ const delayed = await coSignedPay(
   (1n << 128n) - 1n,
 );
 
-const cancel = await changePolicy("cancel the waiting transfer", network, odd, JSON.parse(odd.setupChange()));
+const active = JSON.parse(odd.setupChange());
+const cancel = await changePolicy("cancel the waiting transfer", network, odd, active, active);
 const canceled = (await call("spq_getTransactionStatus", { hash: delayed.hash })).delayed;
 check(
   canceled?.release_at > cancel.block.timestamp &&
@@ -336,7 +335,7 @@ const followed = await sendAction("pay under an active alert", own, {
   network: network.network_id, nonce: changed.after.nonce, price: network.fee_params.min_price,
   signingMode: "owner",
   action: { kind: "transfers", tripletIndex: 0, transfers: [{ recipient: faucet.address, amount: "1000" }] },
-}, { waits: true, balance: changed.after.balance });
+}, { waits: true, numWatchers: 1, balance: changed.after.balance });
 const queued = followed.status.delayed;
 check(queued?.outcome === null && queued.release_at === followed.block.timestamp + 7200, "wrong follower release time");
 console.log("ok  fees match the signer preview and the follower waits exactly two hours");
@@ -368,7 +367,7 @@ const recovery = {
   action: { kind: "changePolicy", tripletIndex: 1, proposedPolicy: recoveredPolicy },
 };
 const recoveryPreview = JSON.parse(account0.previewAction(JSON.stringify(recovery), JSON.stringify({
-  policy: guarded, balance: recoveryOn.after.balance,
+  guardianKeys: [slot(account0)], policy: guarded, balance: recoveryOn.after.balance,
 })));
 const recovered = await settleAction(
   "the guardian alone recovers the account", lost.address, recoveryOn.after, recovery, recoveryPreview.gas,
@@ -397,7 +396,7 @@ check(
 );
 console.log(`ok  the replaced key no longer pays: ${lostRefusal}`);
 const replacementPreview = JSON.parse(replacement.previewAction(JSON.stringify(withReplacement), JSON.stringify({
-  policy: recoveredPolicy, balance: recovered.after.balance,
+  ownerKeys: [slot(replacement)], policy: recoveredPolicy, balance: recovered.after.balance,
 })));
 const paid = await settleAction(
   "the recovered account pays with its new key", lost.address, recovered.after, withReplacement, replacementPreview.gas,
@@ -421,7 +420,7 @@ const rotation = {
   action: { kind: "changePolicy", tripletIndex: 0, proposedPolicy: rotatedPolicy },
 };
 const rotationPreview = JSON.parse(replacement.previewAction(JSON.stringify(rotation), JSON.stringify({
-  policy: recoveredPolicy, balance: paid.after.balance,
+  ownerKeys: [slot(replacement)], policy: recoveredPolicy, balance: paid.after.balance,
 })));
 const rotatedAccount = await settleAction(
   "the owner rotates the account's key", lost.address, paid.after, rotation, rotationPreview.gas,
@@ -439,7 +438,7 @@ const withRotated = {
   action: { kind: "transfers", tripletIndex: 0, transfers: [{ recipient: faucet.address, amount: "1000" }] },
 };
 const rotatedPreview = JSON.parse(rotated.previewAction(JSON.stringify(withRotated), JSON.stringify({
-  policy: rotatedPolicy, balance: rotatedAccount.after.balance,
+  ownerKeys: [slot(rotated)], policy: rotatedPolicy, balance: rotatedAccount.after.balance,
 })));
 const paidRotated = await settleAction(
   "the rotated key pays", lost.address, rotatedAccount.after, withRotated, rotatedPreview.gas,
@@ -488,6 +487,7 @@ const multiPayment = {
   action: { kind: "transfers", tripletIndex: 0, transfers: [{ recipient: faucet.address, amount: "1000" }] },
 };
 const multiPreview = JSON.parse(multiKeyAccount.previewAction(JSON.stringify(multiPayment), JSON.stringify({
+  ownerKeys: multiKeys.map(slot), guardianKeys: guardianKeys.map(slot),
   policy: multiPolicy, balance: multiInForce.after.balance,
   numOwnerSignatures: MAX_OWNER_SIGNATURES, numGuardianSignatures: MAX_GUARDIAN_SIGNATURES,
 })));

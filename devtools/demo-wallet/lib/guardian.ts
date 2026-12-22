@@ -10,7 +10,7 @@ import {
   usableReplacementKeys,
 } from "./accounts";
 import { followedAlertStep } from "./alerts";
-import { schemeName } from "./networkSchemes.mjs";
+import { schemeName, signerTag } from "./networkSchemes.mjs";
 import {
   type AccountState,
   type ActivePolicy,
@@ -22,9 +22,12 @@ import {
 import { shortAddress } from "./recipient";
 import { loadJson, networkKey, saveJson } from "./storage";
 import type {
+  ActionPreview,
   ActionRequest,
+  KeySlot,
   PolicyView,
   PreviewContext,
+  ReviewPreview,
   SignedAction,
   SignerView,
   TransactionView,
@@ -44,6 +47,22 @@ function guardianThreshold(policy: ActivePolicy): number {
   return policy.thresholdAsGuardian;
 }
 
+// With no unsafe schemes on the devnet, LogicalKey::select uses the first enabled slot.
+function selectedSlot(schemes: readonly string[], slots: KeySlot[]) {
+  return slots.find((slot) => schemes.includes(schemeName(slot.schemeType) ?? ""));
+}
+
+// A threshold smaller than the eligible set leaves the signing subset unknown.
+function requiredSlots(schemes: readonly string[], policy: ActivePolicy, threshold: number): KeySlot[] {
+  // The initial policy identifies its key only by the account address.
+  if (policy.keys === null) return [];
+  const eligible = policy.keys
+    .map(({ slots }) => selectedSlot(schemes, slots))
+    .filter((slot) => slot !== undefined);
+  if (eligible.length < threshold) throw new Error("Too few keys are enabled on this network to meet the signing threshold.");
+  return eligible.length === threshold ? eligible : [];
+}
+
 /**
  * Whether `key` signs for the account at `address` under `policy` on a network of `schemes`:
  * under the initial policy, the key the address comes from; under another, the selected slot
@@ -57,10 +76,8 @@ export function signsFor(
 ): boolean {
   if (!schemes.includes(key.scheme)) return false;
   if (policy.keys === null) return key.keyHash === address;
-  // The devnet passes an empty unsafe-schemes list to LogicalKey::select. A later
-  // slot cannot sign while an earlier enabled slot is selected.
   return policy.keys.some(({ slots }) => {
-    const selected = slots.find((slot) => schemes.includes(schemeName(slot.schemeType) ?? ""));
+    const selected = selectedSlot(schemes, slots);
     return selected !== undefined && schemeName(selected.schemeType) === key.scheme && selected.publicKey === key.publicKey;
   });
 }
@@ -75,7 +92,7 @@ export function guardianWallet(
   replacements: ReplacementKey[],
 ): GuardianWallet {
   async function resolve(address: string, index?: number): Promise<ResolvedGuardian> {
-    const policy = (await api.account(address)).policyState.inForce;
+    const { inForce: policy, historyWatchers } = (await api.account(address)).policyState;
     const threshold = guardianThreshold(policy);
     const storage = networkKey(network.networkId, network.genesisHash, "guardian-" + address);
     const guess = index ?? funded.get(address) ?? loadJson<number>(storage, -1);
@@ -100,7 +117,9 @@ export function guardianWallet(
       const info = await signer.loadKey(key);
       if (signsFor(network.schemes, address, policy, { ...info, keyHash: info.address })) signingKeys.push(key);
     }
-    return { address, label, threshold, keys: signingKeys.length === threshold ? signingKeys : [] };
+    const guardian = { address, label, threshold, historyWatchers };
+    if (signingKeys.length === threshold) return { ...guardian, keys: signingKeys };
+    return { ...guardian, keys: [], expectedKeys: requiredSlots(network.schemes, policy, threshold) };
   }
   return { network, api, signer, resolve };
 }
@@ -148,9 +167,10 @@ export interface SigningPlan {
   request: ActionRequest;
   /** How many keys sign in each role, which the action's gas depends on; 0 for a role that does not sign. */
   counts: Required<Pick<PreviewContext, "numOwnerSignatures" | "numGuardianSignatures">>;
+  preview: () => Promise<ReviewPreview>;
   external?: {
     download: () => Promise<string>;
-    verify: (file: File) => Promise<string>;
+    verify: (file: File, onPreview?: (preview: ActionPreview) => void) => Promise<string>;
   };
   sign: (approval?: string) => Promise<SignedAction>;
 }
@@ -201,20 +221,51 @@ function signingOwnerKeys(me: ActiveAccount, policy: ActivePolicy, request: Acti
 const sameKeys = (first: KeyRef[], second: KeyRef[]) =>
   first.map(keyName).join("\n") === second.map(keyName).join("\n");
 
+// The ledger charges once per distinct tower read, even across the two accounts.
+function watcherCount(account: AccountState, request: ActionRequest, guardian?: ResolvedGuardian): number {
+  const { historyWatchers, inForce } = account.policyState;
+  return new Set([
+    ...historyWatchers,
+    ...(request.action.kind === "alert" ? [] : inForce.watchers),
+    ...(guardian?.historyWatchers ?? []),
+  ]).size;
+}
+
+function pendingPreview({ action }: ActionRequest, policy: ActivePolicy, waits?: boolean): ReviewPreview {
+  return {
+    signersPending: true,
+    waits: action.kind === "transfers" && (waits ?? (policy.transferTriplets[action.tripletIndex]?.delay ?? 0) > 0),
+    balanceAfter: null,
+  };
+}
+
 /** Keep the current authorizing rule and signers separate from a proposed guardian. */
 export async function prepareSigning(
   { me, signer, guardians }: { me: ActiveAccount; signer: SignerClient; guardians?: GuardianWallet | undefined },
   mine: AccountState,
   request: ActionRequest,
+  transfer: Pick<PreviewContext, "newRecipients" | "waits"> = {},
 ): Promise<SigningPlan> {
   const owner = me;
   const mode = request.signingMode;
   const policy = mine.policyState.inForce;
   const owners = signingOwnerKeys(me, policy, request);
+  function preview(guardian?: ResolvedGuardian, guardianKeys = guardian?.expectedKeys ?? guardian?.keys ?? []) {
+    return signer.previewAction(me.key, request, {
+      ...(policy.keys && { policy: { ...policy, keys: policy.keys } }),
+      balance: mine.balance,
+      numOwnerSignatures: owners.length,
+      numGuardianSignatures: guardian?.threshold ?? 0,
+      signers: { owners, guardians: guardianKeys },
+      numWatchers: watcherCount(mine, request, guardian),
+      ...transfer,
+    });
+  }
   if (mode === "owner") {
     return {
       owner,
       guardian: undefined,
+      preview,
       request,
       counts: { numOwnerSignatures: owners.length, numGuardianSignatures: 0 },
       sign: () => signer.signAction(me.key, request, { owners, guardians: [] }),
@@ -235,6 +286,7 @@ export async function prepareSigning(
       guardian,
       request,
       counts,
+      preview: () => preview(guardian),
       async sign() {
         await fresh?.();
         if (guardians && !sameKeys((await guardians.resolve(address)).keys, guardian.keys))
@@ -266,15 +318,23 @@ export async function prepareSigning(
     guardian,
     request,
     counts,
+    async preview() {
+      if (guardian.expectedKeys?.length === guardian.threshold) return preview(guardian);
+      return pendingPreview(request, policy, transfer.waits);
+    },
     external: {
       async download() {
         await fresh?.();
         downloadTransaction(guardians.network, unsigned, "request");
         return unsigned.hash;
       },
-      async verify(file) {
+      async verify(file, onPreview) {
         const { tx, raw } = await readTransaction(guardians, file);
         await verify(tx);
+        if (onPreview) {
+          const keys = tx.guardianSigners.map(({ scheme, publicKey }) => ({ schemeType: signerTag(scheme), publicKey }));
+          onPreview(await preview(guardian, keys));
+        }
         return raw;
       },
     },
@@ -330,14 +390,19 @@ export async function reviewRequest(wallet: GuardianWallet, file: File, me: Acti
   const states = recipients.length ? await api.accounts(recipients) : new Map();
   const newRecipients = recipients.filter((address) => !accountIn(states, address).exists);
   const alert = tx.action === "transfer" ? await followedAlertStep(api, account) : undefined;
-  const preview = await signer.previewAction(key, request, {
-    policy: before,
-    balance: account.balance,
-    newRecipients,
-    ...(alert === undefined ? {} : { waits: true }),
-    numOwnerSignatures: row.ownerThreshold,
-    numGuardianSignatures: keys.length,
-  });
+  const owners = requiredSlots(network.schemes, current, row.ownerThreshold);
+  const preview: ReviewPreview = owners.length === row.ownerThreshold
+    ? await signer.previewAction(key, request, {
+        policy: before,
+        numWatchers: watcherCount(account, request, guardian),
+        signers: { owners, guardians: keys },
+        balance: account.balance,
+        newRecipients,
+        ...(alert === undefined ? {} : { waits: true }),
+        numOwnerSignatures: row.ownerThreshold,
+        numGuardianSignatures: keys.length,
+      })
+    : pendingPreview(request, current, alert === undefined ? undefined : true);
   const approval = { ...request, signingMode: "guardian" as const };
   if ((await signer.unsignedAction(key, approval)).hash !== tx.hash) throw new Error("Cannot reproduce this request.");
   return {
@@ -345,9 +410,7 @@ export async function reviewRequest(wallet: GuardianWallet, file: File, me: Acti
     row,
     before,
     numGuardianSignatures: keys.length,
-    estimatedFee: preview.estimatedFee,
-    maxFee: preview.maxFee,
-    waits: preview.waits,
+    preview,
     async approve() {
       await fresh();
       const active = await wallet.resolve(me.address);

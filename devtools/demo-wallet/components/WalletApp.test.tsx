@@ -198,7 +198,7 @@ class FundedKeysWorker extends SilentWorker {
       return reply({
         id: message.id, ok: true,
         value: {
-          waits: false, bodyBytes: 120, gas: 60_000, leastGas: 60_000, maxGas: 80_000, totalAmount: "1", maxFee: "120000",
+          waits: false, bodyBytes: 120, gas: 60_000, maxGas: 80_000, totalAmount: "1", maxFee: "120000",
           estimatedFee: "60000", balanceAfter: "130000",
         },
       });
@@ -327,6 +327,7 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
         alert: alerts[String(params?.address)] ?? null,
         policy_state: {
           pending_change: pendingChange,
+          history_watchers: [],
           in_force: {
             ...policy,
             ...(keysInForce[String(params?.address)] === undefined

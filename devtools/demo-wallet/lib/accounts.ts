@@ -155,6 +155,9 @@ export function signsWithDevnetKey(guardian: Guardian): boolean {
 
 /** A guardian as its policy in force reads. */
 export interface ResolvedGuardian extends Guardian {
+  historyWatchers?: string[];
+  /** Public slots required by the policy when another wallet signs. */
+  expectedKeys?: KeySlot[];
   /** How many signatures it approves with: its threshold as a guardian. */
   threshold: number;
 }

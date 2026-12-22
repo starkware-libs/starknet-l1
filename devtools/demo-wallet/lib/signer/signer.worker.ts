@@ -17,7 +17,8 @@ import init, {
   seedLength,
 } from "../../signer-pkg/demo_wallet_signer.js";
 import { type KeyRef, keyName } from "../accounts";
-import type { KeyInfo, PolicyView, SignedAction, SignerRequest, SignerResponse, TransactionView } from "./protocol";
+import { signerTag } from "../networkSchemes.mjs";
+import type { KeyInfo, KeySlot, PolicyView, SignedAction, SignerRequest, SignerResponse, TransactionView } from "./protocol";
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 const ready = init({ module_or_path: "/signer/demo_wallet_signer_bg.wasm" });
@@ -86,7 +87,16 @@ function handle(request: SignerRequest): unknown {
       return checkPolicy(JSON.stringify(request.policy)) ?? null;
     case "previewAction": {
       const { key } = loadKey(request.key);
-      return JSON.parse(key.previewAction(JSON.stringify(request.request), JSON.stringify(request.context)));
+      const { signers, ...context } = request.context;
+      const slot = ({ scheme, publicKey }: Pick<KeyInfo, "scheme" | "publicKey">) => ({
+        schemeType: signerTag(scheme), publicKey,
+      });
+      const signingSlot = (ref: KeyRef | KeySlot) => "schemeType" in ref ? ref : slot(loadKey(ref).key);
+      const ownerKeys = signers ? signers.owners.map(signingSlot) : [slot(key)];
+      const guardianKeys = signers?.guardians.map(signingSlot) ?? [];
+      return JSON.parse(key.previewAction(JSON.stringify(request.request), JSON.stringify({
+        ...context, ownerKeys, guardianKeys,
+      })));
     }
     case "decodeTransaction":
       return JSON.parse(decodeTransaction(request.raw, BigInt(request.network)));

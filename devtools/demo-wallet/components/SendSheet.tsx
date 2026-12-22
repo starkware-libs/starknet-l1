@@ -1,7 +1,7 @@
 "use client";
 
 import { type GuardianWallet, type SigningPlan, prepareSigning } from "@/lib/guardian";
-import { SigningActions } from "./GuardianSigning";
+import { FeeEstimate, SigningActions } from "./GuardianSigning";
 
 import { errorText } from "@/lib/errorText";
 import { useState } from "react";
@@ -28,7 +28,6 @@ import {
   type FeeParams,
   type NodeApi,
   accountIn,
-  withOwnerKey,
   type TxStatus,
 } from "@/lib/nodeApi";
 import { describeRule, sameRule } from "@/lib/policyChange";
@@ -37,6 +36,7 @@ import { parseRecipient, shortAddress } from "@/lib/recipient";
 import { type SentTransaction, describeSent } from "@/lib/sentLog";
 import {
   type SigningMode,
+  type ReviewPreview,
   type TransferPreview,
   type TransferRequest,
   type Triplet,
@@ -99,11 +99,11 @@ interface Review {
    * seconds: the least its transfers wait from their request; `undefined` when none is active.
    */
   alertStepSeconds: number | undefined;
-  preview: TransferPreview;
+  preview: ReviewPreview;
   /** The fault put in it; "none" with the checks on. */
   fault: FaultId;
-  /** The answer the node's rules give it, with the checks off; `undefined` with them on. */
-  expectation: Expectation | undefined;
+  /** Predict the node’s answer for the current preview when checks are off. */
+  predict: ((preview: TransferPreview) => Expectation) | undefined;
   /** What the wallet's checks would have said of it, with them off. */
   warnings: string[];
 }
@@ -263,14 +263,11 @@ export function SendSheet(props: SendSheetProps) {
       const alertStepSeconds = await followedAlertStep(props.api, mine);
       const payment = paymentAction(request, signingMode, index);
       const action = signingMode === "guardian" ? { ...payment, sender: props.me.address } : withSender(props.me, payment);
-      const plan = await prepareSigning(props, mine, action);
-      const preview = await props.signer.previewAction(props.me.key, action, {
-        policy: withOwnerKey(mine.policyState.inForce, props.me.keySlot),
+      const plan = await prepareSigning(props, mine, action, {
         newRecipients,
         ...(alertStepSeconds === undefined ? {} : { waits: true }),
-        balance: mine.balance,
-        ...plan.counts,
       });
+      const preview = await plan.preview();
 
       // The review shows the transfers as signed, the fault's amount included.
       const reviewed = transfers.map((transfer, index) => ({
@@ -292,8 +289,8 @@ export function SendSheet(props: SendSheetProps) {
           alertStepSeconds,
           preview,
           fault,
-          expectation: props.checksOff
-            ? expectAnswer(fault, request, context, preview)
+          predict: props.checksOff
+            ? (preview) => expectAnswer(fault, request, context, preview)
             : undefined,
           warnings,
         },
@@ -304,6 +301,7 @@ export function SendSheet(props: SendSheetProps) {
   }
 
   async function confirm(review: Review, approval?: string) {
+    if (review.preview.signersPending) return;
     setStep({ kind: "signing", review });
     try {
       const signed = await review.plan.sign(approval);
@@ -503,6 +501,7 @@ export function SendSheet(props: SendSheetProps) {
             signing={step.kind === "signing"}
             scheme={step.review.signingMode === "guardian" ? "guardian key" : props.scheme}
             onBack={() => setStep({ kind: "form", error: undefined, busy: false })}
+            onPreview={(preview) => setStep({ kind: "review", review: { ...step.review, preview } })}
             onConfirm={(approval) => confirm(step.review, approval)}
           />
         )}
@@ -549,9 +548,11 @@ export function SendSheet(props: SendSheetProps) {
  * only with the checks off; a failed read leaves the expectation as it was.
  */
 async function heldExpectation(api: NodeApi, review: Review, hash: string): Promise<Expectation | undefined> {
-  if (review.expectation === undefined) return undefined;
+  if (review.preview.signersPending) return undefined;
+  const expectation = review.predict?.(review.preview);
+  if (expectation === undefined) return undefined;
   const status = (await api.statuses([hash]).catch(() => new Map<string, TxStatus>())).get(hash);
-  return status?.kind === "included" ? expectIncluded(review.fault, review.expectation) : review.expectation;
+  return status?.kind === "included" ? expectIncluded(review.fault, expectation) : expectation;
 }
 
 function ReviewStep(props: {
@@ -559,12 +560,13 @@ function ReviewStep(props: {
   signing: boolean;
   scheme: string;
   onBack: () => void;
+  onPreview: (preview: TransferPreview) => void;
   onConfirm: (approval?: string) => void;
 }) {
   const { review } = props;
   const preview = review.preview;
   const covered = preview.balanceAfter !== null;
-  const unchecked = review.expectation !== undefined;
+  const unchecked = review.predict !== undefined;
   const many = review.transfers.length > 1;
   const first = review.transfers[0];
   return (
@@ -597,21 +599,21 @@ function ReviewStep(props: {
       <dl className="facts">
         <dt>Price per gas</dt>
         <dd>{formatAmount(review.request.price)}</dd>
-        <dt>Estimated fee</dt>
-        <dd>{formatAmount(preview.estimatedFee)}</dd>
-        <dt>Maximum fee</dt>
-        <dd>{formatAmount(preview.maxFee)}</dd>
-        <dt className="small">Gas</dt>
-        <dd className="small">
-          {formatCount(preview.gas)}
-          {review.createdRecords === 1
-            ? ", 20,000 of it for a new account"
-            : review.createdRecords > 1
-              ? `, ${formatCount(review.createdRecords * 20_000)} of it for ${review.createdRecords} new accounts`
-              : ""}
-        </dd>
-        <dt>{preview.waits ? "Balance after fee" : "Balance after"}</dt>
-        <dd>{covered ? formatAmount(preview.balanceAfter ?? "0") : "Not enough"}</dd>
+        <FeeEstimate preview={preview} />
+        {!preview.signersPending && (
+          <>
+            <dt>Maximum fee</dt>
+            <dd>{formatAmount(preview.maxFee)}</dd>
+            <dt className="small">Gas</dt>
+            <dd className="small">
+              {formatCount(preview.gas)}
+              {review.createdRecords > 0 &&
+                `, ${formatCount(preview.newAccountGas)} of it for ${review.createdRecords === 1 ? "a new account" : review.createdRecords + " new accounts"}`}
+            </dd>
+            <dt>{preview.waits ? "Balance after fee" : "Balance after"}</dt>
+            <dd>{covered ? formatAmount(preview.balanceAfter ?? "0") : "Not enough"}</dd>
+          </>
+        )}
         {review.request.metadata !== undefined && (
           <>
             <dt className="small">Metadata</dt>
@@ -619,14 +621,14 @@ function ReviewStep(props: {
           </>
         )}
       </dl>
-      {!covered && (
+      {!preview.signersPending && !covered && (
         <p className={unchecked ? "note warn" : "error"}>
           {preview.waits
             ? `The balance does not cover an estimated fee of ${formatAmount(preview.estimatedFee)}.`
             : `The balance does not cover ${formatAmount(preview.totalAmount)} plus an estimated fee of ${formatAmount(preview.estimatedFee)}.`}
         </p>
       )}
-      {preview.waits && preview.balanceAfter !== null && BigInt(preview.balanceAfter) < BigInt(preview.totalAmount) && (
+      {!preview.signersPending && preview.waits && preview.balanceAfter !== null && BigInt(preview.balanceAfter) < BigInt(preview.totalAmount) && (
         <p className="note warn">You can send now. Fund the account before release or the payment will fail.</p>
       )}
       {review.warnings.map((warning) => (
@@ -634,7 +636,7 @@ function ReviewStep(props: {
           {warning}
         </p>
       ))}
-      {review.expectation !== undefined && (
+      {review.predict !== undefined && (
         <dl className="facts unchecked">
           <dt>Fault</dt>
           <dd>{FAULTS.find((fault) => fault.id === review.fault)?.label}</dd>
@@ -643,12 +645,12 @@ function ReviewStep(props: {
             {review.request.nonce}
           </dd>
           <dt>Expected</dt>
-          <dd>{review.expectation.text}</dd>
+          <dd>{preview.signersPending ? "Awaiting approval" : review.predict(preview).text}</dd>
         </dl>
       )}
       <SigningActions
-        plan={review.plan} signing={props.signing} unchecked={unchecked}
-        disabled={(!covered && !unchecked)}
+        plan={review.plan} onPreview={props.onPreview} signing={props.signing} unchecked={unchecked}
+        disabled={!preview.signersPending && !covered && !unchecked}
         scheme={props.scheme} onBack={props.onBack} onConfirm={props.onConfirm}
       />
     </>

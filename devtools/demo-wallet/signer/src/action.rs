@@ -9,17 +9,17 @@ use starknet_pq_ledger_core::transaction::{
     MAX_RECIPIENTS, Transaction, TxBodyError, check_recipients, total_amount,
 };
 use starknet_pq_ledger_core::{
-    Action, Address, Amount, BalanceError, BoundedVec, CancelCount, Delay, DelayedTransfer, Encode,
-    GasEffect, GasPrice, MAX_GUARDIAN_SIGNATURES, MAX_LOGICAL_KEYS, Metadata, NetworkId, Nonce,
-    PolicyRef, PublicKey, RoleLists, SignatureScheme, SigningError, SigningKey, TransactionVersion,
-    Transfer, Transfers, TripletIndex, TxBody, TxHash, action_gas, action_least_gas,
-    action_max_gas, balance_after, decode_exact, num_new_recipients, num_required_signatures,
+    Action, Address, Amount, BalanceError, BoundedVec, Delay, Encode, GasPrice,
+    MAX_GUARDIAN_SIGNATURES, MAX_LOGICAL_KEYS, Metadata, NetworkId, Nonce, OverCapError, PolicyRef,
+    PublicKey, RoleListError, RoleLists, SigningError, SigningKey, TransactionVersion, Transfer,
+    Transfers, TripletIndex, TxBody, balance_after, decode_exact, inclusion_gas,
+    num_new_recipients,
 };
 
 use crate::decimal_amount::{AmountError, parse_amount};
 use crate::hex_bytes::{HexError, parse_address, parse_digest, to_hex};
-use crate::policy_fields::{PolicyFieldError, policy_from_view};
-use crate::transaction_view::PolicyView;
+use crate::policy_fields::{PolicyFieldError, policy_from_view, public_key};
+use crate::transaction_view::{KeyView, PolicyView};
 
 /// An action to sign. Amounts and the price per gas are decimal strings in base units.
 /// Addresses use `0x` hex.
@@ -156,14 +156,19 @@ pub enum ActionError {
     NotInvalidPolicy,
     /// An invalid alert level.
     AlertLevel { level: u8 },
-    /// A field of a policy or of a change is malformed.
+    /// A field of the active or proposed policy, or a signing key, is malformed.
     Policy(PolicyFieldError),
-    /// The total of the amounts, the most the fee can be (the gas times the price), or the
-    /// two together do not fit a `u128`.
+    /// The transfer total, maximum fee or estimated debit exceeds a `u128`.
     Overflow,
     /// The preview counts `count` signatures in the list of `role`, a list the signing mode
     /// names: none, or more than [`SignerRole::max_signatures`].
     SignatureCount { role: SignerRole, count: u8 },
+    /// A signing role did not supply the expected number of public keys.
+    MissingKeys { role: SignerRole, count: u8 },
+    /// A signing list has repeated keys.
+    Signers(RoleListError),
+    /// A read count exceeds the protocol limit.
+    Reads(OverCapError),
     /// The list of `role` already holds its most signatures.
     TooManySignatures { role: SignerRole },
     /// The list of `role` already holds this key's signature.
@@ -210,6 +215,12 @@ impl fmt::Display for ActionError {
                 "{count} {role} signatures: a list that signs holds 1 to {}",
                 role.max_signatures()
             ),
+            Self::MissingKeys { role, count } => {
+                write!(
+                    formatter,
+                    "a preview needs exactly {count} {role} signing keys"
+                )
+            }
             Self::TooManySignatures { role } => write!(
                 formatter,
                 "the {role} list already holds its {} signatures",
@@ -218,6 +229,8 @@ impl fmt::Display for ActionError {
             Self::DuplicateSigner { role } => {
                 write!(formatter, "the {role} list already holds this key")
             }
+            Self::Signers(error) => error.fmt(formatter),
+            Self::Reads(error) => error.fmt(formatter),
             Self::Signing => write!(formatter, "the key could not sign"),
         }
     }
@@ -365,6 +378,18 @@ pub struct PreviewContext {
     /// threshold as a guardian. One when absent.
     #[serde(default = "one_signature")]
     pub num_guardian_signatures: u8,
+    /// Owner public keys. Omitted means empty, which gives [`ActionError::MissingKeys`]
+    /// when the owner signs.
+    #[serde(default)]
+    pub owner_keys: Vec<KeyView>,
+    /// Guardian public keys. Omitted means empty, which gives [`ActionError::MissingKeys`]
+    /// when the guardian signs.
+    #[serde(default)]
+    pub guardian_keys: Vec<KeyView>,
+    /// Distinct watchtowers needed for delay and history checks across both roles.
+    /// Omission prices zero reads in the estimate. The maximum still covers all reads.
+    #[serde(default)]
+    pub num_watchers: usize,
 }
 
 const fn one_signature() -> u8 {
@@ -380,31 +405,31 @@ pub struct ActionPreview {
     pub waits: bool,
     /// Bytes of the encoded body.
     pub body_bytes: usize,
-    /// The gas the node charges in the state the context describes ([`action_gas`]).
+    /// Inclusion gas at the selected head with the supplied signers.
     pub gas: u64,
-    /// The least gas any state charges ([`action_least_gas`]).
-    pub least_gas: u64,
-    /// `starknet-pq-ledger-core`'s bound on the gas in any state, at the number of signatures the
-    /// context counts in the lists the signing mode names ([`action_max_gas`]).
+    /// Portion of the estimate for creating recipient accounts.
+    pub new_account_gas: u64,
+    /// Upper bound across states for the selected keys.
     pub max_gas: u64,
     /// The sum of the amounts; "0" for an action that is not one of transfers.
     pub total_amount: String,
     /// Estimated fee in STRK base units, equal to the estimated gas times the signed price.
     pub estimated_fee: String,
-    /// Maximum fee in STRK base units for this action and signature count.
+    /// Maximum fee in STRK base units for the applicable upper bound.
     pub max_fee: String,
     /// Balance after the estimated fee and any immediate payments.
     pub balance_after: Option<String>,
 }
 
 /// The cost of sending `body` in the state `context` describes, where the sender's
-/// policy defaults to the initial policy only for the signing account, signed by as many keys
-/// in each list the signing mode names as the context counts.
+/// policy defaults to the initial policy only for the signing account.
 ///
 /// # Errors
 ///
+/// [`ActionError::Signers`] for duplicate keys, [`ActionError::Reads`] for excess reads,
 /// [`ActionError::SignatureCount`] for a count of none or above its list's cap in a list the
-/// signing mode names, [`ActionError::Policy`] for a malformed policy in the context,
+/// signing mode names, [`ActionError::MissingKeys`] for a different number of public keys,
+/// [`ActionError::Policy`] for a malformed policy or signing key,
 /// [`ActionError::NoSenderPolicy`] for a sender other than `own_address`
 /// and a context without its policy, [`ActionError::TooManyNewRecipients`] for more new
 /// recipients than a body holds transfers,
@@ -429,15 +454,7 @@ pub fn preview_action(
     let active = policy
         .as_ref()
         .map_or(PolicyRef::Initial, PolicyRef::Stored);
-    let num_owner = match signing_mode {
-        SigningMode::Owner | SigningMode::Both => Some(context.num_owner_signatures),
-        SigningMode::Guardian => None,
-    };
-    let num_guardian = match signing_mode {
-        SigningMode::Both | SigningMode::Guardian => Some(context.num_guardian_signatures),
-        SigningMode::Owner => None,
-    };
-    let num_signatures = num_required_signatures(&counted_signers(num_owner, num_guardian)?);
+    let signers = preview_signers(signing_mode, context)?;
     let num_listed = context.new_recipients.len();
     if num_listed > MAX_RECIPIENTS {
         return Err(ActionError::TooManyNewRecipients {
@@ -462,32 +479,22 @@ pub fn preview_action(
         }),
         _ => false,
     };
-    let effect = match &body.action {
-        Action::Transfer { transfers, .. } if waits => {
-            let num_records_paid_for = num_new_recipients(transfers.as_slice(), record_exists);
-            let delayed_transfer = DelayedTransfer::new(
-                TxHash::default(),
-                body.sender,
-                0,
-                CancelCount(0),
-                u8::try_from(num_records_paid_for)
-                    .expect("at most MAX_RECIPIENTS, which fits a u8"),
-                transfers.clone(),
-            )
-            .expect("the new recipients of a list of transfers are no more than its transfers");
-            GasEffect::delays(&delayed_transfer)
+    let num_new_recipients = match &body.action {
+        Action::Transfer { transfers, .. } => {
+            num_new_recipients(transfers.as_slice(), record_exists)
         }
-        Action::Transfer { transfers, .. } => GasEffect::pays(transfers, record_exists),
-        Action::ChangePolicy {
-            proposed_policy: policy,
-            ..
-        } => GasEffect::writes(policy),
-        Action::Alert { .. } => GasEffect::NOTHING,
+        Action::ChangePolicy { .. } | Action::Alert { .. } => 0,
     };
-    let gas = action_gas(body, num_signatures, effect);
+    let state = inclusion_gas::InclusionGasContext {
+        active_policy: active,
+        num_watchers: context.num_watchers,
+        num_new_recipients,
+        delayed: waits,
+    };
+    let gas = inclusion_gas::calculate(body, &signers, state).map_err(ActionError::Reads)?;
+    let max_gas = inclusion_gas::upper_bound_with_signers(body, &signers);
     let balance = amount_field("balance", &context.balance)?;
     let fee = gas.checked_mul(body.price).ok_or(ActionError::Overflow)?;
-    let max_gas = action_max_gas(body, num_signatures);
     let max_fee = max_gas
         .checked_mul(body.price)
         .ok_or(ActionError::Overflow)?;
@@ -507,7 +514,10 @@ pub fn preview_action(
         waits,
         body_bytes: body.encoded_len(),
         gas: gas.0,
-        least_gas: action_least_gas(body).0,
+        new_account_gas: inclusion_gas::NEW_ACCOUNT
+            .0
+            .checked_mul(u64::try_from(num_new_recipients).expect("at most 16 transfers"))
+            .expect("creating at most 16 accounts fits in u64 gas"),
         max_gas: max_gas.0,
         total_amount: amount.to_string(),
         estimated_fee: fee.to_string(),
@@ -516,39 +526,49 @@ pub fn preview_action(
     })
 }
 
-/// Signer lists of `num_owner` and `num_guardian` keys, `None` for a list the signing mode
-/// leaves out. Gas counts a transaction's signatures and reads nothing else of them
-/// ([`num_required_signatures`]), so distinct placeholder keys stand for the keys that will
-/// sign, which a preview does not know.
-fn counted_signers(
-    num_owner: Option<u8>,
-    num_guardian: Option<u8>,
+/// Return the ordered public keys for every signing role.
+fn preview_signers(
+    mode: SigningMode,
+    context: &PreviewContext,
 ) -> Result<RoleLists<PublicKey>, ActionError> {
-    fn placeholders<const MAX: u16>(
+    fn keys<const MAX: u16>(
         role: SignerRole,
-        count: Option<u8>,
+        signs: bool,
+        count: u8,
+        slots: &[KeyView],
     ) -> Result<BoundedVec<PublicKey, MAX>, ActionError> {
-        let count = match count {
-            None => 0,
-            Some(count) if count == 0 || u16::from(count) > MAX => {
-                return Err(ActionError::SignatureCount { role, count });
-            }
-            Some(count) => count,
-        };
-        let [scheme, ..] = SignatureScheme::ALL;
-        let keys = (0..count)
-            .map(|index| {
-                PublicKey::new(scheme, &vec![index; scheme.public_key_bytes()])
-                    .expect("a key of the scheme's length")
-            })
-            .collect();
-        Ok(BoundedVec::new(keys).expect("at most MAX keys, checked above"))
+        if !signs {
+            return Ok(BoundedVec::new(vec![]).expect("an empty role fits"));
+        }
+        if count == 0 || u16::from(count) > MAX {
+            return Err(ActionError::SignatureCount { role, count });
+        }
+        if slots.len() != usize::from(count) {
+            return Err(ActionError::MissingKeys { role, count });
+        }
+        let mut keys = slots
+            .iter()
+            .map(public_key)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(ActionError::Policy)?;
+        keys.sort_unstable();
+        Ok(BoundedVec::new(keys).expect("signature count checked above"))
     }
-    Ok(RoleLists::new(
-        placeholders(SignerRole::Owner, num_owner)?,
-        placeholders(SignerRole::Guardian, num_guardian)?,
-    )
-    .expect("distinct placeholder keys, in increasing order"))
+    let owner_signs = mode != SigningMode::Guardian;
+    let guardian_signs = mode != SigningMode::Owner;
+    let owners = keys(
+        SignerRole::Owner,
+        owner_signs,
+        context.num_owner_signatures,
+        &context.owner_keys,
+    )?;
+    let guardians = keys(
+        SignerRole::Guardian,
+        guardian_signs,
+        context.num_guardian_signatures,
+        &context.guardian_keys,
+    )?;
+    RoleLists::new(owners, guardians).map_err(ActionError::Signers)
 }
 
 /// A signed transaction, ready for `spq_submitTransaction`.

@@ -55,6 +55,7 @@ function accountJson(guardian: string | null, delay: number, pending: unknown = 
     balance: "1000000000",
     nonce: "4",
     policy_state: {
+      history_watchers: [],
       in_force: policyJson(guardian, delay),
       pending_change: pending,
     },
@@ -62,10 +63,10 @@ function accountJson(guardian: string | null, delay: number, pending: unknown = 
 }
 
 const preview: ActionPreview = {
+  signersPending: false, newAccountGas: 0,
   waits: false,
   bodyBytes: 100,
   gas: 60_000,
-  leastGas: 60_000,
   maxGas: 80_000,
   totalAmount: "0",
   maxFee: "120000",
@@ -610,6 +611,7 @@ describe("PolicySheet", () => {
     expect(screen.getByText(/It can take effect in the inclusion block/).textContent).toContain(
       "It can take effect in the inclusion block. A watchtower alert can delay activation.",
     );
+    expect(screen.getByText("Estimated fee").closest("details")).toBeNull();
     const fee = screen.getByText("Maximum fee");
     expect(fee.closest("details")).toHaveProperty("open", false);
     fireEvent.click(fee);
