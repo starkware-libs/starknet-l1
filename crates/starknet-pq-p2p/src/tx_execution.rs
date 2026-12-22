@@ -259,7 +259,7 @@ fn execute_action(
                 body.tx_hash(params.network),
                 body.sender,
                 now,
-                cancel_count.0,
+                *cancel_count,
                 u8::try_from(num_records).expect("bounded recipient count"),
                 transfers.clone(),
             )

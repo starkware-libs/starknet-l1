@@ -3,7 +3,7 @@
 use proptest::prelude::*;
 use starknet_pq_ledger_core::transaction::{MAX_RECIPIENTS, Transfer, Transfers};
 use starknet_pq_ledger_core::{
-    AccountPolicy, AccountPolicyState, Amount, BoundedVec, Delay, DelayedTransfer,
+    AccountPolicy, AccountPolicyState, Amount, BoundedVec, CancelCount, Delay, DelayedTransfer,
     DelayedTransferKey, Digest, LogicalKey, MAX_BLOCK_TIMESTAMP, PublicKey, SignatureScheme,
     Triplet, TripletIndex, WatcherState,
 };
@@ -100,7 +100,7 @@ pub(crate) fn queued_transfer(sender_byte: u8) -> DelayedTransfer {
         TxHash::from([sender_byte; 32]),
         Address(Digest([sender_byte; 32])),
         1_000,
-        u64::from(sender_byte),
+        CancelCount(u64::from(sender_byte)),
         1,
         Transfers::new(vec![Transfer {
             recipient: Address(Digest([0xee; 32])),
@@ -152,7 +152,7 @@ pub(crate) fn generated_queued_transfer() -> impl Strategy<Value = DelayedTransf
                     TxHash::from(tx_hash),
                     Address(Digest(sender)),
                     requested_at,
-                    cancel_count,
+                    CancelCount(cancel_count),
                     num_records_paid_for,
                     Transfers::new(transfers).expect("at most MAX_RECIPIENTS transfers"),
                 )

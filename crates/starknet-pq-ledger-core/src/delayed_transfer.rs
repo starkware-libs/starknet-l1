@@ -7,6 +7,7 @@
 //! waits writes its row, and a block's release phase deletes it or writes it again under a
 //! later key.
 
+use crate::CancelCount;
 use core::fmt;
 
 use crate::block_time::{MAX_BLOCK_TIMESTAMP, read_block_timestamp};
@@ -109,7 +110,7 @@ pub struct DelayedTransfer {
     tx_hash: TxHash,
     sender: Address,
     requested_at: u64,
-    cancel_count: u64,
+    cancel_count: CancelCount,
     num_records_paid_for: u8,
     transfers: Transfers,
 }
@@ -125,7 +126,7 @@ impl DelayedTransfer {
         tx_hash: TxHash,
         sender: Address,
         requested_at: u64,
-        cancel_count: u64,
+        cancel_count: CancelCount,
         num_records_paid_for: u8,
         transfers: Transfers,
     ) -> Result<Self, DelayedTransferError> {
@@ -163,7 +164,7 @@ impl DelayedTransfer {
 
     /// The sender's cancel count when the transfer was requested. The row is dead once the
     /// sender's count is another: a policy change of the sender canceled it since.
-    pub const fn cancel_count(&self) -> u64 {
+    pub const fn cancel_count(&self) -> CancelCount {
         self.cancel_count
     }
 
@@ -195,7 +196,7 @@ impl Decode for DelayedTransfer {
         let tx_hash = TxHash::decode_from(reader)?;
         let sender = Address::decode_from(reader)?;
         let requested_at = read_block_timestamp(reader, "DelayedTransfer")?;
-        let cancel_count = reader.read_u64()?;
+        let cancel_count = CancelCount::decode_from(reader)?;
         let num_records_paid_for = reader.read_u8()?;
         let transfers = Transfers::decode_named(reader, "DelayedTransfer.transfers")?;
         Self::new(

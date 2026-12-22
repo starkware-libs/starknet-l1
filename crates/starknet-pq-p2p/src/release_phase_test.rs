@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use proptest::prelude::*;
 use starknet_pq_ledger_core::{
-    Delay, DelayedTransfer, DelayedTransferKey, Digest, GasAmount, MAX_DELAYED_TRANSFER_WEIGHT,
-    WatcherState, delayed_transfer_weight,
+    CancelCount, Delay, DelayedTransfer, DelayedTransferKey, Digest, GasAmount,
+    MAX_DELAYED_TRANSFER_WEIGHT, WatcherState, delayed_transfer_weight,
 };
 
 use crate::executor::StateFailure;
@@ -536,7 +536,7 @@ fn test_a_queue_row_whose_sender_has_no_config_row_fails_the_block() {
                     tx_hash,
                     fresh(0x71),
                     START - 2 * HOUR,
-                    0,
+                    CancelCount(0),
                     0,
                     transfers(&[(fresh(0x51), 5)]),
                 )
@@ -578,7 +578,7 @@ struct SeededRow {
     sender_index: usize,
     /// Its release time, in seconds after [`START`].
     release_offset: u64,
-    cancel_count: u64,
+    cancel_count: CancelCount,
     amounts: Vec<u128>,
     /// How many of its recipients have no record, which its request paid for.
     num_new_recipients: usize,
@@ -596,7 +596,7 @@ fn arbitrary_seeded_row() -> impl Strategy<Value = SeededRow> {
             |(sender_index, release_offset, cancel_count, amounts, num_new_recipients)| SeededRow {
                 sender_index,
                 release_offset,
-                cancel_count,
+                cancel_count: CancelCount(cancel_count),
                 num_new_recipients: num_new_recipients.index(amounts.len() + 1),
                 amounts,
             },
@@ -706,7 +706,7 @@ proptest! {
                 return Err(TestCaseError::fail("the phase went over its budget"));
             };
             budget_left = budget_after;
-            let is_stale = delayed_transfer.cancel_count() != 1;
+            let is_stale = delayed_transfer.cancel_count() != CancelCount(1);
             prop_assert_eq!(release.effect == ReleaseEffect::DroppedCanceled, is_stale);
             // A row that is alive is rescheduled to its release point when that is above
             // the timestamp, and paid or dropped for funds only when it is not.

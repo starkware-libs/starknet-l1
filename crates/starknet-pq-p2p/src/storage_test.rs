@@ -3,7 +3,7 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use crate::transaction::test_support::{configured, first_row, policy};
 use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
-use starknet_pq_ledger_core::{Delay, RoleLists};
+use starknet_pq_ledger_core::{CancelCount, Delay, RoleLists};
 
 use super::*;
 use crate::authorization_record::{AuthorizationRecord, KeyBits, RecordSigners};
@@ -502,7 +502,7 @@ fn queued_transfer(sender_byte: u8) -> DelayedTransfer {
         TxHash::from([sender_byte; 32]),
         address(sender_byte),
         1_000,
-        0,
+        CancelCount(0),
         1,
         starknet_pq_ledger_core::Transfers::new(vec![starknet_pq_ledger_core::Transfer {
             recipient: address(0xee),

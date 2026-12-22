@@ -8,7 +8,7 @@ use crate::{
 
 /// Number of accepted policy changes since the initial account. A delayed
 /// transfer records this count to detect a later cancellation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CancelCount(pub u64);
 
 impl CancelCount {

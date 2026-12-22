@@ -9,11 +9,11 @@ use starknet_pq_ledger_core::transaction::{
     MAX_RECIPIENTS, Transaction, TxBodyError, check_recipients, total_amount,
 };
 use starknet_pq_ledger_core::{
-    Action, Address, Amount, BalanceError, BoundedVec, Delay, DelayedTransfer, Encode, GasEffect,
-    GasPrice, MAX_GUARDIAN_SIGNATURES, MAX_LOGICAL_KEYS, Metadata, NetworkId, Nonce, PolicyRef,
-    PublicKey, RoleLists, SignatureScheme, SigningError, SigningKey, TransactionVersion, Transfer,
-    Transfers, TripletIndex, TxBody, TxHash, action_gas, action_least_gas, action_max_gas,
-    balance_after, decode_exact, num_new_recipients, num_required_signatures,
+    Action, Address, Amount, BalanceError, BoundedVec, CancelCount, Delay, DelayedTransfer, Encode,
+    GasEffect, GasPrice, MAX_GUARDIAN_SIGNATURES, MAX_LOGICAL_KEYS, Metadata, NetworkId, Nonce,
+    PolicyRef, PublicKey, RoleLists, SignatureScheme, SigningError, SigningKey, TransactionVersion,
+    Transfer, Transfers, TripletIndex, TxBody, TxHash, action_gas, action_least_gas,
+    action_max_gas, balance_after, decode_exact, num_new_recipients, num_required_signatures,
 };
 
 use crate::decimal_amount::{AmountError, parse_amount};
@@ -469,7 +469,7 @@ pub fn preview_action(
                 TxHash::default(),
                 body.sender,
                 0,
-                0,
+                CancelCount(0),
                 u8::try_from(num_records_paid_for)
                     .expect("at most MAX_RECIPIENTS, which fits a u8"),
                 transfers.clone(),

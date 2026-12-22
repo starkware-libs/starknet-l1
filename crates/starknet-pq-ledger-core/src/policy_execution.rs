@@ -173,7 +173,7 @@ pub fn release_decision<'w>(
     timestamp: u64,
     mut watcher: impl FnMut(Address) -> &'w WatcherState,
 ) -> ReleaseDecision {
-    if request.cancel_count() != sender.cancel_count().0 {
+    if request.cancel_count() != sender.cancel_count() {
         return ReleaseDecision::Canceled;
     }
     let policy = sender.in_force(timestamp, |id| watcher(id).history());

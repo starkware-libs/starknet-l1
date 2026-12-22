@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use proptest::prelude::*;
-use starknet_pq_ledger_core::{Amount, Transfer, Transfers};
+use starknet_pq_ledger_core::{Amount, CancelCount, Transfer, Transfers};
 
 use crate::delayed_queue_in_block::{DelayedQueueError, DelayedQueueInBlock};
 use crate::hash::{Address, Digest, TxHash};
@@ -25,7 +25,7 @@ fn transfer(sender_byte: u8) -> DelayedTransfer {
         TxHash(Digest([sender_byte; 32])),
         Address(Digest([sender_byte; 32])),
         1_000,
-        0,
+        CancelCount(0),
         1,
         Transfers::new(vec![Transfer {
             recipient: Address(Digest([0xee; 32])),

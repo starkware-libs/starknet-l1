@@ -1,5 +1,5 @@
 use crate::transaction::test_support::{configured, policy};
-use starknet_pq_ledger_core::Delay;
+use starknet_pq_ledger_core::{CancelCount, Delay};
 
 use super::*;
 use crate::hash::{Digest, TxHash};
@@ -174,7 +174,7 @@ fn queued_transfer(sender: Address) -> DelayedTransfer {
         TxHash(Digest([7; 32])),
         sender,
         1_000,
-        0,
+        CancelCount(0),
         1,
         starknet_pq_ledger_core::Transfers::new(vec![starknet_pq_ledger_core::Transfer {
             recipient: address(0xee),

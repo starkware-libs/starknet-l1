@@ -3,6 +3,7 @@
 
 use proptest::prelude::*;
 
+use crate::CancelCount;
 use crate::delayed_transfer::DelayedTransfer;
 use crate::encoding::{BoundedVec, Encode};
 use crate::gas::{
@@ -103,7 +104,7 @@ fn queued_transfer(num_transfers: usize, num_records_paid_for: u8) -> DelayedTra
         TxHash(Digest([7; 32])),
         Address(Digest([0xa1; 32])),
         1_000,
-        0,
+        CancelCount(0),
         num_records_paid_for,
         transfers(num_transfers),
     )

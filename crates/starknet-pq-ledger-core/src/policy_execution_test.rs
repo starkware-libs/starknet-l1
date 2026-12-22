@@ -80,7 +80,7 @@ fn test_an_increase_extends_a_due_entry_from_its_request_time_and_a_change_cance
         payment.tx_hash(NetworkId(1)),
         payment.sender,
         101,
-        1,
+        CancelCount(1),
         0,
         transfers.clone(),
     )

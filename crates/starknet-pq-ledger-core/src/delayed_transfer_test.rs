@@ -1,5 +1,6 @@
 use proptest::prelude::*;
 
+use crate::CancelCount;
 use crate::block_time::MAX_BLOCK_TIMESTAMP;
 use crate::delayed_transfer::{DelayedTransfer, DelayedTransferError, DelayedTransferKey};
 use crate::encoding::{DecodeError, Encode, decode_exact};
@@ -30,7 +31,7 @@ fn delayed_transfer(
         TxHash(Digest([3; DIGEST_BYTES])),
         address(1),
         1_700_000_000,
-        4,
+        CancelCount(4),
         num_records_paid_for,
         transfers,
     )
@@ -120,7 +121,7 @@ fn test_request_time_accepts_the_last_block_timestamp_and_rejects_one_past_it() 
             TxHash(Digest([3; DIGEST_BYTES])),
             address(1),
             requested_at,
-            4,
+            CancelCount(4),
             1,
             transfers_to(2),
         )
@@ -153,7 +154,7 @@ fn test_a_delayed_transfer_reads_back_its_fields() {
     assert_eq!(delayed.tx_hash(), TxHash(Digest([3; DIGEST_BYTES])));
     assert_eq!(delayed.sender(), address(1));
     assert_eq!(delayed.requested_at(), 1_700_000_000);
-    assert_eq!(delayed.cancel_count(), 4);
+    assert_eq!(delayed.cancel_count(), CancelCount(4));
     assert_eq!(delayed.num_records_paid_for(), 1);
     assert_eq!(delayed.transfers(), &transfers_to(2));
 }
@@ -253,7 +254,7 @@ fn arbitrary_delayed_transfer() -> impl Strategy<Value = DelayedTransfer> {
                     TxHash(Digest(tx_hash)),
                     address(sender),
                     requested_at,
-                    cancel_count,
+                    CancelCount(cancel_count),
                     num_records_paid_for,
                     Transfers::new(transfers).unwrap(),
                 )

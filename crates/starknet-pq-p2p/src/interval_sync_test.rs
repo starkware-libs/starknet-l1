@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::iter::once;
 
-use starknet_pq_ledger_core::{Amount, Delay, RoleLists};
+use starknet_pq_ledger_core::{Amount, CancelCount, Delay, RoleLists};
 
 use crate::authorization_record::{AuthorizationRecord, KeyBits, RecordSigners, SignerKeys};
 use crate::block::test_support::{header, relayed};
@@ -1235,7 +1235,7 @@ fn queued_transfer(tx_byte: u8) -> DelayedTransfer {
         TxHash::from([tx_byte; 32]),
         Address::from([1; 32]),
         1_000,
-        0,
+        CancelCount(0),
         1,
         starknet_pq_ledger_core::Transfers::new(vec![starknet_pq_ledger_core::Transfer {
             recipient: Address::from([0xee; 32]),

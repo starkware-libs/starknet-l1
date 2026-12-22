@@ -1,9 +1,9 @@
 use proptest::prelude::*;
 use starknet_pq_ledger_core::{
-    AccountPolicy, AccountPolicyState, Action, BLOCK_GAS_LIMIT, BoundedVec, Delay, Digest,
-    FeeParams, GasEffect, GasPrice, Height, LogicalKey, NetworkId, PreparationError, SchemeSet,
-    SignaturePosition, SignerError, TransactionVersion, Triplet, TxBody, TxBodyError, action_gas,
-    num_required_signatures,
+    AccountPolicy, AccountPolicyState, Action, BLOCK_GAS_LIMIT, BoundedVec, CancelCount, Delay,
+    Digest, FeeParams, GasEffect, GasPrice, Height, LogicalKey, NetworkId, PreparationError,
+    SchemeSet, SignaturePosition, SignerError, TransactionVersion, Triplet, TxBody, TxBodyError,
+    action_gas, num_required_signatures,
 };
 use std::collections::HashMap;
 
@@ -1202,7 +1202,7 @@ fn revert_writes_back_the_rows_of_every_state_table() {
         TxHash::from([4; 32]),
         address(1),
         5,
-        0,
+        CancelCount(0),
         1,
         Transfers::new(vec![Transfer {
             recipient: address(3),

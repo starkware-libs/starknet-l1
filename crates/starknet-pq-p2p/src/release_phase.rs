@@ -69,7 +69,7 @@ pub(crate) fn run_release_phase(
             .delete_delayed_transfer(key)
             .map_err(BrokenInvariant::DelayedQueue)?;
         let mut watchers = HashMap::new();
-        if delayed_transfer.cancel_count() == policy_state.cancel_count().0 {
+        if delayed_transfer.cancel_count() == policy_state.cancel_count() {
             load_watchers(state, &policy_state, &mut watchers);
         }
         let effect = match release_decision(&delayed_transfer, &policy_state, now, |address| {
