@@ -1,11 +1,11 @@
 allow-unwrap-in-tests = true
-# The protocol hashes through `starknet_pq_ledger_core::LedgerHasher` alone, so that replacing the
+# The protocol hashes through `starknet_pq_primitives::LedgerHasher` alone, so that replacing the
 # hash is one change (`docs/agents/WORKING_DESIGN.md`, "The hash function"). The places that mean
 # BLAKE2s itself, such as the SLH-BLAKE2s signature scheme and a proof format's own hash, carry an
 # `expect`.
 disallowed-types = [
-    { path = "blake2::Blake2s256", reason = "hash through `starknet_pq_ledger_core::LedgerHasher`" },
-    { path = "starknet_pq_ledger_core::hash::Blake2s256", reason = "hash through `starknet_pq_ledger_core::LedgerHasher`" },
+    { path = "blake2::Blake2s256", reason = "hash through `starknet_pq_primitives::LedgerHasher`" },
+    { path = "starknet_pq_primitives::hash::Blake2s256", reason = "hash through `starknet_pq_primitives::LedgerHasher`" },
 ]
 
 # Names `.claude/rules/code-style.md` asks to spell out. `..` keeps clippy's own list.

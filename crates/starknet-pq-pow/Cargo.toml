@@ -16,7 +16,7 @@ workspace = true
 serde = ["dep:serde"]
 
 [dependencies]
-starknet-pq-ledger-core = { path = "../starknet-pq-ledger-core" }
+starknet-pq-primitives = { path = "../starknet-pq-primitives" }
 ruint.workspace = true
 serde = { version = "1.0.219", default-features = false, features = ["std"], optional = true }
 sha2.workspace = true

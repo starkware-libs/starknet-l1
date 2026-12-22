@@ -37,15 +37,16 @@
 use core::fmt;
 
 use slh_dsa::{ParameterSet, Sha2_128f, Sha2_128s};
+#[cfg(feature = "serde")]
+use starknet_pq_primitives::lower_hex::serialize_prefixed_hex;
 
+use crate::Address;
 use crate::domain_tags::ADDRESS_TAG;
 use crate::encoding::{Decode, DecodeError, Encode, Reader};
 use crate::hash::hash_encoded;
-#[cfg(feature = "serde")]
-use crate::lower_hex::serialize_prefixed_hex;
 use crate::slh_blake2s::Blake2sSlh;
 use crate::slh_dsa as slh;
-use crate::transaction::{Address, KeyHash, TxHash};
+use crate::transaction::{KeyHash, TxHash};
 
 /// Context string of a transaction authorization, whose message is the transaction hash.
 pub const TX_AUTHORIZATION_CONTEXT: &[u8] = b"SNPQ/TX-AUTHORIZATION/v0";

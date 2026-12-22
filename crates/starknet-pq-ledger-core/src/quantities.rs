@@ -2,7 +2,8 @@
 
 use core::fmt;
 
-use crate::decimal_string_json::decimal_string_json;
+use starknet_pq_primitives::decimal_string_json;
+
 use crate::encoding::{Decode, DecodeError, Encode, Reader};
 use crate::transaction::Amount;
 

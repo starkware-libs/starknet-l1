@@ -7,12 +7,12 @@
 //! waits writes its row, and a block's release phase deletes it or writes it again under a
 //! later key.
 
-use crate::CancelCount;
 use core::fmt;
 
 use crate::block_time::{MAX_BLOCK_TIMESTAMP, read_block_timestamp};
 use crate::encoding::{Decode, DecodeError, Encode, Reader};
-use crate::transaction::{Address, Transfers, TxHash};
+use crate::transaction::{Transfers, TxHash};
+use crate::{Address, CancelCount};
 
 /// Bytes of an encoded [`DelayedTransferKey`]: two `u64`.
 pub const DELAYED_TRANSFER_KEY_BYTES: usize = 16;

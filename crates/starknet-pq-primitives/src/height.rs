@@ -4,7 +4,7 @@
 use core::fmt;
 use core::ops::{Add, Sub};
 
-use crate::decimal_string_json::decimal_string_json;
+use crate::decimal_string_json;
 use crate::{Decode, DecodeError, Encode, Reader};
 
 /// A block height: genesis is 0.

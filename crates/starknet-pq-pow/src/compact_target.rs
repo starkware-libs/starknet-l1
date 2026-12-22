@@ -13,8 +13,7 @@ use crate::work::Work;
 use ruint::aliases::U256;
 #[cfg(feature = "serde")]
 use serde::{Serialize, Serializer};
-use starknet_pq_ledger_core::Digest;
-use starknet_pq_ledger_core::{Decode, DecodeError, Encode, Reader};
+use starknet_pq_primitives::{Decode, DecodeError, Digest, Encode, Reader};
 
 /// Bytes of a full target.
 pub const FULL_TARGET_BYTES: usize = 32;

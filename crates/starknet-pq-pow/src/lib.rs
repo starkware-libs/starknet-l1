@@ -7,9 +7,8 @@
 //! node; [`mining_error_codes`] are the error codes of the mining calls, which a producer answers
 //! with and a miner reads.
 //!
-//! It knows a block by its hash alone (the ledger crate's `BlockHash`): the block header and
-//! the chain are the peer protocol's (`starknet-pq-p2p`), so a miner, which is no node, depends
-//! on this crate and not on the protocol.
+//! A block is identified by its `BlockHash` from `starknet-pq-primitives`. The header and
+//! chain belong to `starknet-pq-p2p`, so mining can build independently of the node.
 
 pub mod aux_pow;
 pub mod bitcoin_job;

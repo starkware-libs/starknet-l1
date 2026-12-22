@@ -1,6 +1,6 @@
 use super::*;
 use proptest::prelude::*;
-use starknet_pq_ledger_core::decode_exact;
+use starknet_pq_primitives::decode_exact;
 
 /// The full target whose 64 hex digits, most significant first, are `hex`.
 fn full_target(hex: &str) -> FullTarget {

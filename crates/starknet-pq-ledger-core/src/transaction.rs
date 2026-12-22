@@ -6,8 +6,8 @@ use core::fmt;
 use core::ops::{Deref, DerefMut};
 #[cfg(feature = "serde")]
 use serde::{Serialize, Serializer};
+use starknet_pq_primitives::decimal_string_json;
 
-use crate::decimal_string_json::decimal_string_json;
 use crate::domain_tags::TX_HASH_TAG;
 use crate::encoding::BoundedVec;
 use crate::hash::Digest;
@@ -15,10 +15,10 @@ use crate::impl_digest_newtype;
 use crate::quantities::GAS_PRICE_BYTES;
 use crate::role_lists::INVALID_ROLE_LIST;
 use crate::{
-    AccountPolicy, Authorization, DIGEST_BYTES, Decode, DecodeError, Delay, Encode, GasPrice,
-    LedgerHash, LedgerHasher, MAX_AUTHORIZATION_BYTES, MAX_SIGNATURES, METADATA_BYTES, Metadata,
-    PolicyAction, PolicyError, PolicyRef, PublicKey, Reader, RoleListError, RoleLists, SchemeSet,
-    SignatureScheme, SignerError, TripletIndex, decode_option, encode_option,
+    AccountPolicy, Address, Authorization, DIGEST_BYTES, Decode, DecodeError, Delay, Encode,
+    GasPrice, LedgerHash, LedgerHasher, MAX_AUTHORIZATION_BYTES, MAX_SIGNATURES, METADATA_BYTES,
+    Metadata, PolicyAction, PolicyError, PolicyRef, PublicKey, Reader, RoleListError, RoleLists,
+    SchemeSet, SignatureScheme, SignerError, TripletIndex, decode_option, encode_option,
 };
 
 /// The version of a transaction's format: what its body's fields are and how they encode. Every
@@ -521,14 +521,6 @@ pub const AMOUNT_BYTES: usize = 16;
 pub const NONCE_BYTES: usize = 8;
 /// Bytes of an encoded [`Transfer`]: the recipient, then the amount.
 pub const TRANSFER_BYTES: usize = DIGEST_BYTES + AMOUNT_BYTES;
-
-/// An account address. Under the default policy it is the hash of the account's public
-/// key (see the `authorization` module).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize), serde(transparent))]
-pub struct Address(pub Digest);
-
-impl_digest_newtype!(Address);
 
 /// A transaction hash. In type names here, `Tx` abbreviates "transaction".
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]

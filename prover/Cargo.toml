@@ -88,6 +88,10 @@ debug = false
 [profile.dev.package.starknet-pq-ledger-core]
 debug = true
 opt-level = 3
+# SLH-BLAKE2s also uses the hash implementation in primitives.
+[profile.dev.package.starknet-pq-primitives]
+debug = true
+opt-level = 3
 [profile.dev.package.starknet-pq-test-utils]
 debug = true
 [profile.dev.package.starknet-pq-authorization-proof]

@@ -33,7 +33,7 @@ pub fn to_prefixed_hex(bytes: &[u8]) -> String {
 
 /// Serializes `bytes` as [`to_prefixed_hex`] writes them.
 #[cfg(feature = "serde")]
-pub(crate) fn serialize_prefixed_hex<S: serde::Serializer>(
+pub fn serialize_prefixed_hex<S: serde::Serializer>(
     bytes: &[u8],
     serializer: S,
 ) -> Result<S::Ok, S::Error> {

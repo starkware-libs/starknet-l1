@@ -402,16 +402,16 @@ through them (`Executor::apply_kinds`, item 34):
     header at another height is refused (4.5 step 3). A node builds its
     genesis header from its config at height 0 (6.6), so no config gives it another.
 
-For the implementation: storage is behind a general `Storage` trait, with an in-memory implementation
-and one on disk; the protocol has one hash function `H`, BLAKE2s-256 today, behind one name
-(`starknet_pq_ledger_core::LedgerHasher`, see "The hash function" below); transactions, signatures, account records
-and gas are the ledger crate's (`starknet-pq-ledger-core`), in its encoding; a network accepts a set of signature schemes, a
+The `Storage` trait has in-memory and on-disk implementations. The ledger crate
+(`starknet-pq-ledger-core`) defines transactions, signatures, account records and gas.
+It shares canonical encoding, the ledger hash, addresses, block hashes and heights
+with miners through `starknet-pq-primitives`. A network accepts a set of signature schemes, a
 config value, and each key and signature names its scheme by a tag, so a later scheme is a new tag; every
 constant is a field of a config struct, with provisional values.
 
-**The hash function.** Every hash of the protocol is `H`: a transaction's hash, a key hash and an address, a
+**The hash function.** The protocol uses `H` (currently BLAKE2s-256) for a transaction's hash, a key hash and an address, a
 block's hash, the commitments to a block's transactions and releases, the digest of an authorization's bytes, and
-the digest of an authorization list. Code reaches it only through `starknet_pq_ledger_core::LedgerHasher`, and a lint refuses
+the digest of an authorization list. The ledger re-exports `starknet_pq_primitives::LedgerHasher`. A lint rejects
 BLAKE2s by name elsewhere (`disallowed-types` in `clippy.toml`), so replacing `H` is a new implementation behind
 that name. Three hashes are not `H` and do not move with it: the internals of a signature scheme (SLH-BLAKE2s is
 BLAKE2s by definition; a scheme is replaced by a new scheme tag), the SHA-256d of the Bitcoin-format proof of work,

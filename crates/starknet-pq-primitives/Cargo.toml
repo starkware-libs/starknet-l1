@@ -1,0 +1,18 @@
+[package]
+name = "starknet-pq-primitives"
+description = "Canonical encoding, ledger hash, addresses, block hashes and heights for Starknet L1."
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+serde = ["dep:serde"]
+
+[dependencies]
+blake2.workspace = true
+serde = { version = "1.0.219", default-features = false, features = ["derive", "std"], optional = true }
+
+[lints]
+workspace = true

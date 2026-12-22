@@ -14,12 +14,13 @@
 //!    rejected.
 //! 6. A decoder must consume its whole input; trailing bytes are an error.
 //!
-//! These rules, with the field order and caps documented on each type and the hash tags and
-//! preimage documented on `tx_hash`, are the spec of record for the wire
-//! format and the hashes. No external spec exists yet; another implementation, such as the
-//! circuit side, must match this one. It has vectors to match, which this crate's tests hold it
-//! to: `docs/transaction_vectors.json` for the body of a transaction, and
-//! `docs/signed_transaction_vectors.json` for a transaction with its signatures.
+//! These rules, each type's field order and caps, and the ledger's `domain_tags` define
+//! the wire format and hashes. For example, `TxBody::tx_hash` hashes the network ID
+//! followed by the encoded body under `TX_HASH_TAG`. There is no external specification.
+//! Other implementations, including circuits, must match these rules.
+//!
+//! The ledger tests check the transaction format against `docs/transaction_vectors.json`
+//! and `docs/signed_transaction_vectors.json`.
 
 use core::fmt;
 

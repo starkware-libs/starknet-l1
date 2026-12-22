@@ -1,6 +1,6 @@
 use crate::compact_target::{CompactTarget, FullTarget};
 use proptest::prelude::*;
-use starknet_pq_ledger_core::decode_exact;
+use starknet_pq_primitives::decode_exact;
 
 use super::*;
 

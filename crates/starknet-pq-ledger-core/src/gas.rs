@@ -16,10 +16,9 @@
 use crate::delayed_transfer::DelayedTransfer;
 use crate::quantities::GasAmount;
 use crate::transaction::{
-    Action, Address, Amount, MAX_RECIPIENTS, MAX_TX_BODY_BYTES, Transfer, Transfers, TxBody,
-    total_amount,
+    Action, Amount, MAX_RECIPIENTS, MAX_TX_BODY_BYTES, Transfer, Transfers, TxBody, total_amount,
 };
-use crate::{AccountPolicy, MAX_SIGNATURES, RoleLists};
+use crate::{AccountPolicy, Address, MAX_SIGNATURES, RoleLists};
 
 /// Authorization gas per entry across the sender and guardian lists. Signature length
 /// does not change the charge.

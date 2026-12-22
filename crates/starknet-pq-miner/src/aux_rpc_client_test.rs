@@ -1,7 +1,7 @@
 use core::time::Duration;
 use serde_json::json;
-use starknet_pq_ledger_core::{Digest, Height};
 use starknet_pq_pow::aux_pow::ChainId;
+use starknet_pq_primitives::{Digest, Height};
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;

@@ -1,6 +1,6 @@
 [package]
 name = "starknet-pq-ledger-core"
-description = "Starknet L1 ledger types: transactions and their authorization, logical keys, network signature schemes, account records, gas, canonical encoding, the ledger hash, and the identifiers of blocks."
+description = "Starknet L1 ledger types: transactions and their authorization, logical keys, network signature schemes, account records, gas and fees."
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -10,18 +10,19 @@ license.workspace = true
 [features]
 # The JSON form of the ledger's values, as the node API writes them (`json_form`): `Serialize`
 # alone. Off unless a crate asks for it, so a build that writes no JSON does not link serde.
-serde = ["dep:serde"]
+serde = ["dep:serde", "starknet-pq-primitives/serde"]
 
 [dependencies]
-blake2.workspace = true
 serde = { version = "1.0.219", default-features = false, features = ["derive", "std"], optional = true }
 # Named only for its feature: `zeroize` makes SHA-256's hasher wipe its state and block buffer
 # when dropped. slh-dsa hashes the signing seed with it and does not enable the feature itself.
 sha2 = { workspace = true, features = ["zeroize"] }
 slh-dsa.workspace = true
+starknet-pq-primitives = { path = "../starknet-pq-primitives" }
 zeroize.workspace = true
 
 [dev-dependencies]
+blake2.workspace = true
 proptest.workspace = true
 # Reads `docs/transaction_vectors.json` and `docs/signed_transaction_vectors.json`.
 serde_json = { version = "1.0.140", default-features = false, features = ["std"] }

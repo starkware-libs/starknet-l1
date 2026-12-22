@@ -3205,6 +3205,7 @@ dependencies = [
  "sha2 0.11.1",
  "sha3 0.11.0",
  "slh-dsa",
+ "starknet-pq-primitives",
  "zeroize",
 ]
 
@@ -3223,8 +3224,8 @@ dependencies = [
  "hyper-util",
  "proptest",
  "serde_json",
- "starknet-pq-ledger-core",
  "starknet-pq-pow",
+ "starknet-pq-primitives",
  "tempfile",
  "tokio",
  "tracing",
@@ -3265,7 +3266,15 @@ dependencies = [
  "ruint",
  "serde",
  "sha2 0.11.1",
- "starknet-pq-ledger-core",
+ "starknet-pq-primitives",
+]
+
+[[package]]
+name = "starknet-pq-primitives"
+version = "0.1.0"
+dependencies = [
+ "blake2",
+ "serde",
 ]
 
 [[package]]

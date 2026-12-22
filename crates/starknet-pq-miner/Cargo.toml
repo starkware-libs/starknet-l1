@@ -11,7 +11,7 @@ description = "A Starknet L1 miner: the hashing threads and the client of a prod
 workspace = true
 
 [dependencies]
-starknet-pq-ledger-core = { path = "../starknet-pq-ledger-core" }
+starknet-pq-primitives = { path = "../starknet-pq-primitives" }
 starknet-pq-pow = { path = "../starknet-pq-pow" }
 # The answers of a producer's mining RPC are JSON.
 serde_json = { version = "1.0.140", default-features = false, features = ["std"] }

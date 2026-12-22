@@ -1,11 +1,11 @@
 use proptest::prelude::*;
 
-use crate::CancelCount;
 use crate::block_time::MAX_BLOCK_TIMESTAMP;
 use crate::delayed_transfer::{DelayedTransfer, DelayedTransferError, DelayedTransferKey};
 use crate::encoding::{DecodeError, Encode, decode_exact};
 use crate::hash::{DIGEST_BYTES, Digest};
-use crate::transaction::{Address, Amount, MAX_RECIPIENTS, Transfer, Transfers, TxHash};
+use crate::transaction::{Amount, MAX_RECIPIENTS, Transfer, Transfers, TxHash};
+use crate::{Address, CancelCount};
 
 fn address(byte: u8) -> Address {
     Address(Digest([byte; DIGEST_BYTES]))

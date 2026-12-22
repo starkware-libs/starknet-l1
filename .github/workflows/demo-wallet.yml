@@ -1,14 +1,14 @@
 name: Demo wallet
 
-# The WebAssembly signer builds starknet-pq-ledger-core and the devnet's funded accounts
+# The WebAssembly signer builds the ledger, its primitives and the devnet's funded accounts
 # (starknet-pq-devnet-accounts) by path. The signer's tests also read the devnet addresses and
 # derivation vectors.
 on:
   push:
     branches: [main]
-    paths: ["devtools/demo-wallet/**", "crates/starknet-pq-devnet/src/funded_addresses.in", "crates/starknet-pq-ledger-core/**", "crates/starknet-pq-devnet-accounts/**", "docs/wallet_key_derivation_vectors.json", ".github/workflows/demo-wallet.yml", ".github/scripts/production_clippy.py"]
+    paths: ["devtools/demo-wallet/**", "crates/starknet-pq-devnet/src/funded_addresses.in", "crates/starknet-pq-ledger-core/**", "crates/starknet-pq-primitives/**", "crates/starknet-pq-devnet-accounts/**", "docs/wallet_key_derivation_vectors.json", ".github/workflows/demo-wallet.yml", ".github/scripts/production_clippy.py"]
   pull_request:
-    paths: ["devtools/demo-wallet/**", "crates/starknet-pq-devnet/src/funded_addresses.in", "crates/starknet-pq-ledger-core/**", "crates/starknet-pq-devnet-accounts/**", "docs/wallet_key_derivation_vectors.json", ".github/workflows/demo-wallet.yml", ".github/scripts/production_clippy.py"]
+    paths: ["devtools/demo-wallet/**", "crates/starknet-pq-devnet/src/funded_addresses.in", "crates/starknet-pq-ledger-core/**", "crates/starknet-pq-primitives/**", "crates/starknet-pq-devnet-accounts/**", "docs/wallet_key_derivation_vectors.json", ".github/workflows/demo-wallet.yml", ".github/scripts/production_clippy.py"]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'PR' || github.sha }}

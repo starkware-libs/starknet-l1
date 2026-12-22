@@ -10,9 +10,9 @@
 use core::fmt;
 
 use serde_json::{Map, Value};
-use starknet_pq_ledger_core::{BlockHash, DIGEST_BYTES, Digest, Height, lower_hex_digit_value};
 use starknet_pq_pow::aux_pow::ChainId;
 use starknet_pq_pow::compact_target::{CompactTarget, CompactTargetError, FullTarget};
+use starknet_pq_primitives::{BlockHash, DIGEST_BYTES, Digest, Height, lower_hex_digit_value};
 
 /// The answer to `createauxblock`: a block candidate to commit to and what the producer says
 /// of it.

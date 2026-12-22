@@ -1,5 +1,5 @@
 use proptest::prelude::*;
-use starknet_pq_ledger_core::{BoundedVec, DecodeError, Encode, decode_exact};
+use starknet_pq_primitives::{BlockHash, BoundedVec, DecodeError, Encode, decode_exact};
 
 use super::*;
 use crate::aux_pow::aux_pow_test::{
@@ -13,7 +13,6 @@ use crate::aux_pow::{
 };
 use crate::bitcoin_job::BitcoinJob;
 use crate::compact_target::CompactTarget;
-use starknet_pq_ledger_core::BlockHash;
 
 /// The `blockhash` of the coinbase transaction in the Dogecoin block's `auxpow` object (see
 /// the fixture in `aux_pow_test.rs`): the hash of the Litecoin block it was mined on, in display

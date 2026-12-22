@@ -1,6 +1,6 @@
 ---
 name: verify
-description: "Smoke-test a change on the real binary before committing. Use after any change to the crates a running node is made of (starknet-pq-ledger-core, starknet-pq-p2p, -net, -producer, -miner, -storage, -metrics, -devnet, -devnet-accounts, -tx-simulator) or to scripts/, and whenever asked to verify, run or try the node."
+description: "Smoke-test a change on the real binary before committing. Use after any change to the crates a running node is made of (starknet-pq-primitives, -ledger-core, -p2p, -net, -producer, -pow, -miner, -storage, -metrics, -devnet, -devnet-accounts, -tx-simulator) or to scripts/, and whenever asked to verify, run or try the node."
 ---
 
 # Verify a change on a running network

@@ -3,7 +3,7 @@
 use core::fmt;
 
 use ruint::aliases::U256;
-use starknet_pq_ledger_core::{Decode, DecodeError, Encode, Reader};
+use starknet_pq_primitives::{Decode, DecodeError, Encode, Reader};
 
 /// Bytes of an encoded [`Work`].
 pub const WORK_BYTES: usize = 32;

@@ -24,7 +24,7 @@
 
 use core::fmt;
 
-use starknet_pq_ledger_core::{BoundedVec, DecodeError, Reader};
+use starknet_pq_primitives::{BoundedVec, DecodeError, Reader};
 
 use crate::aux_pow::{
     AuxPow, BITCOIN_HEADER_BYTES, CoinbaseError, CoinbaseTx, CompactSizeError,

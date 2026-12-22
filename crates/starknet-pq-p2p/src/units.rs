@@ -1,11 +1,10 @@
-//! Protocol units: the identifiers of networks, versions and peers, beside the ledger crate's
-//! height. Work and targets are `starknet-pq-pow`'s.
+//! Protocol units for networks, versions, peers, block heights and gas.
+//! Work and targets belong to `starknet-pq-pow`.
 
 use core::fmt;
 
 use starknet_pq_ledger_core::{Decode, DecodeError, Encode, Reader};
 
-/// A block height: the ledger crate's, which wallets and miners name blocks by too.
 pub use starknet_pq_ledger_core::Height;
 
 /// An amount of gas and a price per unit of gas: the ledger crate's, which a header's `gas_used`, a

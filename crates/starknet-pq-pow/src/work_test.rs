@@ -1,7 +1,7 @@
 use super::*;
 use crate::compact_target::CompactTarget;
 use proptest::prelude::*;
-use starknet_pq_ledger_core::{DecodeError, decode_exact};
+use starknet_pq_primitives::{DecodeError, decode_exact};
 
 #[test]
 fn work_of_a_header_target_is_between_2_and_2_to_the_192() {

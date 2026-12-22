@@ -95,3 +95,6 @@ opt-level = 3
 # stay on.
 [profile.dev.package.starknet-pq-ledger-core]
 opt-level = 3
+# SLH-BLAKE2s also uses the hash implementation in primitives.
+[profile.dev.package.starknet-pq-primitives]
+opt-level = 3

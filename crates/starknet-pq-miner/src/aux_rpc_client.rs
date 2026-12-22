@@ -16,10 +16,10 @@ use hyper::header::{AUTHORIZATION, CONTENT_TYPE, HOST, HeaderValue};
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
-use starknet_pq_ledger_core::{Address, BlockHash, push_lower_hex};
 use starknet_pq_pow::mining_error_codes::{
     INVALID_ADDRESS, NO_WORK, UNDECODABLE_PROOF, UNKNOWN_BLOCK,
 };
+use starknet_pq_primitives::{Address, BlockHash, push_lower_hex};
 use tokio::net::TcpStream;
 
 use crate::aux_block::{AuxBlock, AuxBlockError, block_hash_to_get_hex};

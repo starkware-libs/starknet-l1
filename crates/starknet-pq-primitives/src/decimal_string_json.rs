@@ -4,6 +4,7 @@
 /// feature: the number as a decimal string, with no sign and no leading zero. A JSON number
 /// is exact only up to 2^53 in most clients, so the node writes no integer wider than 32 bits
 /// as one.
+#[macro_export]
 macro_rules! decimal_string_json {
     ($($name:ident),+ $(,)?) => {$(
         #[cfg(feature = "serde")]
@@ -14,5 +15,3 @@ macro_rules! decimal_string_json {
         }
     )+};
 }
-
-pub(crate) use decimal_string_json;
