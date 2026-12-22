@@ -375,7 +375,7 @@ describe("the signer in WebAssembly", () => {
   });
 
   it("gives the block gas limit of starknet-pq-ledger-core", () => {
-    expect(signer.blockGasLimit()).toBe(30_000_000n);
+    expect(signer.blockGasLimit()).toBe(450_000_000n);
   });
 
   it("makes the account of a seed the browser drew, as the native build does", () => {

@@ -26,8 +26,8 @@ externalSecrets:
 # values of every cluster of the network: a node with another one is on another chain.
 network:
   # false: the nodes join the testnet, whose values are fixed. true: the network is a
-  # development network, of the values below unless others are set; for now they are the
-  # testnet's, and the two have the same genesis. The render fails on a value set while devnet
+  # development network, of the values below unless overridden.
+  # Its genesis differs from the testnet's. The render fails on a value set while devnet
   # is false. A change of a value makes another chain, which the volumes of the old one refuse
   # (deploy/k8s/README.md, "Start over").
   devnet: false
@@ -37,8 +37,8 @@ network:
   # # Expected hashes per block at the start; the difficulty adjustment corrects it.
   # difficulty: "36000000"
   # # Bid bounds in base units per gas. Alerts have no maximum.
-  # minPrice: "10000000000"
-  # maxPrice: "200000000000000"
+  # minPrice: "100000000000"
+  # maxPrice: "1300000000000000"
   # Number of producers in the whole network, one per cluster. Each cluster's producer.number
   # is one of 1 to producers.
   producers: 3

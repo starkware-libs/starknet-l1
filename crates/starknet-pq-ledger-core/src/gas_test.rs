@@ -29,7 +29,7 @@ fn test_costs_are_the_documented_placeholders() {
     assert_eq!(BODY_BYTE_GAS, GasAmount(16));
     assert_eq!(RECORD_CREATE_GAS, GasAmount(20_000));
     assert_eq!(POLICY_BYTE_GAS, GasAmount(64));
-    assert_eq!(BLOCK_GAS_LIMIT, GasAmount(30_000_000));
+    assert_eq!(BLOCK_GAS_LIMIT, GasAmount(450_000_000));
 }
 
 fn transfer(index: u8, amount: u128) -> Transfer {

@@ -5,14 +5,14 @@
 
 use core::fmt;
 
-use starknet_pq_ledger_core::Amount;
+use starknet_pq_ledger_core::{Amount, DelayParams, FeeParams, GasAmount, GasPrice};
 use starknet_pq_p2p::hash::{Address, BlockHash, Digest};
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::units::NetworkId;
 
 use crate::chain_params::{
-    ChainParams, DEFAULT_BLOCK_INTERVAL_SECS, DEFAULT_FEE_PARAMS, DIFFICULTY_PERIOD_BLOCKS,
-    FUNDED_BALANCE, FundedAccounts,
+    ChainParams, DEFAULT_BLOCK_INTERVAL_SECS, DIFFICULTY_PERIOD_BLOCKS, FUNDED_BALANCE,
+    FundedAccounts,
 };
 
 /// Which network a node joins.
@@ -45,7 +45,16 @@ pub const TESTNET_PARAMS: ChainParams = ChainParams {
     // SHA-256d hashes per second each, one thread on a cloud core. Producers do not hash, so
     // their number does not count.
     difficulty: 36_000_000,
-    fee_params: DEFAULT_FEE_PARAMS,
+    fee_params: match FeeParams::new(GasPrice(10_000_000_000), GasPrice(200_000_000_000_000)) {
+        Ok(params) => params,
+        Err(_) => panic!("the testnet prices must be positive and ordered"),
+    },
+    block_gas_limit: GasAmount(30_000_000),
+    delay_params: match DelayParams::new(GasAmount(30_000_000)) {
+        Ok(params) => params,
+        Err(_) => panic!("the testnet release budget must cover the heaviest transfer"),
+    },
+    max_txs_per_block: 1_024,
     schemes: SchemeSet::all(),
     block_interval_secs: DEFAULT_BLOCK_INTERVAL_SECS,
     difficulty_period_blocks: Some(DIFFICULTY_PERIOD_BLOCKS),

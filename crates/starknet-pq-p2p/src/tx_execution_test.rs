@@ -9,9 +9,9 @@ use crate::test_world::{
 use crate::tx_execution::{Signers, TxFailure};
 use proptest::prelude::*;
 use starknet_pq_ledger_core::{
-    AccountPolicy, AlertTransitionError, BoundedVec, Delay, GasAmount, GasPrice,
-    MAX_BLOCK_TIMESTAMP, Metadata, PolicyChangeError, PreparationError, SignaturePosition,
-    SignerError, Triplet, TxBodyError,
+    AccountPolicy, Action, AlertTransitionError, BoundedVec, Delay, GasAmount, GasPrice,
+    LogicalKey, MAX_BLOCK_TIMESTAMP, Metadata, PolicyChangeError, PreparationError,
+    SignaturePosition, SignerError, Triplet, TripletIndex, TxBodyError,
 };
 
 /// A chain on which these have sent their first action: the guardian, an account it guards
@@ -266,6 +266,81 @@ fn test_only_the_first_credit_in_a_block_pays_for_the_new_account() {
     world.revert(&block);
     assert_eq!(world.balance(recipient), 0);
     assert_eq!(world.check(START, &payments[0]), Ok(GasAmount(1_052_660)));
+}
+
+#[test]
+fn test_two_thousand_standard_payments_and_releases_use_separate_budgets() {
+    let mut world = World::new();
+    let mut owner = plain(1);
+    let keys = vec![key(1), key(2), key(3)];
+    let logical_keys = keys
+        .iter()
+        .map(|k| LogicalKey::new(k.clone(), None).unwrap())
+        .collect();
+    let signers = Signers::new(
+        BoundedVec::new(keys).unwrap(),
+        BoundedVec::new(vec![]).unwrap(),
+    )
+    .unwrap();
+    owner.policy = AccountPolicy::new(
+        BoundedVec::new(logical_keys).unwrap(),
+        BoundedVec::new(vec![
+            Triplet::new(false, 3, Delay::Zero).unwrap(),
+            Triplet::new(false, 3, Delay::TwoHours).unwrap(),
+        ])
+        .unwrap(),
+        BoundedVec::new(vec![Triplet::INITIAL]).unwrap(),
+        None,
+        BoundedVec::new(vec![tower(1).address]).unwrap(),
+        None,
+        None,
+    )
+    .unwrap();
+    world.seed_configured(&owner);
+    world.set_balance(owner.address, 10_000_000_000);
+    let recipients = [(fresh(10), 1), (fresh(11), 1)];
+    for (id, _) in recipients {
+        world.fund(id);
+    }
+    let payment = |nonce| {
+        let mut tx = transfer(&owner, nonce, &recipients);
+        tx.signers = signers.clone();
+        tx
+    };
+    // Two earlier blocks each have room for 1,000 queued requests. Their deadlines coincide.
+    for first in [1, 1_001] {
+        let requests: Vec<_> = (first..first + 1_000)
+            .map(|nonce| {
+                let mut tx = payment(nonce);
+                let Action::Transfer { triplet_index, .. } = &mut tx.body.action else {
+                    unreachable!()
+                };
+                *triplet_index = TripletIndex::new(1).unwrap();
+                tx
+            })
+            .collect();
+        let queued = world.apply(START, &requests).unwrap();
+        assert_eq!(queued.header.gas_used, GasAmount(275_196_000));
+    }
+    let due = START + 2 * HOUR;
+    world.params = params_with(GasAmount(39_999_999));
+    assert_eq!(world.header_of(due, &[]).releases.len(), 1_999);
+    world.params = params_with(GasAmount(40_000_000));
+    let payments: Vec<_> = (2_001..=4_000).map(payment).collect();
+    let block = world.apply(due, &payments).unwrap();
+    assert_eq!(block.header.gas_used, GasAmount(310_392_000));
+    assert_eq!(block.releases.len(), 2_000);
+    assert!(
+        block
+            .releases
+            .iter()
+            .all(|r| r.effect == ReleaseEffect::Released)
+    );
+    assert!(world.queue().is_empty());
+    assert_eq!(world.balance(fresh(10)), FUNDS + 4_000);
+    world.revert(&block);
+    assert_eq!(world.queue().len(), 2_000);
+    assert_eq!(world.balance(fresh(10)), FUNDS);
 }
 
 #[test]

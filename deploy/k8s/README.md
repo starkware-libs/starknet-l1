@@ -157,7 +157,7 @@ changing one starts a different chain:
   `SLH-DSA-SHA2-128s`, `SLH-BLAKE2s-128s`, `SLH-BLAKE2s-128f` and `SLH-DSA-SHA2-128f`.
 - `BLOCK_INTERVAL_SECS`: see "Tune" below. Default 20.
 - `MIN_PRICE` and `MAX_PRICE` bound bids in base units per gas. Defaults are
-  `10000000000` and `200000000000000`. The maximum excludes alerts.
+  `100000000000` and `1300000000000000`. The maximum excludes alerts.
 - `DIFFICULTY`: where the difficulty starts, in expected hashes per block (default
   36,000,000, for three miners of one GKE core). The adjustment
   corrects it, so any value from 2 up works; one near `miners × hash rate of one miner ×

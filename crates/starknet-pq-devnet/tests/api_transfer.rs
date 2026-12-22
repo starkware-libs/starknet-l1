@@ -17,16 +17,17 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use starknet_pq_api::hex_param::from_hex;
 use starknet_pq_devnet::chain_params::{
-    CHAIN_ID, ChainParams, FUNDED_BALANCE, FundedAccounts, reward_address,
+    CHAIN_ID, ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, FUNDED_BALANCE, FundedAccounts,
+    reward_address,
 };
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, NODE_COMMIT, launch, run};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_devnet::testnet_preset::NetworkChoice;
 use starknet_pq_ledger_core::domain_tags::{SIGNERS_TAG, TX_LIST_LEAF_TAG};
 use starknet_pq_ledger_core::{
-    AccountPolicy, BLOCK_GAS_LIMIT, BoundedVec, Delay, Encode, FeeParams, GasPrice, LogicalKey,
-    Metadata, RoleLists, SigningKey, TransactionVersion, Triplet, TripletIndex, decode_exact,
-    hash_encoded, to_prefixed_hex,
+    AccountPolicy, BLOCK_GAS_LIMIT, BoundedVec, Delay, Encode, GasPrice, LogicalKey, Metadata,
+    RoleLists, SigningKey, TransactionVersion, Triplet, TripletIndex, decode_exact, hash_encoded,
+    to_prefixed_hex,
 };
 use starknet_pq_ledger_core::{LedgerHash, LedgerHasher};
 use starknet_pq_p2p::block::BlockHeader;
@@ -44,19 +45,16 @@ use tokio::net::{TcpListener, TcpStream};
 
 const WAIT: Duration = Duration::from_secs(120);
 
-const MIN_PRICE: GasPrice = GasPrice(7);
 const PARAMS: ChainParams = ChainParams {
     network: NetworkId(45),
-    fee_params: match FeeParams::new(MIN_PRICE, GasPrice(1000)) {
-        Ok(params) => params,
-        Err(_) => panic!("the test prices must be positive and ordered"),
-    },
+    fee_params: DEFAULT_FEE_PARAMS,
     // Tests run unoptimized but for the hash itself: a block every few hundred milliseconds.
     difficulty: 100_000,
     // One scheme: the assertions below name it.
     schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
     block_interval_secs: 10,
     difficulty_period_blocks: None,
+    ..DEVNET_PARAMS
 };
 /// The funded account the test pays from, and the price it offers per unit of gas.
 const PAYER: usize = 0;
@@ -65,7 +63,7 @@ const PAYER: usize = 0;
 const DELAYED_PAYER: usize = 1;
 /// The guardian of every funded account of odd index.
 const GUARDIAN: usize = 0;
-const PRICE: u128 = 10;
+const PRICE: u128 = DEFAULT_FEE_PARAMS.min_price().0;
 const AMOUNT: u128 = 1_234;
 
 /// A node of the test network: a producer when `produce_blocks`, else one that relays
@@ -362,7 +360,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "max_future_timestamp_seconds": "60",
             "funded_accounts": "2",
             "node_commit": NODE_COMMIT.filter(|commit| !commit.is_empty()),
-            "fee_params":{"min_price":"7","max_price":"1000"},
+            "fee_params":{"min_price":"100000000000","max_price":"1300000000000000"},
             "delay_params": {
                 "block_release_gas_limit": BLOCK_GAS_LIMIT.0.to_string(),
             },
@@ -461,7 +459,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     );
     // The price error takes precedence over the stale signature and the competing bid.
     let mut underpriced = paid.clone();
-    underpriced.body.price = GasPrice(MIN_PRICE.0 - 1);
+    underpriced.body.price = GasPrice(PRICE - 1);
     assert_eq!(
         refused(api, &underpriced).await,
         (33, "PRICE_BELOW_MINIMUM".to_string(), Value::Null)
@@ -481,7 +479,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     );
     // The bid fits the price field but exceeds the network maximum.
     let expensive = TxBody {
-        price: GasPrice(u128::MAX),
+        price: GasPrice(PARAMS.fee_params.max_price().0 + 1),
         ..transfer_body(&devnet_accounts, 0, recipient_address, AMOUNT)
     };
     assert_eq!(
@@ -1251,7 +1249,7 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
             triplet_index: TripletIndex::new(0).unwrap(),
             proposed_policy: policy,
         },
-        PRICE,
+        PARAMS.fee_params.max_price().0,
     );
     let setup_hash = to_prefixed_hex(setup.tx_hash(PARAMS.network).as_bytes());
     assert_eq!(submit(api, &setup).await["result"]["hash"], setup_hash);

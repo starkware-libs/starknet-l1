@@ -370,7 +370,7 @@ pub fn api_network_info(
         // An empty value is a build that was given no commit.
         node_commit: NODE_COMMIT.filter(|commit| !commit.is_empty()),
         fee_params: params.fee_params,
-        delay_params: params.delay_params(),
+        delay_params: params.delay_params,
     }
 }
 

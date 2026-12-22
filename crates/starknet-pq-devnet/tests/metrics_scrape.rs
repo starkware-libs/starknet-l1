@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use starknet_pq_api::aux_calls::TargetName;
 use starknet_pq_devnet::chain_params::{
-    ChainParams, DEFAULT_FEE_PARAMS, GENESIS_TIMESTAMP, reward_address,
+    ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, GENESIS_TIMESTAMP, reward_address,
 };
 use starknet_pq_devnet::devnet_producer::{
     DevnetConfig, RunExtras, STORAGE_FILE_NAME, TaskStopped, run, run_with,
@@ -88,6 +88,7 @@ fn relay_config() -> DevnetConfig {
             schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
             block_interval_secs: 10,
             difficulty_period_blocks: None,
+            ..DEVNET_PARAMS
         },
         network: NetworkChoice::Devnet,
         relay_txs: true,

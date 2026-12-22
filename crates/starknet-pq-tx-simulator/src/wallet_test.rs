@@ -1,4 +1,6 @@
-use starknet_pq_devnet::chain_params::{ChainParams, DEFAULT_FEE_PARAMS, SeedSource};
+use starknet_pq_devnet::chain_params::{
+    ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, SeedSource,
+};
 use starknet_pq_ledger_core::{
     AccountPolicyState, BLOCK_GAS_LIMIT, BoundedVec, DelayParams, Digest, FeeParams, LogicalKey,
     METADATA_BYTES, NumRequiredSignatures, PendingPolicyChange, PreparationError, PublicKey,
@@ -2027,6 +2029,7 @@ fn chain_params() -> ChainParams {
         schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
         block_interval_secs: 10,
         difficulty_period_blocks: None,
+        ..DEVNET_PARAMS
     }
 }
 

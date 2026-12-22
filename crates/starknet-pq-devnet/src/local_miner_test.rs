@@ -6,7 +6,9 @@ use starknet_pq_p2p::units::{Height, NetworkId};
 use tokio::net::TcpStream;
 
 use super::*;
-use crate::chain_params::{BLOCK_REWARD, ChainParams, DEFAULT_FEE_PARAMS, reward_address};
+use crate::chain_params::{
+    BLOCK_REWARD, ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, reward_address,
+};
 use crate::devnet_producer::{DevnetConfig, launch};
 use crate::testnet_preset::NetworkChoice;
 
@@ -27,6 +29,7 @@ fn config(produce_blocks: bool) -> DevnetConfig {
             schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
             block_interval_secs: 10,
             difficulty_period_blocks: None,
+            ..DEVNET_PARAMS
         },
         network: NetworkChoice::Devnet,
         relay_txs: true,

@@ -17,7 +17,9 @@ use std::time::{Duration, Instant};
 use redb::{Database, ReadableDatabase as _, TableDefinition};
 use starknet_pq_api::aux_calls::TargetName;
 use starknet_pq_api::mining_credential::MiningAuth;
-use starknet_pq_devnet::chain_params::{CHAIN_ID, ChainParams, DEFAULT_FEE_PARAMS, reward_address};
+use starknet_pq_devnet::chain_params::{
+    CHAIN_ID, ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, reward_address,
+};
 use starknet_pq_devnet::devnet_producer::{
     DevnetConfig, DevnetProducer, STORAGE_FILE_NAME, launch,
 };
@@ -52,6 +54,7 @@ fn config(peers: Vec<SocketAddr>, produce_blocks: bool, data_dir: &Path) -> Devn
             schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
             block_interval_secs: 10,
             difficulty_period_blocks: None,
+            ..DEVNET_PARAMS
         },
         network: NetworkChoice::Devnet,
         relay_txs: true,

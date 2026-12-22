@@ -385,7 +385,8 @@ release (policy reads, credits) is in no number.
 
 - **Gas.** With one BLAKE2s-128s signature, no metadata and no watchers,
   a delayed request costs 100,892 gas for zero recipients or 137,660
-  for one existing recipient.
+  for one existing recipient. With 450,000,000 gas and 4,096 slots a
+  devnet block can queue 4,096 empty requests or 3,268 one-recipient requests.
 - **Schedule.** The longest transfer row waits one week. A watcher can extend
   the deadline to at most two weeks after the original request, even across
   multiple increases. Rows that are already due can wait longer for the release
@@ -760,7 +761,8 @@ and [watcher history](#watcher-history).
 
 ## Part 7. Remaining work
 
-Gas prices, block limits and release throughput still need calibration.
+The [gas schedule](GAS_PRICING.md) sets devnet prices and budgets. Sustained
+throughput under simultaneous payments and releases needs measurement.
 The native verifier checks every supplied signature. The proof path covers
 a subset of authorizations. [WORKING_DESIGN.md](WORKING_DESIGN.md) describes
 the current coverage and the verification needed for other entries.

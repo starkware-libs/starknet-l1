@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use starknet_pq_api::aux_calls::TargetName;
 use starknet_pq_devnet::chain_params::{
-    BLOCK_REWARD, CHAIN_ID, ChainParams, DEFAULT_FEE_PARAMS, reward_address,
+    BLOCK_REWARD, CHAIN_ID, ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, reward_address,
 };
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch, run};
 use starknet_pq_devnet::mining_rpc_config::MiningRpcConfig;
@@ -52,6 +52,7 @@ fn config(peers: Vec<SocketAddr>, producer_dir: Option<PathBuf>) -> DevnetConfig
             schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
             block_interval_secs: 10,
             difficulty_period_blocks: None,
+            ..DEVNET_PARAMS
         },
         network: NetworkChoice::Devnet,
         relay_txs: true,

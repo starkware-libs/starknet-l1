@@ -5,8 +5,8 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use starknet_pq_devnet::chain_params::{
-    ChainParams, DEFAULT_FEE_PARAMS, FUNDED_BALANCE, FundedAccounts, SeedSource, reward_address,
-    simulator_index,
+    ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, FUNDED_BALANCE, FundedAccounts, SeedSource,
+    reward_address, simulator_index,
 };
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
@@ -37,6 +37,7 @@ const PARAMS: ChainParams = ChainParams {
     schemes: SchemeSet::single(SCHEME),
     block_interval_secs: 10,
     difficulty_period_blocks: None,
+    ..DEVNET_PARAMS
 };
 
 /// A producer when `produce_blocks`; otherwise the node of a transaction simulator.

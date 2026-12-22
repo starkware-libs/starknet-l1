@@ -10,8 +10,8 @@ pub use starknet_pq_devnet_accounts::{
 };
 use starknet_pq_devnet_accounts::{funded_policy, funded_seed};
 use starknet_pq_ledger_core::{
-    AccountPolicy, Amount, BLOCK_GAS_LIMIT, DelayParams, FeeParams, GasPrice, SigningKey,
-    UNIT_DECIMALS,
+    AccountPolicy, Amount, BLOCK_GAS_LIMIT, DelayParams, FeeParams, GasAmount, GasPrice,
+    MAX_TXS_PER_BLOCK, SigningKey, UNIT_DECIMALS,
 };
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::candidate_book::{CandidateCap, CandidateRefreshSecs};
@@ -34,12 +34,10 @@ use crate::difficulty_adjustment::DifficultyAdjustment;
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::V1;
 /// Devnet bids are in STRK base units per gas.
 pub const DEFAULT_FEE_PARAMS: FeeParams =
-    match FeeParams::new(GasPrice(10_000_000_000), GasPrice(200_000_000_000_000)) {
+    match FeeParams::new(GasPrice(100_000_000_000), GasPrice(1_300_000_000_000_000)) {
         Ok(params) => params,
         Err(_) => panic!("the default prices must be positive and ordered"),
     };
-/// The most transactions a block holds (`max_txs_per_block`, design §4.5 step 3).
-const MAX_TXS_PER_BLOCK: usize = 1_024;
 /// The block interval of a network that names none, in seconds.
 pub const DEFAULT_BLOCK_INTERVAL_SECS: u64 = 20;
 /// The longest block interval a network can have, in seconds: a day.
@@ -79,13 +77,9 @@ pub const RECOVERY_KEY_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-RECOVERY-KEY
 // What a devnet node chooses for itself, which other nodes need not share: in the order of
 // the fields of `NodeConfig`, then of `ProducerConfig`.
 
-/// The most bytes of transactions held for pending blocks alone: 256 MiB. A full block is about
-/// 565 fake payments under [`BLOCK_GAS_LIMIT`], about 7 MB signed under the four schemes in equal
-/// parts (7,856-byte signatures at 128s, 17,088 at 128f), and a header sync fetches up to 16
-/// (`max_blocks_in_flight_per_peer`) blocks at once, about 113 MB of full ones: room for two
-/// syncing peers and the announced pending blocks besides. Past it a sync can lose its far end
-/// and end early (design §4.5 step 8). Within the producer pods' 2 GiB beside the pool and
-/// redb's cache.
+/// At least six gas per encoded byte bounds a signed block's transactions at 75 MB.
+/// The 256 MiB held for pending blocks fits three such blocks. A larger sync can
+/// lose its deepest pending blocks first (design §4.5 step 8).
 const HELD_MAX_BYTES: usize = 1 << 28;
 /// The most transactions the pool holds.
 const POOL_MAX_TXS: usize = 10_000;
@@ -122,6 +116,12 @@ pub struct ChainParams {
     pub difficulty: u64,
     /// Network bid bounds.
     pub fee_params: FeeParams,
+    /// Gas available for transaction inclusion per block.
+    pub block_gas_limit: GasAmount,
+    /// Independent budget for delayed releases.
+    pub delay_params: DelayParams,
+    /// Transaction slots, excluding releases.
+    pub max_txs_per_block: usize,
     /// The signature schemes the network accepts. The funded accounts take them in turn
     /// ([`Self::funded_account`]).
     pub schemes: SchemeSet,
@@ -178,11 +178,6 @@ impl ChainParams {
     pub fn genesis_header(&self, genesis_accounts: Vec<(Address, Amount)>) -> BlockHeader {
         self.node_config(genesis_accounts, false, None)
             .genesis_header()
-    }
-
-    /// Budget for the release phase.
-    pub fn delay_params(&self) -> DelayParams {
-        delay_params()
     }
 
     /// The scheme of funded account `index`, and its index among the accounts of that scheme:
@@ -256,10 +251,10 @@ impl ChainParams {
             genesis: self.genesis_params(),
             genesis_accounts,
             signature_schemes: self.schemes,
-            block_gas_limit: BLOCK_GAS_LIMIT,
+            block_gas_limit: self.block_gas_limit,
             fee_params: self.fee_params,
-            delay_params: self.delay_params(),
-            max_txs_per_block: MAX_TXS_PER_BLOCK,
+            delay_params: self.delay_params,
+            max_txs_per_block: self.max_txs_per_block,
             max_headers_per_reply: 500,
             max_pending_headers_per_peer: 1_000,
             max_blocks_in_flight_per_peer: 16,
@@ -305,14 +300,19 @@ impl ChainParams {
 
 /// What a development network starts from before its flags change a rule. Written apart from
 /// the testnet's, [`TESTNET_PARAMS`](crate::testnet_preset::TESTNET_PARAMS), which may change
-/// without it. For now the two are equal, so a devnet of these values has the testnet's genesis
-/// and the two can be peers.
+/// without it.
 pub const DEVNET_PARAMS: ChainParams = ChainParams {
     network: NetworkId(1),
     // Expected hashes per block at the start. About 20 seconds for three miners of 600,000
     // SHA-256d hashes per second each.
     difficulty: 36_000_000,
     fee_params: DEFAULT_FEE_PARAMS,
+    block_gas_limit: BLOCK_GAS_LIMIT,
+    delay_params: match DelayParams::new(BLOCK_GAS_LIMIT) {
+        Ok(params) => params,
+        Err(_) => panic!("the devnet release budget must cover the heaviest transfer"),
+    },
+    max_txs_per_block: MAX_TXS_PER_BLOCK,
     schemes: SchemeSet::all(),
     block_interval_secs: DEFAULT_BLOCK_INTERVAL_SECS,
     difficulty_period_blocks: Some(DIFFICULTY_PERIOD_BLOCKS),
@@ -485,11 +485,6 @@ pub fn simulator_index(instance: u32, position: usize) -> u64 {
 /// A position in the funded accounts list, in the units used for key derivation.
 pub fn account_index(position: usize) -> u64 {
     u64::try_from(position).expect("a funded account index fits in u64")
-}
-
-/// Release budget. Delays are fixed by the ledger.
-pub fn delay_params() -> DelayParams {
-    DelayParams::new(BLOCK_GAS_LIMIT).expect("a full block holds the heaviest delayed transfer")
 }
 
 /// The reward address of the producer numbered `producer_id`: the id in the last eight bytes,

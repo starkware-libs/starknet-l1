@@ -93,7 +93,7 @@ function handle(request: SignerRequest): unknown {
     case "seedLength":
       return seedLength(request.scheme);
     case "blockGasLimit":
-      // A u64 crosses as a BigInt; 30,000,000 fits a number exactly.
+      // The block gas limit fits exactly in a JavaScript number.
       return Number(blockGasLimit());
   }
 }

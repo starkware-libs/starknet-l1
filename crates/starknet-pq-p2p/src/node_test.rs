@@ -1,10 +1,10 @@
 //! Scenario tests for the node state machine, one per flow of the design.
 
 use starknet_pq_ledger_core::{
-    AccountPolicy, AccountPolicyState, BoundedVec, DecodeError, Delay, Encode as _, FeeParams,
-    GasAmount, GasPrice, LogicalKey, Metadata, NetworkId, PreparationError, RoleLists,
-    SignaturePosition, SignatureScheme, SignerError, SigningKey, Triplet, TripletIndex,
-    TxBodyError, decode_exact,
+    AccountPolicy, AccountPolicyState, BLOCK_GAS_LIMIT, BoundedVec, DecodeError, Delay,
+    Encode as _, FeeParams, GasAmount, GasPrice, LogicalKey, MAX_TXS_PER_BLOCK, Metadata,
+    NetworkId, PreparationError, RoleLists, SignaturePosition, SignatureScheme, SignerError,
+    SigningKey, Triplet, TripletIndex, TxBodyError, decode_exact,
 };
 use starknet_pq_test_utils::{FAKE_NETWORK, FakeTxGenerator};
 use std::collections::{HashSet, VecDeque};
@@ -24,7 +24,7 @@ use crate::config::test_support::config;
 use crate::merkle::tx_list_root;
 use crate::message::{BlockTxHashes, BlockTxHashesReply, BodiesReply, GetHeaders, TxsReply};
 use crate::pool_replacement::minimum_bump;
-use crate::producer::BlockContent;
+use crate::producer::{BlockContent, TemplateCandidate, select_transactions};
 use crate::proven_range::ProvenRange;
 use crate::release_outcome::{
     FinalRelease, ReleaseEffect, ReleaseListEntry, ReleaseOutcome, release_commitment,
@@ -4538,6 +4538,46 @@ fn test_multiple_sender_keys_are_authorized_and_relayed() {
     node.handle_message(peer, Message::BlockAnnounce(block.clone()), NOW + 1);
     assert_eq!(node.head().hash, block.hash());
     assert_eq!(balance(&node, 2), FUNDS + 100);
+}
+
+#[test]
+fn the_devnet_slot_limit_binds_before_gas_for_cheap_transfers() {
+    let mut config = config();
+    config.block_gas_limit = BLOCK_GAS_LIMIT;
+    config.max_txs_per_block = MAX_TXS_PER_BLOCK;
+    let gas = one_transfer_gas();
+    let candidates: Vec<_> = (0..4_097)
+        .map(|index| TemplateCandidate {
+            tx_hash: synthetic_tx_hash(index),
+            gas,
+            price: config.fee_params.min_price(),
+            first_seen: NOW,
+        })
+        .collect();
+    let (selected, used) = select_transactions(
+        candidates.clone(),
+        config.block_gas_limit,
+        config.max_txs_per_block,
+    );
+    assert_eq!(selected.len(), 4_096);
+    assert_eq!(used, GasAmount(4_096 * gas.0));
+    let over_slots = GasAmount(4_097 * gas.0);
+    assert!(over_slots < config.block_gas_limit);
+
+    let mut node = node_with(config);
+    let peer = pool_peer(&mut node, 1);
+    let mut block = block_on(node.head().hash, &[], 1);
+    block.tx_list = candidates
+        .into_iter()
+        .map(|tx| entry_of_hash(tx.tx_hash))
+        .collect();
+    block.header.tx_list_commitment = tx_list_root(&block.tx_list);
+    block.header.gas_used = over_slots;
+    let actions = announce(&mut node, peer, &mined_again(block));
+    assert_eq!(
+        disconnects(&actions),
+        vec![(peer, DisconnectReason::TooManyTxs { count: 4_097 })]
+    );
 }
 
 #[test]

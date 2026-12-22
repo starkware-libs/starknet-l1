@@ -76,8 +76,8 @@ macro_rules! node_flags {
                         the block interval, 1 to 86400 (default 20). Every 60 blocks the
                         difficulty is set again from the time they took, so as to hold it,
                         and the timeouts are multiples of it
-  --min-price N         minimum bid in base units per gas (default 10000000000)
-  --max-price N         maximum transfer and policy bid (default 200000000000000)
+  --min-price N         minimum bid in base units per gas (default 100000000000)
+  --max-price N         maximum transfer and policy bid (default 1300000000000000)
   --difficulty N        expected hashes per block at the start, 2 or more (default 36000000).
                         The adjustment corrects it; a value near miners x hash rate x block
                         interval starts at the right pace

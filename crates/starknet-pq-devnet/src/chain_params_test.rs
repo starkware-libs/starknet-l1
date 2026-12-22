@@ -14,6 +14,7 @@ fn params(network: u64, difficulty: u64) -> ChainParams {
 
         block_interval_secs: 10,
         difficulty_period_blocks: None,
+        ..DEVNET_PARAMS
     }
 }
 
@@ -284,7 +285,17 @@ fn node_config_validates_for_a_relay_node_and_a_producer() {
         relay.signature_schemes,
         SchemeSet::single(SignatureScheme::SlhBlake2s128s)
     );
-    assert_eq!(relay.block_gas_limit, BLOCK_GAS_LIMIT);
+    assert_eq!(relay.block_gas_limit, GasAmount(450_000_000));
+    assert_eq!(
+        relay.delay_params.block_release_gas_limit(),
+        GasAmount(450_000_000)
+    );
+    assert_eq!(relay.max_txs_per_block, 4_096);
+    assert_eq!(relay.fee_params.min_price(), GasPrice(100_000_000_000));
+    assert_eq!(
+        relay.fee_params.max_price(),
+        GasPrice(1_300_000_000_000_000)
+    );
     assert_eq!(relay.pending_forget_intervals, 6);
 
     let producer = ChainParams::producer_config();
@@ -490,7 +501,7 @@ fn test_funded_accounts_require_explicit_watcher_opt_in() {
 
 #[test]
 fn test_every_node_of_a_devnet_has_the_devnet_s_delay_parameters() {
-    let delay_params = params(7, 10).delay_params();
+    let delay_params = params(7, 10).delay_params;
     assert_eq!(delay_params.block_release_gas_limit(), BLOCK_GAS_LIMIT);
     let accounts = FundedAccounts::derive(&params(7, 10), 8, None);
     for relay_txs in [true, false] {

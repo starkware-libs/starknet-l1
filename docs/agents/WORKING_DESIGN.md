@@ -40,8 +40,8 @@ Nonce, balance, fees, gas and authorization:
     state being checked.
 14. The sender signs one `price` in STRK base units per gas. The fee is the gas used at
     inclusion times that price. The total can change if the state changes after signing.
-15. Gas is a function of the body and of the state the transaction executes against: a transfer that creates a
-    record costs more than one that updates it. A block is undone from an undo record the node keeps
+15. Gas depends on the body, the committed signing keys and the state at execution.
+    Creating an account costs more than updating it. A block is undone from an undo record the node keeps
     for it: the records the block overwrote and the addresses of the records it created (the layout
     of the record is item 27's). The amount of a transfer is positive (4.1). Every amount is a
     128-bit whole number of base units, and one STRK is 10^18 base units
@@ -49,7 +49,7 @@ Nonce, balance, fees, gas and authorization:
     number of base units on both layers. This document had not stated the decimals before; if the
     implementation design says otherwise, it wins. No rule of the ledger reads them: only what says
     an amount in another unit does (6.8).
-16. Gas charges one verification per required signature, including any guardian signatures.
+16. Owner and guardian signatures use the same scheme-specific charges for verification and bytes.
 17. Signature verification uses the supplied keys and transaction hash. A reorg cannot change
     that result. Execution separately checks the keys against the sender's and any required
     guardian's policies in force at that point in the block (4.1).
@@ -62,7 +62,7 @@ Network bid bounds:
 19. **First-price fees.** Genesis commits to `0 < min_price ≤ max_price`. Every action must
     meet the minimum. Transfers, including empty and delayed ones, and policy changes must
     also meet the inclusive maximum. Alerts require an explicitly enabled watcher role and
-    have no upper price bound. The devnet defaults are 10,000,000,000 and 200,000,000,000,000
+    have no upper price bound. The devnet defaults are 100,000,000,000 and 1,300,000,000,000,000
     base units per gas. The demo wallet and simulator start at the minimum.
 
 For authorization proofs (section 8):
@@ -223,7 +223,7 @@ through them (`Executor::apply_block`, item 34):
       The shared calculation is `starknet_pq_ledger_core::inclusion_gas::calculate`.
 
       A watcher can raise or clear an alert between admission and execution,
-      changing the weight of a transfer. A pending change can activate and
+      changing the inclusion gas of a transfer. A pending change can activate and
       change the required signatures. A guardian can change its own threshold.
 
     **Checks and parameters.** Check the body against the enabled schemes and price bounds
@@ -248,7 +248,7 @@ through them (`Executor::apply_block`, item 34):
     A watcher stores at most 175 raises over the relevant two-week window.
     Processing a new raise prunes older entries. Decreases and clears leave
     this history intact. Alert execution updates the watcher independently of
-    how many accounts follow it. Policy reads can consult up to six watchers.
+    how many accounts follow it. Each policy can name up to six watchers.
 32. **Timestamp rules** (6.3). The difficulty adjustment reads header timestamps, so they
     need rules. A header's timestamp is greater than its parent's, where Bitcoin
     asks for more than the median of the previous 11, and at most `MAX_BLOCK_TIMESTAMP`, so that no time a
@@ -1226,6 +1226,7 @@ A block is valid when every rule below holds. The rules split by what they read:
 |---|---|---|
 | **Work**: the target is the one the difficulty adjustment prescribes, and the header meets it | ancestor headers | stateless |
 | **Commitment**: the Merkle root of the transaction list (each transaction hash with its signer-list digest, item 35) equals the header's `tx_list_commitment`; no hash twice | header + list | stateless |
+| **Transaction count**. The list holds at most `max_txs_per_block` entries. | network limit and list length | stateless |
 | **Signer lists**. Up to twelve sender keys and six guardian keys, distinct and ordered within each role. | committed transaction list | stateless |
 | **Amount**: every listed recipient receives a positive amount | the block's transactions | stateless |
 | **Recipients**: 0–16 addresses in strictly increasing byte order, excluding the sender | the block's transactions | stateless |
@@ -1262,12 +1263,11 @@ A block is valid when every rule below holds. The rules split by what they read:
   eligibility can still change after admission. A watcher can raise or clear an
   alert or a new policy can take effect. The producer executes the selection against the
   candidate block's state and timestamp (6.2). E6 describes pool checks after a head change.
-- **Gas is stateful**: a function of the body and of the state the transaction
-  executes against, under the cost schedule in force, computed before the transaction executes. Its parts are
-  the authorization (one signature verification per signer the policy in force asks for), a fixed
-  cost per balance change, the size of the body, and the growth of the state. Two things are read from the
-  state: the sender's policy, and whether each recipient has a record, since a transfer that creates one
-  pays for it. Before forwarding or storing a block, the node checks that the declared `gas_used`
+- **Gas is stateful.** The body and committed keys determine the byte and signature
+  charges. At each transaction's position, the node resolves the policies in force,
+  counts distinct watchers consulted, checks which recipients exist and determines
+  whether the transfer waits or the proposal grows the active policy (item 30).
+  Before forwarding or storing a block, the node checks that the declared `gas_used`
   fits the block limit. The exact sum requires execution, so it can remain unverified on a stored
   side branch until the node applies the block.
 - **Each listed payment amount is positive** (Amount rule). The reason: an account exists as
@@ -1432,8 +1432,8 @@ below.
      transaction; the wallet sends the next one once this nonce is used.
    - **Authority and action rules.** Check the selected triplet or watcher
      threshold, required keys, pending changes and delays.
-   - **Gas**, computed at the head as the action is: it reads whether each recipient has a record (4.1). No
-     refusal is of the gas alone: every transaction's is within `block_gas_limit` (item 33).
+   - **Gas.** Use the same calculation as block execution (4.1) at the head's state.
+     Every transaction fits within `block_gas_limit` on its own (item 33).
    - **Balance.** Require `gas × price`, plus the principal only for immediate
      payments. The wallet can retry once the sender is funded.
    - **Replacement.** On the first competing offer at a head, recheck the pooled
@@ -1490,7 +1490,7 @@ Steps in the agreed order (2.5), with the local work.
 3. **Parent marked invalid** → the block is invalid too: Ignore, no penalty (the peer may not know).
    **Cheap header checks**, no transaction needed. A failure of any of these → protocol violation (4.8), since an
    honest relayer makes the same checks before forwarding:
-   - **size**: `len(tx_list)` is at most what `block_gas_limit` allows at the minimum gas of a transaction;
+   - **Transaction count** must satisfy `len(tx_list) ≤ max_txs_per_block` independently of gas (4.1).
    - **Work** rule: the target its ancestors prescribe, and the AuxPoW as that target's worth of work on this
      header (6.1). A block is never marked invalid for its AuxPoW: the hash does not cover it (item 23);
    - **height**: the parent header's plus one (item 37);
@@ -1612,7 +1612,7 @@ Steps in the agreed order (2.5), with the local work.
 | Requirement | Before forwarding to pool peers | Before forwarding to non-pool peers |
 |---|---|---|
 | Parent known | yes (stored or pending) | yes (on the current chain) |
-| Work and Commitment rules, size and declared gas within the block limit | yes | yes |
+| Work and Commitment rules, transaction count and declared gas within their respective limits | yes | yes |
 | First block received at its height, with no block of the current chain there (else only when it joins the current chain, 2.5 step 7) | yes | yes |
 | Price and Amount rules on the transactions already held | yes | (part of stateless validation) |
 | All transactions held, each authorized (its signature verified, or a row that holds the body alone, 8.7) | **no** | yes |
@@ -2169,7 +2169,15 @@ estimate can be high or low. The producer runs releases and prices each selected
 transaction again in execution order. It drops failing transactions
 from the pool. A transaction that only exceeds the remaining gas stays in the pool.
 The header's `gas_used` sums the gas consumed by the included transactions (item 34).
-Releases use the separate `block_release_gas_limit` (item 30).
+Devnet blocks allow 4,096 transactions and 450,000,000 gas. Releases have
+their own 450,000,000 gas budget and consume no transaction slots (item 30).
+
+Each signature costs at least 48,384 gas including its key and signature
+bytes. At most 9,300 signatures fit, below the prover's 16,384 per range.
+Every signed transaction costs at least six gas per encoded byte. A block
+therefore carries at most 75 MB of transactions, within the 128 MiB pool.
+Relay sends transaction lists and fetches transactions in batches of 32,
+so the whole block need not fit in one 64 MiB frame.
 
 A consequence of a single live transaction per account in the pool: through the pools, an account's transactions
 confirm at least one block apart. The wallet sends the next one after the block with the previous one, and it can
@@ -2306,8 +2314,9 @@ literals in the node, which derives no key to fund them. Before it opens storage
 parameters are the testnet's and its settings give the pinned genesis hash, which covers neither the block
 interval nor the difficulty adjustment. Anyone can still derive the keys of the two accounts. A node given
 `--devnet` starts from `chain_params::DEVNET_PARAMS`, which those flags change, and derives its funded accounts
-from its parameters. For now those defaults equal the testnet's, so a devnet that changes none of them has the
-testnet's genesis, and the two can be peers.
+from its parameters. The testnet retains 1,024 slots, separate 30,000,000 gas budgets for inclusion
+and release, and bids from 10,000,000,000 to 200,000,000,000,000 base units per gas (no ceiling for alerts).
+Its genesis differs from a default devnet's.
 
 **The state after genesis** is a config value, `genesis_accounts`: a list of (address, balance). It is **empty** on
 a real network: every account has balance 0 and nonce 0. A development network, the testnet included, may fill
@@ -3261,8 +3270,8 @@ protocol role: it is trusted by no one, and any node may run one.
   block brings one (8.4).
   A range closes before a block that would take it over the worker limit of 16,384 covered
   signatures. No range splits a block, so the prover stops with `BlockOverSignatureCap`
-  at a block that holds more. Gas pays for each signature, so a block under the devnet's
-  gas limit holds at most 600.
+  at a block that holds more. Even if every signature is covered, the
+  [devnet block bound](#62-choosing-the-transactions) stays below the worker limit.
 - **Proving on several machines** (built: `spq-prover work`, `worker_pool`, `worker_protocol`). One proof
   hardly speeds up past 16 threads, so a prover gives its ranges to **proving workers**, each on a machine of
   its own. A worker has no node and no chain. It connects to the prover, proves the ranges it is given, one at

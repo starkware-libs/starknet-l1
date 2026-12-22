@@ -191,8 +191,8 @@ pub fn seed_length(scheme_name: &str) -> Result<usize, JsError> {
     Ok(scheme_named(scheme_name)?.seed_bytes())
 }
 
-/// The most gas one block may use (`starknet_pq_ledger_core::BLOCK_GAS_LIMIT`): what the chain
-/// panel measures a block's fill against, since the API does not report it.
+/// The chain panel measures block fill against the default devnet inclusion gas limit.
+/// The API does not report the network’s inclusion limit.
 #[wasm_bindgen(js_name = blockGasLimit)]
 pub fn block_gas_limit() -> u64 {
     starknet_pq_ledger_core::BLOCK_GAS_LIMIT.0

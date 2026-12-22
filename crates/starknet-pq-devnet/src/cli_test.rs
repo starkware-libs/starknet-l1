@@ -2,8 +2,7 @@ use super::*;
 use starknet_pq_api::aux_calls::TargetName;
 
 use crate::chain_params::{
-    ChainParams, DEFAULT_BLOCK_INTERVAL_SECS, DEFAULT_FEE_PARAMS, DEVNET_PARAMS,
-    DIFFICULTY_PERIOD_BLOCKS,
+    ChainParams, DEFAULT_BLOCK_INTERVAL_SECS, DEVNET_PARAMS, DIFFICULTY_PERIOD_BLOCKS,
 };
 use crate::mining_rpc_config::{DEFAULT_MINING_LISTEN, MiningRpcConfig};
 use crate::testnet_preset::{NetworkChoice, TESTNET_PARAMS};
@@ -33,7 +32,7 @@ fn run_without_flags_is_a_node_that_produces_blocks() {
     assert!(config.produce_blocks);
     assert_eq!(config.network, NetworkChoice::Testnet);
     assert_eq!(config.params.difficulty, 36_000_000);
-    assert_eq!(config.params.fee_params, DEFAULT_FEE_PARAMS);
+    assert_eq!(config.params.fee_params, TESTNET_PARAMS.fee_params);
     assert_eq!(config.params.network, NetworkId(1));
     assert_eq!(config.params.schemes, SchemeSet::all());
     assert_eq!(config.params.block_interval_secs, 20);
@@ -328,6 +327,7 @@ fn every_flag_applies() {
                 schemes: SchemeSet::single(SignatureScheme::SlhDsaSha2_128s),
                 block_interval_secs: 60,
                 difficulty_period_blocks: None,
+                ..DEVNET_PARAMS
             },
             network: NetworkChoice::Devnet,
             relay_txs: true,

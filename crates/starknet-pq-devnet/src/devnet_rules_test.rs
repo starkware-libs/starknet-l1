@@ -1,4 +1,4 @@
-use starknet_pq_ledger_core::GasAmount;
+use starknet_pq_ledger_core::{BLOCK_GAS_LIMIT, GasAmount};
 
 use starknet_pq_p2p::storage::BlockStatus;
 use starknet_pq_p2p::units::Height;
@@ -118,7 +118,7 @@ fn the_reward_is_constant() {
     let rules = rules(None);
     let empty = stored(5, target(START_BITS)).header;
     let full = BlockHeader {
-        gas_used: GasAmount(30_000_000),
+        gas_used: BLOCK_GAS_LIMIT,
         ..empty
     };
     assert_eq!(rules.block_reward(&empty), Amount(1_000_000));

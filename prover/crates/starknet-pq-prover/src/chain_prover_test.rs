@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
-use starknet_pq_devnet::chain_params::{ChainParams, DEFAULT_FEE_PARAMS};
+use starknet_pq_devnet::chain_params::{ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS};
 use starknet_pq_net::service::{NodeHandle, ServiceConfig, start};
 use starknet_pq_net::transport::NoSessionAuth;
 use starknet_pq_p2p::chain_proof::ChainProof;
@@ -34,6 +34,7 @@ const PARAMS: ChainParams = ChainParams {
     schemes: SchemeSet::single(PROVEN_SCHEME),
     block_interval_secs: 10,
     difficulty_period_blocks: None,
+    ..DEVNET_PARAMS
 };
 
 /// A block the node does not hold, told apart by `byte`.

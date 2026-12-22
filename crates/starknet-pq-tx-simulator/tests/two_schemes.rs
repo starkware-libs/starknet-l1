@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use starknet_pq_devnet::chain_params::{
-    ChainParams, DEFAULT_FEE_PARAMS, FundedAccounts, SeedSource, reward_address,
+    ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, FundedAccounts, SeedSource, reward_address,
 };
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, api_network_info, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
@@ -38,6 +38,7 @@ fn params() -> ChainParams {
         schemes: SchemeSet::new(&SCHEMES).expect("two distinct schemes"),
         block_interval_secs: 10,
         difficulty_period_blocks: None,
+        ..DEVNET_PARAMS
     }
 }
 

@@ -13,8 +13,8 @@ RPC. Only miners do the proof of work. The producers adjust difficulty every
 A node, the transaction simulator's and the prover's included, joins the testnet unless it is
 given `--devnet`. Only with `--devnet` does it take the flags that set the network's rules:
 `--network`, `--scheme`, `--difficulty`, `--fixed-difficulty`, `--block-interval-secs`,
-`--min-price` and `--max-price`. For now a devnet that sets none of them has the testnet's
-genesis, so its nodes and the testnet's can be peers. `scripts/devnet.sh` passes `--devnet`.
+`--min-price` and `--max-price`. The devnet defaults give a different genesis from the
+pinned testnet, so their nodes cannot be peers. `scripts/devnet.sh` passes `--devnet`.
 
 Genesis funds a demo faucet and a simulator source. The transaction simulator
 (`spq-tx-simulator`, its own binary in its own crate, which the node does not link) funds its
@@ -34,8 +34,8 @@ before restoring traffic. If the history is unavailable, restore a verified back
 a separate directory. Leave the other nodes running.
 
 Set `MIN_PRICE` and `MAX_PRICE` for `scripts/devnet.sh`, or pass `--devnet` with
-`--min-price` and `--max-price` to every node and simulator. The defaults are 10,000,000,000 and
-200,000,000,000,000 STRK base units per gas. Both are positive `u128` values and the
+`--min-price` and `--max-price` to every node and simulator. The defaults are 100,000,000,000 and
+1,300,000,000,000,000 STRK base units per gas. Both are positive `u128` values and the
 maximum must cover the minimum. Changing either creates a different chain and
 requires fresh data directories. The demo wallet and simulator bid the minimum by default.
 
@@ -315,7 +315,12 @@ scheme position `j` is funded when `i * k + j < funded_accounts`. Devnet genesis
 funds the demo faucet at position 0 and the simulator source at 1 with 10 billion STRK each.
 `node_commit` is
 null unless built with `SPQ_NODE_COMMIT`. `fee_params` gives `min_price` and `max_price`
-as decimal strings in base units per gas. `delay_params` gives `block_release_gas_limit`.
+as decimal strings in base units per gas. Alerts have no maximum. The testnet uses
+`10000000000` and `200000000000000`, with 1,024 transaction slots and 30,000,000 gas
+each for inclusion and release per block. The devnet defaults are `100000000000` and
+`1300000000000000`, with 4,096 slots and 450,000,000 gas each for inclusion and release.
+On both networks, `delay_params.block_release_gas_limit` gives the independent release budget.
+See [gas pricing](agents/GAS_PRICING.md).
 Triplet `delay` and alert `level` name one of the [delays](agents/ACCOUNT_TX_DESIGN.md#triplet-encoding):
 `zero`, `ten_minutes`, `thirty_minutes`, `two_hours`, `six_hours`, `one_day`, `two_days`,
 `four_days`, `one_week`, `two_weeks`, `four_weeks` and `eight_weeks`. An alert sets

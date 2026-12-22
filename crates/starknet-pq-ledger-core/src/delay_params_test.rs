@@ -11,7 +11,7 @@ fn sample_params() -> DelayParams {
 #[test]
 fn the_parameters_are_read_back() {
     let params = sample_params();
-    assert_eq!(params.block_release_gas_limit(), GasAmount(30_000_000));
+    assert_eq!(params.block_release_gas_limit(), GasAmount(450_000_000));
 }
 
 #[test]
@@ -69,6 +69,6 @@ proptest! {
 
 #[test]
 fn test_delay_parameters_commit_the_release_budget() {
-    let expected = 30_000_000_u64.to_le_bytes();
+    let expected = 450_000_000_u64.to_le_bytes();
     assert_eq!(sample_params().encode(), expected);
 }

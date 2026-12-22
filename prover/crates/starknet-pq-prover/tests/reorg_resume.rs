@@ -25,7 +25,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use starknet_pq_authorization_proof::AuthorizationEntry;
-use starknet_pq_devnet::chain_params::{ChainParams, DEFAULT_FEE_PARAMS, reward_address};
+use starknet_pq_devnet::chain_params::{
+    ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, reward_address,
+};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_devnet::testnet_preset::NetworkChoice;
@@ -59,6 +61,7 @@ const PARAMS: ChainParams = ChainParams {
     schemes: SchemeSet::single(PROVEN_SCHEME),
     block_interval_secs: 10,
     difficulty_period_blocks: None,
+    ..DEVNET_PARAMS
 };
 
 /// A producer when `produce_blocks`, or else a node that does not mine or keep a pool.
