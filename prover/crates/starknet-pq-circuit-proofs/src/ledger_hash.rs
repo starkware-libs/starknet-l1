@@ -15,7 +15,7 @@ use itertools::chain;
 use starknet_pq_ledger_core::DomainTag;
 use starknet_pq_ledger_core::hash::domain_prefix;
 
-use crate::byte_wires::{Byte, constant_bytes};
+use crate::wires::{Byte, constant_bytes};
 
 /// `H(domain, data)` as `starknet_pq_ledger_core::LedgerHasher` computes it: today the in-circuit
 /// BLAKE2s of [`domain_prefix`] of `domain`, as constants, then `data`.

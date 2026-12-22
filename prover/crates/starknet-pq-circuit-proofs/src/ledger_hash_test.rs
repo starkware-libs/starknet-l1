@@ -6,8 +6,8 @@ use starknet_pq_ledger_core::domain_tags::{ADDRESS_TAG, AUTHORIZATION_LIST_TAG};
 use starknet_pq_ledger_core::{LedgerHash, LedgerHasher};
 use stwo::core::fields::qm31::QM31;
 
-use crate::byte_wires::byte_wires_test::guessed_bytes;
 use crate::ledger_hash::ledger_hash;
+use crate::wires::wires_test::guessed_bytes;
 
 #[test]
 fn test_ledger_hash_gadget_matches_the_native_ledger_hash() {

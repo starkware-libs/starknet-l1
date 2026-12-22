@@ -1,179 +1,34 @@
 //! SLH-BLAKE2s-128s, SLH-BLAKE2s-128f and SLH-DSA-SHA2-128s verification in the circuit: FIPS 205
-//! Algorithm 20 (`slh_verify_internal`) as constraints, under the `starknet_pq_ledger_core::slh_blake2s`
-//! instantiation or the SHA2 one of `slh_sha2`, which the builder chooses (`Hashes`).
+//! Algorithm 20 (`slh_verify_internal`) as constraints, under the BLAKE2s hash suite of
+//! `slh_blake2s` or the SHA2 one of `slh_sha2`, which the builder chooses (`SlhHashes`).
 //!
 //! It mirrors `starknet_pq_ledger_core::slh_dsa` function by function, each named after the FIPS 205
 //! algorithm it constrains (`fors_pk_from_sig`, `wots_pk_from_sig`, `xmss_pk_from_sig`,
 //! `ht_root`), with one change a circuit needs: a circuit has a fixed shape, but a WOTS+ chain
 //! runs a number of steps its digit chooses. Each chain therefore runs all w − 1 steps from its
 //! signature value, hash addresses `digit` to `digit + 14`, and a multiplexer on the digit's bits
-//! picks the value after `w − 1 − digit` of them; the steps past it are unused (`chain`). Under BLAKE2s every
-//! hash is the native BLAKE2s gadget over word-aligned inputs, F in one block.
+//! picks the value after `w − 1 − digit` of them; the steps past it are unused (`chain`).
 //!
 //! At BLAKE2s-128s, about four thousand BLAKE2s compressions per signature: 3,689 F calls, 231 H
 //! calls of two blocks, and the WOTS+ and FORS compressions.
 
-use circuits::blake::blake2s_u32s;
 use circuits::context::{Context, Var};
 use circuits::extract_bits::{combine_bits, extract_bits};
 use circuits::ivalue::IValue;
 use circuits::ops::{CircuitOps, add, cond_flip_u32, mul, sub};
-use circuits::utils::{le_u32s_from_bytes, select_by_index, words_from_bytes};
+use circuits::utils::select_by_index;
 use circuits::wrappers::{M31Wrapper, U32_N_BITS, U32_N_BYTES, U32Wrapper};
 use itertools::zip_eq;
-use starknet_pq_ledger_core::hash::domain_prefix;
-use starknet_pq_ledger_core::slh_blake2s::{
-    ADRS_WORDS, F_TAG, H_MSG_MGF1_TAG, H_MSG_TAG, H_TAG, T_TAG,
-};
+use starknet_pq_ledger_core::slh_blake2s::ADRS_WORDS;
 use starknet_pq_ledger_core::slh_dsa::{
-    AdrsType, FAST_128, LEN, LEN1, LEN2, LG_W, N, Params, SMALL_128, W,
+    AdrsType, FAST_128, LEN, LEN1, LEN2, LG_W, Params, SMALL_128, W,
 };
-use starknet_pq_ledger_core::{DIGEST_BYTES, DomainTag};
 
-use crate::byte_wires::{Bit, Byte, Limb, Word, assert_equal_words, half};
-use crate::slh_sha2::{self, Sha2Hashes};
-
-/// Words of an n-byte node.
-pub const NODE_WORDS: usize = N / U32_N_BYTES;
-
-/// An n-byte node as words.
-pub type NodeWords = [Word; NODE_WORDS];
-
-/// A public key in the circuit: PK.seed and PK.root.
-pub struct KeyWords {
-    pub pk_seed: NodeWords,
-    pub pk_root: NodeWords,
-}
-
-impl KeyWords {
-    /// The two halves, PK.seed and PK.root, of a 32-byte SLH public key's bytes.
-    pub fn from_bytes<Value: IValue>(context: &mut Context<Value>, public_key: &[Byte]) -> Self {
-        assert_eq!(public_key.len(), 2 * N, "PK.seed || PK.root");
-        let all = words_from_bytes(context, public_key);
-        Self {
-            pk_seed: std::array::from_fn(|index| all[index]),
-            pk_root: std::array::from_fn(|index| all[NODE_WORDS + index]),
-        }
-    }
-}
-
-/// Words of the ledger hash's framing of an 8-byte tag: the tag's length, then the tag.
-const TAG_PREFIX_WORDS: usize = 3;
-
-/// The tweakable hash functions F, H and T_l of the BLAKE2s instantiation, with their constant
-/// prefixes: the circuit's `Blake2sSlh`, under one PK.seed.
-struct Blake2sHashes {
-    pk_seed: NodeWords,
-    f_prefix: [Word; TAG_PREFIX_WORDS],
-    h_prefix: [Word; TAG_PREFIX_WORDS],
-    t_prefix: [Word; TAG_PREFIX_WORDS],
-}
-
-impl Blake2sHashes {
-    fn new<Value: IValue>(context: &mut Context<Value>, pk_seed: NodeWords) -> Self {
-        Self {
-            pk_seed,
-            f_prefix: tag_words(context, F_TAG),
-            h_prefix: tag_words(context, H_TAG),
-            t_prefix: tag_words(context, T_TAG),
-        }
-    }
-
-    /// `prefix || PK.seed || ADRS || values`, hashed and cut to n bytes.
-    fn hash<Value: IValue>(
-        &self,
-        context: &mut Context<Value>,
-        prefix: &[Word],
-        adrs: &[Word; ADRS_WORDS],
-        values: &[NodeWords],
-    ) -> NodeWords {
-        // The FIPS 205 `chain` is a function of this module, so the macro keeps its path.
-        let message: Vec<Word> =
-            itertools::chain!(prefix, &self.pk_seed, adrs, values.iter().flatten())
-                .copied()
-                .collect();
-        let num_bytes = message.len() * U32_N_BYTES;
-        let digest = blake2s_u32s(context, message, num_bytes);
-        std::array::from_fn(|index| digest.0[index])
-    }
-}
-
-/// The hash suite a signature is verified under: the circuit's `SlhHash`, under one PK.seed.
-enum Hashes {
-    Blake2s(Blake2sHashes),
-    Sha2(Sha2Hashes),
-}
-
-impl Hashes {
-    /// `H_msg(R, PK.seed, PK.root, M)` in words.
-    fn h_msg<Value: IValue>(
-        &self,
-        context: &mut Context<Value>,
-        params: &Params,
-        randomizer: &NodeWords,
-        key: &KeyWords,
-        message: &[Byte],
-    ) -> Vec<Word> {
-        match self {
-            Self::Blake2s(_) => h_msg(context, params, randomizer, key, message),
-            Self::Sha2(_) => slh_sha2::message_digest(context, params, randomizer, key, message),
-        }
-    }
-
-    /// `F(PK.seed, ADRS, M1)`: one chain step or one FORS leaf.
-    fn f<Value: IValue>(
-        &self,
-        context: &mut Context<Value>,
-        adrs: &[Word; ADRS_WORDS],
-        value: &NodeWords,
-    ) -> NodeWords {
-        match self {
-            Self::Blake2s(hashes) => {
-                hashes.hash(context, &hashes.f_prefix, adrs, std::slice::from_ref(value))
-            }
-            Self::Sha2(hashes) => hashes.hash(context, adrs, std::slice::from_ref(value)),
-        }
-    }
-
-    /// `H(PK.seed, ADRS, M2)`: a tree node from its two children.
-    fn h<Value: IValue>(
-        &self,
-        context: &mut Context<Value>,
-        adrs: &[Word; ADRS_WORDS],
-        left: &NodeWords,
-        right: &NodeWords,
-    ) -> NodeWords {
-        match self {
-            Self::Blake2s(hashes) => hashes.hash(context, &hashes.h_prefix, adrs, &[*left, *right]),
-            Self::Sha2(hashes) => hashes.hash(context, adrs, &[*left, *right]),
-        }
-    }
-
-    /// `T_l(PK.seed, ADRS, M_l)`: compression of l values, a WOTS+ key or the FORS roots.
-    fn t<Value: IValue>(
-        &self,
-        context: &mut Context<Value>,
-        adrs: &[Word; ADRS_WORDS],
-        values: &[NodeWords],
-    ) -> NodeWords {
-        match self {
-            Self::Blake2s(hashes) => hashes.hash(context, &hashes.t_prefix, adrs, values),
-            Self::Sha2(hashes) => hashes.hash(context, adrs, values),
-        }
-    }
-}
-
-/// The ledger hash's framing of `tag`, an 8-byte tag, as constant words.
-fn tag_words<Value: IValue>(
-    context: &mut Context<Value>,
-    tag: DomainTag,
-) -> [Word; TAG_PREFIX_WORDS] {
-    let prefix: [u8; U32_N_BYTES * TAG_PREFIX_WORDS] = domain_prefix(tag)
-        .try_into()
-        .expect("8-byte tags frame to three words");
-    let words: [u32; TAG_PREFIX_WORDS] = le_u32s_from_bytes(prefix);
-    words.map(|word| Word::const_u32(context, word))
-}
+use crate::slh_blake2s::Blake2sHashes;
+use crate::slh_sha2::Sha2Hashes;
+use crate::wires::{
+    Bit, Byte, KeyWords, Limb, NODE_WORDS, NodeWords, Word, assert_equal_words, half,
+};
 
 /// The address words that do not change along a tree: the first word, layer | type << 16, and
 /// the tree's two words.
@@ -248,6 +103,48 @@ fn parent_index<Value: IValue>(context: &mut Context<Value>, index: Limb, bit: B
     Limb::new_unsafe(mul(context, even_index, half))
 }
 
+/// The tweakable hashes and H_msg a signature is verified under: the circuit's `SlhHash`. A
+/// suite is built once per key, so F, H and T can reuse what depends only on PK.seed (the SHA2
+/// suite compresses its seed block once).
+pub(crate) trait SlhHashes {
+    /// The suite for the key whose PK.seed is `pk_seed`.
+    fn new<Value: IValue>(context: &mut Context<Value>, pk_seed: &NodeWords) -> Self;
+
+    /// `H_msg(R, PK.seed, PK.root, M)` in words, the last one's unused high bytes ignored.
+    fn h_msg<Value: IValue>(
+        context: &mut Context<Value>,
+        params: &Params,
+        randomizer: &NodeWords,
+        key: &KeyWords,
+        message: &[Byte],
+    ) -> Vec<Word>;
+
+    /// `F(PK.seed, ADRS, M1)`: one chain step or one FORS leaf.
+    fn f<Value: IValue>(
+        &self,
+        context: &mut Context<Value>,
+        adrs: &[Word; ADRS_WORDS],
+        value: &NodeWords,
+    ) -> NodeWords;
+
+    /// `H(PK.seed, ADRS, M2)`: a tree node from its two children.
+    fn h<Value: IValue>(
+        &self,
+        context: &mut Context<Value>,
+        adrs: &[Word; ADRS_WORDS],
+        left: &NodeWords,
+        right: &NodeWords,
+    ) -> NodeWords;
+
+    /// `T_l(PK.seed, ADRS, M_l)`: compression of l values, a WOTS+ key or the FORS roots.
+    fn t<Value: IValue>(
+        &self,
+        context: &mut Context<Value>,
+        adrs: &[Word; ADRS_WORDS],
+        values: &[NodeWords],
+    ) -> NodeWords;
+}
+
 /// Constrain a BLAKE2s signature under the parameter set fixed when the circuit is built.
 /// The witness cannot choose the parameter set.
 ///
@@ -265,8 +162,7 @@ pub fn verify_blake2s_signature<Value: IValue>(
         matches!(*params, SMALL_128 | FAST_128),
         "unsupported SLH parameters"
     );
-    let hashes = Hashes::Blake2s(Blake2sHashes::new(context, key.pk_seed));
-    verify_signature(context, params, key, signature, message, &hashes);
+    verify_signature::<_, Blake2sHashes>(context, params, key, signature, message);
 }
 
 /// Constrain an SLH-DSA-SHA2-128s signature over the complete FIPS 205 message.
@@ -280,18 +176,16 @@ pub fn verify_sha2_128s_signature<Value: IValue>(
     signature: &[Word],
     message: &[Byte],
 ) {
-    let hashes = Hashes::Sha2(Sha2Hashes::new(context, &key.pk_seed));
-    verify_signature(context, &SMALL_128, key, signature, message, &hashes);
+    verify_signature::<_, Sha2Hashes>(context, &SMALL_128, key, signature, message);
 }
 
-/// FIPS 205 Algorithm 20, `slh_verify_internal`, under `hashes`.
-fn verify_signature<Value: IValue>(
+/// FIPS 205 Algorithm 20, `slh_verify_internal`, under the hash suite `Hashes`.
+fn verify_signature<Value: IValue, Hashes: SlhHashes>(
     context: &mut Context<Value>,
     params: &Params,
     key: &KeyWords,
     signature: &[Word],
     message: &[Byte],
-    hashes: &Hashes,
 ) {
     assert_eq!(
         signature.len(),
@@ -307,68 +201,20 @@ fn verify_signature<Value: IValue>(
     let (fors_signature, ht_signature) =
         rest.split_at(params.fors_trees * (1 + params.fors_height));
 
-    let digest = hashes.h_msg(context, params, randomizer, key, message);
+    // The suite's wires come before H_msg's: the leaf's pinned keys fix this order.
+    let hashes = Hashes::new(context, &key.pk_seed);
+    let digest = Hashes::h_msg(context, params, randomizer, key, message);
     let split_digest = split_digest(context, params, &digest);
-    let fors_pk = fors_pk_from_sig(context, params, hashes, fors_signature, &split_digest);
+    let fors_pk = fors_pk_from_sig(context, params, &hashes, fors_signature, &split_digest);
     let root = ht_root(
         context,
         params,
-        hashes,
+        &hashes,
         ht_signature,
         &fors_pk,
         &split_digest,
     );
     assert_equal_words(context, &root, &key.pk_root);
-}
-
-/// `H_msg(R, PK.seed, PK.root, M)` as `Blake2sSlh::h_msg` computes it, in words, with any unused
-/// high bytes of the last word ignored. For 128f, both blocks come from MGF1, including the
-/// first 32 bytes. Its seed contains the initial digest, not the full message.
-fn h_msg<Value: IValue>(
-    context: &mut Context<Value>,
-    params: &Params,
-    randomizer: &NodeWords,
-    key: &KeyWords,
-    message: &[Byte],
-) -> Vec<Word> {
-    // The tag's framing and the three nodes are whole words, so the message starts on a word.
-    let prefix = tag_words(context, H_MSG_TAG);
-    let message_words = words_from_bytes(context, message);
-    // The FIPS 205 `chain` is a function of this module, so the macro keeps its path.
-    let input: Vec<Word> = itertools::chain!(
-        &prefix,
-        randomizer,
-        &key.pk_seed,
-        &key.pk_root,
-        &message_words,
-    )
-    .copied()
-    .collect();
-    let num_bytes = (input.len() - message_words.len()) * U32_N_BYTES + message.len();
-    let digest = blake2s_u32s(context, input, num_bytes);
-    if params.digest_bytes <= DIGEST_BYTES {
-        return digest.0.to_vec();
-    }
-
-    let prefix = tag_words(context, H_MSG_MGF1_TAG);
-    let mut output = Vec::new();
-    for counter in (0_u32..).take(params.digest_bytes.div_ceil(DIGEST_BYTES)) {
-        // The counter's four big-endian bytes, as BLAKE2s reads a word: little-endian.
-        let counter_word = Word::const_u32(context, counter.swap_bytes());
-        let block: Vec<Word> = itertools::chain!(
-            &prefix,
-            randomizer,
-            &key.pk_seed,
-            &digest.0,
-            [&counter_word],
-        )
-        .copied()
-        .collect();
-        let num_bytes = block.len() * U32_N_BYTES;
-        output.extend(blake2s_u32s(context, block, num_bytes).0);
-    }
-    output.truncate(params.digest_bytes.div_ceil(U32_N_BYTES));
-    output
 }
 
 /// What the message digest selects (FIPS 205 Algorithm 20, lines 6 to 9), as bits of the
@@ -424,7 +270,7 @@ fn split_digest<Value: IValue>(
 
 /// FIPS 205 Algorithm 17, `fors_pkFromSig`: the root of each FORS tree from its secret value and
 /// authentication path in `signature`, then T_k of the roots.
-fn fors_pk_from_sig<Value: IValue>(
+fn fors_pk_from_sig<Value: IValue, Hashes: SlhHashes>(
     context: &mut Context<Value>,
     params: &Params,
     hashes: &Hashes,
@@ -471,7 +317,7 @@ fn fors_pk_from_sig<Value: IValue>(
 
 /// FIPS 205 Algorithm 13, `ht_verify`, returning the root it computes: [`xmss_pk_from_sig`] at
 /// each layer from the bottom, each on the root of the layer below.
-fn ht_root<Value: IValue>(
+fn ht_root<Value: IValue, Hashes: SlhHashes>(
     context: &mut Context<Value>,
     params: &Params,
     hashes: &Hashes,
@@ -521,7 +367,7 @@ fn layer_position<'digest>(
 /// FIPS 205 Algorithm 11, `xmss_pkFromSig`: the root of the XMSS tree at `layer` and `tree_bits`
 /// from the WOTS+ signature of `message` under its leaf `leaf_bits` and the authentication path
 /// to the root, both in `signature`.
-fn xmss_pk_from_sig<Value: IValue>(
+fn xmss_pk_from_sig<Value: IValue, Hashes: SlhHashes>(
     context: &mut Context<Value>,
     hashes: &Hashes,
     layer: u16,
@@ -547,7 +393,7 @@ fn xmss_pk_from_sig<Value: IValue>(
 
 /// FIPS 205 Algorithm 8, `wots_pkFromSig`: every chain of `signature` run to its end under key
 /// pair `leaf` of the tree, then T_len of the ends.
-fn wots_pk_from_sig<Value: IValue>(
+fn wots_pk_from_sig<Value: IValue, Hashes: SlhHashes>(
     context: &mut Context<Value>,
     hashes: &Hashes,
     layer: u16,
@@ -577,7 +423,7 @@ fn wots_pk_from_sig<Value: IValue>(
 /// FIPS 205 Algorithm 5, `chain`, from `value` at hash address `digit` for w − 1 − `digit` steps,
 /// as a circuit runs it: all w − 1 steps, at hash addresses `digit` to `digit + w − 2`, then the
 /// value after as many of them as the digit says ([`select_chain_end`]).
-fn chain<Value: IValue>(
+fn chain<Value: IValue, Hashes: SlhHashes>(
     context: &mut Context<Value>,
     hashes: &Hashes,
     chain_address: &TreeAddress,

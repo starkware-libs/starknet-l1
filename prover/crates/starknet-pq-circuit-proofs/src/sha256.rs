@@ -1,26 +1,39 @@
-//! SHA-256 compression, FIPS 180-4 sections 4.1.2, 4.2.2, 5.3.3 and 6.2.2.
+//! SHA-256, FIPS 180-4 sections 4.1.2, 4.2.2, 5.1.1, 5.3.3 and 6.2.2: padding, and compression
+//! of each block.
 //!
 //! A word is two range-checked 16-bit limbs in a single wire. The circuit uses the
 //! prover's three-input XOR gate for Boolean operations. All shifts, rotations and
-//! carries are constrained. The caller supplies the padded message in big-endian words.
+//! carries are constrained. A block's bytes are read as big-endian words.
 
 use circuits::blake::triple_xor;
 use circuits::context::{Context, Var};
 use circuits::extract_bits::extract_bits;
 use circuits::ivalue::{IValue, qm31_from_u32s};
-use circuits::ops::{Guess, add, eq, mul, pointwise_mul, sub};
-use circuits::wrappers::M31Wrapper;
+use circuits::ops::{Constant, Guess, add, eq, mul, pointwise_mul, sub};
+use circuits::wrappers::{M31Wrapper, U8Wrapper, U32_N_BYTES};
 use itertools::zip_eq;
 
-use crate::byte_wires::{Limb, Word, half};
+use crate::wires::{Byte, Limb, Word, constant_bytes, half, word_bytes};
+
+/// Bytes of a block (FIPS 180-4 section 5.1.1).
+pub(crate) const BLOCK_BYTES: usize = 64;
+
+/// Bytes of the message's length in bits, which ends the padding.
+const LENGTH_BYTES: usize = size_of::<u64>();
+
+/// Words of the chaining state.
+const STATE_WORDS: usize = 8;
+
+/// The chaining state between blocks.
+pub(crate) type State = [Word; STATE_WORDS];
 
 /// SHA-256 starts the first block with these eight words (FIPS 180-4 section 5.3.3).
-pub const INITIAL_STATE: [u32; 8] = [
+const INITIAL_STATE: [u32; STATE_WORDS] = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
 
 /// SHA-256 emits eight 32-bit words.
-pub const DIGEST_BYTES: usize = INITIAL_STATE.len() * size_of::<u32>();
+pub(crate) const DIGEST_BYTES: usize = STATE_WORDS * U32_N_BYTES;
 
 // FIPS 180-4 section 4.2.2.
 const ROUND_CONSTANTS: [u32; 64] = [
@@ -34,13 +47,72 @@ const ROUND_CONSTANTS: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
+/// SHA-256 of `message`.
+pub(crate) fn hash<Value: IValue>(
+    context: &mut Context<Value>,
+    message: Vec<Byte>,
+) -> [Byte; DIGEST_BYTES] {
+    let state = initial_state(context);
+    finish(context, state, 0, message)
+}
+
+/// SHA-256 of a message whose first `num_compressed_blocks` blocks `state` holds the
+/// compression of, from `rest`, the bytes after them.
+pub(crate) fn finish<Value: IValue>(
+    context: &mut Context<Value>,
+    mut state: State,
+    num_compressed_blocks: usize,
+    mut rest: Vec<Byte>,
+) -> [Byte; DIGEST_BYTES] {
+    let bit_length = num_compressed_blocks
+        .checked_mul(BLOCK_BYTES)
+        .and_then(|num_bytes| num_bytes.checked_add(rest.len()))
+        .and_then(|num_bytes| u64::try_from(num_bytes).ok())
+        .and_then(|num_bytes| num_bytes.checked_mul(8))
+        .expect("a circuit's message fits the SHA-256 length field");
+    rest.push(U8Wrapper::from(0x80).constant(context));
+    let zero = U8Wrapper::from(0).constant(context);
+    while rest.len() % BLOCK_BYTES != BLOCK_BYTES - LENGTH_BYTES {
+        rest.push(zero);
+    }
+    rest.extend(constant_bytes(context, &bit_length.to_be_bytes()));
+    let (blocks, remainder) = rest.as_chunks::<BLOCK_BYTES>();
+    assert!(remainder.is_empty(), "the padding ends on a block");
+    for block in blocks {
+        state = compress_block(context, state, block);
+    }
+    let digest: Vec<Byte> = state
+        .into_iter()
+        .flat_map(|word| word_bytes(context, word).into_iter().rev())
+        .collect();
+    digest.try_into().expect("eight words of four bytes")
+}
+
+/// The state SHA-256 starts from, as constant words.
+pub(crate) fn initial_state<Value: IValue>(context: &mut Context<Value>) -> State {
+    INITIAL_STATE.map(|word| Word::const_u32(context, word))
+}
+
+/// Compresses `block`, its bytes read as big-endian words.
+pub(crate) fn compress_block<Value: IValue>(
+    context: &mut Context<Value>,
+    state: State,
+    block: &[Byte; BLOCK_BYTES],
+) -> State {
+    let (chunks, []) = block.as_chunks::<U32_N_BYTES>() else {
+        unreachable!("a block is a whole number of words");
+    };
+    let message = std::array::from_fn(|index| {
+        let mut bytes = chunks[index];
+        bytes.reverse();
+        Word::from_bytes(context, bytes)
+    });
+    compress(context, state, message)
+}
+
 /// Constrain one compression and return the chaining state for the next block.
 /// Each input word must already have two range-checked limbs.
-pub fn compress<Value: IValue>(
-    context: &mut Context<Value>,
-    state: [Word; 8],
-    block: [Word; 16],
-) -> [Word; 8] {
+fn compress<Value: IValue>(context: &mut Context<Value>, state: State, block: [Word; 16]) -> State {
     // Names and round order follow FIPS 180-4 section 6.2.2.
     let mut schedule = [block[0]; 64];
     schedule[..16].copy_from_slice(&block);

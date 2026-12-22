@@ -17,12 +17,15 @@
 //! proofs of several lists become one proof of the same size, whose output a verifier
 //! recomputes from the lists' outputs in the order they were combined.
 //!
-//! - `byte_wires`: the byte, word, limb and bit aliases, constant bytes, equality of words, and
-//!   `half`.
-//! - `sha256`: SHA-256 compression on constrained words.
+//! - `wires`: the wire types the circuits share and the gadgets that make and compare them: the
+//!   byte, word, limb and bit aliases, an SLH node and public key as words, constant bytes, the
+//!   bytes of a word, equality of words, and `half`, the inverse of two.
+//! - `sha256`: SHA-256 on constrained bytes and words, its padding and block compression.
 //! - `ledger_hash`: the protocol's hash in the circuit, the one place that follows it.
-//! - `slh_sha2`: SHA2 message and tree hashes with compressed addresses for SLH-DSA.
-//! - `slh_circuit`: SLH-BLAKE2s-128s and 128f and SLH-DSA-SHA2-128s signature constraints.
+//! - `slh_blake2s` and `slh_sha2`: the BLAKE2s and SHA2 hash suites of SLH-DSA, each the
+//!   verifier's `SlhHashes`.
+//! - `slh_circuit`: SLH-BLAKE2s-128s and 128f and SLH-DSA-SHA2-128s signature constraints,
+//!   generic over the hash suite (`SlhHashes`).
 //!   The proof tree uses SLH-BLAKE2s-128s.
 //! - `tx_signature`: [`TxSignature`], a signature for a proof to cover, and its entry. The
 //!   entries and the digest of a list of them are the peer protocol's
@@ -39,14 +42,15 @@
 
 mod authorization_circuit;
 mod authorization_prover;
-pub mod byte_wires;
 mod ledger_hash;
-pub mod sha256;
+mod sha256;
+mod slh_blake2s;
 pub mod slh_circuit;
 mod slh_sha2;
 mod stwo_backend;
 mod tree_circuits;
 mod tx_signature;
+pub mod wires;
 
 pub use authorization_prover::{AuthorizationProver, CombinedSide, ProofInProgress, ProveError};
 pub use starknet_pq_proof_verifier::{

@@ -31,17 +31,14 @@ use circuits::wrappers::{U8Wrapper, U32_N_BYTES};
 use itertools::chain;
 use starknet_pq_ledger_core::authorization::TX_AUTHORIZATION_CONTEXT;
 use starknet_pq_ledger_core::domain_tags::{ADDRESS_TAG, AUTHORIZATION_LIST_TAG};
-use starknet_pq_ledger_core::slh_dsa::{N, SMALL_128, pure_message};
+use starknet_pq_ledger_core::slh_dsa::{SMALL_128, pure_message};
 use starknet_pq_ledger_core::{DIGEST_BYTES, Encode, SignatureScheme};
 use stwo::core::fields::qm31::QM31;
 
-use crate::byte_wires::{Byte, Word, assert_equal_words, constant_bytes};
 use crate::ledger_hash::ledger_hash;
-use crate::slh_circuit::{KeyWords, verify_blake2s_signature};
+use crate::slh_circuit::verify_blake2s_signature;
 use crate::tx_signature::TxSignature;
-
-/// Bytes of an SLH-BLAKE2s-128s public key: PK.seed || PK.root, n bytes each.
-const PUBLIC_KEY_BYTES: usize = 2 * N;
+use crate::wires::{Byte, KeyWords, PUBLIC_KEY_BYTES, Word, assert_equal_words, constant_bytes};
 
 /// Bytes of an SLH-BLAKE2s-128s signature.
 const SIGNATURE_BYTES: usize = SMALL_128.signature_bytes();
