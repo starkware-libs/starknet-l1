@@ -1,4 +1,4 @@
-# Gas pricing (draft)
+# Gas pricing
 
 **A standard payment costs 155,196 gas.** Three SLH-BLAKE2s-128s keys sign an
 immediate transfer to two existing accounts. The sender has one watchtower

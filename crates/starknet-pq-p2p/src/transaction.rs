@@ -3,7 +3,7 @@
 
 pub use starknet_pq_ledger_core::transaction::{MAX_TX_BODY_BYTES, Transaction};
 pub use starknet_pq_ledger_core::{
-    Action, Amount, Nonce, SignatureScheme, Transfer, Transfers, TxBody, action_least_gas,
+    Action, Amount, Nonce, SignatureScheme, Transfer, Transfers, TxBody,
 };
 
 use crate::hash::AuthorizationDigest;

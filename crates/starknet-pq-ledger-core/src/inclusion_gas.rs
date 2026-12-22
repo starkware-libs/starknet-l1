@@ -1,12 +1,12 @@
 //! Inclusion charges for block execution, replay and fee estimates (working design,
 //! item 30). The caller authorizes the transaction and resolves its state.
 
-use crate::gas::BODY_BYTE_GAS;
 use crate::{
     Action, GasAmount, MAX_WATCHERS, OverCapError, PolicyRef, PublicKey, RoleLists,
     SignatureScheme, TxBody,
 };
 
+const BODY_BYTE_GAS: GasAmount = GasAmount(16);
 const SIGNATURE_BYTE: GasAmount = GasAmount(1);
 const SENDER_UPDATE: GasAmount = GasAmount(1_000);
 const POLICY_READ: GasAmount = GasAmount(500);
@@ -147,7 +147,8 @@ fn signer_gas(scheme: SignatureScheme) -> GasAmount {
     ])
 }
 
-fn max_watchers(action: &Action, guardian: bool) -> usize {
+/// Maximum distinct watcher reads for this action and its signing roles.
+pub(crate) fn max_watchers(action: &Action, guardian: bool) -> usize {
     // Resolving a pending change can read the old policy's watchers, then use
     // the new policy's watchers for the action's delay. Alerts skip the delay.
     // A signing guardian can add one more set for its own pending change.
