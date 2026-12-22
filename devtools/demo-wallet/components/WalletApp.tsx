@@ -1401,7 +1401,6 @@ export function WalletApp() {
           faucetIndex={people.faucet}
           blockIntervalSeconds={network.blockIntervalSeconds}
           me={active}
-          meExists={myAccount?.exists ?? false}
           onClose={() => setSheet(undefined)}
           onMinted={(entry) => setSent((previous) => withSent(previous, entry))}
         />

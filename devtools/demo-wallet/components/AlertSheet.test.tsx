@@ -206,7 +206,7 @@ describe("AlertSheet", () => {
     const signAction = vi.fn().mockResolvedValue(signed);
     const props = sheetProps({ previewAction, signAction }, accountJson({ level: "two_hours", level_set_at: "1000" }));
     const api = props.api;
-    vi.spyOn(api, "head").mockResolvedValue({ hash: TOWER, height: 50, timestamp: 8200 });
+    vi.spyOn(api, "head").mockResolvedValue({ hash: "0x" + "22".repeat(32), height: 119, timestamp: 8200 });
     render(<AlertSheet {...props} timestamp={8200} />);
     fireEvent.click(screen.getByLabelText("Clear alert"));
     fireEvent.click(screen.getByRole("button", { name: "Review" }));

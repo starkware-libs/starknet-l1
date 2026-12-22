@@ -120,7 +120,8 @@ export function RecoverSheet(props: RecoverSheetProps) {
     try {
       if (!guardian) return fail("This wallet cannot sign as this account's guardian.");
       // Read now, not at the last poll: the nonce and the policy may have moved.
-      const [mine, { timestamp: now }] = await Promise.all([props.api.account(props.me.address), props.api.head()]);
+      const { timestamp: now, hash } = await props.api.head();
+      const mine = await props.api.account(props.me.address, hash);
       const current = withOwnerKey(mine.policyState.inForce, props.me.keySlot);
       if (current.guardian !== guardian.address) {
         return fail("The guardian in force differs from this wallet's signing keys. Refresh the account.");

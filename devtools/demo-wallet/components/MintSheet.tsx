@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { type ActiveAccount, fundedKeyRef } from "@/lib/accounts";
 import { describeAmountInputError, formatAmount, formatStrkValue, parseAmountInput } from "@/lib/amounts";
 import { DEFAULT_MINT_AMOUNT, MAX_MINT_AMOUNT, MAX_MINT_ATTEMPTS, isFaucetBusy } from "@/lib/faucet";
-import type { AccountState, FeeParams, NodeApi } from "@/lib/nodeApi";
+import { accountIn, type AccountState, type FeeParams, type NodeApi } from "@/lib/nodeApi";
 import { type SentTransaction, describeSent } from "@/lib/sentLog";
 import type { SignerClient } from "@/lib/signer/signerClient";
 import { waitForNewHead } from "@/lib/waitForHead";
@@ -24,8 +24,6 @@ interface MintSheetProps {
   blockIntervalSeconds: number;
   /** The account that receives the mint. */
   me: ActiveAccount;
-  /** Whether that account has a record yet: a first mint creates it. */
-  meExists: boolean;
   onClose: () => void;
   onMinted: (sent: SentTransaction) => void;
 }
@@ -101,7 +99,8 @@ export function MintSheet(props: MintSheetProps) {
     try {
       for (let attempt = 1; attempt <= MAX_MINT_ATTEMPTS; attempt++) {
         const head = await props.api.head();
-        const faucetState = await props.api.account(faucet.address);
+        const states = await props.api.accounts([faucet.address, props.me.address], head.hash);
+        const faucetState = accountIn(states, faucet.address);
         const request = {
           network: props.networkId,
           nonce: faucetState.nonce,
@@ -111,7 +110,7 @@ export function MintSheet(props: MintSheetProps) {
         const preview = await props.signer.previewTransfer(
           faucetKey,
           request,
-          props.meExists ? [] : [props.me.address],
+          accountIn(states, props.me.address).exists ? [] : [props.me.address],
           faucetState.balance,
         );
         if (preview.balanceAfter === null) {

@@ -267,7 +267,8 @@ function PolicyEditor(props: PolicySheetProps) {
     setStep({ kind: "form", error: undefined, busy: true });
     const warnings: string[] = [];
     try {
-      const [mine, { timestamp: now }] = await Promise.all([props.api.account(props.me.address), props.api.head()]);
+      const { timestamp: now, hash } = await props.api.head();
+      const mine = await props.api.account(props.me.address, hash);
       const current = mine.policyState;
       if (JSON.stringify(withOwnerKey(current.inForce, props.me.keySlot)) !== JSON.stringify(policy)) {
         return fail("The policy changed. Reopen Policy to review the current rules.");
@@ -316,7 +317,7 @@ function PolicyEditor(props: PolicySheetProps) {
           (proposedPolicy.guardian !== policy.guardian ||
            proposedPolicy.transferTriplets.some((row) => row.guardianRequired) ||
            proposedPolicy.changePolicyTriplets.some((row) => row.guardianRequired))) {
-        await props.guardians.resolve(proposedPolicy.guardian);
+        await props.guardians.resolve(proposedPolicy.guardian, undefined, mine.headHash);
       }
       const plan = await prepareSigning(props, mine, request);
       const preview = await plan.preview();

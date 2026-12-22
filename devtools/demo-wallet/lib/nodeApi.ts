@@ -192,11 +192,8 @@ export interface BlockRelease {
   outcome: (typeof RELEASE_OUTCOMES)[number];
 }
 
-/**
- * The most releases the wallet reads from one block: far more than a block's release gas pays
- * for, so only a malformed answer has more.
- */
-export const MAX_BLOCK_RELEASES = 10_000;
+/** A 450M release budget can examine at most 45,000 rows at 10,000 gas each. */
+export const MAX_BLOCK_RELEASES = 45_000;
 
 /** What a read of several blocks found. */
 export interface BlockReads {
@@ -365,17 +362,17 @@ export class NodeApi {
   }
 
   /** The account at `address`. Throws a `NodeApiError` when the read fails. */
-  async account(address: string): Promise<AccountState> {
-    return accountIn(await this.accounts([address]), address);
+  async account(address: string, at?: string): Promise<AccountState> {
+    return accountIn(await this.accounts([address], at), address);
   }
 
   /**
    * Every address's account, read in batches of at most `MAX_BATCH_CALLS`. A failed read maps to
    * its error.
    */
-  async accounts(addresses: string[]): Promise<Map<string, AccountState | NodeApiError>> {
+  async accounts(addresses: string[], at?: string): Promise<Map<string, AccountState | NodeApiError>> {
     const outcomes = await this.batch(
-      addresses.map((address) => ({ method: "spq_getAccount", params: { address } })),
+      addresses.map((address) => ({ method: "spq_getAccount", params: { address, at } })),
     );
     const accounts = new Map<string, AccountState | NodeApiError>();
     addresses.forEach((address, index) => {
@@ -387,7 +384,11 @@ export class NodeApi {
       } else {
         // A malformed result is that address's error, not the whole read's.
         try {
-          accounts.set(address, parseAccount(address, outcome.result));
+          const account = parseAccount(address, outcome.result);
+          if (at !== undefined && account.headHash !== at) {
+            throw new NodeApiError(-32603, "The head changed. Review again.", account.headHash);
+          }
+          accounts.set(address, account);
         } catch (error) {
           accounts.set(address, asNodeApiError(error));
         }

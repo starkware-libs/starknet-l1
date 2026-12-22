@@ -100,7 +100,7 @@ function node(account: unknown, error?: { code: number; message: string }, edgeR
     }
     const answers = calls.map((call) => {
       if (call.method === "spq_getHead") {
-        return { jsonrpc: "2.0", id: call.id, result: { hash: ME, height: "119", timestamp: "1050" } };
+        return { jsonrpc: "2.0", id: call.id, result: { hash: "0x" + "22".repeat(32), height: "119", timestamp: "1050" } };
       }
       if (call.method === "spq_submitTransaction") {
         keptAtSubmit = onKeep?.mock.calls.map((each) => each[0]);

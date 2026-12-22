@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ActiveAccount, ReplacementKey } from "@/lib/accounts";
+import type { GuardianWallet } from "@/lib/guardian";
 import { type AccountState, DELAY_NAMES, type FeeParams, NodeApi, parseAccount } from "@/lib/nodeApi";
 import type { SentTransaction } from "@/lib/sentLog";
 import type { ActionPreview, SignedAction } from "@/lib/signer/protocol";
@@ -81,7 +82,7 @@ function node(account: unknown, error?: { code: number; message: string; data?: 
     const calls = [JSON.parse(String(init?.body))].flat() as { id: number; method: string; params?: { address?: string } }[];
     const answers = calls.map((call) => {
       if (call.method === "spq_getHead") {
-        return { jsonrpc: "2.0", id: call.id, result: { hash: ME, height: "119", timestamp: "1050" } };
+        return { jsonrpc: "2.0", id: call.id, result: { hash: "0x" + "22".repeat(32), height: "119", timestamp: "1050" } };
       }
       if (call.method === "spq_getTransactionStatus") {
         return { jsonrpc: "2.0", id: call.id, result: { head: { hash: "0x" + "22".repeat(32), height: "119" }, inclusion: null } };
@@ -225,6 +226,29 @@ describe("PolicySheet", () => {
         changePolicyTriplets: [{ guardianRequired: false, ownerThreshold: 1 }],
       } },
     });
+  });
+
+  it("resolves the proposed guardian at the sender's fresh review head", async () => {
+    const account = accountJson(null, 0);
+    const props = sheetProps(signerMock(), alone, account);
+    const guardians: GuardianWallet = {
+      api: props.api, signer: props.signer,
+      network: {
+        apiVersion: "1", networkId: 1, genesisHash: ME, schemes: [scheme], txVersions: [1],
+        blockIntervalSeconds: 20, maxFutureTimestampSeconds: 60, fundedAccounts: 2,
+        feeParams: PARAMS, nodeCommit: undefined,
+      },
+      resolve: vi.fn().mockResolvedValue({ address: TOWER, label: "Tower", keys: [], threshold: 1 }),
+    };
+    const previousAccount = { ...props.myAccount, headHash: "0x" + "21".repeat(32) };
+    render(<PolicySheet {...props} myAccount={previousAccount} guardians={guardians} />);
+    click("Security");
+    fireEvent.change(screen.getByLabelText("Guardian address"), { target: { value: TOWER } });
+    click("Use");
+    fireEvent.click(await screen.findByLabelText("Co-sign transfers"));
+    click("Review changes");
+    await screen.findByRole("button", { name: "Confirm" });
+    expect(guardians.resolve).toHaveBeenCalledWith(TOWER, undefined, account.head.hash);
   });
 
   it("changes a guardian with the previous guardian's signature", async () => {

@@ -214,6 +214,9 @@ export function SendSheet(props: SendSheetProps) {
       ]);
       const read = (address: string): AccountState => accountIn(accounts, address);
       const mine = read(props.me.address);
+      if (recipients.some((address) => read(address).headHash !== mine.headHash)) {
+        return fail("The head changed. Review again.");
+      }
       const hasPending = props.submission?.nonce === mine.nonce;
       const pendingError = pendingStop(hasPending, props.checksOff || props.submission?.status !== undefined, warnings);
       if (pendingError !== undefined) return fail(pendingError);

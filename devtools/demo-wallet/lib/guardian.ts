@@ -38,7 +38,7 @@ export interface GuardianWallet {
   network: NetworkInfo;
   api: NodeApi;
   signer: SignerClient;
-  resolve: (address: string, index?: number) => Promise<ResolvedGuardian>;
+  resolve: (address: string, index?: number, at?: string) => Promise<ResolvedGuardian>;
 }
 
 /** The number of signatures `policy`'s account approves with as a guardian. */
@@ -91,8 +91,8 @@ export function guardianWallet(
   own: OwnAccount[],
   replacements: ReplacementKey[],
 ): GuardianWallet {
-  async function resolve(address: string, index?: number): Promise<ResolvedGuardian> {
-    const { inForce: policy, historyWatchers } = (await api.account(address)).policyState;
+  async function resolve(address: string, index?: number, at?: string): Promise<ResolvedGuardian> {
+    const { inForce: policy, historyWatchers } = (await api.account(address, at)).policyState;
     const threshold = guardianThreshold(policy);
     const storage = networkKey(network.networkId, network.genesisHash, "guardian-" + address);
     const guess = index ?? funded.get(address) ?? loadJson<number>(storage, -1);
@@ -277,7 +277,7 @@ export async function prepareSigning(
   // Without a guardian wallet to read the guardian's policy, the keys the account carries for
   // its guardian are as many as it approves with.
   const guardian: ResolvedGuardian = guardians
-    ? await guardians.resolve(address)
+    ? await guardians.resolve(address, undefined, mine.headHash)
     : { ...me.guardian, threshold: me.guardian.keys.length };
   const counts = { numOwnerSignatures: owners.length, numGuardianSignatures: guardian.threshold };
   if (guardian.keys.length) {
@@ -353,6 +353,10 @@ export async function reviewRequest(wallet: GuardianWallet, file: File, me: Acti
   if (tx.senderSigners.length || tx.guardianSigners.length || tx.tripletIndex === null || tx.action === "alert") {
     throw new Error("Choose an unsigned transfer or policy request.");
   }
+  const { minPrice, maxPrice } = network.feeParams;
+  if (BigInt(tx.price) < BigInt(minPrice) || BigInt(tx.price) > BigInt(maxPrice)) {
+    throw new Error("The requested gas price is outside the network limits.");
+  }
   const account = await api.account(tx.sender);
   const fresh = senderCheck(api, account);
   const current = account.policyState.inForce;
@@ -376,7 +380,7 @@ export async function reviewRequest(wallet: GuardianWallet, file: File, me: Acti
       ? { kind: "changePolicy", tripletIndex, proposedPolicy: tx.proposedPolicy }
       : { kind: "transfers", tripletIndex, transfers: tx.transfers },
   };
-  const guardian = await wallet.resolve(me.address);
+  const guardian = await wallet.resolve(me.address, undefined, account.headHash);
   const keys = guardian.keys;
   const [key] = keys;
   if (!key) {
@@ -387,7 +391,7 @@ export async function reviewRequest(wallet: GuardianWallet, file: File, me: Acti
     );
   }
   const recipients = tx.transfers.map((t) => t.recipient);
-  const states = recipients.length ? await api.accounts(recipients) : new Map();
+  const states = recipients.length ? await api.accounts(recipients, account.headHash) : new Map();
   const newRecipients = recipients.filter((address) => !accountIn(states, address).exists);
   const alert = tx.action === "transfer" ? await followedAlertStep(api, account) : undefined;
   const owners = requiredSlots(network.schemes, current, row.ownerThreshold);

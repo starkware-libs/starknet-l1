@@ -153,7 +153,7 @@ export async function followedAlertStep(
 ): Promise<number | undefined> {
   const policyState = account.policyState;
   if (policyState.inForce.watchers.length === 0) return undefined;
-  const towers = await api.accounts(policyState.inForce.watchers);
+  const towers = await api.accounts(policyState.inForce.watchers, account.headHash);
   const alerts = policyState.inForce.watchers.map((address) => accountIn(towers, address).alert);
   return longestActiveStep(alerts);
 }

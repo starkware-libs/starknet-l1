@@ -426,6 +426,14 @@ describe("NodeApi", () => {
     expect(submitEndpoint("https://node.test/v0/")).toBe("https://node.test/v0/submit");
   });
 
+  it("pins account reads to the requested head and rejects a mismatched response", async () => {
+    const { batches, fetchImpl } = nodeFetch(() => ({ result: accountAnswer() }));
+    const api = new NodeApi(endpoint, fetchImpl);
+    expect(await api.account("0x01", hash)).toEqual(accountRead("0x01"));
+    expect(batches[0]?.[0]?.params).toEqual({ address: "0x01", at: hash });
+    await expect(api.account("0x01", "0x" + "ff".repeat(32))).rejects.toThrow("The head changed");
+  });
+
   it("reads every account of a list in one batch", async () => {
     const { batches, fetchImpl } = nodeFetch((_method, params) =>
       params?.address === "0x02"

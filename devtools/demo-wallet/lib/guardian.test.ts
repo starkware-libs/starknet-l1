@@ -241,6 +241,23 @@ describe("guardian approval", () => {
     expect(signAction).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["1", "10"])("previews an unsigned request at the inclusive price limit (%s)", async (price) => {
+    const { guardians, tx, previewAction } = fixture();
+    tx.guardianSigners = [];
+    tx.price = price;
+    const wallet = { ...guardians, resolve: () => guardians.resolve(address, 506) };
+    await reviewRequest(wallet, file(), { ...me, address });
+    expect(previewAction).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ price }), expect.anything());
+  });
+
+  it.each(["0", "11"])("refuses an unsigned request outside the price range (%s)", async (price) => {
+    const { guardians, tx, previewAction } = fixture();
+    tx.guardianSigners = [];
+    tx.price = price;
+    await expect(reviewRequest(guardians, file(), { ...me, address })).rejects.toThrow("gas price");
+    expect(previewAction).not.toHaveBeenCalled();
+  });
+
   it("prices the required owner slot as guardian and leaves an ambiguous subset pending", async () => {
     const { guardians, tx, sender, previewAction } = fixture();
     tx.guardianSigners = [];
@@ -261,12 +278,14 @@ describe("guardian approval", () => {
 
   it("only lets the current guardian approve an unsigned request under a matching rule", async () => {
     const { guardians, tx, sender, signAction } = fixture();
+    const accounts = vi.spyOn(guardians.api, "accounts");
     const selected = { ...me, address };
     const wallet = { ...guardians, resolve: () => guardians.resolve(address, 506) };
     await expect(reviewRequest(wallet, file(), selected)).rejects.toThrow("unsigned");
     tx.guardianSigners = [];
     await expect(reviewRequest(wallet, file(), me)).rejects.toThrow("active guardian");
     const review = await reviewRequest(wallet, file(), selected);
+    expect(accounts).toHaveBeenCalledWith([hex("33")], sender.headHash);
     expect(review.preview).toMatchObject({ estimatedFee: "205488", maxFee: "285488" });
     sender.policyState.inForce = { ...sender.policyState.inForce, transferTriplets: initialPolicy().transferTriplets };
     await expect(review.approve()).rejects.toThrow("policy changed");

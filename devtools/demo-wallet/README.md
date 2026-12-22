@@ -61,13 +61,16 @@ sign here or in a second wallet.
 The wallet displays amounts in STRK. Enter STRK in Send, pasted lists and Mint, with up to
 18 decimal places. The signer and node use integer base units (10¹⁸ per STRK).
 The wallet bids the network minimum per gas. Inclusion charges that rate times the gas
-used. Send shows both the estimated fee and the maximum if the transfer waits and all
-recipients need new records.
+used. Review shows an estimated fee and a maximum fee. The estimate uses the actual
+signing keys, policy, watchtowers and recipient records at one chain head. The
+maximum covers changes in state before inclusion for those same signing keys.
+For an external approval, the wallet estimates fees when the policy determines the
+signing keys. Otherwise fees stay pending. It recalculates after verifying the approval.
 
 - **Addresses.** An address is the hash of the original public key. Genesis funds only
   the faucet and the simulator source. Other accounts start empty with one key,
-  no guardian and no delay. A single-signature payment to an existing
-  recipient costs 52,744 gas without metadata and 53,256 with it.
+  no guardian and no delay. A payment with one SLH-BLAKE2s-128s key to an existing
+  recipient costs 52,660 gas without metadata and 53,172 with it.
 - **Accounts made in the browser.** The wallet draws the seed with `crypto.getRandomValues`
   and stores it in this browser, with the address the seed gives. When the network accepts
   several signature schemes, pick one beside **Create an account** for the first account.
@@ -275,16 +278,12 @@ and run:
 node scripts/verify-devnet.mjs
 ```
 
-It uses the faucet to fund a new account, sends two payments, then funds a test account
-and sends a delayed transfer co-signed by
-account 0, and checks that each is included at the gas the signer previewed and that the
-co-signed one queues the largest possible amount while paying just the fee.
-Resubmitting the active policy cancels it.
-The new account follows a fresh account that opts into watcher authority.
-The script raises a two-hour alert and checks that the follower's payment
-is scheduled for exactly two hours after inclusion. Last, an account of twelve keys whose transfer
-rule asks all twelve and a guardian of six keys that approves with all six pay, and the script
-checks the payment's gas against the preview for those counts.
+The script compares the signed wallet preview with the actual debit for first and
+repeat payments, delayed transfers, alerts, policy changes, recovery and key rotation.
+It checks that a co-signed transfer queues the largest possible amount and charges
+only the fee at inclusion. It also checks a three-key payment to two existing
+recipients with one watchtower, the two-hour delay after an alert, and a payment
+with twelve owner keys and six guardian keys.
 Pass the node API URL as the script argument for a different endpoint.
 
 ## Deploy on Vercel

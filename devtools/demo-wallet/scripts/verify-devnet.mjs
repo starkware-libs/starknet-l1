@@ -4,7 +4,7 @@
 import { webcrypto } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-import { networkSchemes, schemeTag, signerTag } from "../lib/networkSchemes.mjs";
+import { networkSchemes, signerTag } from "../lib/networkSchemes.mjs";
 import init, { WalletKey, seedLength } from "../signer-pkg/demo_wallet_signer.js";
 
 const url = process.argv[2] ?? "http://127.0.0.1:9545/v0";
@@ -224,13 +224,17 @@ async function settleAction(what, address, sender, request, gas, signed, amount 
 }
 
 /** Check the signing wallet's preview against the fee and nonce in the next state. */
-async function sendAction(what, key, request, context) {
+async function sendAction(what, key, request, context, owners = [key]) {
   const sender = await call("spq_getAccount", { address: key.address });
-  const preview = JSON.parse(key.previewAction(JSON.stringify(request), JSON.stringify({ ownerKeys: [slot(key)], ...context })));
+  const counts = { numOwnerSignatures: owners.length, numGuardianSignatures: 0 };
+  const preview = JSON.parse(key.previewAction(JSON.stringify(request), JSON.stringify({
+    ...context, ...counts, ownerKeys: owners.map(slot),
+  })));
   check(Number.isSafeInteger(preview.gas), `${what}: missing signing keys`);
   check(preview.balanceAfter !== null, `${what}: the balance ${sender.balance} does not cover it`);
-  const signed = signWith(request, [key]);
-  const { status, block, after } = await settleAction(what, key.address, sender, request, preview.gas, signed, 0n);
+  const signed = signWith(request, owners);
+  const amount = preview.waits ? 0n : BigInt(preview.totalAmount);
+  const { status, block, after } = await settleAction(what, key.address, sender, request, preview.gas, signed, amount, counts);
   return { preview, status, block, after };
 }
 
@@ -275,7 +279,7 @@ const faucetState = await call("spq_getAccount", { address: faucet.address });
 check(faucetState.exists && BigInt(faucetState.balance) > 0n, `funded account ${faucetIndex} holds nothing at ${faucet.address}`);
 console.log(`ok  funded account ${faucetIndex} holds ${faucetState.balance} at ${faucet.address}`);
 
-const own = freshKey();
+const own = freshKey(schemes.find((scheme) => scheme === "SLH-BLAKE2s-128s"));
 // Cover each account's setup and payments, including the eighteen-signature transfer.
 const funding = 10_000_000n * BigInt(network.fee_params.min_price);
 const mint = await pay("mint to a new account", network, faucet, own.address, funding);
@@ -314,16 +318,36 @@ check(pendingCancel?.triplet_index === 0, "missing pending cancellation");
 const delay = oddIndex % 4 === 3 ? 1800 : 600;
 check(pendingCancel.own_due_at === cancel.block.timestamp + delay, "unexpected policy deadline");
 
+/** The policy keys, one slot each, in the order the ledger requires. */
+const policyKeys = (keys) => keys
+  .map((key) => ({ slots: [slot(key)] }))
+  .sort((first, second) => (first.slots[0].publicKey < second.slots[0].publicKey ? -1 : 1));
+
 const watcher = freshKey();
 await pay("fund a watcher", network, faucet, watcher.address, funding);
 const optedIn = await changePolicy("enable alerts", network, watcher, {
   ...JSON.parse(watcher.setupChange()), thresholdAsWatcher: 1,
 });
 check(optedIn.after.policy_state.in_force.threshold_as_watcher === 1, "watcher threshold is disabled");
-const changed = await changePolicy("follow a watcher", network, own, {
-  ...JSON.parse(own.setupChange()), watchers: [watcher.address],
-});
+const owners = [own, freshKey(own.scheme), freshKey(own.scheme)];
+const follower = {
+  ...JSON.parse(own.setupChange()),
+  keys: policyKeys(owners),
+  transferTriplets: [{ guardianRequired: false, ownerThreshold: 3, delay: 0 }],
+  watchers: [watcher.address],
+};
+const changed = await changePolicy("follow a watcher", network, own, follower);
 check(changed.after.policy_state.in_force.watchers[0] === watcher.address, "missing watcher");
+
+const transfers = [faucet.address, odd.address].sort().map((recipient) => ({ recipient, amount: "1000" }));
+const standard = await sendAction("three keys pay two recipients", own, {
+  network: network.network_id, nonce: changed.after.nonce, price: network.fee_params.min_price,
+  signingMode: "owner", action: { kind: "transfers", tripletIndex: 0, transfers },
+}, { policy: follower, numWatchers: 1, balance: changed.after.balance }, owners);
+if (own.scheme === "SLH-BLAKE2s-128s") {
+  check(standard.preview.gas === 155_196, "unexpected standard payment gas");
+}
+console.log(`ok  three keys, two recipients and one watchtower: gas ${standard.preview.gas}`);
 
 const raised = await sendAction("raise the two-hour alert", watcher, {
   network: network.network_id, nonce: optedIn.after.nonce, price: network.fee_params.min_price,
@@ -332,10 +356,10 @@ const raised = await sendAction("raise the two-hour alert", watcher, {
 check(raised.after.alert?.level === "two_hours" && raised.after.alert.level_set_at === raised.block.timestamp, "incorrect alert");
 
 const followed = await sendAction("pay under an active alert", own, {
-  network: network.network_id, nonce: changed.after.nonce, price: network.fee_params.min_price,
+  network: network.network_id, nonce: standard.after.nonce, price: network.fee_params.min_price,
   signingMode: "owner",
   action: { kind: "transfers", tripletIndex: 0, transfers: [{ recipient: faucet.address, amount: "1000" }] },
-}, { waits: true, numWatchers: 1, balance: changed.after.balance });
+}, { policy: follower, waits: true, numWatchers: 1, balance: standard.after.balance }, owners);
 const queued = followed.status.delayed;
 check(queued?.outcome === null && queued.release_at === followed.block.timestamp + 7200, "wrong follower release time");
 console.log("ok  fees match the signer preview and the follower waits exactly two hours");
@@ -408,11 +432,10 @@ console.log(`ok  the recovered account pays with its new key: nonce ${withReplac
 // owner's change rule, and the new key pays.
 // The new key is of the network's last scheme: another than the account's when it accepts several,
 // as a wallet's rotation may pick.
-const rotatedScheme = schemes.length - 1;
-const rotated = freshKey(schemes[rotatedScheme]);
+const rotated = freshKey(schemes.at(-1));
 const rotatedPolicy = {
   ...recoveredPolicy,
-  keys: [{ slots: [{ schemeType: schemeTag(network.schemes[rotatedScheme]), publicKey: rotated.publicKey }] }],
+  keys: [{ slots: [slot(rotated)] }],
 };
 const rotation = {
   network: network.network_id, nonce: paid.after.nonce, price: network.fee_params.min_price,
@@ -452,11 +475,6 @@ console.log(`ok  the rotated key pays: nonce ${withRotated.nonce}, block ${paidR
 const MAX_OWNER_SIGNATURES = 12;
 const MAX_GUARDIAN_SIGNATURES = 6;
 const freshKeys = (count) => Array.from({ length: count }, () => freshKey());
-/** The policy keys of `keys`, one slot each, in the order the ledger requires. */
-const policyKeys = (keys) => keys
-  .map((key) => ({ slots: [{ schemeType: schemeTag(network.schemes[0]), publicKey: key.publicKey }] }))
-  .sort((first, second) => (first.slots[0].publicKey < second.slots[0].publicKey ? -1 : 1));
-
 const guardianKeys = freshKeys(MAX_GUARDIAN_SIGNATURES);
 const [multiKeyGuardian] = guardianKeys;
 await pay("fund a guardian of six keys", network, faucet, multiKeyGuardian.address, funding);

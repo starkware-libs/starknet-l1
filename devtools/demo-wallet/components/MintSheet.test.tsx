@@ -88,7 +88,6 @@ function renderSheet(signer: Partial<SignerClient>, api: NodeApi, onMinted = vi.
       faucetIndex={511}
       blockIntervalSeconds={60}
       me={me}
-      meExists={true}
       onClose={() => {}}
       onMinted={onMinted}
     />,

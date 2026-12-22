@@ -91,7 +91,8 @@ export function AlertSheet(props: AlertSheetProps) {
     const warnings: string[] = [];
     try {
       // Read now, not at the last poll: the nonce and the alert may have moved.
-      const [read, { timestamp: now }] = await Promise.all([props.api.account(props.me.address), props.api.head()]);
+      const { timestamp: now, hash } = await props.api.head();
+      const read = await props.api.account(props.me.address, hash);
       const hasPending = props.submission?.nonce === read.nonce;
       const pendingError = pendingStop(hasPending, props.checksOff || props.submission?.status !== undefined, warnings);
       if (pendingError !== undefined) return fail(pendingError);
@@ -284,8 +285,10 @@ function ReviewStep(props: {
       <dl className="facts">
         <dt>Price per gas</dt>
         <dd>{formatAmount(review.request.price)}</dd>
-        <dt>Fee</dt>
+        <dt>Estimated fee</dt>
         <dd>{formatAmount(preview.estimatedFee)}</dd>
+        <dt>Maximum fee</dt>
+        <dd>{formatAmount(preview.maxFee)}</dd>
         <dt className="small">Gas</dt>
         <dd className="small">{formatCount(preview.gas)}</dd>
         <dt>Balance after</dt>
