@@ -23,6 +23,32 @@ fn test_a_decrease_round_trips_only_after_the_last_raise_has_been_held() {
 }
 
 #[test]
+fn test_decreases_after_two_weeks_keep_only_the_last_raise_until_clear_or_increase() {
+    let mut watcher = WatcherState::default();
+    watcher.transition(Delay::TwoHours, 0).unwrap();
+    watcher.transition(Delay::OneDay, 0).unwrap();
+    let last_raise = watcher.current().unwrap();
+    let mut timestamp = Delay::TwoWeeks.seconds() + 1;
+    for level in [Delay::SixHours, Delay::TwoHours] {
+        watcher.transition(level, timestamp).unwrap();
+        assert_eq!(watcher.history().increases(), &[last_raise]);
+        assert_eq!(
+            decode_exact::<WatcherState>(&watcher.encode()).unwrap(),
+            watcher
+        );
+        timestamp += level.seconds();
+    }
+
+    let mut cleared = watcher.clone();
+    cleared.transition(Delay::Zero, timestamp).unwrap();
+    assert_eq!(cleared, WatcherState::default());
+
+    watcher.transition(Delay::SixHours, timestamp).unwrap();
+    assert_eq!(watcher.history().increases(), &[watcher.current().unwrap()]);
+    assert_eq!(decode_exact::<WatcherState>(&watcher.encode()), Ok(watcher));
+}
+
+#[test]
 fn test_malformed_watcher_rows_are_rejected() {
     let mut watcher = WatcherState::default();
     watcher.transition(Delay::TwoHours, 1).unwrap();

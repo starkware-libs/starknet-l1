@@ -136,7 +136,9 @@ fn test_replay_follows_the_moving_deadline_and_a_raise_cannot_revive_a_due_chang
     // Reversing these rows during replay would miss the six-hour extension.
     let high = first.transition(None, Delay::SixHours, 7_299).unwrap();
     first.transition(high, Delay::OneDay, 21_700).unwrap();
-    second.transition(None, Delay::TwoHours, 100).unwrap();
+    let raise = second.transition(None, Delay::TwoHours, 100).unwrap();
+    // Even after clearing, this raise makes the six-hour extension eligible.
+    second.transition(raise, Delay::Zero, 7_300).unwrap();
     let history = |address| {
         if address == active.watchers()[0] {
             &first
@@ -144,6 +146,7 @@ fn test_replay_follows_the_moving_deadline_and_a_raise_cannot_revive_a_due_chang
             &second
         }
     };
+    assert_eq!(pending.initial_deadline(), 700);
     assert_eq!(pending.pending_deadline(100, active, history), Some(7_300));
     assert_eq!(
         pending.pending_deadline(7_299, active, history),

@@ -15,7 +15,9 @@ pub struct WatcherHistory(BoundedVec<WatcherAlert, MAX_WATCHER_HISTORY>);
 impl WatcherHistory {
     /// Apply an authorized change at block `timestamp` (Unix seconds). Store the
     /// returned level and the updated history in the same block overlay.
-    /// Only a raise prunes or appends. An error leaves the history intact.
+    /// Prune raises strictly older than two weeks on every successful change,
+    /// keeping the last raise while a lowered alert remains active.
+    /// Only a raise appends. An error leaves the history intact.
     ///
     /// # Errors
     ///
@@ -28,23 +30,28 @@ impl WatcherHistory {
         timestamp: u64,
     ) -> Result<Option<WatcherAlert>, AlertTransitionError> {
         let next = WatcherAlert::transition(current, level, timestamp)?;
-        if let Some(increase) = next
-            && level > current.map_or(Delay::Zero, WatcherAlert::level)
-        {
-            let entries = self.0.as_slice();
-            if entries
+        let increase =
+            next.filter(|alert| alert.level() > current.map_or(Delay::Zero, WatcherAlert::level));
+        let entries = self.increases();
+        if let Some(raise) = increase
+            && entries
                 .last()
-                .is_some_and(|previous| !can_follow(*previous, increase))
-            {
-                return Err(AlertTransitionError::InconsistentHistory { timestamp, level });
-            }
-            // The inclusive window starts at epoch zero during the first two weeks.
-            let cutoff = timestamp.saturating_sub(Delay::TwoWeeks.seconds());
-            let first = entries.partition_point(|entry| entry.level_set_at() < cutoff);
-            let mut retained = Vec::with_capacity(entries.len() - first + 1);
-            retained.extend_from_slice(&entries[first..]);
-            retained.push(increase);
-            self.0 = BoundedVec::new(retained).map_err(AlertTransitionError::HistoryFull)?;
+                .is_some_and(|previous| !can_follow(*previous, raise))
+        {
+            return Err(AlertTransitionError::InconsistentHistory { timestamp, level });
+        }
+
+        // A lowered alert needs its last raise as evidence when WatcherState decodes.
+        let prune_candidates = match (increase, next, entries) {
+            (None, Some(_), [earlier_raises @ .., _]) => earlier_raises,
+            _ => entries,
+        };
+        // The inclusive window starts at epoch zero during the first two weeks.
+        let cutoff = timestamp.saturating_sub(Delay::TwoWeeks.seconds());
+        let first = prune_candidates.partition_point(|entry| entry.level_set_at() < cutoff);
+        if first > 0 || increase.is_some() {
+            let retained_raises = entries[first..].iter().copied().chain(increase).collect();
+            self.0 = BoundedVec::new(retained_raises).map_err(AlertTransitionError::HistoryFull)?;
         }
         Ok(next)
     }

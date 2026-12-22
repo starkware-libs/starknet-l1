@@ -1689,10 +1689,11 @@ fn test_watcher_undo_restores_a_full_history_after_pruning_and_reopen() {
     assert_eq!(full.history().increases().len(), 175);
     let mut next = full.clone();
     next.transition(Delay::Zero, 2 * window).unwrap();
-    assert_eq!(next.history(), full.history());
-    // Keep the seven raises exactly at the cutoff and prune all earlier ones.
-    next.transition(Delay::TwoHours, 2 * window).unwrap();
-    assert_eq!(next.history().increases().len(), 8);
+    // The clear keeps the seven raises exactly at the cutoff.
+    assert_eq!(
+        next.history().increases(),
+        &full.history().increases()[168..]
+    );
 
     let directory = TempDir::new().unwrap();
     let (block_hash, stored) = block(BlockHash::default(), 1, 7);
@@ -1725,9 +1726,7 @@ fn test_watcher_undo_restores_a_full_history_after_pruning_and_reopen() {
     disk.write(Executor::new(0).revert(&stored.header, undo, &[]));
     assert_eq!(disk.watcher(address), full);
     assert_eq!(disk.block_undo(block_hash), None);
-    disk.write(vec![WriteOp::PutStateRow(StateRow::Watcher(
-        address,
-        WatcherState::default(),
-    ))]);
+    full.transition(Delay::Zero, 2 * window + 1).unwrap();
+    disk.write(vec![WriteOp::PutStateRow(StateRow::Watcher(address, full))]);
     assert!(table_bytes(&disk, WATCHER_HISTORY).is_empty());
 }

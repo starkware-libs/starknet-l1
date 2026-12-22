@@ -20,17 +20,26 @@ fn test_transition_rejects_an_increase_contradicting_history() {
 }
 
 #[test]
-fn test_decrease_and_clear_keep_even_an_expired_entry() {
+fn test_lowering_prunes_only_raises_before_the_cutoff() {
     let mut history = WatcherHistory::default();
-    let raised = history.transition(None, Delay::SixHours, 0).unwrap();
-    let before = history.clone();
-    let late = Delay::TwoWeeks.seconds() + 1;
-    let lower = history.transition(raised, Delay::TwoHours, late).unwrap();
-    assert_eq!(history, before);
+    let first = history.transition(None, Delay::TwoHours, 0).unwrap();
+    let at_cutoff = history.transition(first, Delay::SixHours, 1).unwrap();
+    let last = history.transition(at_cutoff, Delay::OneDay, 2).unwrap();
+    let timestamp = Delay::TwoWeeks.seconds() + 1;
+    assert_eq!(
+        history.transition(last, Delay::OneDay, timestamp),
+        Err(AlertTransitionError::Unchanged {
+            level: Delay::OneDay
+        })
+    );
+    assert_eq!(
+        history.increases(),
+        &[first.unwrap(), at_cutoff.unwrap(), last.unwrap()]
+    );
     history
-        .transition(lower, Delay::Zero, late + Delay::TwoHours.seconds())
+        .transition(last, Delay::TwoHours, timestamp)
         .unwrap();
-    assert_eq!(history, before);
+    assert_eq!(history.increases(), &[at_cutoff.unwrap(), last.unwrap()]);
 }
 
 #[test]

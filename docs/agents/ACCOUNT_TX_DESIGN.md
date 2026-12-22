@@ -86,9 +86,14 @@ time the extension it imposed on an earlier request has also elapsed.
 It skips histories once two weeks have elapsed since the request or when the
 initial wait is zero or at least two weeks.
 
-Only a strict increase prunes entries older than 14 days, retaining the
-exact cutoff, and appends the new entry. Lowering and clearing leave the
-history intact. The encoding uses a one-byte count followed by up to 175
+Every successful Alert prunes raises older than 14 days at the block
+timestamp, keeping the exact cutoff. Only a strict increase appends.
+A clear keeps recent raises because one may have made another watcher's
+extension eligible. If all raises have expired, a nonzero decrease keeps
+only the last raise as evidence for the current level, through further
+decreases until a clear or a new raise.
+
+The encoding uses a one-byte count followed by up to 175
 increases, each an eight-byte little-endian timestamp and a one-byte level.
 The history alone takes at most 1,576 bytes. A policy naming six watchers
 can require examining up to 1,050 increases.
@@ -97,8 +102,8 @@ The stored value starts with a one-byte presence flag for the current
 alert. A present alert adds its eight-byte little-endian timestamp and
 one-byte level. The history follows, for a maximum of 1,586 bytes in total.
 A current level must match the last raise or be lower and set no earlier
-than that raise allowed. Clearing a level keeps the history. A watcher
-that has never raised an alert has no row.
+than that raise allowed. A watcher with no current alert and no retained
+raises has no row.
 
 A run of `k` increases between decreases or clears reaches at least the
 `k`th positive level. That level must last at least `2 × k` hours before
