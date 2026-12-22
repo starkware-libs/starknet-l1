@@ -2,11 +2,12 @@ use core::time::Duration;
 use serde_json::json;
 use starknet_pq_ledger_core::{Digest, Height};
 use starknet_pq_pow::aux_pow::ChainId;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 use super::*;
+use crate::http_test_support::read_request;
 use starknet_pq_pow::compact_target::{CompactTarget, FullTarget};
 
 const HASH_HEX: &str = "02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021";
@@ -46,37 +47,14 @@ async fn stub_server(response: Vec<u8>) -> (String, JoinHandle<ReceivedRequest>)
 /// closes. Returns the request it read.
 async fn answer_one_request(listener: &TcpListener, response: &[u8]) -> ReceivedRequest {
     let (mut stream, _) = listener.accept().await.unwrap();
-    let mut received_bytes = Vec::new();
-    let (head, body) = loop {
-        let mut chunk = [0u8; 4096];
-        let num_bytes = stream.read(&mut chunk).await.unwrap();
-        assert!(
-            num_bytes > 0,
-            "the client closed before its request was whole"
-        );
-        received_bytes.extend_from_slice(&chunk[..num_bytes]);
-        let received_text = String::from_utf8(received_bytes.clone()).unwrap();
-        let Some((head, body)) = received_text.split_once("\r\n\r\n") else {
-            continue;
-        };
-        let content_length: usize = head
-            .lines()
-            .find_map(|line| {
-                line.to_lowercase()
-                    .strip_prefix("content-length: ")?
-                    .parse()
-                    .ok()
-            })
-            .unwrap();
-        if body.len() >= content_length {
-            break (head.to_owned(), body.to_owned());
-        }
-    };
+    let (head, body) = read_request(&mut stream)
+        .await
+        .expect("the client sent a complete request");
     // A client that stops reading an answer it refuses may close first.
     let _ = stream.write_all(response).await;
     let _ = stream.shutdown().await;
 
-    let mut lines = head.lines();
+    let mut lines = head.lines().take_while(|line| !line.is_empty());
     let request_line = lines.next().unwrap().to_owned();
     let headers = lines
         .map(|line| {
@@ -87,7 +65,7 @@ async fn answer_one_request(listener: &TcpListener, response: &[u8]) -> Received
     ReceivedRequest {
         request_line,
         headers,
-        body: serde_json::from_str(&body).unwrap(),
+        body,
     }
 }
 

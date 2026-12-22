@@ -13,6 +13,7 @@ use super::*;
 use crate::aux_block::block_hash_to_get_hex;
 use crate::aux_rpc_endpoint::AuxRpcEndpoint;
 use crate::hashing_pool::{HashingPoolConfig, HashingStats};
+use crate::http_test_support::read_request;
 
 const CHAIN_ID: ChainId = ChainId(0x5350);
 /// How long a test waits for the task before it fails.
@@ -117,33 +118,9 @@ async fn serve_one_call(
     recorded_calls: &Mutex<Vec<ReceivedCall>>,
     answer_of: &(impl Fn(&ReceivedCall, usize) -> StubAnswer + Sync),
 ) {
-    let mut received_bytes = Vec::new();
-    let body = loop {
-        let mut chunk = [0u8; 4096];
-        let num_bytes = stream.read(&mut chunk).await.unwrap();
-        if num_bytes == 0 {
-            // The task was aborted in the middle of a call.
-            return;
-        }
-        received_bytes.extend_from_slice(&chunk[..num_bytes]);
-        let received_text = String::from_utf8(received_bytes.clone()).unwrap();
-        let Some((head, body)) = received_text.split_once("\r\n\r\n") else {
-            continue;
-        };
-        let content_length: usize = head
-            .lines()
-            .find_map(|line| {
-                line.to_lowercase()
-                    .strip_prefix("content-length: ")?
-                    .parse()
-                    .ok()
-            })
-            .unwrap();
-        if body.len() >= content_length {
-            break body.to_owned();
-        }
+    let Some((_, request)) = read_request(&mut stream).await else {
+        return;
     };
-    let request: Value = serde_json::from_str(&body).unwrap();
     let call = ReceivedCall {
         method: request["method"].as_str().unwrap().to_owned(),
         params: request["params"].clone(),

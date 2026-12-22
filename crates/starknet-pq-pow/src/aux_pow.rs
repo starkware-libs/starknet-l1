@@ -175,10 +175,10 @@ impl fmt::Display for CoinbaseError {
 impl std::error::Error for CoinbaseError {}
 
 /// Why one of Bitcoin's variable-length integers was refused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum CompactSizeError {
     /// The bytes end before the integer does.
-    Truncated,
+    Truncated(DecodeError),
     /// The encoding is longer than the value needs.
     NonCanonical,
 }
@@ -313,7 +313,7 @@ impl CoinbaseLayout {
         };
         let compact_size = |reader: &mut Reader<'_>| {
             read_compact_size(reader).map_err(|error| match error {
-                CompactSizeError::Truncated => ended(),
+                CompactSizeError::Truncated(_) => ended(),
                 CompactSizeError::NonCanonical => CoinbaseError::NonCanonicalLength,
             })
         };
@@ -553,19 +553,10 @@ fn decode_branch<const MAX: u16>(
     reader: &mut Reader<'_>,
     type_name: &'static str,
 ) -> Result<BoundedVec<Sha256dHash, MAX>, DecodeError> {
-    // A count in a wider form than it needs is refused, as Bitcoin refuses it.
-    let shortest = |count: u64, least_for_width: u64| {
-        if count < least_for_width {
-            return Err(invalid_aux_pow(NON_CANONICAL_COUNT));
-        }
-        Ok(count)
-    };
-    let num_hashes = match reader.read_u8()? {
-        0xfd => shortest(u64::from(reader.read_u16()?), 0xfd)?,
-        0xfe => shortest(u64::from(reader.read_u32()?), 0x1_0000)?,
-        0xff => shortest(reader.read_u64()?, 0x1_0000_0000)?,
-        short => u64::from(short),
-    };
+    let num_hashes = read_compact_size(reader).map_err(|error| match error {
+        CompactSizeError::Truncated(error) => error,
+        CompactSizeError::NonCanonical => invalid_aux_pow(NON_CANONICAL_COUNT),
+    })?;
     let within_cap = usize::try_from(num_hashes)
         .ok()
         .filter(|num_hashes| *num_hashes <= usize::from(MAX));
@@ -652,7 +643,7 @@ pub fn merkle_root_from_branch(
 /// Reads one of Bitcoin's variable-length integers (`CompactSize`), refusing an encoding longer
 /// than the value needs, as Bitcoin does.
 pub(crate) fn read_compact_size(reader: &mut Reader<'_>) -> Result<u64, CompactSizeError> {
-    let truncated = |_: DecodeError| CompactSizeError::Truncated;
+    let truncated = CompactSizeError::Truncated;
     let (value, least_for_width) = match reader.read_u8().map_err(truncated)? {
         0xfd => (u64::from(reader.read_u16().map_err(truncated)?), 0xfd),
         0xfe => (u64::from(reader.read_u32().map_err(truncated)?), 0x1_0000),

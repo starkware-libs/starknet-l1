@@ -622,8 +622,20 @@ fn compact_sizes_are_read_at_every_width_and_only_when_canonical() {
         read(&[0xff, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0]),
         Err(CompactSizeError::NonCanonical)
     );
-    assert_eq!(read(&[0xfd, 0xfd]), Err(CompactSizeError::Truncated));
-    assert_eq!(read(&[]), Err(CompactSizeError::Truncated));
+    assert_eq!(
+        read(&[0xfd, 0xfd]),
+        Err(CompactSizeError::Truncated(DecodeError::UnexpectedEnd {
+            needed: 2,
+            remaining: 1
+        }))
+    );
+    assert_eq!(
+        read(&[]),
+        Err(CompactSizeError::Truncated(DecodeError::UnexpectedEnd {
+            needed: 1,
+            remaining: 0
+        }))
+    );
 }
 
 /// An AuxPoW's refusal by its decoding, for `reason`.

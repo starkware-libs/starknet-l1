@@ -84,7 +84,7 @@ impl From<DecodeError> for SubmittedAuxPowError {
 impl From<CompactSizeError> for SubmittedAuxPowError {
     fn from(error: CompactSizeError) -> Self {
         match error {
-            CompactSizeError::Truncated => Self::Truncated,
+            CompactSizeError::Truncated(_) => Self::Truncated,
             CompactSizeError::NonCanonical => Self::NonCanonicalLength,
         }
     }

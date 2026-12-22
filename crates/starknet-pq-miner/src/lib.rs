@@ -19,3 +19,6 @@ pub mod aux_rpc_endpoint;
 pub mod aux_work_fetcher;
 pub mod hashing_pool;
 pub mod hashing_thread;
+
+#[cfg(test)]
+mod http_test_support;
