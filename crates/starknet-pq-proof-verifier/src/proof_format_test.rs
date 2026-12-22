@@ -46,12 +46,12 @@ fn test_each_format_pins_keys_of_its_own() {
     // The first bytes of each, so that a pasted value is seen to have landed where it belongs;
     // that they are the circuits' is the prover workspace's test.
     let standard = ProofFormat::Standard.circuit_keys();
-    assert_eq!(standard.leaf_circuit_hash[..2], [0x03, 0xef]);
+    assert_eq!(standard.leaf_circuit_hash[..2], [0x30, 0x18]);
     assert_eq!(standard.leaf_fold_circuit_hash[..2], [0x01, 0x63]);
     assert_eq!(standard.fold_circuit_hash[..2], [0x29, 0xb7]);
     assert_eq!(standard.fold_root[..2], [0x44, 0x8d]);
     let insecure_test = ProofFormat::InsecureTest.circuit_keys();
-    assert_eq!(insecure_test.leaf_circuit_hash[..2], [0x92, 0xfd]);
+    assert_eq!(insecure_test.leaf_circuit_hash[..2], [0x39, 0x3f]);
     assert_eq!(insecure_test.leaf_fold_circuit_hash[..2], [0x4c, 0x90]);
     assert_eq!(insecure_test.fold_circuit_hash[..2], [0xfe, 0xb1]);
     assert_eq!(insecure_test.fold_root[..2], [0x39, 0x59]);

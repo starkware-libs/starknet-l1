@@ -10,7 +10,7 @@ use circuits::ivalue::{IValue, qm31_from_u32s};
 use circuits::ops::{Guess, add, eq, guess, mul, pointwise_mul, sub};
 use itertools::zip_eq;
 
-use crate::byte_wires::{Word, bits, pack_limbs};
+use crate::byte_wires::{Word, bits, half, pack_limbs};
 
 /// SHA-256 starts the first block with these eight words (FIPS 180-4 section 5.3.3).
 pub const INITIAL_STATE: [u32; 8] = [
@@ -128,8 +128,7 @@ fn majority<Value: IValue>(context: &mut Context<Value>, a: Word, b: Word, c: Wo
     let pair = add(context, *a.raw(), *b.raw());
     let total = add(context, pair, *c.raw());
     let twice = sub(context, total, *parity.raw());
-    // In M31, 2 to the power 30 is the inverse of two.
-    let half = context.constant(qm31_from_u32s(1 << 30, 0, 0, 0));
+    let half = half(context);
     Word::new_unsafe(mul(context, twice, half))
 }
 

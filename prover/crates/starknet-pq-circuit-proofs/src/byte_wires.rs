@@ -32,12 +32,6 @@ pub fn pack_limbs<Value: IValue>(context: &mut Context<Value>, low: Var, high: V
     U32Wrapper::new_unsafe(add(context, low, high_part))
 }
 
-/// The word whose value is the field element `value`, below `2^16`: its low limb, with a zero
-/// high limb.
-pub fn small_word(value: Var) -> Word {
-    U32Wrapper::new_unsafe(value)
-}
-
 /// The two limbs of `word`, low then high, guessed as range-checked 16-bit wires and constrained
 /// to pack back into `word`.
 pub fn word_limbs<Value: IValue>(context: &mut Context<Value>, word: Word) -> [Var; 2] {
@@ -59,6 +53,12 @@ fn guess_u16<Value: IValue>(context: &mut Context<Value>, value: u32) -> Var {
 pub fn assert_bit<Value: IValue>(context: &mut Context<Value>, bit: Var) {
     let square = mul(context, bit, bit);
     eq(context, square, bit);
+}
+
+/// The value 2⁻¹ in M31, `(2^31 − 1 + 1) / 2`, as a constant wire: multiplying an even value by it
+/// halves the value exactly.
+pub fn half<Value: IValue>(context: &mut Context<Value>) -> Var {
+    context.constant(qm31_from_u32s(1 << 30, 0, 0, 0))
 }
 
 /// Most bits [`from_bits`] and [`bits`] take: 30. Thirty-one bits would sum to as much as
