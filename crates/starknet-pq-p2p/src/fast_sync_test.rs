@@ -40,7 +40,9 @@ use crate::range_digests_reply::{DigestListing, RangeDigestsReply};
 use crate::rules::test_support::rules;
 use crate::storage::{Storage, WriteOp};
 use crate::transaction::Transaction;
-use crate::transaction::test_support::{address, body, key_hash, policy, signing_key, transaction};
+use crate::transaction::test_support::{
+    address, body, key_hash, policy, signed_by, signing_key, transaction,
+};
 use crate::units::{Height, PeerId};
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_authorization_proof::{
@@ -2186,18 +2188,8 @@ fn test_a_record_of_other_keys_than_its_block_lists_disconnects_its_sender() {
 fn test_a_range_covers_the_keys_its_block_lists_whatever_copy_the_node_holds() {
     let account_body = body(5, 0, 1, 2, 10);
     let tx_hash = account_body.tx_hash(TEST_NETWORK);
-    let signed_by = |seed: u8| Transaction {
-        body: account_body.clone(),
-        authorization: RoleLists::from_single_signers(
-            Some(
-                signing_key(seed)
-                    .authorize_tx(&tx_hash)
-                    .expect("a signature"),
-            ),
-            None,
-        ),
-    };
-    let (by_first_key, by_second_key) = (signed_by(5), signed_by(6));
+    let by_first_key = signed_by(5, account_body.clone());
+    let by_second_key = signed_by(6, account_body);
     // Two forks include the same body under different keys. The second block
     // stays on a side branch until its child arrives, after its copy was released.
     let mut node = two_key_node(config_with_a_two_key_account());

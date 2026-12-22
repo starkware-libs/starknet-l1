@@ -39,10 +39,10 @@ use crate::release_outcome::{
 use crate::storage::{
     DelayedTransfer, DelayedTransferKey, MemoryStorage, StateRow, StateStorage, Storage, WriteOp,
 };
+use crate::transaction::Transaction;
 use crate::transaction::test_support::{
-    TEST_NETWORK, address, body, key_hash, signing_key, transaction,
+    TEST_NETWORK, address, body, key_hash, signed_by, signing_key, transaction,
 };
-use crate::transaction::{Transaction, TxBody};
 use crate::transfer_status::{DelayedState, DelayedStatus, TransferStatusEntry};
 use crate::units::{Height, NetworkId, PeerId};
 use starknet_pq_authorization_proof::ProofVerifier;
@@ -539,18 +539,8 @@ fn a_transaction_the_proof_does_not_cover_is_fetched_whole_and_its_signature_ver
 fn test_a_transaction_the_proof_does_not_cover_is_the_copy_its_block_lists() {
     let account_body = body(5, 0, 1, 2, 10);
     let tx_hash = account_body.tx_hash(TEST_NETWORK);
-    let signed_by = |seed: u8| Transaction {
-        body: account_body.clone(),
-        authorization: RoleLists::from_single_signers(
-            Some(
-                signing_key(seed)
-                    .authorize_tx(&tx_hash)
-                    .expect("a signature"),
-            ),
-            None,
-        ),
-    };
-    let (by_first_key, by_second_key) = (signed_by(5), signed_by(6));
+    let by_first_key = signed_by(5, account_body.clone());
+    let by_second_key = signed_by(6, account_body);
     let mut config = config_with_a_two_key_account();
     config.genesis_accounts.push((address(3), Amount(FUNDS)));
     // The lister's block 1 holds the copy the account's first key signed, which the proof
@@ -1474,18 +1464,8 @@ fn test_bodies_from_another_network_do_not_match_or_reach_proof_verification() {
 fn test_a_held_copy_signed_by_other_keys_than_its_record_names_gives_way_to_the_body() {
     let account_body = body(5, 0, 1, 2, 10);
     let tx_hash = account_body.tx_hash(TEST_NETWORK);
-    let signed_by = |seed: u8| Transaction {
-        body: account_body.clone(),
-        authorization: RoleLists::from_single_signers(
-            Some(
-                signing_key(seed)
-                    .authorize_tx(&tx_hash)
-                    .expect("a signature"),
-            ),
-            None,
-        ),
-    };
-    let (by_first_key, by_second_key) = (signed_by(5), signed_by(6));
+    let by_first_key = signed_by(5, account_body.clone());
+    let by_second_key = signed_by(6, account_body);
     // The lister holds the copy the account's first key signed, in block 1, and a proven
     // chain over it.
     let mut lister = two_key_node(config_with_a_two_key_account());
@@ -1542,20 +1522,10 @@ fn test_a_held_copy_signed_by_other_keys_than_its_record_names_gives_way_to_the_
 #[test]
 fn test_a_copy_held_for_a_pending_block_does_not_replace_the_body_an_interval_wrote() {
     let account_body = |price: u128| body(5, 0, price, 2, 10);
-    let signed = |body: &TxBody, seed: u8| Transaction {
-        body: body.clone(),
-        authorization: RoleLists::from_single_signers(
-            Some(
-                signing_key(seed)
-                    .authorize_tx(&body.tx_hash(TEST_NETWORK))
-                    .expect("a signature"),
-            ),
-            None,
-        ),
-    };
     let included = account_body(1);
     let tx_hash = included.tx_hash(TEST_NETWORK);
-    let (by_first_key, by_second_key) = (signed(&included, 5), signed(&included, 6));
+    let by_first_key = signed_by(5, included.clone());
+    let by_second_key = signed_by(6, included);
     let record_keys = RecordSigners {
         owner: vec![key_hash(5)],
         custodian: vec![],
@@ -1588,7 +1558,7 @@ fn test_a_copy_held_for_a_pending_block_does_not_replace_the_body_an_interval_wr
     let mut syncer = two_key_node(config_with_a_two_key_account());
     syncer.set_proof_verifier(Box::new(HashingVerifier));
     let peer = pool_peer(&mut syncer, 3);
-    deliver(&mut syncer, peer, &signed(&account_body(5), 6));
+    deliver(&mut syncer, peer, &signed_by(6, account_body(5)));
     let other = transaction(2, 0, 1, 3, 10);
     let side = block_on(genesis, &[&by_second_key, &other], 1);
     announce(&mut syncer, peer, &side);
