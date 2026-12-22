@@ -111,7 +111,7 @@ pub enum RequestRefusal {
     /// Closed unanswered: the body did not arrive within the time limit of its head, or
     /// the first head of a connection within the time limit of its opening.
     TimedOut,
-    /// Answered 429: a connection beyond those served at once.
+    /// Closed a connection above the port’s concurrent connection limit.
     OverCapacity,
 }
 

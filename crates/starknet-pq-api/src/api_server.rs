@@ -7,6 +7,7 @@ use jsonrpsee::core::middleware::RpcServiceBuilder;
 use jsonrpsee::server::{BatchRequestConfig, Server, ServerConfig, ServerHandle};
 use starknet_pq_net::service::NodeHandle;
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 use tracing::info;
 
 use crate::http_layer::ApiHttpLayer;
@@ -68,7 +69,7 @@ impl ApiServer {
 ///
 /// # Errors
 ///
-/// The listener could not be handed to the server.
+/// The signature check limit is invalid or the server could not start.
 pub fn serve(
     listener: TcpListener,
     node: NodeHandle,
@@ -76,8 +77,7 @@ pub fn serve(
     limits: ApiLimits,
 ) -> io::Result<ApiServer> {
     let local_addr = listener.local_addr()?;
-    let methods =
-        rpc_module(node.clone(), network, limits.max_signature_checks).map_err(io::Error::other)?;
+    let methods = rpc_module(node.clone(), network, limits.max_signature_checks)?;
     let config = ServerConfig::builder()
         .http_only()
         .max_connections(limits.max_connections)
@@ -95,3 +95,17 @@ pub fn serve(
     info!(target: "api", %local_addr, "API listening");
     Ok(ApiServer { local_addr, server })
 }
+
+pub(crate) fn concurrency_limit(name: &str, limit: usize) -> io::Result<Semaphore> {
+    if !(1..=Semaphore::MAX_PERMITS).contains(&limit) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{name} must be between 1 and {}", Semaphore::MAX_PERMITS),
+        ));
+    }
+    Ok(Semaphore::new(limit))
+}
+
+#[cfg(test)]
+#[path = "api_server_test.rs"]
+mod api_server_test;

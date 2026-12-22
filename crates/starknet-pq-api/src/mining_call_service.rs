@@ -5,8 +5,7 @@
 //!
 //! It bounds what callers cost: a body longer than the limit is answered 413 before it is
 //! read whole, one that has not arrived whole within the time limit closes its connection
-//! unanswered, and the calls of a connection beyond those open at once are answered 429.
-//! A connection carries one call at a time, so that bounds the calls answered at once too.
+//! unanswered.
 
 use core::future::Future;
 use core::pin::Pin;
@@ -20,8 +19,7 @@ use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use jsonrpsee::core::BoxError;
 use jsonrpsee::server::{HttpBody, HttpRequest, HttpResponse};
 use serde_json::Value;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use tower::{Layer, Service};
+use tower::Service;
 
 use crate::mining_call::{CallError, METHOD_NOT_FOUND, answer, read_call};
 use crate::mining_counters::{MiningCounters, RequestRefusal};
@@ -35,76 +33,18 @@ pub trait MiningCalls: Send + Sync + 'static {
     fn call<'a>(&'a self, method: &'a str, params: Vec<Value>) -> CallFuture<'a>;
 }
 
-/// A port with no method: every call is answered [`METHOD_NOT_FOUND`].
-pub struct NoMiningCalls;
-
-impl MiningCalls for NoMiningCalls {
-    fn call<'a>(&'a self, _method: &'a str, _params: Vec<Value>) -> CallFuture<'a> {
-        Box::pin(async { Err(method_not_found()) })
-    }
-}
-
 /// The error of a method the port does not serve, in Bitcoin Core's words.
 pub fn method_not_found() -> CallError {
     CallError::new(METHOD_NOT_FOUND, "Method not found")
 }
 
-/// The layer that makes the [`MiningCallService`] of each connection; what it is put in
-/// front of is never reached.
+/// Reads a mining call and returns its HTTP response.
 #[derive(Clone)]
-pub struct MiningCallLayer {
-    calls: Arc<dyn MiningCalls>,
-    connection_slots: Arc<Semaphore>,
-    max_request_bytes: usize,
-    request_timeout: Duration,
-    counters: Arc<MiningCounters>,
-}
-
-impl MiningCallLayer {
-    /// A layer that answers with `calls` on at most `max_connections` connections at a time,
-    /// and reads bodies of `max_request_bytes` bytes at most, each within `request_timeout` of its request's
-    /// head. It counts the requests it refuses in `counters`.
-    pub fn new(
-        calls: Arc<dyn MiningCalls>,
-        max_connections: usize,
-        max_request_bytes: usize,
-        request_timeout: Duration,
-        counters: Arc<MiningCounters>,
-    ) -> Self {
-        Self {
-            calls,
-            connection_slots: Arc::new(Semaphore::new(max_connections)),
-            max_request_bytes,
-            request_timeout,
-            counters,
-        }
-    }
-}
-
-impl<S> Layer<S> for MiningCallLayer {
-    type Service = MiningCallService;
-
-    /// The service of one connection: the server makes one for each it accepts, and drops
-    /// it with the connection. A closed semaphore is not a case: nothing closes it.
-    fn layer(&self, _inner: S) -> Self::Service {
-        let connection_slot = Arc::clone(&self.connection_slots)
-            .try_acquire_owned()
-            .ok()
-            .map(Arc::new);
-        MiningCallService {
-            layer: self.clone(),
-            connection_slot,
-        }
-    }
-}
-
-/// The HTTP service of the mining calls on one connection: see the module's documentation.
-#[derive(Clone)]
-pub struct MiningCallService {
-    layer: MiningCallLayer,
-    /// Held while the connection is open; `None` for a connection beyond the cap, whose
-    /// calls are all answered 429.
-    connection_slot: Option<Arc<OwnedSemaphorePermit>>,
+pub(crate) struct MiningCallService {
+    pub(crate) calls: Arc<dyn MiningCalls>,
+    pub(crate) max_request_bytes: usize,
+    pub(crate) request_timeout: Duration,
+    pub(crate) counters: Arc<MiningCounters>,
 }
 
 impl Service<HttpRequest> for MiningCallService {
@@ -117,19 +57,13 @@ impl Service<HttpRequest> for MiningCallService {
     }
 
     fn call(&mut self, request: HttpRequest) -> Self::Future {
-        let MiningCallLayer {
+        let Self {
             calls,
             max_request_bytes,
             request_timeout,
             counters,
-            ..
-        } = self.layer.clone();
-        let has_connection_slot = self.connection_slot.is_some();
+        } = self.clone();
         Box::pin(async move {
-            if !has_connection_slot {
-                counters.count_refusal(RequestRefusal::OverCapacity);
-                return Ok(response(StatusCode::TOO_MANY_REQUESTS, Vec::new()));
-            }
             let body = Limited::new(request.into_body(), max_request_bytes).collect();
             let Ok(body) = tokio::time::timeout(request_timeout, body).await else {
                 // An error closes the connection without an answer, as the server does

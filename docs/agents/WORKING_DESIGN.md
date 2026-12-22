@@ -2454,9 +2454,9 @@ JSON-RPC 2.0. A batch is refused (-32600), which Bitcoin Core serves. JSON that 
 array is a parse error (-32700), as in Bitcoin Core. A call without an `id` is answered with `id` `null`. The HTTP status of an error is Bitcoin
 Core's: 404 for a method that is not found, 400 for an invalid request and 500 otherwise, and 200 for the error of a call
 that says it is JSON-RPC 2.0; a request that is no call gets 400 or 500 whatever it says. The port answers its calls with it (`mining_call_service`): a request body longer
-than the limit (256 KiB by default) is answered 413, and the calls of a connection beyond those served at once
-(256 by default) are answered 429; a connection carries one call at a time, so as many calls are answered at
-once. The port accepts its connections itself and serves each as HTTP/1.1 (`mining_server`), not through
+than the limit (256 KiB by default) is answered 413. The port closes excess connections
+(above 256 by default) without an HTTP response and counts each refusal once. At shutdown, all
+active calls share one request timeout to finish. The port accepts its connections itself and serves each as HTTP/1.1 (`mining_server`), not through
 jsonrpsee as the API does, which limits the time a request takes to arrive for the first request of a
 connection alone (30 seconds), and for no request's body. A caller has 30 seconds to send a request's head, counted from when the
 connection opens or the answer before it is written, and then 30 seconds for its body; a connection whose head

@@ -211,8 +211,10 @@ JSON object with `method`, positional `params` and `id`; its `jsonrpc` member ma
 
 The two mining calls are answered -1 with their usage for another number of parameters, -3 for
 a parameter that is not a string and -32603 by a node that is stopping; a method the port
-does not serve is answered -32601. A request body over 256 KiB is answered 413, and a
-connection beyond the 256 served at once 429, both without a body. A connection is closed without an answer when a request's head has not
+does not serve is answered -32601. A request body over 256 KiB is answered 413 without a body.
+The port closes connections beyond the 256 served at once without an HTTP response.
+At shutdown, active calls share a 30-second grace period. Losing the response does not undo a submitted block.
+A connection is closed without an answer when a request's head has not
 come within 30 seconds of its opening or of the answer before, or the body within 30 seconds
 of the head, so pool software that keeps a connection open and calls less often than that
 connects again. The port speaks HTTP/1.1. An error's HTTP status is
@@ -266,6 +268,8 @@ are 128 bits, and heights, times, counts of seconds, nonces, gas and the network
 64 bits. An integer of 32 bits or fewer is a JSON number: a version, a threshold, a position
 or an index. A signature scheme and a delay are names in snake case, not their wire tags. A
 parameter takes the form a result gives, so a height in `block_id` is a decimal string.
+For `spq_getHead` and `spq_getNetwork`, omit `params` or send `{}` or `[]`. Nonempty parameters return `-32602`.
+
 `spq_getHead` answers the head itself. `spq_getAccount` and `spq_getTransactionStatus` name the
 head they were made at, and take an optional `at`, a block hash: they fail with `HEAD_MOVED` if
 the head is another block. `spq_getNetwork` and `spq_getBlock` name no head and take no `at`.
@@ -600,7 +604,7 @@ The others are gauges.
 | `spq_storage_file_bytes` | (with `--data-dir`) size of the database file |
 | `spq_mining_calls_total{method}` | (with the mining port) calls on the mining port that reached a method: `createauxblock`, `submitauxblock`, `help`, `getnetworkinfo`, and `other` for every method the port does not serve |
 | `spq_mining_submissions_total{outcome}` | (with the mining port) calls of `submitauxblock` that were answered (one whose caller hangs up first is counted by its method alone), by what became of them: `stored` (answered `true`, the block joined the chain); `proof_fails`, `transaction_gone` and `not_connected` (answered `false`: the proof fails, or passes and a transaction of the block is gone, or its state validation fails); and by error code `wrong_params` (-1), `wrong_type` (-3), `unknown_block` (-8), `syncing` (-10), `undecodable_proof` (-22) and `internal` (-32603) |
-| `spq_mining_requests_refused_total{reason}` | (with the mining port) requests the mining port refused before it read a method: `authentication` (401), `malformed` (what is not an HTTP request, another path or HTTP method, a body that broke off, or a body that is not one call), `too_large` (413), `timed_out` (a body that did not arrive in time, or a connection closed before its first request's head did) and `over_capacity` (429) |
+| `spq_mining_requests_refused_total{reason}` | (with the mining port) requests the mining port refused before it read a method: `authentication` (401), `malformed` (what is not an HTTP request, another path or HTTP method, a body that broke off, or a body that is not one call), `too_large` (413), `timed_out` (a body that did not arrive in time, or a connection closed before its first request's head did) and `over_capacity` (one per excess connection) |
 | `spq_miner_threads`, `spq_miner_hashes_total` | (miner) threads that hash, and the SHA-256d hashes they computed: its rate is the miner's hash rate |
 | `spq_miner_proofs_total{outcome}` | (miner) proofs of work it found: `accepted` and `refused` (the producer answered `submitauxblock` with `true` and with `false`), and `failed` (the call failed or timed out, or the miner dropped the proof without calling: its work was no longer among the last `createauxblock` answers it remembers) |
 | `spq_miner_polls_failed_total` | (miner) calls of `createauxblock` that gave no work: the call failed, timed out or answered what is not work |

@@ -1,5 +1,6 @@
 //! The methods of the API, on a node's handle.
 
+use std::io;
 use std::sync::Arc;
 
 use jsonrpsee::RpcModule;
@@ -20,8 +21,11 @@ use tokio::sync::Semaphore;
 use tracing::debug;
 
 use crate::api_error::{ApiError, Role};
+use crate::api_server::concurrency_limit;
 use crate::hex_param::{DigestParam, from_hex};
-use crate::method_params::{AccountParams, BlockParams, ForkParams, StatusParams, SubmitParams};
+use crate::method_params::{
+    AccountParams, BlockParams, ForkParams, NoParams, StatusParams, SubmitParams,
+};
 use crate::method_results::{
     AccountResult, BlockResult, ForksResult, HeadResult, StatusName, SubmitResult, TxStatusResult,
 };
@@ -56,27 +60,36 @@ pub struct ApiContext {
 ///
 /// # Errors
 ///
-/// Never in practice: only if two methods were registered under one name.
+/// The signature check limit is invalid or a method name is registered twice.
 pub fn rpc_module(
     node: NodeHandle,
     network: NetworkInfo,
     max_signature_checks: usize,
-) -> Result<RpcModule<ApiContext>, RegisterMethodError> {
+) -> io::Result<RpcModule<ApiContext>> {
     let mut module = RpcModule::new(ApiContext {
         node,
         network,
-        signature_checks: Arc::new(Semaphore::new(max_signature_checks.max(1))),
+        signature_checks: Arc::new(concurrency_limit(
+            "max_signature_checks",
+            max_signature_checks,
+        )?),
     });
+    register_methods(&mut module).map_err(io::Error::other)?;
+    Ok(module)
+}
+
+fn register_methods(module: &mut RpcModule<ApiContext>) -> Result<(), RegisterMethodError> {
     module.register_async_method(
         GET_NETWORK,
-        |_params: Params<'static>, context, _| async move {
+        |params: Params<'static>, context, _| async move {
+            params.parse::<Option<NoParams>>()?;
             Ok::<_, ErrorObjectOwned>(context.network.clone())
         },
     )?;
-    module.register_async_method(
-        GET_HEAD,
-        |_params: Params<'static>, context, _| async move { get_head(&context).await },
-    )?;
+    module.register_async_method(GET_HEAD, |params: Params<'static>, context, _| async move {
+        params.parse::<Option<NoParams>>()?;
+        Ok::<_, ErrorObjectOwned>(get_head(&context).await?)
+    })?;
     module.register_async_method(
         GET_FORKS,
         |params: Params<'static>, context, _| async move {
@@ -116,7 +129,7 @@ pub fn rpc_module(
             Ok::<_, ErrorObjectOwned>(get_block(&context, params).await?)
         },
     )?;
-    Ok(module)
+    Ok(())
 }
 
 /// Fails a read pinned to `at` when it was made at another head.

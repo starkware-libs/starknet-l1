@@ -924,6 +924,13 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             (-32602, "Invalid params".to_string(), json!(reason))
         );
     }
+    for method in ["spq_getHead", "spq_getNetwork"] {
+        let expected = result(api, method, json!({})).await;
+        assert_eq!(result(api, method, json!([])).await, expected);
+        for params in [json!({"at": "latest"}), json!([1])] {
+            assert_eq!(error(api, method, params).await.0, -32602);
+        }
+    }
     assert_eq!(error(api, "spq_getBalance", json!({})).await.0, -32601);
     let unparsable = http(api, "POST", "/v0", &[], Some("{not json")).await;
     let unparsable: Value = serde_json::from_str(&unparsable.body).unwrap();

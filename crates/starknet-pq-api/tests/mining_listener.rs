@@ -322,60 +322,77 @@ async fn a_body_longer_than_the_limit_is_refused_unread() {
     server.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_connection_beyond_those_served_at_once_is_refused() {
     let limits = MiningLimits {
         max_connections: 1,
         ..MiningLimits::default()
     };
     let calls = Arc::new(TestCalls::default());
-    let server = serve_with(MiningAuth::Off, Arc::clone(&calls), limits).await;
+    let (server, counters) = serve_counted(MiningAuth::Off, Arc::clone(&calls), limits).await;
     let addr = server.local_addr();
-    let started = Instant::now();
+    let mut first = waiting_call(addr, &calls).await;
 
-    let waiting =
-        tokio::spawn(
-            async move { send(addr, "POST", "/", None, r#"{"id":1,"method":"wait"}"#).await },
-        );
-    // While the first connection is open, a second has no slot.
+    // An excess connection closes even if it never sends a request.
+    let mut excess = TcpStream::connect(addr).await.unwrap();
+    assert_eq!(
+        read_until_closed(&mut excess, "excess connection").await,
+        ""
+    );
+    assert_eq!(num_refused(&counters, RequestRefusal::OverCapacity), 1);
+
+    calls.release.notify_one();
+    let mut status = [0_u8; 15];
+    tokio::time::timeout(ANSWER_TIMEOUT, first.read_exact(&mut status))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&status, b"HTTP/1.1 200 OK");
+    let mut excess = TcpStream::connect(addr).await.unwrap();
+    assert_eq!(
+        read_until_closed(&mut excess, "excess while idle").await,
+        ""
+    );
+    assert_eq!(num_refused(&counters, RequestRefusal::OverCapacity), 2);
+    first.shutdown().await.unwrap();
+    read_until_closed(&mut first, "finished connection").await;
+    assert_eq!(send(addr, "POST", "/", None, CALL).await.status, 200);
+    server.stop().await;
+}
+
+async fn waiting_call(addr: SocketAddr, calls: &TestCalls) -> TcpStream {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let body = r#"{"id":1,"method":"wait"}"#;
+    stream
+        .write_all(format!("{}{body}", head_of_call(body.len())).as_bytes())
+        .await
+        .unwrap();
     tokio::time::timeout(ANSWER_TIMEOUT, calls.waiting.notified())
         .await
-        .expect("the first call reaches the port's calls");
-    let refused = send(addr, "POST", "/", None, r#"{"id":2,"method":"echo"}"#).await;
-    assert_eq!(refused.status, 429);
-    assert_eq!(refused.body, "");
-    // An open connection that sends nothing holds a slot as well.
-    calls.release.notify_one();
-    assert_eq!(json_body(&waiting.await.unwrap())["result"], json!(true));
-    let idle = loop {
-        // The server frees the first connection's slot when it has closed it, which the
-        // client does not see: polled until the deadline.
-        let idle = TcpStream::connect(addr).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        let refused = send(addr, "POST", "/", None, r#"{"id":3,"method":"echo"}"#).await;
-        if refused.status == 429 {
-            break idle;
-        }
-        assert!(
-            started.elapsed() < ANSWER_TIMEOUT,
-            "an idle connection held no slot"
-        );
+        .unwrap();
+    stream
+}
+
+#[tokio::test]
+async fn shutdown_gives_a_stalled_call_one_request_timeout() {
+    let calls = Arc::new(TestCalls::default());
+    let limits = MiningLimits {
+        request_timeout: Duration::from_secs(1),
+        ..MiningLimits::default()
     };
-    // Closed, its slot is free again.
-    drop(idle);
-    loop {
-        let served = send(addr, "POST", "/", None, r#"{"id":4,"method":"echo"}"#).await;
-        if served.status == 200 {
-            break;
-        }
-        assert_eq!(served.status, 429);
-        assert!(
-            started.elapsed() < ANSWER_TIMEOUT,
-            "a closed connection kept its slot"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    server.stop().await;
+    let server = serve_with(MiningAuth::Off, Arc::clone(&calls), limits).await;
+    let mut stream = waiting_call(server.local_addr(), &calls).await;
+
+    tokio::time::pause();
+    let started = tokio::time::Instant::now();
+    tokio::time::timeout(ANSWER_TIMEOUT, server.stop())
+        .await
+        .unwrap();
+    // Pausing after the socket exchange can put the deadline between Tokio's millisecond ticks.
+    let deadline = limits.request_timeout;
+    assert!((deadline..=deadline + Duration::from_millis(1)).contains(&started.elapsed()));
+    tokio::time::resume();
+    assert_eq!(read_until_closed(&mut stream, "stalled call").await, "");
 }
 
 /// The head of a call whose body is `num_body_bytes` long, on a connection that stays open.

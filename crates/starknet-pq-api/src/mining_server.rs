@@ -18,12 +18,13 @@ use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use jsonrpsee::server::HttpBody;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tower::{Layer, Service};
 use tracing::{info, warn};
 
-use crate::mining_call_service::{MiningCallLayer, MiningCalls};
+use crate::api_server::concurrency_limit;
+use crate::mining_call_service::{MiningCallService, MiningCalls};
 use crate::mining_counters::{MiningCounters, RequestRefusal};
 use crate::mining_credential::MiningAuth;
 use crate::mining_http_layer::MiningHttpLayer;
@@ -39,8 +40,7 @@ const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 /// What the mining port allows its callers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MiningLimits {
-    /// Connections served at once; the calls of one beyond them are answered 429. A
-    /// connection carries one call at a time, so as many calls are answered at once.
+    /// Connections served at once. Excess connections close without an HTTP response.
     pub max_connections: usize,
     /// The longest request body, in bytes; a longer one is answered 413.
     pub max_request_bytes: usize,
@@ -74,9 +74,7 @@ impl MiningServer {
         self.local_addr
     }
 
-    /// Stops the server and waits until its connections have closed: one that is idle
-    /// closes at once, and one in the middle of a request when it is answered or its time
-    /// is up.
+    /// Stops accepting connections and gives all active calls one shared request timeout to finish.
     pub async fn stop(self) {
         drop(self.stop);
         // An error means the loop panicked, which it has no way to; it is stopped.
@@ -90,7 +88,7 @@ impl MiningServer {
 ///
 /// # Errors
 ///
-/// The listener has no local address.
+/// The connection limit is invalid or the listener has no local address.
 pub fn serve_mining(
     listener: TcpListener,
     auth: MiningAuth,
@@ -98,24 +96,25 @@ pub fn serve_mining(
     limits: MiningLimits,
     counters: Arc<MiningCounters>,
 ) -> io::Result<MiningServer> {
+    let slots = Arc::new(concurrency_limit(
+        "max_connections",
+        limits.max_connections,
+    )?);
     let local_addr = listener.local_addr()?;
     if matches!(auth, MiningAuth::Off) {
         warn!(target: "api", %local_addr, "the mining calls are served without authentication");
     }
     let layers = PortLayers {
         http: MiningHttpLayer::new(auth, Arc::clone(&counters)),
-        call: MiningCallLayer::new(
+        call: MiningCallService {
             calls,
-            limits.max_connections,
-            limits.max_request_bytes,
-            limits.request_timeout,
-            Arc::clone(&counters),
-        ),
-        request_timeout: limits.request_timeout,
-        counters,
+            max_request_bytes: limits.max_request_bytes,
+            request_timeout: limits.request_timeout,
+            counters,
+        },
     };
     let (stop, stopped) = watch::channel(());
-    let accept_loop = tokio::spawn(accept_connections(listener, layers, stopped));
+    let accept_loop = tokio::spawn(accept_connections(listener, layers, slots, stopped));
     info!(target: "api", %local_addr, "mining calls listening");
     Ok(MiningServer {
         local_addr,
@@ -128,49 +127,58 @@ pub fn serve_mining(
 #[derive(Clone)]
 struct PortLayers {
     http: MiningHttpLayer,
-    call: MiningCallLayer,
-    request_timeout: Duration,
-    counters: Arc<MiningCounters>,
+    call: MiningCallService,
 }
 
-/// Accepts connections on `listener` and serves each until the sender of `stopped` is
-/// dropped, then waits for those open to close.
+/// Accepts connections until shutdown. All connections share one request timeout
+/// to finish before the server closes any that remain.
 async fn accept_connections(
     listener: TcpListener,
     layers: PortLayers,
+    slots: Arc<Semaphore>,
     mut stopped: watch::Receiver<()>,
 ) {
     let mut connections = JoinSet::new();
     loop {
         tokio::select! {
-            // The sender is dropped: nothing else ends this wait.
+            biased;
             _ = stopped.changed() => break,
+            Some(_) = connections.join_next() => {}
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => {
-                    connections.spawn(serve_connection(stream, layers.clone(), stopped.clone()));
+                    let Ok(slot) = Arc::clone(&slots).try_acquire_owned() else {
+                        layers.call.counters.count_refusal(RequestRefusal::OverCapacity);
+                        continue;
+                    };
+                    let connection = serve_connection(stream, layers.clone(), stopped.clone());
+                    connections.spawn(async move {
+                        let _slot = slot;
+                        connection.await;
+                    });
                 }
                 Err(error) => {
                     warn!(target: "api", %error, "the mining port could not accept a connection");
                     tokio::time::sleep(ACCEPT_RETRY_DELAY).await;
                 }
             },
-            // Forgets the connections that have closed.
-            Some(_) = connections.join_next() => {}
         }
     }
     drop(listener);
-    while connections.join_next().await.is_some() {}
+    let drain = async { while connections.join_next().await.is_some() {} };
+    if tokio::time::timeout(layers.call.request_timeout, drain)
+        .await
+        .is_err()
+    {
+        connections.shutdown().await;
+    }
 }
 
-/// Serves the requests of one connection until it closes, its caller takes longer than the
-/// limit over a request, or the sender of `stopped` is dropped and the request it is in
-/// the middle of is done.
+/// Serves one connection and stops accepting new requests on shutdown.
 async fn serve_connection(stream: TcpStream, layers: PortLayers, mut stopped: watch::Receiver<()>) {
     // A small answer is sent when it is written, as jsonrpsee sends the API's. A socket
     // that refuses the option still serves.
     let _ = stream.set_nodelay(true);
-    // One service a connection: the call layer counts the connections by them.
-    let service = layers.http.layer(layers.call.layer(()));
+    let service = layers.http.layer(layers.call.clone());
     let has_had_a_request = Arc::new(AtomicBool::new(false));
     let service = service_fn({
         let has_had_a_request = Arc::clone(&has_had_a_request);
@@ -184,7 +192,7 @@ async fn serve_connection(stream: TcpStream, layers: PortLayers, mut stopped: wa
     });
     let connection = http1::Builder::new()
         .timer(TokioTimer::new())
-        .header_read_timeout(layers.request_timeout)
+        .header_read_timeout(layers.call.request_timeout)
         .serve_connection(TokioIo::new(stream), service);
     tokio::pin!(connection);
     // An error is the caller's: it closed the connection, sent what is not HTTP, or ran
@@ -200,11 +208,14 @@ async fn serve_connection(stream: TcpStream, layers: PortLayers, mut stopped: wa
     // for a next one that ended, which refuses nothing.
     match served {
         Err(error) if error.is_timeout() && !has_had_a_request.load(Ordering::Relaxed) => {
-            layers.counters.count_refusal(RequestRefusal::TimedOut);
+            layers.call.counters.count_refusal(RequestRefusal::TimedOut);
         }
         // What the caller sent is not an HTTP request: no service saw it.
         Err(error) if error.is_parse() => {
-            layers.counters.count_refusal(RequestRefusal::Malformed);
+            layers
+                .call
+                .counters
+                .count_refusal(RequestRefusal::Malformed);
         }
         _ => {}
     }
