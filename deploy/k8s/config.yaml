@@ -31,11 +31,10 @@ data:
   # and the prover must agree. A node's volume keeps the proofs it took, and a prover stops on
   # a volume whose chain proof is of another format, so change it with "Start over" (README).
   PROOFS: "standard"
-  # Producers but producer-0, the transaction simulator and the syncer drop the 7.9 KB
-  # signature of each transaction a verified proof covers and keep its record, as a node does
-  # by default (docs/DEVNET.md). producer-0 keeps them for a node that syncs by signatures, and
-  # so does the prover. To have every node keep them, set REPLACE_SIGNATURES: "false"; a restart
-  # applies a change, also to the blocks proven before it.
+  # The producers, the transaction simulator and the syncer drop the 7.9 KB signature of each
+  # transaction a verified proof covers and keep its record, as a node does by default
+  # (docs/DEVNET.md); the prover keeps them. To have them keep them, set REPLACE_SIGNATURES:
+  # "false"; a restart applies it, but restores none already dropped.
   # Prover and proving workers (deploy/k8s/prover): the prover's port that the workers
   # connect to; keep equal to the `workers` ports of prover.yaml.
   PROVER_WORKERS_PORT: "9100"

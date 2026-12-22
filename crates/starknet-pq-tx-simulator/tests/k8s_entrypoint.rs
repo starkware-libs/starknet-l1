@@ -531,15 +531,14 @@ fn test_the_network_configuration_sets_twenty_seconds_per_block_without_the_simu
     let producer = parsed(&producer_env);
     assert_eq!(producer.params, tx_simulator.params);
     assert_eq!(producer.api_listen, Some("0.0.0.0:9545".parse().unwrap()));
-    // Every node verifies proofs of the standard format, and drops the signatures they cover.
-    for node in [&tx_simulator, &producer] {
+    // Every node verifies proofs of the standard format, and drops the signatures they cover,
+    // producer 0 too.
+    let mut producer_0_env = vec![("ROLE", "producer"), ("POD_NAME", "producer-0")];
+    producer_0_env.extend(entries.iter().copied());
+    for node in [&tx_simulator, &producer, &parsed(&producer_0_env)] {
         assert_eq!(node.proof_format, Some(ProofFormat::Standard));
         assert!(node.replace_proven_signatures);
     }
-    // But producer 0, which keeps them for a node that syncs by signatures.
-    let mut producer_env = vec![("ROLE", "producer"), ("POD_NAME", "producer-0")];
-    producer_env.extend(entries.iter().copied());
-    assert!(!parsed(&producer_env).replace_proven_signatures);
     // The prover listens for its workers where the workers dial it.
     let mut prover_env = vec![("ROLE", "prover")];
     prover_env.extend(entries.iter().copied());
@@ -631,11 +630,10 @@ fn every_node_takes_the_network_s_proof_format() {
     );
 }
 
-/// A node drops the signatures the proven chain covers unless `REPLACE_SIGNATURES` is false,
-/// but producer 0 keeps them, for a node that syncs by signatures. The miner and the prover
-/// take no such flag.
+/// Every node drops the signatures the proven chain covers unless `REPLACE_SIGNATURES` is
+/// false. The miner and the prover take no such flag.
 #[test]
-fn every_node_but_producer_0_drops_signatures_unless_told_to_keep_them() {
+fn every_node_drops_signatures_unless_told_to_keep_them() {
     for (setting, replaces) in [(None, true), (Some("false"), false), (Some("true"), true)] {
         let with = |env: &[(&'static str, &'static str)]| {
             let mut env = env.to_vec();
@@ -643,7 +641,8 @@ fn every_node_but_producer_0_drops_signatures_unless_told_to_keep_them() {
             env
         };
         for node in [
-            &[("ROLE", "producer"), ("POD_NAME", "producer-1")][..],
+            &[("ROLE", "producer"), ("POD_NAME", "producer-0")][..],
+            &[("ROLE", "producer"), ("POD_NAME", "producer-1")],
             &[("ROLE", "producer"), ("POD_NAME", "producer-2")],
             &[("ROLE", "tx-simulator")],
             &[("ROLE", "sync")],
@@ -654,8 +653,6 @@ fn every_node_but_producer_0_drops_signatures_unless_told_to_keep_them() {
                 "{node:?}"
             );
         }
-        let producer_0 = [("ROLE", "producer"), ("POD_NAME", "producer-0")];
-        assert!(!parsed(&with(&producer_0)).replace_proven_signatures);
         for no_such_flag in [
             &[("ROLE", "prover")][..],
             &[("ROLE", "miner"), ("POD_NAME", "producer-0")],
@@ -978,15 +975,14 @@ fn a_producer_pod_given_its_number_takes_its_place_whatever_its_pod() {
         let unnamed = parsed(&[("ROLE", "producer"), ("PRODUCER_NUMBER", number)]);
         assert_eq!(unnamed.peer_names, before, "{number}");
     }
-    // Producer 1 keeps its signatures, whatever its pod's ordinal; the others drop them.
-    for (number, replaces) in [("1", false), ("2", true), ("3", true)] {
+    // Every producer drops its signatures, whatever its number.
+    for number in ["1", "2", "3"] {
         let producer = parsed(&[
             ("ROLE", "producer"),
             ("POD_NAME", "producer-0"),
             ("PRODUCER_NUMBER", number),
-            ("REPLACE_SIGNATURES", "true"),
         ]);
-        assert_eq!(producer.replace_proven_signatures, replaces, "{number}");
+        assert!(producer.replace_proven_signatures, "{number}");
     }
 }
 

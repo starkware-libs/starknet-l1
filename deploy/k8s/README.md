@@ -540,10 +540,12 @@ under the same tag, passes that check but nothing extends it: the prover retries
 it without end, and a node with the new keys refuses it. Deploy such an image with "Start over"
 too.
 
-**Replacing signatures.** Unless `REPLACE_SIGNATURES` is `"false"` in `config.yaml`, every producer but
-`producer-0`, the transaction simulator and the syncer drop the signature of each
-transaction their proven chain covers, and keep its record (`docs/DEVNET.md`). `producer-0` keeps
-them for a node that syncs by signatures, and the prover's node keeps them to prove from. A change
+**Replacing signatures.** Unless `REPLACE_SIGNATURES` is `"false"` in `config.yaml`, the producers,
+the transaction simulator and the syncer drop the signature of each transaction their proven
+chain covers, and keep its record (`docs/DEVNET.md`). The prover's node keeps them to prove
+from, and serves them: a node that syncs proven blocks by signatures needs the prover, or a
+node with `REPLACE_SIGNATURES` `"false"`, among its `PEERS`, beside the producers, which serve
+the blocks no proof covers yet. A change
 needs a restart of those pods (`--keep-signatures` when false), not "Start over": a node
 goes through the blocks proven before as well, about 8,000 transactions a second. The volumes' files
 do not shrink; later rows reuse the space.

@@ -24,9 +24,8 @@
 #                     simulator uses the unchanged pod ordinal as the low 16 bits of its ID.
 #   PRODUCER_NUMBER   (producer, miner, tx-simulator) the producer's number, 1 to PRODUCERS, in
 #                     place of the one POD_NAME gives: the producer dials the ones before it,
-#                     and the miner beside it pays its reward address by default. Producer 1
-#                     keeps its signatures. A simulator uses the cluster number as the high 16
-#                     bits of its ID.
+#                     and the miner beside it pays its reward address by default. A simulator
+#                     uses the cluster number as the high 16 bits of its ID.
 #   PEERS             (every node) the peers to dial, space-separated host:port or IPv4:port, in
 #                     place of the producers' names. Set but empty: none. Unset: the names
 #   PRODUCERS         number of producers in the network
@@ -63,9 +62,8 @@
 #   REPLACE_SIGNATURES
 #                     (producer, tx-simulator, sync) true (default): the node drops the
 #                     signatures its proven chain covers; false: it keeps them
-#                     (`--keep-signatures`). Producer 1 keeps them, for a node that syncs by
-#                     signatures. Ignored with
-#                     PROOFS=none, where no node holds a proof to replace them by
+#                     (`--keep-signatures`). Ignored with PROOFS=none, where no node holds a
+#                     proof to replace them by.
 #   PROVER_WORKERS_PORT
 #                     (prover, prover-worker) the prover's port that its proving workers
 #                     connect to (default 9100)
@@ -218,13 +216,7 @@ producer)
     number_of_pod_producer
     command=run
     proof_format
-    # Producer 1 keeps every signature: every other node dials it, and one that syncs the
-    # proven blocks by their signatures finds them there.
-    if [ "$number" -gt 1 ]; then
-        replace_signatures
-    else
-        keep_signatures
-    fi
+    replace_signatures
     # The API for wallets and explorers. The mining calls are served on 127.0.0.1:9550 by
     # default, behind the cookie in the data directory, for the miner in the pod.
     args+=(--api-listen "0.0.0.0:${API_PORT:-9545}")

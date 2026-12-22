@@ -34,8 +34,8 @@ network:
   producers: 3
   # standard, insecure-test or none. Every node and the prover must agree.
   proofs: standard
-  # Nodes but producer 1 drop the signatures a verified proof covers, as a node does by
-  # default; false keeps them on every node.
+  # The producers, the simulator and the syncer drop the signatures a verified proof covers,
+  # as a node does by default; false has them keep them. The prover always keeps them.
   # replaceSignatures: false
   statusSecs: 30
 
