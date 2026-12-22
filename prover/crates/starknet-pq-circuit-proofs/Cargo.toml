@@ -8,7 +8,6 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-blake2.workspace = true
 circuit-common.workspace = true
 circuit-prover.workspace = true
 circuit-serialize.workspace = true
@@ -24,6 +23,7 @@ stwo-constraint-framework.workspace = true
 
 [dev-dependencies]
 num-traits.workspace = true
+proptest.workspace = true
 starknet-pq-test-utils.workspace = true
 
 [lints]

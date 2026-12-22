@@ -7,7 +7,7 @@ use circuits::ops::Guess;
 use stwo::core::fields::qm31::QM31;
 
 use super::{
-    BLOCK_BYTES, INITIAL_STATE, compress, compress_block, finish, hash, initial_state, sum,
+    BLOCK_BYTES, INITIAL_STATE, carry, compress, compress_block, finish, hash, initial_state, sum,
 };
 use crate::wires::Word;
 use crate::wires::wires_test::guessed_bytes;
@@ -69,6 +69,21 @@ fn test_seven_maximum_words_carry_six_out_of_both_limbs() {
     let result = sum(&mut context, &words);
     assert_eq!(context.get(*result.raw()).unpack_u32(), 0xffff_fff9);
     assert!(context.finalize(false).is_circuit_valid());
+}
+
+#[test]
+fn test_a_carry_of_seven_holds_and_eight_fails_the_circuit() {
+    // Seven 32-bit terms carry at most six out of a limb; three bits bound a carry by seven.
+    for (value, is_valid) in [(7, true), (8, false)] {
+        let mut context = Context::<QM31>::default();
+        let carry_limb = carry(&mut context, value);
+        assert_eq!(context.get(*carry_limb.raw()).unpack_u32(), value);
+        assert_eq!(
+            context.finalize(false).is_circuit_valid(),
+            is_valid,
+            "carry {value}"
+        );
+    }
 }
 
 #[test]

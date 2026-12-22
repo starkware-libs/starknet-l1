@@ -3060,7 +3060,6 @@ dependencies = [
 name = "starknet-pq-circuit-proofs"
 version = "0.1.0"
 dependencies = [
- "blake2",
  "circuit-common",
  "circuit-prover",
  "circuit-serialize",
@@ -3069,6 +3068,7 @@ dependencies = [
  "circuits-stark-verifier",
  "itertools 0.12.1",
  "num-traits",
+ "proptest",
  "starknet-pq-authorization-proof",
  "starknet-pq-ledger-core",
  "starknet-pq-proof-verifier",

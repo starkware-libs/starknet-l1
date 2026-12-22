@@ -63,8 +63,8 @@ tokio = { version = "1.52.3", default-features = false, features = ["rt-multi-th
 tracing = { version = "0.1.0", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
 
-blake2 = "0.10.6"
 num-traits = { version = "0.2.19", default-features = false }
+proptest = { version = "1.6.0", default-features = false, features = ["std"] }
 # The version the proving revision uses, so no second one enters the build.
 itertools = { version = "0.12.1", default-features = false, features = ["use_alloc"] }
 

@@ -8,7 +8,7 @@
 heavy = { max-threads = 1 }
 
 [[profile.default.overrides]]
-filter = 'binary(authorization_proof) | binary(prove_chain) | binary(reorg_resume) | test(/tree_circuits_test|each_signature_adds_the_same_rows|test_sha2_128s_matches_/)'
+filter = 'binary(authorization_proof) | binary(prove_chain) | binary(reorg_resume) | test(/tree_circuits_test|each_signature_adds_the_same_rows|test_sha2_128s_/)'
 test-group = 'heavy'
 
 # While a heavy test takes every core, a light test's process can take over a second to close its

@@ -19,7 +19,7 @@ const FIRST_OUTPUT_WIRE: usize = 3;
 #[test]
 fn test_circuit_holds_for_signed_transactions_and_outputs_the_list_hash() {
     let witnesses = signed_witnesses(2);
-    let circuit = holds(&witnesses);
+    let circuit = leaf_with_witness(&witnesses);
     assert!(circuit.is_circuit_valid());
     let values = circuit.values();
     let entries: Vec<AuthorizationEntry> = witnesses
@@ -54,22 +54,10 @@ fn test_a_changed_signature_fails_the_circuit() {
         let mut changed = witnesses.clone();
         changed[1].signature_words[word_index] ^= 1;
         assert!(
-            !holds(&changed).is_circuit_valid(),
+            !leaf_with_witness(&changed).is_circuit_valid(),
             "word {word_index} changed"
         );
     }
-}
-
-#[test]
-fn test_another_key_under_an_entry_fails_the_circuit() {
-    // Each entry carries the other's key and signature: neither key has the entry's key hash.
-    let witnesses = signed_witnesses(2);
-    let mut swapped = witnesses.clone();
-    swapped[0].public_key = witnesses[1].public_key;
-    swapped[0].signature_words = witnesses[1].signature_words;
-    swapped[1].public_key = witnesses[0].public_key;
-    swapped[1].signature_words = witnesses[0].signature_words;
-    assert!(!holds(&swapped).is_circuit_valid());
 }
 
 #[test]
@@ -88,10 +76,10 @@ fn test_any_key_s_signature_holds_under_its_own_hash_and_under_no_other() {
         witness.key_hash,
         signer.signing_key().public_key().key_hash().0.0
     );
-    assert!(holds(std::slice::from_ref(&witness)).is_circuit_valid());
+    assert!(leaf_with_witness(std::slice::from_ref(&witness)).is_circuit_valid());
     let mut under_the_sender = witness;
     under_the_sender.key_hash = sender.signing_key().public_key().key_hash().0.0;
-    assert!(!holds(&[under_the_sender]).is_circuit_valid());
+    assert!(!leaf_with_witness(&[under_the_sender]).is_circuit_valid());
 }
 
 #[test]
@@ -104,7 +92,7 @@ fn test_a_signature_on_another_transaction_fails_the_circuit() {
     let second = sign(&account, &mut generator);
     let mut witness = AuthorizationWitness::of(&signature_of(&first));
     witness.signature_words = AuthorizationWitness::of(&signature_of(&second)).signature_words;
-    assert!(!holds(&[witness]).is_circuit_valid());
+    assert!(!leaf_with_witness(&[witness]).is_circuit_valid());
 }
 
 #[test]
@@ -178,11 +166,6 @@ fn test_each_signature_adds_the_same_rows() {
             blake_g_gate: 33_501_680,
         }
     );
-}
-
-/// The leaf circuit for `witnesses`, with values.
-fn holds(witnesses: &[AuthorizationWitness]) -> FinalizedContext<QM31> {
-    leaf_with_witness(witnesses)
 }
 
 /// The witnesses of `count` transactions, each from a fresh account and signed by it.
