@@ -123,6 +123,13 @@ A failed check or a dirty working tree blocks the push. A successful run is cach
 
 Push in a standalone command with an explicit HEAD refspec, for example
 `git push -u origin HEAD:topic` or `git push origin HEAD`. Supply a literal remote and branch.
+After rebasing your own unshared branch, use
+`git push --force-with-lease=refs/heads/topic:<sha> origin HEAD:refs/heads/topic`.
+Replace `topic` in both places with the same branch name. The hook requires it to start
+with an ASCII letter, digit or underscore. Later characters may also be `.`, `/` or `-`.
+Replace `<sha>` with the full 40-character lowercase commit ID you reviewed on `origin`
+before rebasing. If the lease fails, inspect the remote changes before retrying.
+
 Start the agent in the checkout you intend to push. Do not use `git -C` to push from another
 worktree, bare pushes, shell wrappers, aliases, variables, pipelines or compound commands.
 The hook checks Bash tool calls and cannot see arbitrary pushes inside other programs. CI still

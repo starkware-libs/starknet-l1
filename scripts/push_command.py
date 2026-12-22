@@ -12,15 +12,22 @@ import re
 import subprocess
 import sys
 
+BRANCH = r"[A-Za-z0-9_][A-Za-z0-9_./-]*"
+
 # Match the original command, never a shell-expanded or unquoted approximation.
 # No operators, variables, extra refspecs, configuration overrides or wrappers.
 STANDALONE = re.compile(
     r"git[ \t]+push[ \t]+(?:(?:-u|--set-upstream)[ \t]+)?"
-    r"[A-Za-z0-9_][A-Za-z0-9_.-]*[ \t]+HEAD(?::[A-Za-z0-9_][A-Za-z0-9_./-]*)?"
+    rf"[A-Za-z0-9_][A-Za-z0-9_.-]*[ \t]+HEAD(?::{BRANCH})?"
+)
+# Bind the lease to the exact destination. An all-zero ID would request branch creation.
+PINNED_LEASE = re.compile(
+    rf"git[ \t]+push[ \t]+--force-with-lease=(?P<ref>refs/heads/(?!main:){BRANCH}):"
+    r"(?!0{40})[0-9a-f]{40}[ \t]+origin[ \t]+HEAD:(?P=ref)"
 )
 REFUSAL = (
     "unsupported shell syntax or push form. Please run a standalone push with an explicit HEAD refspec, for example "
-    "git push -u origin HEAD:branch"
+    "git push -u origin HEAD:branch. For a rebased branch, see the pinned lease form in AGENTS.md."
 )
 # Match a literal or expanded subcommand only after consuming Git's global
 # options and their values. In particular, -C "$DIR" is not a subcommand.
@@ -134,7 +141,7 @@ def possible_push(text):
 
 def verdict(command, cwd, project_dir, work_tree_of):
     command = command.strip(" \t\n")
-    if STANDALONE.fullmatch(command):
+    if STANDALONE.fullmatch(command) or PINNED_LEASE.fullmatch(command):
         if work_tree_of(cwd) != project_dir:
             return REFUSAL
         return "push"

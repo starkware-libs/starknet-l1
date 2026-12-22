@@ -39,6 +39,36 @@ class VerdictTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(verdict(command), "push")
 
+    def test_pinned_lease_runs_checks_in_the_current_worktree(self):
+        ref = "refs/heads/topic/sub-1.2"
+        command = f"git push --force-with-lease={ref}:{'ab' * 20} origin HEAD:{ref}"
+        self.assertEqual(verdict(command), "push")
+        self.assertEqual(verdict(command, "/other"), push_command.REFUSAL)
+
+    def test_lease_requires_a_full_expected_commit(self):
+        ref = "refs/heads/topic"
+        for lease in [
+            "", f"={ref}", f"={ref}:", f"={ref}:HEAD", f"={ref}:$SHA", f"={ref}:{'A' * 40}",
+            f"={ref}:{'a' * 39}", f"={ref}:{'a' * 41}", f"={ref}:{'g' * 40}", f"={ref}:{'0' * 40}",
+        ]:
+            command = f"git push --force-with-lease{lease} origin HEAD:{ref}"
+            with self.subTest(command=command):
+                self.assertEqual(verdict(command), push_command.REFUSAL)
+
+    def test_lease_only_covers_one_matching_topic_branch(self):
+        ref = "refs/heads/topic"
+        push = f"git push --force-with-lease={ref}:{'ab' * 20} origin"
+        command = f"{push} HEAD:{ref}"
+        for refused in [
+            command.replace(ref, "refs/heads/main"), command.replace(ref, "refs/tags/topic"),
+            command.replace(ref, "topic", 1), command.replace("origin", "upstream"),
+            f"{push} HEAD:refs/heads/other", f"{push} HEAD:topic", f"{push} HEAD",
+            f"{push} other:{ref}", f"{push} +HEAD:{ref}", f"{command} HEAD:other",
+            f"{command} --force", f"git push --force origin HEAD:{ref}", f"{command} && true",
+        ]:
+            with self.subTest(command=refused):
+                self.assertEqual(verdict(refused), push_command.REFUSAL)
+
     def test_ambiguous_pushes_are_refused(self):
         for command in [
             "git push origin HEAD:work other", "git push origin HEAD && git push origin HEAD",
