@@ -43,10 +43,14 @@ impl<K: Copy + Eq + Hash, V: Clone> TableInBlock<K, V> {
     /// The row under `key` as the block sees it now. A row the block has not written is the
     /// head's, which `read_at_head` gives the first time the block asks for it.
     pub(crate) fn read(&mut self, key: K, read_at_head: impl FnOnce() -> V) -> V {
+        self.read_ref(key, read_at_head).clone()
+    }
+
+    fn read_ref(&mut self, key: K, read_at_head: impl FnOnce() -> V) -> &V {
         if let Some(written) = self.written.get(&key) {
-            return written.clone();
+            return written;
         }
-        self.at_head.entry(key).or_insert_with(read_at_head).clone()
+        self.at_head.entry(key).or_insert_with(read_at_head)
     }
 
     /// The row under `key` if the block has written it, as it is now; `None` for a row the
@@ -159,9 +163,9 @@ impl<'a, S: StateStorage> BlockState<'a, S> {
         });
     }
 
-    pub(crate) fn watcher(&mut self, address: Address) -> WatcherState {
+    pub(crate) fn watcher(&mut self, address: Address) -> &WatcherState {
         self.watchers
-            .read(address, || self.storage.watcher(address))
+            .read_ref(address, || self.storage.watcher(address))
     }
 
     pub(crate) fn set_watcher(&mut self, address: Address, watcher: WatcherState) {

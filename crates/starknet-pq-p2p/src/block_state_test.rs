@@ -130,6 +130,10 @@ fn test_a_block_state_holds_the_tables_read_by_key_and_gives_their_undo_rows_in_
     // A transaction that fails is taken back, in every table: a row the block had written, and
     // rows it reads for the first time after the checkpoint.
     state.checkpoint();
+    let mut watcher = WatcherState::default();
+    watcher.transition(Delay::TwoHours, 10).unwrap();
+    state.set_watcher(address(3), watcher.clone());
+    assert_eq!(state.watcher(address(3)), &watcher);
     state.set_account(address(1), funded(99));
     state.set_account_policy_state(address(1), None);
     assert_eq!(state.account(address(3)), AccountRecord::default());
@@ -137,6 +141,7 @@ fn test_a_block_state_holds_the_tables_read_by_key_and_gives_their_undo_rows_in_
     assert_eq!(state.account_policy_state(address(2)), None);
     state.set_account_policy_state(address(2), Some(policy_state.clone()));
     state.rollback();
+    assert_eq!(state.watcher(address(3)), &WatcherState::default());
     assert_eq!(state.account(address(1)), funded(3));
     assert_eq!(
         state.account_policy_state(address(1)),

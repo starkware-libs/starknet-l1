@@ -189,7 +189,7 @@ fn load_watcher(
 ) {
     watchers
         .entry(address)
-        .or_insert_with(|| state.watcher(address));
+        .or_insert_with(|| state.watcher(address).clone());
 }
 
 // Count the histories consulted by policy resolution, independently of any prefetch.
