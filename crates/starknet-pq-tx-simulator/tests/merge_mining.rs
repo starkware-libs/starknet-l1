@@ -67,13 +67,13 @@ fn config(peers: Vec<SocketAddr>, produce_blocks: bool) -> DevnetConfig {
     }
 }
 
-/// The network's transaction simulator, which dials `peers` and sends ten payments a second.
+/// The network's transaction simulator, which dials `peers` and sends two payments a second.
 fn tx_simulator_config(peers: Vec<SocketAddr>) -> TxSimulatorConfig {
     TxSimulatorConfig {
         node: config(peers, false),
         simulator: SimulatorConfig {
             num_accounts: 8,
-            payment_interval: Duration::from_millis(100),
+            payment_interval: Duration::from_millis(500),
             seed: 3,
             ..SimulatorConfig::default()
         },

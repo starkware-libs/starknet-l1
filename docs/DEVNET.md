@@ -567,9 +567,16 @@ A paused simulator discards results it collects while paused. Funding and
 worker key generation are separate from this limit.
 
 The file overrides both startup settings. Use 2 to 8,192 accounts and set
-`target_tps` to an integer from 1 to 100 transactions per second. Set either
+`target_tps` to a whole number of transactions per second. Use 2 TPS for routine
+runs. The configuration accepts up to 100 for separate stress tests. Set either
 value to zero to pause new orders. Replace fractional rates before upgrading.
-The simulator divides one second by the rate, rounding down to whole nanoseconds.
+For multiple instances on one network, set the same `target_tps` and
+`simulator_count` (1 to 60, default 1) in each load file. Each instance waits
+`simulator_count / target_tps` seconds between orders, rounded up to whole
+nanoseconds. With three instances sharing 2 TPS, each starts one order every
+1.5 seconds. The simulator does not discover other instances.
+Before adding instances, wait for the existing ones to pick up the higher count.
+Stop departing instances before lowering the count.
 An invalid initial file stops startup. After startup the simulator checks for
 changes once a second and keeps the last valid settings on read or parse errors.
 
@@ -673,7 +680,7 @@ The others are gauges.
 | `spq_tx_simulator_txs_sent_total`, `spq_tx_simulator_txs_confirmed`, `spq_tx_simulator_txs_pending` | (tx-simulator) payments sent, included now, and waiting for a block |
 | `spq_tx_simulator_rebroadcasts_total`, `spq_tx_simulator_txs_reverted_total` | (tx-simulator) announcements repeated; confirmed payments a reorg took out |
 | `spq_tx_simulator_transfers_waiting`, `spq_tx_simulator_transfers_released`, `spq_tx_simulator_transfers_dropped` | (tx-simulator) payments of accounts with a transfer delay that the chain includes: those no block has released or dropped yet (a policy change's cancel included, until a release phase drops it), those released, and those dropped, as the node's status index tells (a reorg can lower the last two) |
-| `spq_tx_simulator_payment_interval_seconds`, `spq_tx_simulator_payment_gas` | Target interval between orders (zero when paused) and gas for an immediate payment. A live `target_tps` sets the interval to its reciprocal and overrides `--txs-per-block`. |
+| `spq_tx_simulator_payment_interval_seconds`, `spq_tx_simulator_payment_gas` | Target interval between orders (zero when paused) and reference gas for an immediate BLAKE2s-128s payment to a funded worker. A live `target_tps` shares the rate across `simulator_count` instances and overrides `--txs-per-block`. |
 | `spq_tx_simulator_inclusion_seconds` | (tx-simulator) histogram: from sending a payment to first seeing it included, to the second and no finer than the transaction simulator reads its accounts |
 | `spq_tx_simulator_signing_seconds` | (tx-simulator) histogram: time to sign a payment |
 

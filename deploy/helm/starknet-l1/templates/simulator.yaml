@@ -1,7 +1,12 @@
 {{- if .Values.simulator.enabled }}
 {{- $name := include "spq.name" . -}}
 {{- include "spq.checkSchemeProbabilities" . -}}
-{{- $load := dict "active_accounts" .Values.simulator.accounts "target_tps" .Values.simulator.targetTps "signing_workers" .Values.simulator.signingWorkers -}}
+{{- $count := .Values.simulator.count -}}
+{{- if eq $count nil -}}{{- $count = .Values.network.producers -}}{{- end -}}
+{{- if or (not (regexMatch "^[1-9][0-9]?$" (toString $count))) (gt (int $count) 60) -}}
+{{- fail "simulator.count must be a whole number from 1 to 60" -}}
+{{- end -}}
+{{- $load := dict "active_accounts" .Values.simulator.accounts "target_tps" .Values.simulator.targetTps "simulator_count" (int $count) "signing_workers" .Values.simulator.signingWorkers -}}
 {{- with .Values.simulator.schemeProbabilities }}{{ $_ := set $load "scheme_probabilities" . }}{{ end -}}
 {{- /* Of a name of its own per store and key: the simulator reads the key only at startup, so
 naming another one restarts the pod, which then waits for that key and never mounts the old one. */ -}}

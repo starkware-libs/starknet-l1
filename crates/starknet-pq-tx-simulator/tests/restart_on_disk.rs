@@ -88,7 +88,7 @@ fn tx_simulator_config(producer: SocketAddr, data_dir: Option<&Path>) -> TxSimul
         },
         simulator: SimulatorConfig {
             num_accounts: 8,
-            payment_interval: Duration::from_millis(100),
+            payment_interval: Duration::from_millis(500),
             seed: 1,
             ..SimulatorConfig::default()
         },

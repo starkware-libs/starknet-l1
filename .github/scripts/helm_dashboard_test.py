@@ -169,7 +169,7 @@ class HelmDashboardTest(unittest.TestCase):
         )
         self.assertEqual(
             widget(dashboard, "Payments waiting")["scorecard"]["thresholds"],
-            [{"value": 359.5, "color": "YELLOW", "direction": "ABOVE"}],
+            [{"value": 119.5, "color": "YELLOW", "direction": "ABOVE"}],
         )
         self.assertEqual(
             widget(dashboard, "Guide")["text"]["content"],

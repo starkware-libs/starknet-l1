@@ -334,6 +334,9 @@ through them (`Executor::apply_block`, item 34):
       These percentages describe workers, so transaction shares can differ.
       Both options are fixed at startup. Changing either can change addresses
       and require fresh funding. Resizing preserves the existing workers.
+      The live `target_tps` is shared equally among `simulator_count` instances
+      (default one). Helm sets 2 TPS in total by default. A reload respects
+      the interval since the last signing job started.
     - **Wallet.** The development wallet follows the active policy at the head.
       It selects the transfer row and the required logical keys for each role.
       On the devnet it uses the first enabled slot of each key. Policy changes

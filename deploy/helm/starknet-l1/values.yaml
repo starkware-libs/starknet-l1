@@ -96,7 +96,9 @@ miner:
 # Each simulator derives its own workers from the producer number and pod ordinal.
 simulator:
   enabled: true
-  # Changes to accounts, targetTps or signingWorkers reach the running simulator through its mounted file.
+  # Total simulators across clusters (1 to 60), defaulting to one per producer. All share targetTps.
+  count: null
+  # The network shares 2 TPS by default. The simulator reloads changes from its mounted file.
   accounts: 500
   targetTps: 2
   signingWorkers: 1
@@ -157,8 +159,7 @@ prover:
   reorgDepth: ""
   workers:
     # At the default 120 payments a minute, about 2.7 workers are busy and the fourth
-    # catches up after a slow stretch. Three simulators target 360 payments a minute
-    # together, keeping about 8 workers busy.
+    # catches up after a slow stretch.
     replicas: 4
     # Run the workers on spot machines. A worker taken back costs only the range it was
     # proving, which the prover gives to another; no block waits for a proof.

@@ -37,13 +37,12 @@ CLUSTERS = 3
 CLUSTERS_IN_WORDS = "three"
 # Each cluster has a producer, its miner and a transaction simulator.
 PROCESSES_EXPECTED = 3 * CLUSTERS
-# The source's yellow for one transaction simulator: three blocks of 20 seconds at its default
-# rate of 2 payments per second. "Payments waiting" adds up the simulators of every cluster.
+# Three blocks of 20 seconds at the shared rate of 2 payments per second.
 SIMULATOR_PAYMENTS_WAITING = 120
 # Each number's title, the direction its threshold looks in, and the whole number it turns at.
 THRESHOLDS = [
     ("Processes reporting", "BELOW", PROCESSES_EXPECTED),
-    ("Payments waiting", "ABOVE", SIMULATOR_PAYMENTS_WAITING * CLUSTERS),
+    ("Payments waiting", "ABOVE", SIMULATOR_PAYMENTS_WAITING),
 ]
 # A table that names the pod in a column names the location first: every cluster has a pod of
 # each name.
@@ -81,11 +80,14 @@ GUIDE_SENTENCES = [
         "A producer sees the other producers and every cluster's transaction simulator.",
     ),
     (
+        "their `target_tps` added up, zero when paused",
+        "the sum of their shares of `target_tps`, zero when paused",
+    ),
+    (
         "Yellow from 120, which is three blocks of 20 seconds at the default rate of 2 payments "
         "per second.",
-        f"Yellow from {SIMULATOR_PAYMENTS_WAITING * CLUSTERS}, which is three blocks of 20 seconds "
-        f"at the default rate of 2 payments per second, for each of the {CLUSTERS_IN_WORDS} "
-        "simulators.",
+        f"Yellow from {SIMULATOR_PAYMENTS_WAITING}, which is three blocks of 20 seconds "
+        "at the default rate of 2 payments per second across all clusters.",
     ),
 ]
 # Names of the devnet that must not reach the chart's file, whole: not part of a longer name,

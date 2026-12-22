@@ -49,8 +49,12 @@ Genesis funds only the shared simulator source and the demo faucet. Start with
 fresh data when switching to this genesis.
 
 Change `simulator.accounts`, `simulator.targetTps` or `simulator.signingWorkers`
-to adjust a running simulator. Set `simulator.targetTps` to an integer from 0 to 100.
-Replace fractional overrides before upgrading. Budget one CPU per busy signer in
+to adjust a running simulator. The default is 2 TPS across the whole network.
+Set the same `simulator.targetTps` in every cluster. The rate is now shared, so a
+previous setting of 2 in three clusters drops from 6 TPS to 2 TPS in total.
+By default there is one simulator per producer. Set `simulator.count` (1 to 60) in
+every cluster if a different number is running. Use a whole rate from 0 to 100.
+Budget one CPU per busy signer in
 `simulator.resources.requests.cpu` when sizing the pod.
 These values update a dedicated ConfigMap. Once Kubernetes projects the file,
 the simulator picks up the settings without a restart. Set accounts or targetTps to zero
@@ -115,7 +119,7 @@ a project that holds their metrics. It is `deploy/k8s/dashboard.json` made for t
 `.github/scripts/helm_dashboard.py`: the rows and lines are told apart by `location` and `pod`,
 since every cluster has a pod of each name, and the processes table names the region first. The
 namespace is `starknet-l1`, the event annotations name no cluster, and for three clusters
-"Processes reporting" turns red below 9 and "Payments waiting" yellow from 360.
+"Processes reporting" turns red below 9 and "Payments waiting" yellow from 120 at the shared default of 2 TPS.
 Its last group, "How to read this dashboard", explains the panels, and "The dashboard" in
 `deploy/k8s/README.md` their queries.
 

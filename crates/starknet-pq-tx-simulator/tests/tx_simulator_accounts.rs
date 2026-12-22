@@ -71,7 +71,7 @@ fn tx_simulator_config(peers: Vec<SocketAddr>, id: u32) -> TxSimulatorConfig {
             id,
             num_accounts: 3,
             settings: None,
-            payment_interval: Duration::from_millis(50),
+            payment_interval: Duration::from_millis(500),
             split_accounts: false,
             seed: 3,
             source_key_file: None,
@@ -119,7 +119,7 @@ async fn test_two_simulators_fund_independent_accounts_and_reload_without_a_rese
         )
         .unwrap()
     };
-    set_load(3, 20, 8);
+    set_load(3, 2, 8);
     let mut first_config = tx_simulator_config(vec![address], 1);
     first_config.simulator.settings = Some(path.clone());
     let first = tx_simulator::launch(&first_config).await.unwrap();
@@ -157,7 +157,7 @@ async fn test_two_simulators_fund_independent_accounts_and_reload_without_a_rese
         producer.handle().account(new_worker).await.unwrap(),
         AccountRecord::default()
     );
-    set_load(5, 25, 2);
+    set_load(5, 3, 2);
     wait_for(&first, 5, before.sent + 5).await;
     let start = Instant::now();
     while producer.handle().account(new_worker).await.unwrap().nonce == Nonce(0) {

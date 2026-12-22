@@ -43,5 +43,5 @@ prover:
   enabled: true
   workers:
     spot: true
-    # Three simulators at 120 payments a minute each (values.yaml).
-    replicas: 10
+    # Three simulators share 120 payments a minute.
+    replicas: 4

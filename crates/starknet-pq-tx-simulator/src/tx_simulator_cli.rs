@@ -59,7 +59,8 @@ one too. Give each instance a stable, unique --simulator-id on the network.
   --tx-simulator-accounts N
                         active workers, 2 to 8192 (default 256)
   --simulator-settings FILE
-                        JSON file. Reload active_accounts, target_tps and signing_workers.
+                        JSON file. Reload active_accounts, target_tps, signing_workers
+                        and simulator_count (1 to 60, default 1). Instances share target_tps.
                         At startup, single_key (default false) selects owner-only payments.
                         Optional scheme_probabilities assigns schemes per worker using integer
                         percentages totaling 100, e.g. {\"SLH-BLAKE2s-128f\":100}. Only schemes

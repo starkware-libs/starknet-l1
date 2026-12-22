@@ -409,12 +409,21 @@ jobs:
             exit 1
           fi
           helm template spq "$CHART" -f "$CHART/values.example.yaml" \
+            --set-string network.producers=3 \
             --set simulator.schemeProbabilities.SLH-BLAKE2s-128s=80 \
             --set simulator.schemeProbabilities.SLH-BLAKE2s-128f=20 \
             >"$RUNNER_TEMP/probabilities.yaml"
-          grep -xF '  load.json: "{\"active_accounts\":166,\"scheme_probabilities\":{\"SLH-BLAKE2s-128f\":20,\"SLH-BLAKE2s-128s\":80},\"signing_workers\":1,\"target_tps\":2}"' \
+          grep -xF '  load.json: "{\"active_accounts\":166,\"scheme_probabilities\":{\"SLH-BLAKE2s-128f\":20,\"SLH-BLAKE2s-128s\":80},\"signing_workers\":1,\"simulator_count\":3,\"target_tps\":2}"' \
             "$RUNNER_TEMP/probabilities.yaml"
           grep -E '^        checksum/scheme-probabilities: [0-9a-f]{64}$' "$RUNNER_TEMP/probabilities.yaml"
+          for count in 0 1.5 61; do
+            if refusal=$(helm template spq "$CHART" -f "$CHART/values.example.yaml" \
+              --set "simulator.count=$count" 2>&1 >/dev/null); then
+              echo "the chart accepts simulator.count=$count" >&2
+              exit 1
+            fi
+            grep -F 'simulator.count must be a whole number from 1 to 60' <<<"$refusal"
+          done
           helm template spq "$CHART" -f "$CHART/values.example.yaml" \
             --set simulator.schemeProbabilities.SLH-BLAKE2s-128s=100 \
             --set simulator.schemeProbabilities.SLH-DSA-SHA2-128s=0 \

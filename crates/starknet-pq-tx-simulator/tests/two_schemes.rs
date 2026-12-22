@@ -72,7 +72,7 @@ fn tx_simulator_config(peers: Vec<SocketAddr>) -> TxSimulatorConfig {
         node: config(peers, false),
         simulator: SimulatorConfig {
             num_accounts: NUM_WORKERS,
-            payment_interval: Duration::from_millis(50),
+            payment_interval: Duration::from_millis(500),
             seed: 5,
             ..SimulatorConfig::default()
         },

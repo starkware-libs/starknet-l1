@@ -12,20 +12,54 @@ use std::fs;
 use tempfile::tempdir;
 
 #[test]
+fn test_simulator_instances_share_the_target_even_when_it_does_not_divide_evenly() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("load.json");
+    let write = |count, rate| {
+        fs::write(
+            &path,
+            format!(r#"{{"active_accounts":3,"target_tps":{rate},"simulator_count":{count}}}"#),
+        )
+        .unwrap();
+    };
+    write(1, 2);
+    let load = Load::read(&path).unwrap();
+    for (count, rate, nanos) in [
+        (3, 2, 1_500_000_000),
+        (2, 3, 666_666_667),
+        (3, 1, 3_000_000_000),
+        (60, 1, 60_000_000_000),
+    ] {
+        write(count, rate);
+        assert_eq!(
+            load.reload(&path).unwrap().interval,
+            Duration::from_nanos(nanos)
+        );
+    }
+    for count in [0, 61] {
+        write(count, 2);
+        assert_eq!(
+            load.reload(&path).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+}
+
+#[test]
 fn test_live_load_is_bounded_and_pauses_at_zero() {
     let directory = tempdir().unwrap();
     let path = directory.path().join("load.json");
-    fs::write(&path, r#"{"active_accounts":8192,"target_tps":100}"#).unwrap();
+    fs::write(&path, r#"{"active_accounts":8192,"target_tps":2}"#).unwrap();
     assert_eq!(
         Load::read(&path).unwrap(),
         Load {
             workers: WorkerSettings::default(),
             num_active_accounts: 8192,
             signing_workers: 1,
-            interval: MIN_PAYMENT_INTERVAL
+            interval: Duration::from_millis(500)
         }
     );
-    for (rate, nanos) in [(1, 1_000_000_000), (6, 166_666_666)] {
+    for (rate, nanos) in [(1, 1_000_000_000), (3, 333_333_334)] {
         fs::write(
             &path,
             format!(r#"{{"active_accounts":2,"target_tps":{rate}}}"#),
@@ -37,7 +71,8 @@ fn test_live_load_is_bounded_and_pauses_at_zero() {
         );
     }
     for value in [
-        r#"{"active_accounts":0,"target_tps":1}"#,
+        // Accept the upper bound with no active workers. This never sends a payment.
+        r#"{"active_accounts":0,"target_tps":100}"#,
         r#"{"active_accounts":2,"target_tps":0}"#,
     ] {
         fs::write(&path, value).unwrap();
@@ -84,7 +119,7 @@ fn test_live_load_is_bounded_and_pauses_at_zero() {
 
 #[test]
 fn test_success_keeps_the_target_cadence_and_idle_workers_get_a_future_retry() {
-    let interval = Duration::from_millis(100);
+    let interval = Duration::from_millis(500);
     let load = Load::new(2, interval, 2).unwrap();
     let due = Instant::now();
     let now = due + Duration::from_millis(30);
@@ -98,8 +133,32 @@ fn test_success_keeps_the_target_cadence_and_idle_workers_get_a_future_retry() {
 }
 
 #[test]
+fn test_changing_capacity_or_the_rate_does_not_grant_an_extra_start() {
+    let start = Instant::now();
+    let now = start + Duration::from_millis(2);
+    let load = Load::new(3, Duration::from_millis(500), 8).unwrap();
+    assert_eq!(load.after_reload(None, now), now);
+    for interval in [
+        Duration::from_millis(250),
+        Duration::from_millis(500),
+        Duration::from_secs(5),
+    ] {
+        let updated = Load {
+            interval,
+            signing_workers: 16,
+            ..load
+        };
+        let mut next = updated.after_reload(Some(start), now);
+        assert_eq!(next, start + interval);
+        assert!(!updated.start_if_due(&mut next, now, 0, || true));
+        assert!(updated.start_if_due(&mut next, start + interval, 0, || true));
+        assert_eq!(updated.after_reload(Some(start), next), next);
+    }
+}
+
+#[test]
 fn test_two_completions_after_saturation_start_only_one_job_in_the_interval() {
-    let interval = Duration::from_millis(100);
+    let interval = Duration::from_millis(500);
     let load = Load::new(4, interval, 2).unwrap();
     let first_tick = Instant::now();
     let mut next_send = first_tick;

@@ -118,7 +118,7 @@ async fn a_follower_switches_to_a_heavier_chain_mined_apart_and_reverts_its_stat
         },
         simulator: SimulatorConfig {
             num_accounts: 32,
-            payment_interval: Duration::from_millis(100),
+            payment_interval: Duration::from_millis(500),
             seed: 2,
             ..SimulatorConfig::default()
         },

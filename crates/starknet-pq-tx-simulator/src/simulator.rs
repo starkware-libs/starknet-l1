@@ -30,6 +30,8 @@ use starknet_pq_devnet::testnet_preset::NetworkChoice;
 pub const MAX_SIMULATOR_ACCOUNTS: u64 = 8_192;
 const RELOAD_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_TARGET_TPS: u32 = 100;
+// Even at one TPS, each instance gets at least one turn per minute.
+const MAX_SIMULATORS: u32 = 60;
 const MAX_SIGNING_WORKERS: usize = 64;
 const MAX_SETTINGS_BYTES: u64 = 1_024;
 const REBROADCAST_AFTER_INTERVALS: u64 = 6;
@@ -95,12 +97,18 @@ struct Settings {
     #[serde(rename = "active_accounts")]
     num_active_accounts: usize,
     target_tps: u32,
+    #[serde(default = "default_simulator_count")]
+    simulator_count: u32,
     #[serde(default = "default_signing_workers")]
     signing_workers: usize,
     #[serde(default)]
     single_key: bool,
     #[serde(default)]
     scheme_probabilities: SchemeProbabilities,
+}
+
+const fn default_simulator_count() -> u32 {
+    1
 }
 
 const fn default_signing_workers() -> usize {
@@ -169,13 +177,27 @@ impl Load {
         let Settings {
             num_active_accounts,
             target_tps,
+            simulator_count,
             signing_workers,
             single_key,
             scheme_probabilities,
         } = serde_json::from_slice(&bytes)?;
+        if !(1..=MAX_SIMULATORS).contains(&simulator_count) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("simulator_count must be 1 to {MAX_SIMULATORS}"),
+            ));
+        }
         let interval = match target_tps {
             0 => Duration::ZERO,
-            1..=MAX_TARGET_TPS => Duration::from_secs(1) / target_tps,
+            1..=MAX_TARGET_TPS => {
+                // Each instance starts one order per share of the network target. Round
+                // the interval up so their combined rate stays within the target.
+                let nanos = u64::from(simulator_count)
+                    .checked_mul(1_000_000_000)
+                    .expect("a u32 count of seconds fits in u64 nanoseconds");
+                Duration::from_nanos(nanos.div_ceil(u64::from(target_tps)))
+            }
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -212,6 +234,12 @@ impl Load {
         Ok(updated)
     }
 
+    /// Reloading capacity or changing the target cannot grant an extra start.
+    /// If `last_start` is `None`, no signing job has started this run, so the next start is due at `now`.
+    fn after_reload(self, last_start: Option<Instant>, now: Instant) -> Instant {
+        last_start.map_or(now, |last| (last + self.interval).max(now))
+    }
+
     /// One turn of the signing loop. A full queue leaves the deadline due so
     /// the first completion can refill a slot without waiting another tick.
     fn start_if_due(
@@ -220,10 +248,13 @@ impl Load {
         now: Instant,
         num_signing: usize,
         start: impl FnOnce() -> bool,
-    ) {
-        if now >= *next_send && num_signing < self.signing_workers {
-            *next_send = self.next_send(*next_send, now, start());
+    ) -> bool {
+        if now < *next_send || num_signing >= self.signing_workers {
+            return false;
         }
+        let started = start();
+        *next_send = self.next_send(*next_send, now, started);
+        started
     }
 
     fn next_send(self, deadline: Instant, now: Instant, started: bool) -> Instant {
@@ -373,6 +404,7 @@ impl Workload {
         let mut growth = None;
         let mut next_reload = Instant::now() + RELOAD_INTERVAL;
         let mut next_send = Instant::now();
+        let mut last_start = None;
         let mut reconciled = None;
         loop {
             // At capacity, wake on completion or reload. A past send deadline must not spin.
@@ -400,7 +432,7 @@ impl Workload {
                             *load.lock().expect("the load lock is never poisoned") = updated;
                             info!(target: "devnet::tx_simulator", ?updated, "simulator load changed");
                             reconciled = None;
-                            next_send = Instant::now();
+                            next_send = updated.after_reload(last_start, Instant::now());
                         }
                         Ok(_) => {}
                         Err(error) => {
@@ -452,7 +484,7 @@ impl Workload {
                 if completion.is_some() {
                     warn!(target: "devnet::tx_simulator", "discarding signing result: node not ready");
                 }
-                next_send = Instant::now() + RELOAD_INTERVAL;
+                next_send = next_send.max(Instant::now() + RELOAD_INTERVAL);
                 reconciled = None;
                 continue;
             };
@@ -498,11 +530,16 @@ impl Workload {
                     .submit(handle, completion, num_ready_accounts)
                     .await?;
             }
-            self.load
-                .start_if_due(&mut next_send, Instant::now(), driver.num_signing(), || {
+            let now = Instant::now();
+            if self
+                .load
+                .start_if_due(&mut next_send, now, driver.num_signing(), || {
                     num_ready_accounts >= 2
                         && driver.start_signing(&mut self.payments, num_ready_accounts)
-                });
+                })
+            {
+                last_start = Some(now);
+            }
         }
     }
 }

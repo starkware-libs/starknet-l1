@@ -1,6 +1,6 @@
 {
   "active_accounts": 6,
-  "target_tps": 4,
+  "target_tps": 2,
   "signing_workers": 2,
   "single_key": true,
   "scheme_probabilities": {
