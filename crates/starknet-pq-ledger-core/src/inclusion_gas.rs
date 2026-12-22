@@ -10,7 +10,7 @@ use crate::{
 const SIGNATURE_BYTE: GasAmount = GasAmount(1);
 const SENDER_UPDATE: GasAmount = GasAmount(1_000);
 const POLICY_READ: GasAmount = GasAmount(500);
-const WATCHER_READ: GasAmount = GasAmount(4_000);
+pub(crate) const WATCHER_READ: GasAmount = GasAmount(4_000);
 const CREDIT: GasAmount = GasAmount(1_000);
 const NEW_ACCOUNT: GasAmount = GasAmount(1_000_000);
 const QUEUE_REQUEST: GasAmount = GasAmount(50_000);
@@ -183,7 +183,7 @@ fn bounded_charge(unit: GasAmount, len: usize, cap: usize) -> Result<GasAmount, 
     Ok(times(unit, len))
 }
 
-fn times(unit: GasAmount, count: usize) -> GasAmount {
+pub(crate) fn times(unit: GasAmount, count: usize) -> GasAmount {
     let count = u64::try_from(count).expect("protocol counts fit u64");
     GasAmount(
         unit.0

@@ -5,21 +5,15 @@
 //! nothing in the block's body is for it. It reads the rows of the queue in order while they
 //! are ready and fit its budget, and each row it examines is released, rescheduled or
 //! dropped. The final outcomes, in order, are what the header's `release_commitment` commits to
-//! ([`crate::release_outcome`]). It charges nothing: the request of each transfer paid for
-//! the weight of its row.
+//! ([`crate::release_outcome`]). The sender pays only at inclusion.
 
-use std::collections::HashMap;
-
-use starknet_pq_ledger_core::{
-    DelayedTransferKey, ReleaseDecision, delayed_transfer_weight, release_decision,
-};
+use starknet_pq_ledger_core::{DelayedTransferKey, ReleaseDecision, release_decision};
 
 use crate::block_state::BlockState;
 use crate::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use crate::storage::StateStorage;
 use crate::tx_execution::{
-    BrokenInvariant, ExecutionParams, TxFailure, check_block_timestamp, delayed_total_of,
-    load_watchers, pay,
+    BrokenInvariant, ExecutionParams, TxFailure, check_block_timestamp, delayed_total_of, pay,
 };
 
 /// The least key: the head of the queue is the first row at or after it.
@@ -55,26 +49,23 @@ pub(crate) fn run_release_phase(
             break;
         }
         next_key = key.successor();
-        let Some(budget_left) = budget.checked_sub(delayed_transfer_weight(&delayed_transfer))
-        else {
-            break;
-        };
-        budget = budget_left;
         let tx_hash = delayed_transfer.tx_hash();
         let sender_address = delayed_transfer.sender();
         let policy_state = state
             .account_policy_state(sender_address)
             .ok_or(BrokenInvariant::DelayedTransferSenderHasNoPolicy { tx_hash })?;
+        let Some((decision, budget_left)) =
+            release_decision(&delayed_transfer, &policy_state, now, budget, |id| {
+                state.watcher(id).current()
+            })
+        else {
+            break;
+        };
+        budget = budget_left;
         state
             .delete_delayed_transfer(key)
             .map_err(BrokenInvariant::DelayedQueue)?;
-        let mut watchers = HashMap::new();
-        if delayed_transfer.cancel_count() == policy_state.cancel_count() {
-            load_watchers(state, &policy_state, &mut watchers);
-        }
-        let effect = match release_decision(&delayed_transfer, &policy_state, now, |address| {
-            &watchers[&address]
-        }) {
+        let effect = match decision {
             ReleaseDecision::Canceled => ReleaseEffect::DroppedCanceled,
             ReleaseDecision::Reschedule {
                 release_time: release_point,

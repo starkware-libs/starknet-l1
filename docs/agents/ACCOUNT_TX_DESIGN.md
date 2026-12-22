@@ -463,12 +463,15 @@ A block's execution starts with it, before the block's first transaction, on the
 `now` the block's timestamp and `budget` starting at `block_release_gas_limit` (4.2):
 
 1. Read the first row of the queue. If there is none, or its release time is above `now`, the phase ends.
-2. If the row's weight (4.2) is above `budget`, the phase ends. Otherwise subtract it.
-3. Read the sender's stored policy. An initial account always pays immediately,
+2. Read the sender's stored policy. An initial account always pays immediately,
    so a missing row fails the block with `BrokenInvariant::DelayedTransferSenderHasNoPolicy`.
-   If the cancellation counts differ, remove the queue row and record **dropped, canceled**.
-   Continue at step 1 without loading watchers.
-4. Resolve the policy in force and read its longest current watcher duration.
+3. Check that the budget covers a final outcome (4.2). If it falls short,
+   stop without reading alerts or changing the row. If the cancellation counts
+   differ, remove the row and record **dropped, canceled**. Continue at step 1.
+4. Read the longest current watcher duration for the latest accepted policy.
+   It was already active when the transfer entered the queue. A pending change
+   blocks transfers and any later request cancels them, so release needs no
+   earlier policy's watcher history.
    An alert raised after the scheduled time still counts if the release
    budget left the payment in the queue until a later block.
    Add it to the original request timestamp. If the result exceeds `now`,
@@ -492,37 +495,32 @@ A block's execution starts with it, before the block's first transaction, on the
   and the release checks the amounts (step 5);
 - its first deadline is the request timestamp plus the larger of the selected
   transfer delay and the longest watcher duration active at inclusion.
-- it pays its whole fee in this block, the weight of its release included (4.2).
+- it pays its whole fee at inclusion. No later outcome changes that fee.
 
 A zero wait pays immediately when the sender can fund both fees and amounts.
 A triplet can require a guardian even when its delay is zero.
 
 ### 4.2 How many a block releases
 
-- **Weight.** A delayed transfer of `n` recipients, of which `c` had no record at the request, has the weight
-  `DELAYED_ROW_GAS + n × BALANCE_CHANGE_GAS + c × RECORD_CREATE_GAS`: 20,500 for one existing recipient,
-  40,500 for one new one and 348,000 for 16 new ones, at the placeholder costs. `c` is in the row. `DELAYED_ROW_GAS` covers the row's write and deletion
-  and the sender's debit at the release.
-- **Empty recipient list.** Inclusion charges the fee and advances the nonce.
-  A delayed request still enters the queue. With no recipient credits or records
-  to create, its weight is just the 20,000 gas for the row. Watcher extensions
-  and cancellation apply as usual.
-- **The request pays it.** The gas of a transfer that waits is the base plus exactly this weight, at the
-  sender's signed price. A release, a reschedule and a drop charge nothing.
-- **The limit is a budget of its own**, `block_release_gas_limit`, a consensus parameter equal to
-  `block_gas_limit`: at 30,000,000, up to 1,500 releases per block with zero recipients. A network is
-  refused unless the limit is at least the weight of the heaviest transfer.
-- **The header's `gas_used` and `block_gas_limit` keep their meaning**: the gas of the block's transactions.
-  Releases use a separate budget.
-- **The phase stops at the first row that does not fit.** It does not look past it for a lighter one.
-- **Every row examined counts its whole weight**, whether it is released, rescheduled or dropped.
-- **The budget bounds a block's work, not how late a transfer is.** A transfer is released by the block in
-  which the weight of the due rows ahead of it has been worked through. Whoever pays for many transfers due
-  at the same time makes the releases after them late, never early and never lost; the API reports a null
-  outcome until the release phase records a final result (4.4).
-- Every reschedule consumes release budget. Each moves the deadline to a strictly
-  longer alert duration measured from the request, so each positive level can
-  cause at most one reschedule. Any change to the sender's policy cancels the row.
+Releases use `block_release_gas_limit` independently of transaction gas and
+slots. They never contribute to the header's `gas_used`. A network must allow
+at least 82,000 release gas, enough for 16 recipients and six watchers.
+
+| Work per examination | Release gas |
+|---|---:|
+| Read the request and check cancellation | 10,000 |
+| Each watcher in the active policy, including idle watchers | 4,000 |
+| Each listed recipient on payment, insufficient funds or cancellation | 3,000 |
+
+Cancellation skips the watcher checks. Account creation costs nothing extra at
+release. Stop at the first row whose full final cost would exceed the remaining
+budget. A reschedule consumes only examination and watcher gas. For two recipients
+and one watcher, a payment or failure uses 20,000, cancellation uses 16,000 and
+a reschedule uses 14,000. A delayed empty list still incurs the examination cost.
+
+Each reschedule must extend the deadline to a strictly longer alert duration
+measured from the original request. Every examination counts against its own
+block's budget, so a burst of due payments can keep later requests waiting.
 
 ### 4.3 The header and the block hash
 
@@ -707,7 +705,7 @@ guardian's own policy can change which keys the guardian must supply.
 - A transfer with zero recipients advances the nonce and pays the fee once,
   even when an alert delays it. A listed recipient with a zero amount is refused.
 - The release phase stops at the first row that does not fit: with a heavy due row first and a lighter one
-  behind it, on a budget below the heavy row's weight, nothing is released.
+  behind it, neither is released if the remaining budget cannot cover the heavy row.
 - A due row whose sender cannot pay the amounts pays nothing. The commitment records
   `dropped` and the status index records `insufficient_funds`.
 - A transfer that pays in its block is accepted when its balance covers the fee and the amounts
@@ -753,7 +751,7 @@ and [watcher history](#watcher-history).
 ### 6.4 Fees
 
 - Every action pays its fee from the sender's balance, in the block that includes it. A transfer that waits
-  pays everything then, the weight of its release included (4.2); only its amounts move at the release.
+  pays everything then. Only its amounts move at release (4.2).
 - The fee is `gas × price`. The block's reward address receives it in full.
 - All actions must meet `min_price`. Transfers and policy changes may bid up to
   `max_price` inclusive. Alerts have no upper price bound. The network enforces

@@ -172,7 +172,7 @@ pub(crate) fn execute_signed_tx(
     outcome
 }
 
-pub(crate) fn load_watchers(
+fn load_watchers(
     state: &mut BlockState<'_, impl StateStorage>,
     policy: &AccountPolicyState,
     watchers: &mut HashMap<Address, WatcherState>,

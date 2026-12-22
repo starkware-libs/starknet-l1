@@ -187,7 +187,7 @@ pub(crate) fn render_metrics(
         "spq_tx_simulator_payment_gas",
         "Gas of each of the transaction simulator's payments from an account that pays in \
          its block; one from an account whose transfers wait has its guardian's signature \
-         and the weight of its release on top. Times the payments per block, about the gas \
+         and the charge for queuing it on top. Times the payments per block, about the gas \
          per block the simulator asks for.",
         payment_gas,
     );

@@ -197,16 +197,15 @@ through them (`Executor::apply_kinds`, item 34):
       [alert rules](ACCOUNT_TX_DESIGN.md#persistent-watcher-alerts).
     - **The release phase.** A block starts, before its first transaction, by examining the queue
       (`starknet-pq-p2p::release_phase`). The phase is a function of the state the parent left and the
-      block's timestamp; nothing in the block's body is for it. With a budget of
-      `block_release_gas_limit` it reads the head of the queue until there is none, the head's release
-      time is above the timestamp, or the head's weight is above what is left of the budget: it stops at
-      the first row that does not fit and looks for no lighter one behind it. Every row it examines
-      consumes its full weight. A cancellation count mismatch drops the request first.
+      block's timestamp. Process due rows in order until the next final outcome would exceed
+      [the release budget](ACCOUNT_TX_DESIGN.md#42-how-many-a-block-releases).
+      A cancellation count mismatch drops the request first.
       Otherwise, if the original request time plus the longest current watcher
       duration is later than this block, reschedule the row at that time with a
       fresh sequence number. Drop it for insufficient funds when the sender's
       balance is below the sum of its amounts, and then nothing is paid, not a part; **released**
-      otherwise: the sender is debited and each recipient credited. The phase charges nothing. The
+      otherwise: the sender is debited and each recipient credited.
+      Releases charge no additional fee and add nothing to the header's `gas_used`. The
       header's `release_commitment` is the Merkle root of final outcomes in order (6.1), and a block whose
       field is not what the node's own phase gives is invalid. A state that breaks its own rules under
       the phase (a row whose sender has no policy row, amounts that do not fit), or a
@@ -220,10 +219,8 @@ through them (`Executor::apply_kinds`, item 34):
       threshold when required. The effect adds the following costs.
       - a transfer that pays in its block adds a balance change per transfer and a record creation per
         record it creates;
-      - a transfer that waits adds the **weight** of its row: a delayed row, a balance change per
-        transfer and a record creation per recipient that has no record at the request. The same weight
-        is what the row counts against the release limit of the block that examines it, so the request
-        pays for its release, whatever becomes of the row;
+      - a transfer that waits pays for the queue row, credits and missing accounts
+        at inclusion. Its later examinations use a separate budget.
       - a policy change adds the encoded bytes of the policy it gives, at the cost of a policy byte;
       - an alert adds nothing.
 
@@ -2241,9 +2238,10 @@ when the block is applied (4.2) and removed when the block is reverted. A produc
 The reward is a constant, `R₀`, a config value. It does not depend on what the block holds.
 
 Each included transaction pays `gas × price` once. After execution, credit `reward_address`
-with `R₀ + Σ (gas × price)`. A transfer that waits prepays release work at inclusion.
-Later queue examinations never charge it again. Fees move existing balances, so total
-supply grows by exactly `R₀`. Reverting the block restores the previous balances.
+with `R₀ + Σ (gas × price)`. A delayed transfer pays its fee at inclusion.
+[Release work](ACCOUNT_TX_DESIGN.md#42-how-many-a-block-releases) counts only against
+`block_release_gas_limit` and earns no fee. Fees move existing balances, so total supply
+grows by exactly `R₀`. Reverting the block restores the previous balances.
 
 **No waiting period for spending a reward.** A reward can be spent from the next block.
 After a reorg the node rechecks spends against the new balances and drops any it can no longer fund (5.3).

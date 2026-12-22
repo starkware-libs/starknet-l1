@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use proptest::prelude::*;
 use starknet_pq_ledger_core::{
-    CancelCount, Delay, DelayedTransfer, DelayedTransferKey, Digest, GasAmount,
-    MAX_DELAYED_TRANSFER_WEIGHT, WatcherState, delayed_transfer_weight,
+    CancelCount, Delay, DelayedTransfer, DelayedTransferKey, Digest, GasAmount, MAX_RELEASE_GAS,
+    WatcherState,
 };
 
 use crate::executor::StateFailure;
@@ -103,8 +103,7 @@ fn test_a_row_is_released_by_the_first_block_stamped_at_its_release_time() {
     assert_eq!(world.balance(alice.address), balance_after_request - 700);
     assert_eq!(world.record(recipient), record(700, 0));
     assert_eq!(world.queue(), vec![]);
-    // A release charges nothing and counts in no gas: the block mints its reward, and the
-    // amount only moved.
+    // Releases add no fee or inclusion gas. Only the reward increases supply.
     assert_eq!(at_due_time.header.gas_used, GasAmount(0));
     assert_eq!(world.total_supply(), supply_before + REWARD);
     assert_eq!(world.balance(PRODUCER), 3 * REWARD + fee(requested.gas[0]));
@@ -412,10 +411,12 @@ fn test_a_second_changes_the_release_commitment_at_the_deadline() {
 
 #[test]
 fn test_the_phase_stops_at_the_first_row_that_does_not_fit_its_budget() {
-    // A block releases at most the weight of the heaviest transfer.
+    // Six watchers and sixteen recipients consume the entire 82,000 gas limit.
     let guardian = plain(9);
-    let alice = guarded(1, &guardian, vec![]);
-    let mut world = World::on(params_with(MAX_DELAYED_TRANSFER_WEIGHT));
+    let mut watchers: Vec<_> = (1..=6).map(|index| tower(index).address).collect();
+    watchers.sort_unstable();
+    let alice = guarded(1, &guardian, watchers);
+    let mut world = World::on(params_with(MAX_RELEASE_GAS));
     world.seed_configured(&guardian);
     world.seed_configured(&alice);
     // A light row, the heaviest row, and a light row behind it, due at the same time.
@@ -429,15 +430,6 @@ fn test_the_phase_stops_at_the_first_row_that_does_not_fit_its_budget() {
             &[light_first.clone(), heaviest.clone(), light_behind.clone()],
         )
         .unwrap();
-    let weights: Vec<GasAmount> = world
-        .queue()
-        .iter()
-        .map(|(_, delayed_transfer)| delayed_transfer_weight(delayed_transfer))
-        .collect();
-    assert_eq!(
-        weights,
-        [GasAmount(20_500), GasAmount(348_000), GasAmount(20_500)]
-    );
     // The first fits. The heaviest does not fit what is left, and the phase does not look
     // past it for the light row behind, which would fit.
     assert_eq!(
@@ -464,18 +456,18 @@ fn test_an_alert_after_the_deadline_reaches_only_payments_left_in_the_queue() {
     let guardian = plain(9);
     let watcher = tower(1);
     let alice = guarded(1, &guardian, vec![watcher.address]);
-    let mut world = World::on(params_with(MAX_DELAYED_TRANSFER_WEIGHT));
+    let mut world = World::on(params_with(MAX_RELEASE_GAS));
     for account in [&guardian, &watcher, &alice] {
         world.seed_configured(account);
     }
     let recipients: Vec<_> = (0..16).map(|index| (fresh(0x60 + index), 1)).collect();
     let first = transfer(&alice, 1, &recipients).by_both(&guardian);
-    let second = transfer(&alice, 2, &[(guardian.address, 7)]).by_both(&guardian);
+    let second = transfer(&alice, 2, &recipients[..3]).by_both(&guardian);
     world
         .apply(START, &[first.clone(), second.clone()])
         .unwrap();
 
-    // Both are overdue. The first spends the entire release budget before the alert.
+    // Both are overdue. The first uses 62,000, leaving 20,000 for a row needing 23,000.
     let block = world
         .apply(DUE_TIME + 1, &[alert(&watcher, 1, Delay::OneDay)])
         .unwrap();
@@ -493,6 +485,44 @@ fn test_an_alert_after_the_deadline_reaches_only_payments_left_in_the_queue() {
             }
         )]
     );
+}
+
+#[test]
+fn test_a_reschedule_leaves_the_recipient_allowance_for_the_next_row() {
+    let guardian = plain(9);
+    let watcher = tower(1);
+    let alice = guarded(1, &guardian, vec![watcher.address]);
+    let recipients: Vec<_> = (0..16).map(|index| (fresh(0x60 + index), 1)).collect();
+    let requests = [1, 2, 3].map(|nonce| transfer(&alice, nonce, &recipients).by_both(&guardian));
+    // Two rows can be examined for 14,000 each. The third still needs a full
+    // 62,000 available, even though the same watcher will postpone it.
+    for (budget, count) in [(89_999, 2), (90_000, 3)] {
+        let mut world = World::on(params_with(GasAmount(budget)));
+        for account in [&guardian, &watcher, &alice] {
+            world.seed_configured(account);
+        }
+        world.apply(START, &requests).unwrap();
+        world
+            .apply(START + HOUR, &[alert(&watcher, 1, Delay::OneDay)])
+            .unwrap();
+        let before = world.storage.state_rows();
+        let applied = world.apply(DUE_TIME, &[]).unwrap();
+        let expected: Vec<_> = requests[..count]
+            .iter()
+            .map(|tx| {
+                release(
+                    tx,
+                    ReleaseEffect::Rescheduled {
+                        release_time: START + DAY,
+                    },
+                )
+            })
+            .collect();
+        assert_eq!(applied.releases, expected);
+        assert_eq!(world.queue().len(), 3);
+        world.revert(&applied);
+        assert_eq!(world.storage.state_rows(), before);
+    }
 }
 
 #[test]
@@ -621,9 +651,9 @@ proptest! {
         has_small_budget in any::<bool>(),
     ) {
         let block_release_gas_limit = if has_small_budget {
-            MAX_DELAYED_TRANSFER_WEIGHT
+            MAX_RELEASE_GAS
         } else {
-            GasAmount(3 * MAX_DELAYED_TRANSFER_WEIGHT.0)
+            GasAmount(3 * MAX_RELEASE_GAS.0)
         };
         let mut world = World::on(params_with(block_release_gas_limit));
         let guardian = plain(9);
@@ -697,15 +727,28 @@ proptest! {
         // The rows examined are the head of the queue, in order.
         let num_examined = applied.releases.len();
         prop_assert!(num_examined <= queue_before.len());
+        // Every sender has one watcher. Cancellation skips its read, even if an alert is active.
+        let examination = |row: &DelayedTransfer| {
+            if row.cancel_count() == CancelCount(1) {
+                14_000
+            } else {
+                10_000
+            }
+        };
+        let terminal = |row: &DelayedTransfer| GasAmount(
+            examination(row) + 3_000 * u64::try_from(row.transfers().len()).unwrap()
+        );
         let mut budget_left = block_release_gas_limit;
         for (release, (key, delayed_transfer)) in applied.releases.iter().zip(&queue_before) {
             prop_assert_eq!(release.tx_hash, delayed_transfer.tx_hash());
             prop_assert!(key.release_time <= now);
-            let weight = delayed_transfer_weight(delayed_transfer);
-            let Some(budget_after) = budget_left.checked_sub(weight) else {
-                return Err(TestCaseError::fail("the phase went over its budget"));
+            prop_assert!(terminal(delayed_transfer) <= budget_left);
+            let charge = if matches!(release.effect, ReleaseEffect::Rescheduled { .. }) {
+                GasAmount(examination(delayed_transfer))
+            } else {
+                terminal(delayed_transfer)
             };
-            budget_left = budget_after;
+            budget_left = budget_left.checked_sub(charge).unwrap();
             let is_stale = delayed_transfer.cancel_count() != CancelCount(1);
             prop_assert_eq!(release.effect == ReleaseEffect::DroppedCanceled, is_stale);
             // A row that is alive is rescheduled to its release point when that is above
@@ -724,7 +767,7 @@ proptest! {
         // It stopped at a row that is not ready or does not fit, or at the end of the queue.
         if let Some((key, delayed_transfer)) = queue_before.get(num_examined) {
             prop_assert!(
-                key.release_time > now || delayed_transfer_weight(delayed_transfer) > budget_left
+                key.release_time > now || terminal(delayed_transfer) > budget_left
             );
         }
         // The block has no transaction: it mints its reward, and the releases only move.

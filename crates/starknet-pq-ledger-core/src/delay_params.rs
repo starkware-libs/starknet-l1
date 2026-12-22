@@ -3,13 +3,13 @@
 use core::fmt;
 
 use crate::encoding::Encode;
-use crate::gas::MAX_DELAYED_TRANSFER_WEIGHT;
+use crate::policy_execution::MAX_RELEASE_GAS;
 use crate::quantities::GasAmount;
 
 /// Why values are not a network's [`DelayParams`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DelayParamsError {
-    /// `block_release_gas_limit` is below [`MAX_DELAYED_TRANSFER_WEIGHT`]: a block could
+    /// `block_release_gas_limit` is below [`MAX_RELEASE_GAS`]: a block could
     /// never examine the heaviest delayed transfer, which would then stay first in the queue
     /// for good.
     ReleaseGasLimitBelowHeaviestTransfer { block_release_gas_limit: GasAmount },
@@ -22,8 +22,8 @@ impl fmt::Display for DelayParamsError {
                 block_release_gas_limit,
             } => write!(
                 formatter,
-                "a block release gas limit of {block_release_gas_limit}: the heaviest delayed \
-                 transfer weighs {MAX_DELAYED_TRANSFER_WEIGHT}"
+                "a block release gas limit of {block_release_gas_limit}: releasing the heaviest \
+                 delayed transfer costs {MAX_RELEASE_GAS}"
             ),
         }
     }
@@ -46,7 +46,7 @@ impl DelayParams {
     ///
     /// Every delayed transfer must fit in one block's release budget.
     pub const fn new(block_release_gas_limit: GasAmount) -> Result<Self, DelayParamsError> {
-        if block_release_gas_limit.0 < MAX_DELAYED_TRANSFER_WEIGHT.0 {
+        if block_release_gas_limit.0 < MAX_RELEASE_GAS.0 {
             return Err(DelayParamsError::ReleaseGasLimitBelowHeaviestTransfer {
                 block_release_gas_limit,
             });
@@ -56,8 +56,7 @@ impl DelayParams {
         })
     }
 
-    /// `block_release_gas_limit`: the most weight of delayed transfers one block examines, in
-    /// gas units. At least [`MAX_DELAYED_TRANSFER_WEIGHT`], so every transfer fits a block.
+    /// Release gas available per block, at least [`MAX_RELEASE_GAS`].
     pub const fn block_release_gas_limit(&self) -> GasAmount {
         self.block_release_gas_limit
     }

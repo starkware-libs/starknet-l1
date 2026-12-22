@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use crate::{
     Address, BoundedVec, DIGEST_BYTES, Decode, DecodeError, Delay, Encode, LogicalKey,
-    MAX_LOGICAL_KEYS, MAX_TRIPLETS, PublicKey, Reader, SchemeSet, Triplet, WatcherState,
+    MAX_LOGICAL_KEYS, MAX_TRIPLETS, PublicKey, Reader, SchemeSet, Triplet, WatcherAlert,
     decode_option, encode_option,
 };
 
@@ -293,10 +293,13 @@ impl<'a> PolicyRef<'a> {
     }
 
     /// Longest current alert among this policy's watchers. A cleared alert has no delay.
-    pub fn watcher_delay<'w>(self, mut watcher: impl FnMut(Address) -> &'w WatcherState) -> Delay {
+    pub fn watcher_delay(
+        self,
+        mut current_alert: impl FnMut(Address) -> Option<WatcherAlert>,
+    ) -> Delay {
         self.watchers()
             .iter()
-            .filter_map(|&address| watcher(address).current().map(|alert| alert.level()))
+            .filter_map(|&address| current_alert(address).map(|alert| alert.level()))
             .max()
             .unwrap_or(Delay::Zero)
     }

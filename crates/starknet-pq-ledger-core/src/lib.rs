@@ -68,7 +68,8 @@ pub use metadata::{METADATA_BYTES, Metadata};
 pub use pending_policy_change::{PendingPolicyChange, PolicyChangeError};
 pub use policy_authorization::{PolicyAction, SignerError};
 pub use policy_execution::{
-    PreparationError, PreparedAction, ReleaseDecision, prepare_action, release_decision,
+    MAX_RELEASE_GAS, PreparationError, PreparedAction, ReleaseDecision, prepare_action,
+    release_decision,
 };
 pub use quantities::{GasAmount, GasPrice};
 pub use role_lists::{MAX_SIGNATURES, RoleListError, RoleLists, SignaturePosition};

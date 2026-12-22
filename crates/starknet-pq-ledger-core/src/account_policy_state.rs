@@ -65,7 +65,7 @@ impl AccountPolicyState {
         let pending = resolved
             .and_then(|view| view.pending)
             .map(|(change, _)| change);
-        let watcher_delay = active.watcher_delay(watcher);
+        let watcher_delay = active.watcher_delay(|id| watcher(id).current());
         let request = PendingPolicyChange::schedule(
             active,
             pending,
@@ -114,6 +114,15 @@ impl AccountPolicyState {
                     .iter()
                     .copied()
             }))
+    }
+
+    /// Latest accepted policy, including a proposal that may still be waiting.
+    pub(crate) fn latest_policy(&self) -> PolicyRef<'_> {
+        PolicyRef::Stored(
+            self.pending
+                .as_ref()
+                .map_or(&self.stored, PendingPolicyChange::proposal),
+        )
     }
 
     /// Number of accepted policy changes, including pending ones.

@@ -697,7 +697,7 @@ proptest! {
         has_small_budget in any::<bool>(),
     ) {
         let mut world = generated_world(if has_small_budget {
-            starknet_pq_ledger_core::MAX_DELAYED_TRANSFER_WEIGHT
+            starknet_pq_ledger_core::MAX_RELEASE_GAS
         } else {
             starknet_pq_ledger_core::BLOCK_GAS_LIMIT
         });

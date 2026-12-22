@@ -39,22 +39,13 @@ pub const BLOCK_GAS_LIMIT: GasAmount = GasAmount(30_000_000);
 /// (`docs/agents/WORKING_DESIGN.md`, item 30). Set to the gas of creating an account record.
 pub const DELAYED_ROW_GAS: GasAmount = GasAmount(20_000);
 
-/// The weight of `delayed_transfer` (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.2): what examining
-/// it costs the block that reads it as ready, and what its request pays for beside the gas of
-/// being included. It is the row the request adds to the queue, a balance change per transfer,
-/// and a record for each recipient the request paid to create: [`DELAYED_ROW_GAS`] and
-/// [`BALANCE_CHANGE_GAS`] for one recipient that has a record, and [`RECORD_CREATE_GAS`] more
-/// for one that has none. At most [`MAX_DELAYED_TRANSFER_WEIGHT`]. The request is charged it
-/// ([`GasEffect::delays`]) and the release phase of a block counts it against the block's
-/// limit.
+/// Inclusion charge for queuing `delayed_transfer`, its credits and its new accounts.
+/// Release work has a separate budget (account design §4.2).
 pub fn delayed_transfer_weight(delayed_transfer: &DelayedTransfer) -> GasAmount {
     GasAmount(GasEffect::delays(delayed_transfer).gas())
 }
 
-/// The weight of the heaviest delayed transfer ([`delayed_transfer_weight`]):
-/// [`MAX_RECIPIENTS`] transfers, each to a recipient the request paid to create. A network's
-/// limit on the weight a block releases is at least this, so that every transfer can be
-/// released.
+/// Largest inclusion charge for a delayed transfer with all recipients new.
 pub const MAX_DELAYED_TRANSFER_WEIGHT: GasAmount = GasAmount(
     DELAYED_ROW_GAS.0 + MAX_RECIPIENTS as u64 * (BALANCE_CHANGE_GAS.0 + RECORD_CREATE_GAS.0),
 );
@@ -143,9 +134,7 @@ impl GasEffect {
     /// Nothing beyond what every transaction pays for: an alert.
     pub const NOTHING: Self = Self(Effect::Nothing);
 
-    /// A transfer that waits: the effect of adding `delayed_transfer` to the queue, which is
-    /// its weight ([`delayed_transfer_weight`]). The request pays now for the block that
-    /// releases the row, which charges nothing.
+    /// Inclusion effect of queuing `delayed_transfer`.
     pub fn delays(delayed_transfer: &DelayedTransfer) -> Self {
         Self::delays_counts(
             delayed_transfer.transfers().len(),

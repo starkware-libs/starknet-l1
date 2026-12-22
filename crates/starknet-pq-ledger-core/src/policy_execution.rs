@@ -4,11 +4,13 @@
 
 use core::fmt;
 
-use crate::transaction::total_amount;
+use crate::inclusion_gas::{WATCHER_READ, times};
+use crate::transaction::{MAX_RECIPIENTS, total_amount};
 use crate::{
     AccountPolicyState, Action, Address, AlertTransitionError, Amount, CancelCount, Delay,
-    DelayedTransfer, MAX_BLOCK_TIMESTAMP, PolicyChangeError, PolicyRef, PublicKey, RoleLists,
-    SchemeSet, SignatureScheme, SignerError, TxBody, WatcherState, due,
+    DelayedTransfer, GasAmount, MAX_BLOCK_TIMESTAMP, MAX_WATCHERS, PolicyChangeError, PolicyRef,
+    PublicKey, RoleLists, SchemeSet, SignatureScheme, SignerError, TxBody, WatcherAlert,
+    WatcherState, due,
 };
 
 /// What the action does at inclusion. The fee is separate for every action.
@@ -124,7 +126,7 @@ pub fn prepare_action<'a, 'w>(
             }
             let total =
                 total_amount(transfers.as_slice()).ok_or(PreparationError::AmountOverflow)?;
-            let wait = base_delay.max(active.watcher_delay(watcher));
+            let wait = base_delay.max(active.watcher_delay(|id| watcher(id).current()));
             if wait == Delay::Zero {
                 return Ok(PreparedAction::Pay { total });
             }
@@ -163,26 +165,52 @@ pub enum ReleaseDecision {
     AttemptPayment,
 }
 
-/// Call only for a queue entry whose scheduled time has arrived. The queue already
-/// enforces the signed base delay and all prior extensions. A new alert can only
-/// extend the wait, measured from the original request. Every policy change cancels
-/// older requests, so the original policy is still active for a surviving entry.
-pub fn release_decision<'w>(
+/// Work for examining a due transfer, even when canceled or rescheduled.
+const EXAMINATION: GasAmount = GasAmount(10_000);
+/// Work per listed recipient when the row leaves the queue permanently.
+const FINAL_RECIPIENT: GasAmount = GasAmount(3_000);
+
+/// Enough release gas for any one transfer, with all watchers and recipients.
+pub const MAX_RELEASE_GAS: GasAmount = GasAmount(
+    EXAMINATION.0
+        + MAX_WATCHERS as u64 * WATCHER_READ.0
+        + MAX_RECIPIENTS as u64 * FINAL_RECIPIENT.0,
+);
+
+/// Decide a due `request` and return the remaining release gas (account design §4.2).
+/// Call only once the queue deadline arrives. The queue enforces the signed delay
+/// and any prior extensions.
+/// Return `None` before reading alerts if `budget` cannot cover a final outcome.
+/// A reschedule leaves the recipient allowance available to the next request.
+pub fn release_decision(
     request: &DelayedTransfer,
     sender: &AccountPolicyState,
     timestamp: u64,
-    mut watcher: impl FnMut(Address) -> &'w WatcherState,
-) -> ReleaseDecision {
+    budget: GasAmount,
+    current_alert: impl FnMut(Address) -> Option<WatcherAlert>,
+) -> Option<(ReleaseDecision, GasAmount)> {
+    let budget_after_examination = budget.checked_sub(EXAMINATION)?;
+    let recipients_gas = times(FINAL_RECIPIENT, request.transfers().len());
     if request.cancel_count() != sender.cancel_count() {
-        return ReleaseDecision::Canceled;
+        let budget_left = budget_after_examination.checked_sub(recipients_gas)?;
+        return Some((ReleaseDecision::Canceled, budget_left));
     }
-    let policy = sender.in_force(timestamp, |id| watcher(id).history());
-    let wait = PolicyRef::Stored(policy.active).watcher_delay(watcher);
+    // Transfers cannot enter the queue during a pending change. If the cancellation
+    // counts match, the latest proposal was already active at inclusion. Its predecessor's
+    // watcher histories cannot affect this transfer.
+    let policy = sender.latest_policy();
+    let budget_after_watchers =
+        budget_after_examination.checked_sub(times(WATCHER_READ, policy.watchers().len()))?;
+    let budget_after_payment = budget_after_watchers.checked_sub(recipients_gas)?;
+    let wait = policy.watcher_delay(current_alert);
     let release_time = due(request.requested_at(), wait.seconds());
     if release_time > timestamp {
-        ReleaseDecision::Reschedule { release_time }
+        Some((
+            ReleaseDecision::Reschedule { release_time },
+            budget_after_watchers,
+        ))
     } else {
-        ReleaseDecision::AttemptPayment
+        Some((ReleaseDecision::AttemptPayment, budget_after_payment))
     }
 }
 

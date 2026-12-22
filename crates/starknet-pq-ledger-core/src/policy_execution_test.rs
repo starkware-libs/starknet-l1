@@ -1,9 +1,10 @@
 use crate::{
     AccountPolicy, AccountPolicyState, Action, Address, AlertTransitionError, Amount, BalanceError,
-    BoundedVec, CancelCount, Delay, DelayedTransfer, GasPrice, LogicalKey, MAX_BLOCK_TIMESTAMP,
-    NetworkId, Nonce, PreparationError, PreparedAction, PublicKey, ReleaseDecision, RoleLists,
-    SchemeSet, SignatureScheme, SignerError, TransactionVersion, Transfer, Transfers, Triplet,
-    TripletIndex, TxBody, WatcherState, balance_after, prepare_action, release_decision,
+    BoundedVec, CancelCount, Delay, DelayedTransfer, GasAmount, GasPrice, LogicalKey,
+    MAX_BLOCK_TIMESTAMP, NetworkId, Nonce, PreparationError, PreparedAction, PublicKey,
+    ReleaseDecision, RoleLists, SchemeSet, SignatureScheme, SignerError, TransactionVersion,
+    Transfer, Transfers, Triplet, TripletIndex, TxBody, WatcherState, balance_after,
+    prepare_action, release_decision,
 };
 
 #[test]
@@ -64,7 +65,7 @@ fn test_only_an_immediate_payment_needs_the_principal_at_inclusion() {
 fn test_an_increase_extends_a_due_entry_from_its_request_time_and_a_change_cancels_it() {
     let sender = configure(Delay::TenMinutes, vec![Address::from([2; 32])]);
     let mut watcher = WatcherState::default();
-    let payment = transfer(&[7]);
+    let payment = transfer(&[3, 4]);
     let queued = prepare(&payment, Some(&sender), 101, &watcher).unwrap();
     assert_eq!(
         queued,
@@ -86,13 +87,23 @@ fn test_an_increase_extends_a_due_entry_from_its_request_time_and_a_change_cance
     )
     .unwrap();
     watcher.transition(Delay::TwoHours, 700).unwrap();
+    let alert = watcher.current();
     assert_eq!(
-        release_decision(&entry, &sender, 701, |_| &watcher),
-        ReleaseDecision::Reschedule { release_time: 7301 }
+        release_decision(&entry, &sender, 701, GasAmount(19_999), |_| panic!(
+            "no budget"
+        )),
+        None
     );
     assert_eq!(
-        release_decision(&entry, &sender, 7301, |_| &watcher),
-        ReleaseDecision::AttemptPayment
+        release_decision(&entry, &sender, 701, GasAmount(20_000), |_| alert),
+        Some((
+            ReleaseDecision::Reschedule { release_time: 7301 },
+            GasAmount(6_000)
+        ))
+    );
+    assert_eq!(
+        release_decision(&entry, &sender, 7301, GasAmount(20_000), |_| alert),
+        Some((ReleaseDecision::AttemptPayment, GasAmount(0)))
     );
 
     let change = body(Action::ChangePolicy {
@@ -105,8 +116,16 @@ fn test_an_increase_extends_a_due_entry_from_its_request_time_and_a_change_cance
         unreachable!()
     };
     assert_eq!(
-        release_decision(&entry, &next, 7301, |_| panic!("cancellation wins")),
-        ReleaseDecision::Canceled
+        release_decision(&entry, &next, 7301, GasAmount(15_999), |_| panic!(
+            "no budget"
+        )),
+        None
+    );
+    assert_eq!(
+        release_decision(&entry, &next, 7301, GasAmount(16_000), |_| panic!(
+            "cancellation wins"
+        )),
+        Some((ReleaseDecision::Canceled, GasAmount(0)))
     );
     assert_eq!(
         prepare(&payment, Some(&next), 7900, &watcher),
@@ -116,6 +135,52 @@ fn test_an_increase_extends_a_due_entry_from_its_request_time_and_a_change_cance
         prepare(&payment, Some(&next), 7901, &watcher),
         Ok(PreparedAction::Pay { total: Amount(7) })
     );
+}
+
+#[test]
+fn test_release_after_activation_only_checks_the_new_watchers() {
+    let old_address = Address::from([2; 32]);
+    let new_address = Address::from([3; 32]);
+    let sender = configure(Delay::Zero, vec![old_address]);
+    let mut old_watcher = WatcherState::default();
+    old_watcher.transition(Delay::TwoHours, 10).unwrap();
+    let sender = AccountPolicyState::request(
+        Some(&sender),
+        policy(Delay::TenMinutes, vec![new_address]),
+        index(),
+        20,
+        |_| &old_watcher,
+    )
+    .unwrap();
+    // The policy change remains in its stored slot after activation at second 7_220.
+    let payment = transfer(&[]);
+    old_watcher.transition(Delay::Zero, 7_210).unwrap();
+    let queued_transfer = prepare(&payment, Some(&sender), 7_220, &old_watcher).unwrap();
+    assert_eq!(
+        queued_transfer,
+        PreparedAction::Queue {
+            release_time: 7_820,
+            cancel_count: CancelCount(2)
+        }
+    );
+    let entry = DelayedTransfer::new(
+        payment.tx_hash(NetworkId(1)),
+        payment.sender,
+        7_220,
+        CancelCount(2),
+        0,
+        Transfers::new(vec![]).unwrap(),
+    )
+    .unwrap();
+    let mut reads = Vec::new();
+    assert_eq!(
+        release_decision(&entry, &sender, 7_820, GasAmount(14_000), |id| {
+            reads.push(id);
+            None
+        }),
+        Some((ReleaseDecision::AttemptPayment, GasAmount(0)))
+    );
+    assert_eq!(reads, [new_address]);
 }
 
 #[test]
