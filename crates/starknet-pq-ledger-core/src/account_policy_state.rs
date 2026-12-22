@@ -93,6 +93,15 @@ impl AccountPolicyState {
         })
     }
 
+    /// The authorizing policy's watchers while a proposal is stored, or an empty slice otherwise.
+    pub fn activation_watchers(&self) -> &[Address] {
+        if self.pending.is_some() {
+            PolicyRef::Stored(&self.stored).watchers()
+        } else {
+            &[]
+        }
+    }
+
     /// Watchers needed to resolve the stored policy and read a proposal if it just activated.
     pub fn watcher_addresses(&self) -> impl Iterator<Item = Address> + '_ {
         PolicyRef::Stored(&self.stored)

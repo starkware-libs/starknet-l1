@@ -151,30 +151,20 @@ impl RoleLists<PublicKey> {
         unsafe_schemes: &[SignatureScheme],
     ) -> Result<Delay, SignerError> {
         let policy = sender.1;
-        let (rows, index) = match action {
-            PolicyAction::Transfer(index) => (policy.transfer_triplets(), index),
-            PolicyAction::ChangePolicy(index) => (policy.change_policy_triplets(), index),
-            PolicyAction::Alert => {
-                let required = policy
-                    .threshold_as_watcher()
-                    .ok_or(SignerError::WatcherDisabled)?;
-                self.check_counts(required, 0)?;
-                check_role(
-                    self.sender(),
-                    SignaturePosition::Sender,
-                    sender,
-                    enabled,
-                    unsafe_schemes,
-                )?;
-                return Ok(Delay::Zero);
-            }
+        let Some(row) = action.triplet(policy)? else {
+            let required = policy
+                .threshold_as_watcher()
+                .ok_or(SignerError::WatcherDisabled)?;
+            self.check_counts(required, 0)?;
+            check_role(
+                self.sender(),
+                SignaturePosition::Sender,
+                sender,
+                enabled,
+                unsafe_schemes,
+            )?;
+            return Ok(Delay::Zero);
         };
-        let row = rows
-            .get(usize::from(index.get()))
-            .ok_or(SignerError::MissingTriplet {
-                index: index.get(),
-                num_rows: rows.len(),
-            })?;
         if row.guardian_required() {
             let account = guardian().ok_or(SignerError::WrongGuardian)?;
             if Some(account.0) != policy.guardian() || account.0 == sender.0 {

@@ -50,9 +50,10 @@ fn test_removing_a_watcher_uses_its_raises_until_the_extended_deadline() {
     let address = Address::from([2; 32]);
     let index = TripletIndex::new(0).unwrap();
     let first = policy(Delay::TenMinutes, vec![address]);
-    let second = policy(Delay::Zero, vec![]);
+    let second = policy(Delay::Zero, vec![Address::from([3; 32])]);
     let row =
         AccountPolicyState::request(None, first.clone(), index, 0, |_| unreachable!()).unwrap();
+    assert!(row.activation_watchers().is_empty());
     let mut watcher = WatcherState::default();
     watcher.transition(Delay::TwoHours, 10).unwrap();
     let row = AccountPolicyState::request(Some(&row), second.clone(), index, 100, |id| {
@@ -61,6 +62,7 @@ fn test_removing_a_watcher_uses_its_raises_until_the_extended_deadline() {
     })
     .unwrap();
     let saved = decode_exact::<AccountPolicyState>(&row.encode()).unwrap();
+    assert_eq!(saved.activation_watchers(), &[address]);
     watcher.transition(Delay::SixHours, 7299).unwrap();
     let before = saved.in_force(21699, |_| watcher.history());
     assert_eq!(before.active, &first);

@@ -178,10 +178,28 @@ pub(crate) fn load_watchers(
     watchers: &mut HashMap<Address, WatcherState>,
 ) {
     for address in policy.watcher_addresses() {
-        watchers
-            .entry(address)
-            .or_insert_with(|| state.watcher(address));
+        load_watcher(state, address, watchers);
     }
+}
+
+fn load_activation_watchers(
+    state: &mut BlockState<'_, impl StateStorage>,
+    policy: &AccountPolicyState,
+    watchers: &mut HashMap<Address, WatcherState>,
+) {
+    for &address in policy.activation_watchers() {
+        load_watcher(state, address, watchers);
+    }
+}
+
+fn load_watcher(
+    state: &mut BlockState<'_, impl StateStorage>,
+    address: Address,
+    watchers: &mut HashMap<Address, WatcherState>,
+) {
+    watchers
+        .entry(address)
+        .or_insert_with(|| state.watcher(address));
 }
 
 fn execute_action(
@@ -200,23 +218,29 @@ fn execute_action(
     }
     let row = state.account_policy_state(body.sender);
     let mut watchers = HashMap::new();
-    if let Some(policy) = &row {
-        load_watchers(state, policy, &mut watchers);
-    }
     if matches!(body.action, Action::Alert { .. }) {
-        watchers
-            .entry(body.sender)
-            .or_insert_with(|| state.watcher(body.sender));
+        load_watcher(state, body.sender, &mut watchers);
+        if let Some(policy) = &row {
+            load_activation_watchers(state, policy, &mut watchers);
+        }
+    } else if let Some(policy) = &row {
+        load_watchers(state, policy, &mut watchers);
     }
 
     let active = row.as_ref().map_or(PolicyRef::Initial, |policy| {
         PolicyRef::Stored(policy.in_force(now, |id| watchers[&id].history()).active)
     });
-    let guardian = active
-        .guardian()
-        .and_then(|id| state.account_policy_state(id));
+    // This only selects rows to load. Authorization below rejects a missing triplet.
+    let guardian = if let Some(address) = active.guardian()
+        && let Ok(Some(rule)) = body.action.policy_action().triplet(active)
+        && rule.guardian_required()
+    {
+        state.account_policy_state(address)
+    } else {
+        None
+    };
     if let Some(policy) = &guardian {
-        load_watchers(state, policy, &mut watchers);
+        load_activation_watchers(state, policy, &mut watchers);
     }
     let prepared = prepare_action(
         body,

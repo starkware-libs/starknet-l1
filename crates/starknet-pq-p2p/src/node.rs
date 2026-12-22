@@ -788,10 +788,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let row = self.storage.account_policy_state(address);
         let mut watchers = HashMap::new();
         if let Some(policy) = &row {
-            for id in policy.watcher_addresses() {
-                watchers
-                    .entry(id)
-                    .or_insert_with(|| self.storage.watcher(id));
+            for &id in policy.activation_watchers() {
+                watchers.insert(id, self.storage.watcher(id));
             }
         }
         let view = row.as_ref().map(|policy| {
@@ -800,7 +798,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         PolicyStateAtHead {
             active: view.map(|v| v.active.clone()),
             pending: view.and_then(|v| v.pending.map(|(p, t)| (p.clone(), t))),
-            watcher: self.storage.watcher(address),
+            // An account can watch itself. Reuse its row to avoid a second storage read.
+            watcher: watchers
+                .remove(&address)
+                .unwrap_or_else(|| self.storage.watcher(address)),
         }
     }
 

@@ -3,7 +3,7 @@
 
 use core::fmt;
 
-use crate::{SignaturePosition, TripletIndex};
+use crate::{PolicyRef, SignaturePosition, Triplet, TripletIndex};
 
 /// The signed choice of authorization rule. Alerts use the sender's watcher threshold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,6 +14,28 @@ pub enum PolicyAction {
     ChangePolicy(TripletIndex),
     /// A watchtower signs using its own threshold.
     Alert,
+}
+
+impl PolicyAction {
+    /// The selected row, or `None` for alerts, which use a threshold.
+    ///
+    /// # Errors
+    ///
+    /// The selected row is absent from `policy`.
+    pub fn triplet(self, policy: PolicyRef<'_>) -> Result<Option<Triplet>, SignerError> {
+        let (rows, index) = match self {
+            Self::Transfer(index) => (policy.transfer_triplets(), index),
+            Self::ChangePolicy(index) => (policy.change_policy_triplets(), index),
+            Self::Alert => return Ok(None),
+        };
+        let row = rows
+            .get(usize::from(index.get()))
+            .ok_or(SignerError::MissingTriplet {
+                index: index.get(),
+                num_rows: rows.len(),
+            })?;
+        Ok(Some(*row))
+    }
 }
 
 impl fmt::Display for PolicyAction {

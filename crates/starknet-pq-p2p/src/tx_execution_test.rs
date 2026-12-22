@@ -109,6 +109,36 @@ fn test_signed_row_requires_the_guardian_under_its_current_policy() {
 }
 
 #[test]
+fn test_a_guardians_watcher_postpones_its_key_rotation_without_delaying_the_senders_payment() {
+    let mut world = World::new();
+    let guardian = guarded(9, &plain(12), vec![tower(1).address]);
+    let alice = guarded(1, &guardian, vec![]);
+    for account in [&guardian, &alice, &tower(1)] {
+        world.seed_configured(account);
+    }
+    world
+        .apply(START, &[change(&guardian, 1, plain(8).policy)])
+        .unwrap();
+    world
+        .apply(START + HOUR, &[alert(&tower(1), 1, Delay::TwoDays)])
+        .unwrap();
+    let payment = transfer(&alice, 1, &[(fresh(55), 1)]).by_both(&guardian);
+    assert_eq!(
+        world
+            .outcome_at_head(START + DAY, &payment)
+            .unwrap()
+            .release_time,
+        Some(START + DAY + 2 * HOUR)
+    );
+    assert_eq!(
+        world.failure(START + 2 * DAY, &payment),
+        TxFailure::Preparation(PreparationError::Signers(SignerError::UnauthorizedKey(
+            SignaturePosition::Guardian(0)
+        )))
+    );
+}
+
+#[test]
 fn test_guardian_recovery_blocks_transfers_and_changes_keys_at_the_deadline() {
     let (mut world, guardian, alice) = guarded_world();
     let recovery = change(&alice, 1, plain(3).policy).by_guardian(&guardian);
