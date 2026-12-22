@@ -30,8 +30,8 @@ use starknet_pq_ledger_core::slh_dsa::{
 use starknet_pq_ledger_core::{DIGEST_BYTES, DomainTag};
 
 use crate::byte_wires::{
-    Byte, Message, Word, assert_equal_words, bits, constant_bytes, from_bits, pack_limbs,
-    small_word, word_bits, word_from_bits, word_limbs,
+    Byte, Word, assert_equal_words, bits, from_bits, pack_limbs, small_word, word_bits,
+    word_from_bits, word_limbs,
 };
 use crate::slh_sha2::{self, Sha2Hashes};
 
@@ -302,29 +302,41 @@ fn h_msg<Value: IValue>(
     key: &KeyWords,
     message: &[Byte],
 ) -> Vec<Word> {
-    let mut input = Message::new();
-    let prefix = constant_bytes(context, &domain_prefix(H_MSG_TAG));
-    input.push_bytes(context, &prefix);
-    input.push_words(randomizer);
-    input.push_words(&key.pk_seed);
-    input.push_words(&key.pk_root);
-    input.push_bytes(context, message);
-    let digest = input.hash(context);
+    // The tag's framing and the three nodes are whole words, so the message starts on a word.
+    let prefix = tag_words(context, H_MSG_TAG);
+    let message_words = words_from_bytes(context, message);
+    // The FIPS 205 `chain` is a function of this module, so the macro keeps its path.
+    let input: Vec<Word> = itertools::chain!(
+        &prefix,
+        randomizer,
+        &key.pk_seed,
+        &key.pk_root,
+        &message_words,
+    )
+    .copied()
+    .collect();
+    let num_bytes = (input.len() - message_words.len()) * U32_N_BYTES + message.len();
+    let digest = blake2s_u32s(context, input, num_bytes);
     if params.digest_bytes <= DIGEST_BYTES {
         return digest.0.to_vec();
     }
 
-    let prefix = constant_bytes(context, &domain_prefix(H_MSG_MGF1_TAG));
+    let prefix = tag_words(context, H_MSG_MGF1_TAG);
     let mut output = Vec::new();
     for counter in (0_u32..).take(params.digest_bytes.div_ceil(DIGEST_BYTES)) {
-        let mut block = Message::new();
-        block.push_bytes(context, &prefix);
-        block.push_words(randomizer);
-        block.push_words(&key.pk_seed);
-        block.push_words(&digest.0);
-        let counter = constant_bytes(context, &counter.to_be_bytes());
-        block.push_bytes(context, &counter);
-        output.extend(block.hash(context).0);
+        // The counter's four big-endian bytes, as BLAKE2s reads a word: little-endian.
+        let counter_word = Word::const_u32(context, counter.swap_bytes());
+        let block: Vec<Word> = itertools::chain!(
+            &prefix,
+            randomizer,
+            &key.pk_seed,
+            &digest.0,
+            [&counter_word],
+        )
+        .copied()
+        .collect();
+        let num_bytes = block.len() * U32_N_BYTES;
+        output.extend(blake2s_u32s(context, block, num_bytes).0);
     }
     output.truncate(params.digest_bytes.div_ceil(U32_N_BYTES));
     output

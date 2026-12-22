@@ -10,7 +10,7 @@ use itertools::chain;
 use starknet_pq_ledger_core::authorization::TX_AUTHORIZATION_CONTEXT;
 use starknet_pq_ledger_core::slh_blake2s::Blake2sSlh;
 use starknet_pq_ledger_core::slh_dsa::{
-    self, FAST_128, N, Node, Params, SMALL_128, SecretKey, keygen_internal, sign_internal,
+    self, FAST_128, N, Node, Params, SMALL_128, SecretKey, SlhHash, keygen_internal, sign_internal,
 };
 use starknet_pq_ledger_core::{SigningKey, TxHash};
 use stwo::core::fields::qm31::QM31;
@@ -18,7 +18,8 @@ use stwo::core::fields::qm31::QM31;
 use crate::byte_wires::byte_wires_test::guessed_bytes;
 use crate::byte_wires::{Word, bits, constant_bytes};
 use crate::slh_circuit::{
-    KeyWords, NODE_WORDS, verify_blake2s_signature, verify_sha2_128s_signature, wots_digits,
+    KeyWords, NODE_WORDS, NodeWords, h_msg, verify_blake2s_signature, verify_sha2_128s_signature,
+    wots_digits,
 };
 
 const MESSAGE: &[u8] = b"\x00\x03ctxa message the circuit hashes";
@@ -95,8 +96,7 @@ fn test_another_message_or_key_fails_the_circuit() {
 fn test_circuit_digits_are_the_native_digits() {
     for node in [[0u8; N], [0xff; N], *b"0123456789abcdef"] {
         let mut context = Context::<QM31>::default();
-        let words: [u32; NODE_WORDS] = le_u32s_from_bytes(node);
-        let words = words.map(QM31::pack_u32).guess(&mut context);
+        let words = node_wires(&mut context, &node);
         let digits = wots_digits(&mut context, &words);
         let values: Vec<u32> = digits
             .iter()
@@ -204,4 +204,61 @@ fn holds(params: &Params, public_key: &[u8; 32], signature: &[u32], message: &[u
     let mut context = Context::<QM31>::default();
     build(&mut context, params, public_key, signature, message);
     context.finalize(false).is_circuit_valid()
+}
+
+#[test]
+fn test_h_msg_matches_the_native_h_msg() {
+    let (randomizer, pk_seed, pk_root): (Node, Node, Node) = ([4; N], [5; N], [6; N]);
+    // Message lengths that end on a word and between words, the empty message included; 128f
+    // also takes its digest from MGF1.
+    for params in [&SMALL_128, &FAST_128] {
+        for num_bytes in [0, 1, 4, 37, 58] {
+            let message: Vec<u8> = (0..num_bytes)
+                .map(|index| u8::try_from(index * 7 % 256).expect("below 256"))
+                .collect();
+            let mut context = Context::<QM31>::default();
+            let randomizer_words = node_wires(&mut context, &randomizer);
+            let key = KeyWords {
+                pk_seed: node_wires(&mut context, &pk_seed),
+                pk_root: node_wires(&mut context, &pk_root),
+            };
+            let message_bytes = guessed_bytes(&mut context, &message);
+            let digest = h_msg(
+                &mut context,
+                params,
+                &randomizer_words,
+                &key,
+                &message_bytes,
+            );
+            let expected = Blake2sSlh::h_msg(
+                &randomizer,
+                &pk_seed,
+                &pk_root,
+                &message,
+                params.digest_bytes,
+            );
+            let digest_bytes: Vec<u8> = digest
+                .iter()
+                .flat_map(|word| context.get(*word.raw()).unpack_u32().to_le_bytes())
+                .take(params.digest_bytes)
+                .collect();
+            assert_eq!(
+                digest_bytes,
+                expected[..params.digest_bytes],
+                "{} bytes at {} digest bytes",
+                num_bytes,
+                params.digest_bytes
+            );
+            assert!(
+                context.finalize(false).is_circuit_valid(),
+                "{num_bytes} bytes"
+            );
+        }
+    }
+}
+
+/// `node` as guessed words, little-endian.
+fn node_wires(context: &mut Context<QM31>, node: &Node) -> NodeWords {
+    let words: [u32; NODE_WORDS] = le_u32s_from_bytes(*node);
+    words.map(QM31::pack_u32).guess(context)
 }

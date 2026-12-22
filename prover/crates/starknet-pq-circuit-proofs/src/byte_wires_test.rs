@@ -1,4 +1,5 @@
-//! The word and bit gadgets and the mixed message builder, each against native values.
+//! The word and bit gadgets against native values, and constant bytes packed under a ledger tag's
+//! framing against BLAKE2s itself.
 
 #![expect(
     clippy::disallowed_types,
@@ -18,7 +19,7 @@ use starknet_pq_ledger_core::hash::domain_prefix;
 use stwo::core::fields::qm31::QM31;
 
 use crate::byte_wires::{
-    Byte, MAX_FIELD_BITS, Message, bits, constant_bytes, from_bits, word_bits, word_limbs,
+    Byte, MAX_FIELD_BITS, bits, constant_bytes, from_bits, word_bits, word_limbs,
 };
 
 /// `bytes` guessed as range-checked byte wires.
@@ -52,44 +53,6 @@ fn test_a_value_past_its_bits_fails_the_circuit() {
     let value = guess(&mut context, qm31_from_u32s(16, 0, 0, 0));
     let _ = bits(&mut context, value, 4);
     assert!(!context.finalize(false).is_circuit_valid());
-}
-
-#[test]
-fn test_a_message_of_bytes_and_words_hashes_like_its_bytes() {
-    let mut context = Context::<QM31>::default();
-    let words_part = [0x0403_0201, 0x0807_0605]
-        .map(QM31::pack_u32)
-        .guess(&mut context);
-    let mut message = Message::new();
-    let head = constant_bytes(&mut context, &[0xaa, 0xbb, 0xcc, 0xdd]);
-    message.push_bytes(&mut context, &head);
-    message.push_words(&words_part);
-    let tail = constant_bytes(&mut context, &[0xee, 0xff, 0x11]);
-    message.push_bytes(&mut context, &tail);
-    let digest = message.hash(&mut context);
-    let expected: [u8; 32] = Blake2s256::digest([
-        0xaa, 0xbb, 0xcc, 0xdd, 1, 2, 3, 4, 5, 6, 7, 8, 0xee, 0xff, 0x11,
-    ])
-    .into();
-    for (index, word) in expected.as_chunks::<4>().0.iter().enumerate() {
-        let word = u32::from_le_bytes(*word);
-        assert_eq!(
-            context.get(*digest.0[index].raw()),
-            *QM31::pack_u32(word).raw(),
-            "word {index}"
-        );
-    }
-}
-
-#[test]
-#[should_panic(expected = "words start on a word boundary")]
-fn test_words_after_a_partial_word_are_refused() {
-    let mut context = Context::<QM31>::default();
-    let words_part = [1].map(QM31::pack_u32).guess(&mut context);
-    let mut message = Message::new();
-    let partial_word = constant_bytes(&mut context, &[1, 2]);
-    message.push_bytes(&mut context, &partial_word);
-    message.push_words(&words_part);
 }
 
 #[test]

@@ -1,17 +1,14 @@
-//! Word and bit gadgets over the circuit framework's wires, and BLAKE2s hashing of bytes.
+//! Word and bit gadgets over the circuit framework's wires, and constant bytes.
 //!
 //! A word is a `u32` in the in-circuit BLAKE2s form: one QM31 wire `(low_u16, high_u16, 0, 0)`,
 //! that is `low + high · i`. A byte is a wire range-checked to `0..256`, the circuits crate's
 //! `U8Wrapper`; bytes pack into words little-endian, as BLAKE2s reads its message. A bit is a
 //! wire constrained to 0 or 1.
 
-use circuits::blake::blake2s_u32s;
 use circuits::context::{Context, Var};
-use circuits::hash::HashValue;
 use circuits::ivalue::{IValue, qm31_from_u32s};
 use circuits::ops::{Constant, Guess, add, eq, guess, mul};
-use circuits::utils::words_from_bytes;
-use circuits::wrappers::{U8Wrapper, U16Wrapper, U32_N_BYTES, U32Wrapper};
+use circuits::wrappers::{U8Wrapper, U16Wrapper, U32Wrapper};
 use itertools::zip_eq;
 
 /// A `u32` word wire.
@@ -119,48 +116,6 @@ pub fn word_from_bits<Value: IValue>(context: &mut Context<Value>, bits: &[Var])
     let low = from_bits(context, &bits[..split]);
     let high = from_bits(context, &bits[split..]);
     pack_limbs(context, low, high)
-}
-
-/// A BLAKE2s message built from word-aligned runs of words and runs of bytes, so values already
-/// held as words are hashed without splitting them into bytes.
-#[derive(Default)]
-pub struct Message {
-    words: Vec<Word>,
-    pending_bytes: Vec<Byte>,
-    num_bytes: usize,
-}
-
-impl Message {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Appends `bytes`, packing each word as it fills.
-    pub fn push_bytes<Value: IValue>(&mut self, context: &mut Context<Value>, bytes: &[Byte]) {
-        self.num_bytes += bytes.len();
-        self.pending_bytes.extend_from_slice(bytes);
-        let num_whole = self.pending_bytes.len() / U32_N_BYTES * U32_N_BYTES;
-        let whole: Vec<Byte> = self.pending_bytes.drain(..num_whole).collect();
-        let packed = words_from_bytes(context, &whole);
-        self.words.extend(packed);
-    }
-
-    /// Appends `words`, which must start on a word boundary.
-    pub fn push_words(&mut self, words: &[Word]) {
-        assert!(
-            self.pending_bytes.is_empty(),
-            "words start on a word boundary"
-        );
-        self.num_bytes += words.len() * U32_N_BYTES;
-        self.words.extend_from_slice(words);
-    }
-
-    /// The in-circuit BLAKE2s of the message.
-    pub fn hash<Value: IValue>(mut self, context: &mut Context<Value>) -> HashValue<Var> {
-        let tail = words_from_bytes(context, &self.pending_bytes);
-        self.words.extend(tail);
-        blake2s_u32s(context, self.words, self.num_bytes)
-    }
 }
 
 /// Constrains `left` and `right` to hold the same words.
