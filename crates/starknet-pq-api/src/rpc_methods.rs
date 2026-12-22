@@ -9,7 +9,7 @@ use jsonrpsee::types::error::ErrorCode;
 use jsonrpsee::types::{ErrorObjectOwned, Params};
 use starknet_pq_ledger_core::{
     AlertTransitionError, DecodeError, PolicyAction, PolicyChangeError, PreparationError,
-    RoleListError, SignaturePosition, SignerError, TxBodyError, decode_exact,
+    RoleListError, SignaturePosition, SignerError, TransactionDecodeError, TxBodyError,
 };
 use starknet_pq_net::service::{BlockParts, NodeHandle, SubmitReport};
 use starknet_pq_p2p::hash::TxHash;
@@ -348,17 +348,17 @@ async fn submit_transaction(
         debug!(target: "api", %error, "invalid transaction hex");
         ErrorCode::InvalidParams
     })?;
-    let transaction: Transaction = decode_exact(&bytes).map_err(|error| {
+    let transaction = Transaction::decode_exact(&bytes).map_err(|error| {
         debug!(target: "api", %error, "malformed transaction");
         match error {
-            DecodeError::InvalidPolicySignatures { action, error } => {
+            TransactionDecodeError::InvalidSignatures { action, error } => {
                 signature_error(action, error)
             }
-            DecodeError::Invalid {
+            TransactionDecodeError::Encoding(DecodeError::Invalid {
                 type_name: "AccountPolicy" | "LogicalKey" | "Triplet",
                 ..
-            } => ApiError::InvalidAccountPolicy,
-            _ => ApiError::MalformedTransaction,
+            }) => ApiError::InvalidAccountPolicy,
+            TransactionDecodeError::Encoding(_) => ApiError::MalformedTransaction,
         }
     })?;
     let action = transaction.body.action.policy_action();

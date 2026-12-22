@@ -2,8 +2,7 @@ use std::slice::from_ref;
 
 use proptest::prelude::*;
 use starknet_pq_ledger_core::{
-    DecodeError, Encode, MAX_LOGICAL_KEYS, RoleListError, RoleLists, SignaturePosition, TxHash,
-    decode_exact,
+    DecodeError, Encode, MAX_LOGICAL_KEYS, RoleLists, TxHash, decode_exact,
 };
 
 use crate::authorization_record::RecordSigners;
@@ -106,24 +105,24 @@ fn test_decode_rejects_duplicate_and_out_of_order_keys_in_either_role() {
     let [lower, higher] = pair.sender() else {
         unreachable!("the fixture builds exactly two sender keys")
     };
-    for position in [SignaturePosition::Sender(1), SignaturePosition::Guardian(1)] {
-        for (second, error) in [
-            (higher, RoleListError::DuplicateSigner(position)),
-            (lower, RoleListError::InvalidOrder(position)),
-        ] {
+    for guardian in [false, true] {
+        for second in [higher, lower] {
             let mut bytes = vec![1; 32];
-            if matches!(position, SignaturePosition::Guardian(_)) {
+            if guardian {
                 bytes.push(0);
             }
             bytes.push(2);
             higher.encode_to(&mut bytes);
             second.encode_to(&mut bytes);
-            if matches!(position, SignaturePosition::Sender(_)) {
+            if !guardian {
                 bytes.push(0);
             }
             assert_eq!(
                 decode_exact::<TxListEntry>(&bytes),
-                Err(DecodeError::InvalidRoleList(error))
+                Err(DecodeError::Invalid {
+                    type_name: "RoleLists",
+                    reason: "public keys must increase strictly within each role",
+                })
             );
         }
     }

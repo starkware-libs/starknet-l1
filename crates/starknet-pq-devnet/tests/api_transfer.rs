@@ -580,6 +580,39 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             json!({"role":"owner","signature_index":0})
         )
     );
+    let vectors: Value = serde_json::from_str(include_str!(
+        "../../../docs/signed_transaction_vectors.json"
+    ))
+    .unwrap();
+    for (name, code, message, role) in [
+        ("guardian_key_twice", 3, "DUPLICATE_SIGNER", "guardian"),
+        (
+            "sender_keys_out_of_order",
+            4,
+            "INVALID_SIGNATURE_ORDER",
+            "owner",
+        ),
+    ] {
+        let vector = vectors["undecodable"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|vector| vector["name"] == name)
+            .unwrap();
+        assert_eq!(
+            error(
+                api,
+                "spq_submitTransaction",
+                json!({"transaction": vector["encoding"]})
+            )
+            .await,
+            (
+                code,
+                message.to_owned(),
+                json!({"role":role,"signature_index":1})
+            )
+        );
+    }
     // Bytes that are not a transaction.
     let (code, message, data) =
         error(api, "spq_submitTransaction", json!({"transaction": "0x00"})).await;

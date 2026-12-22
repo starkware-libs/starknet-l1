@@ -1,7 +1,7 @@
 //! What JavaScript calls: a key type, and free functions that take and return JSON strings.
 //! Each is a thin wrapper over the crate's Rust functions, which the native tests cover.
 
-use starknet_pq_ledger_core::{NetworkId, SignatureScheme, Transaction, decode_exact};
+use starknet_pq_ledger_core::{NetworkId, SignatureScheme, Transaction};
 use wasm_bindgen::prelude::*;
 
 use crate::action::{
@@ -123,7 +123,7 @@ impl WalletKey {
             other => return Err(JsError::new(&format!("no signer role is named {other}"))),
         };
         let raw = from_hex_capped(raw_hex, Transaction::MAX_ENCODED_BYTES).map_err(to_js_error)?;
-        let transaction = decode_exact::<Transaction>(&raw).map_err(to_js_error)?;
+        let transaction = Transaction::decode_exact(&raw).map_err(to_js_error)?;
         let network = NetworkId(network);
         let signed = add_signature(transaction, network, role, self.account.signing_key())
             .map_err(to_js_error)?;

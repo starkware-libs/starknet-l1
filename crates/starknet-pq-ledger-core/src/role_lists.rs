@@ -13,6 +13,11 @@ use crate::{
 /// Maximum combined number of signatures on one transaction.
 pub const MAX_SIGNATURES: u16 = MAX_LOGICAL_KEYS + MAX_GUARDIAN_SIGNATURES;
 
+pub(crate) const INVALID_ROLE_LIST: DecodeError = DecodeError::Invalid {
+    type_name: "RoleLists",
+    reason: "public keys must increase strictly within each role",
+};
+
 /// Up to twelve sender and six guardian entries. An alert has sender entries only.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RoleLists<T> {
@@ -220,13 +225,22 @@ impl<T: Encode> Encode for RoleLists<T> {
     }
 }
 
-impl<T: Decode + AsRef<PublicKey>> Decode for RoleLists<T> {
-    fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+impl<T: Decode + AsRef<PublicKey>> RoleLists<T> {
+    pub(crate) fn decode_with<E: From<DecodeError>>(
+        reader: &mut Reader<'_>,
+        map_role_list_error: impl FnOnce(RoleListError) -> E,
+    ) -> Result<Self, E> {
         Self::new(
             BoundedVec::decode_named(reader, "RoleLists.sender")?,
             BoundedVec::decode_named(reader, "RoleLists.guardian")?,
         )
-        .map_err(DecodeError::InvalidRoleList)
+        .map_err(map_role_list_error)
+    }
+}
+
+impl<T: Decode + AsRef<PublicKey>> Decode for RoleLists<T> {
+    fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Self::decode_with(reader, |_| INVALID_ROLE_LIST)
     }
 }
 

@@ -13,11 +13,12 @@ use crate::encoding::BoundedVec;
 use crate::hash::Digest;
 use crate::impl_digest_newtype;
 use crate::quantities::GAS_PRICE_BYTES;
+use crate::role_lists::INVALID_ROLE_LIST;
 use crate::{
     AccountPolicy, Authorization, DIGEST_BYTES, Decode, DecodeError, Delay, Encode, GasPrice,
     LedgerHash, LedgerHasher, MAX_AUTHORIZATION_BYTES, MAX_SIGNATURES, METADATA_BYTES, Metadata,
-    PolicyAction, PolicyError, PolicyRef, PublicKey, Reader, RoleLists, SchemeSet, SignatureScheme,
-    SignerError, TripletIndex, decode_option, encode_option,
+    PolicyAction, PolicyError, PolicyRef, PublicKey, Reader, RoleListError, RoleLists, SchemeSet,
+    SignatureScheme, SignerError, TripletIndex, decode_option, encode_option,
 };
 
 /// The version of a transaction's format: what its body's fields are and how they encode. Every
@@ -386,7 +387,10 @@ impl fmt::Display for TxBodyError {
 
 impl std::error::Error for TxBodyError {}
 
-/// On the wire the body is immediately followed by the authorization, without framing.
+/// A transaction body followed by its authorization, without framing.
+///
+/// Use [`Self::decode_exact`] for the action, role and index of a signer error.
+/// Generic decoding reports only that the signer list is invalid.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transaction {
     /// The signed fields that determine the transaction ID.
@@ -399,6 +403,18 @@ impl Transaction {
     /// Largest signed transaction in bytes, including one count byte per role.
     pub const MAX_ENCODED_BYTES: usize =
         MAX_TX_BODY_BYTES + 2 + MAX_SIGNATURES as usize * MAX_AUTHORIZATION_BYTES;
+
+    /// Decode a complete signed transaction, identifying the role and entry of a signer list error.
+    ///
+    /// # Errors
+    ///
+    /// Rejects malformed fields, duplicate or out-of-order signers and trailing bytes.
+    pub fn decode_exact(bytes: &[u8]) -> Result<Self, TransactionDecodeError> {
+        let mut reader = Reader::new(bytes);
+        let transaction = Self::read(&mut reader)?;
+        reader.finish()?;
+        Ok(transaction)
+    }
 
     /// Only the body enters the signing digest.
     pub fn tx_hash(&self, network: NetworkId) -> TxHash {
@@ -435,6 +451,19 @@ impl Transaction {
             _ => None,
         }
     }
+
+    fn read(reader: &mut Reader<'_>) -> Result<Self, TransactionDecodeError> {
+        let body = TxBody::decode_from(reader)?;
+        let authorization =
+            RoleLists::decode_with(reader, |error| TransactionDecodeError::InvalidSignatures {
+                action: body.action.policy_action(),
+                error,
+            })?;
+        Ok(Self {
+            body,
+            authorization,
+        })
+    }
 }
 
 impl Encode for Transaction {
@@ -446,20 +475,41 @@ impl Encode for Transaction {
 
 impl Decode for Transaction {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let body = TxBody::decode_from(reader)?;
-        let authorization = RoleLists::decode_from(reader).map_err(|error| match error {
-            DecodeError::InvalidRoleList(error) => DecodeError::InvalidPolicySignatures {
-                action: body.action.policy_action(),
-                error,
-            },
-            other => other,
-        })?;
-        Ok(Self {
-            body,
-            authorization,
+        Self::read(reader).map_err(|error| match error {
+            TransactionDecodeError::Encoding(error) => error,
+            TransactionDecodeError::InvalidSignatures { .. } => INVALID_ROLE_LIST,
         })
     }
 }
+
+/// Why a signed transaction could not be decoded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TransactionDecodeError {
+    /// A malformed field, truncated input or trailing bytes.
+    Encoding(DecodeError),
+    /// The action distinguishes a watcher from an owner in the sender list.
+    InvalidSignatures {
+        action: PolicyAction,
+        error: RoleListError,
+    },
+}
+
+impl From<DecodeError> for TransactionDecodeError {
+    fn from(error: DecodeError) -> Self {
+        Self::Encoding(error)
+    }
+}
+
+impl fmt::Display for TransactionDecodeError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Encoding(error) => error.fmt(formatter),
+            Self::InvalidSignatures { action, error } => write!(formatter, "{error} for {action}"),
+        }
+    }
+}
+
+impl std::error::Error for TransactionDecodeError {}
 
 /// Most transfers in one transaction: a body holds 0 to 16, and longer lists are rejected when
 /// built or decoded. The value is a placeholder (`docs/agents/WORKING_DESIGN.md`, item 33,

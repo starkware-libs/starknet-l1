@@ -64,6 +64,8 @@ proptest! {
         let bytes = transaction.encode();
         prop_assert_eq!(transaction.encoded_len(), bytes.len());
         prop_assert!(bytes.len() <= Transaction::MAX_ENCODED_BYTES);
+        let decoded_transaction = Transaction::decode_exact(&bytes);
+        prop_assert_eq!(decoded_transaction.as_ref(), Ok(&transaction));
         prop_assert_eq!(decode_exact::<Transaction>(&bytes), Ok(transaction));
     }
 }
@@ -379,11 +381,12 @@ fn test_duplicate_watcher_keeps_the_action_and_the_list_position() {
         entry.clone(),
         entry,
         vec![0],
+        vec![1], // A trailing byte must not mask the earlier signer error.
     ]
     .concat();
     assert_eq!(
-        decode_exact::<Transaction>(&wire),
-        Err(DecodeError::InvalidPolicySignatures {
+        Transaction::decode_exact(&wire),
+        Err(TransactionDecodeError::InvalidSignatures {
             action: PolicyAction::Alert,
             error: RoleListError::DuplicateSigner(SignaturePosition::Sender(1))
         })
@@ -463,7 +466,7 @@ fn test_authorization_uses_the_active_guardian_and_rechecks_slot_safety() {
 
 #[test]
 fn test_signature_errors_identify_the_action_and_entry() {
-    let duplicate = DecodeError::InvalidPolicySignatures {
+    let duplicate = TransactionDecodeError::InvalidSignatures {
         action: PolicyAction::Alert,
         error: RoleListError::DuplicateSigner(SignaturePosition::Sender(1)),
     };
@@ -811,21 +814,30 @@ fn test_the_signers_of_the_vectors_have_the_keys_and_addresses_of_their_seeds() 
 /// gives.
 #[test]
 fn test_the_undecodable_signed_encodings_of_the_vectors_do_not_decode() {
-    let unknown_tag = |type_name, tag| DecodeError::UnknownTag { type_name, tag };
-    let over_cap = |type_name, len, cap| DecodeError::LengthOverCap {
-        type_name,
-        len,
-        cap,
+    let unknown_tag = |type_name, tag| {
+        TransactionDecodeError::Encoding(DecodeError::UnknownTag { type_name, tag })
     };
-    let unexpected_end = |needed, remaining| DecodeError::UnexpectedEnd { needed, remaining };
-    let invalid_list = |error| DecodeError::InvalidPolicySignatures {
+    let over_cap = |type_name, len, cap| {
+        TransactionDecodeError::Encoding(DecodeError::LengthOverCap {
+            type_name,
+            len,
+            cap,
+        })
+    };
+    let unexpected_end = |needed, remaining| {
+        TransactionDecodeError::Encoding(DecodeError::UnexpectedEnd { needed, remaining })
+    };
+    let invalid_list = |error| TransactionDecodeError::InvalidSignatures {
         action: PolicyAction::Transfer(TripletIndex::new(0).expect("an index under six")),
         error,
     };
     let expected_errors = [
         ("no_lists", unexpected_end(1, 0)),
         ("no_guardian_list", unexpected_end(1, 0)),
-        ("trailing_byte", DecodeError::TrailingBytes { num_bytes: 1 }),
+        (
+            "trailing_byte",
+            TransactionDecodeError::Encoding(DecodeError::TrailingBytes { num_bytes: 1 }),
+        ),
         (
             "thirteen_sender_signatures",
             over_cap("RoleLists.sender", 13, 12),
@@ -858,8 +870,18 @@ fn test_the_undecodable_signed_encodings_of_the_vectors_do_not_decode() {
         expected_errors.each_ref().map(|(name, _)| *name)
     );
     for (entry, (name, expected_error)) in undecodable.iter().zip(expected_errors) {
+        let bytes = bytes_of_hex(&entry["encoding"]);
+        let generic_error = match &expected_error {
+            TransactionDecodeError::Encoding(error) => error,
+            TransactionDecodeError::InvalidSignatures { .. } => &INVALID_ROLE_LIST,
+        };
         assert_eq!(
-            decode_exact::<Transaction>(&bytes_of_hex(&entry["encoding"])),
+            decode_exact::<Transaction>(&bytes).as_ref(),
+            Err(generic_error),
+            "{name}"
+        );
+        assert_eq!(
+            Transaction::decode_exact(&bytes),
             Err(expected_error),
             "{name}"
         );

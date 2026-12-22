@@ -1,3 +1,4 @@
+use super::INVALID_ROLE_LIST;
 use crate::{
     Authorization, BoundedVec, DecodeError, Encode, PublicKey, RoleListError, RoleLists, SchemeSet,
     Signature, SignaturePosition, SignatureScheme, SigningKey, TxHash, decode_exact,
@@ -94,9 +95,7 @@ fn test_ordering_ignores_the_signature_and_applies_within_each_role() {
     let bytes = [vec![0, 2], public.encode(), public.encode()].concat();
     assert_eq!(
         decode_exact::<RoleLists<PublicKey>>(&bytes),
-        Err(DecodeError::InvalidRoleList(
-            RoleListError::DuplicateSigner(SignaturePosition::Guardian(1))
-        ))
+        Err(INVALID_ROLE_LIST)
     );
     assert_eq!(
         lists(vec![], vec![public.clone()]).unwrap().encode(),

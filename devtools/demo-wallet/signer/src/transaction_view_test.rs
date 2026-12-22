@@ -218,6 +218,26 @@ fn test_signature_verification_leaves_key_membership_to_state() {
 }
 
 #[test]
+fn test_import_reports_the_duplicate_guardian_position() {
+    let body = payment_body(7);
+    let approval = account()
+        .signing_key()
+        .authorize_tx(&body.tx_hash(NETWORK))
+        .unwrap();
+    let raw = [
+        body.encode(),
+        vec![0, 2],
+        approval.encode(),
+        approval.encode(),
+    ]
+    .concat();
+    assert_eq!(
+        view_transaction(&raw, NETWORK).unwrap_err().to_string(),
+        "duplicate signer at guardian signature 1 for transfer with triplet 0"
+    );
+}
+
+#[test]
 fn test_refuses_bytes_that_are_not_one_transaction() {
     let (raw, _) = signed_payment(7);
     assert!(view_transaction(&raw[..raw.len() - 1], NETWORK).is_err());
