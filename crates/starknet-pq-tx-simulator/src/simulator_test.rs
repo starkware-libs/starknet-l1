@@ -176,7 +176,11 @@ fn invalid_worker_settings_are_rejected_before_launch() {
         settings: Some(path.clone()),
         ..SimulatorConfig::default()
     };
-    let params = default_config().params;
+    // A network without SLH-BLAKE2s-128f, for the entry it refuses.
+    let params = ChainParams {
+        schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
+        ..default_config().params
+    };
     for (entry, kind, message) in [
         (
             r#""single_key":1"#,

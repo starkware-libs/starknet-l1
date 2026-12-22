@@ -1,5 +1,5 @@
 //! Builders for signed transactions in tests across the crate. Test accounts use
-//! SLH-BLAKE2s-128s, the scheme the devnet runs by default.
+//! SLH-BLAKE2s-128s, the scheme the proofs cover.
 //!
 //! Deriving a key of that scheme takes hundreds of thousands of hashes and signing takes
 //! millions, and both are deterministic. So only signing derives a key: the accounts'

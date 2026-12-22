@@ -152,7 +152,8 @@ to `config.yaml`; each must be the same on every node, and changing one starts a
 chain:
 
 - `NETWORK`: any number; processes of different networks refuse each other. Default 1.
-- `SCHEME`: the signature schemes, names separated by commas. Default `SLH-BLAKE2s-128s`.
+- `SCHEME`: the signature schemes, names separated by commas. Default all four:
+  `SLH-DSA-SHA2-128s`, `SLH-BLAKE2s-128s`, `SLH-BLAKE2s-128f` and `SLH-DSA-SHA2-128f`.
 - `BLOCK_INTERVAL_SECS`: see "Tune" below. Default 20.
 - `MIN_PRICE` and `MAX_PRICE` bound bids in base units per gas. Defaults are
   `10000000000` and `200000000000000`. The maximum excludes alerts.

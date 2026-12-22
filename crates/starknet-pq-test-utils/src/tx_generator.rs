@@ -48,7 +48,7 @@ pub struct FakeTxGenerator {
 
 impl FakeTxGenerator {
     /// A generator seeded with `seed`, whose accounts sign with SLH-BLAKE2s-128s, the
-    /// scheme the devnet runs by default.
+    /// scheme the proofs cover.
     pub fn new(seed: u64) -> Self {
         Self::with_scheme(seed, SignatureScheme::SlhBlake2s128s)
     }

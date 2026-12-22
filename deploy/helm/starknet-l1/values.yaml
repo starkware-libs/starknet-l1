@@ -22,7 +22,7 @@ network:
   # other values set any of them; a change makes another chain, which the volumes of the old
   # one refuse (deploy/k8s/README.md, "Start over").
   # id: "1"
-  # scheme: SLH-BLAKE2s-128s
+  # scheme: SLH-DSA-SHA2-128s,SLH-BLAKE2s-128s,SLH-BLAKE2s-128f,SLH-DSA-SHA2-128f
   # blockIntervalSecs: 20
   # # Expected hashes per block at the start; the difficulty adjustment corrects it.
   # difficulty: "36000000"

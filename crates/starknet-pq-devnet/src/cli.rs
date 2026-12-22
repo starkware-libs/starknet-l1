@@ -28,8 +28,6 @@ use crate::mining_rpc_config::{MiningFlags, MiningFlagsError, MiningPassword};
 /// not hash, so their number does not count.
 const DEFAULT_DIFFICULTY: u64 = 36_000_000;
 const DEFAULT_NETWORK: NetworkId = NetworkId(1);
-/// Hash-based, like the rest of the design.
-const DEFAULT_SCHEME: SignatureScheme = SignatureScheme::SlhBlake2s128s;
 pub const DEFAULT_STATUS_SECS: u64 = 5;
 pub const MAX_STATUS_SECS: u64 = 3_600;
 
@@ -78,7 +76,7 @@ macro_rules! node_flags {
                         be set to it
   --scheme NAME[,NAME]  signature schemes the network accepts, of SLH-DSA-SHA2-128s,
                         SLH-BLAKE2s-128s, SLH-BLAKE2s-128f and SLH-DSA-SHA2-128f (default
-                        SLH-BLAKE2s-128s), separated by commas with no space, as in
+                        all four), separated by commas with no space, as in
                         --scheme SLH-DSA-SHA2-128s,SLH-BLAKE2s-128s. The simulator workers
                         take them in turn
   --network N           network id (default 1)
@@ -325,7 +323,7 @@ pub fn default_config() -> DevnetConfig {
             network: DEFAULT_NETWORK,
             difficulty: DEFAULT_DIFFICULTY,
             fee_params: DEFAULT_FEE_PARAMS,
-            schemes: SchemeSet::single(DEFAULT_SCHEME),
+            schemes: SchemeSet::all(),
             block_interval_secs: DEFAULT_BLOCK_INTERVAL_SECS,
             difficulty_period_blocks: Some(DIFFICULTY_PERIOD_BLOCKS),
         },

@@ -39,7 +39,7 @@ const PARAMS: ChainParams = ChainParams {
         4_000_000
     },
     fee_params: DEFAULT_FEE_PARAMS,
-    // The scheme the devnet runs by default.
+    // One scheme: the refusal below needs one other than SLH-DSA-SHA2-128s.
     schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
     block_interval_secs: 10,
     difficulty_period_blocks: None,

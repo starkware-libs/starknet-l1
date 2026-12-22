@@ -25,7 +25,7 @@ const PARAMS: ChainParams = ChainParams {
     // Tests run unoptimized but for the hash itself: a block every few hundred milliseconds.
     difficulty: 100_000,
     fee_params: DEFAULT_FEE_PARAMS,
-    // The scheme the devnet runs by default.
+    // One scheme: the test does not depend on it.
     schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
     block_interval_secs: 10,
     difficulty_period_blocks: None,

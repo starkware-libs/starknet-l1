@@ -39,7 +39,7 @@ const PARAMS: ChainParams = ChainParams {
     // a thread hashes a few hundred thousand headers per second.
     difficulty: 500,
     fee_params: DEFAULT_FEE_PARAMS,
-    // The scheme the devnet runs by default.
+    // One scheme: the test does not depend on it.
     schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
     // Above a second: timestamps a second apart are the fastest a chain can show, and the
     // difficulty rises only if that is faster than asked for.

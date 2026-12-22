@@ -83,7 +83,7 @@ fn relay_config() -> DevnetConfig {
             network: NetworkId(77),
             difficulty: 100_000,
             fee_params: DEFAULT_FEE_PARAMS,
-            // The scheme the devnet runs by default.
+            // One scheme: the assertions below name it.
             schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
             block_interval_secs: 10,
             difficulty_period_blocks: None,

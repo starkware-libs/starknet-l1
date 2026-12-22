@@ -37,7 +37,8 @@ fn a_set_of_one_scheme_is_that_scheme_alone() {
 
 #[test]
 fn every_scheme_can_be_a_member() {
-    let all = SchemeSet::new(&SignatureScheme::ALL).unwrap();
+    let all = SchemeSet::all();
+    assert_eq!(all, SchemeSet::new(&SignatureScheme::ALL).unwrap());
     assert_eq!(
         all.iter().collect::<Vec<_>>(),
         SignatureScheme::ALL.to_vec()

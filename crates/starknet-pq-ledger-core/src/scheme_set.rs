@@ -46,6 +46,11 @@ impl SchemeSet {
         }
     }
 
+    /// The set of every scheme the code supports ([`SignatureScheme::ALL`]).
+    pub fn all() -> Self {
+        Self::new(&SignatureScheme::ALL).expect("ALL names every scheme once")
+    }
+
     /// Whether `scheme` is a member.
     pub const fn contains(self, scheme: SignatureScheme) -> bool {
         self.members & bit_of(scheme) != 0

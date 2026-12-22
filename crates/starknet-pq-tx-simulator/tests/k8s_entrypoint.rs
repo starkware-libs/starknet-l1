@@ -132,10 +132,7 @@ fn a_producer_pod_mines_and_dials_the_producers_before_it() {
     assert_eq!(first.params, default_config().params);
     assert_eq!(first.params.network, NetworkId(1));
     assert_eq!(first.params.difficulty, 36_000_000);
-    assert_eq!(
-        first.params.schemes,
-        SchemeSet::single(SignatureScheme::SlhBlake2s128s)
-    );
+    assert_eq!(first.params.schemes, SchemeSet::all());
     assert!(first.relay_txs);
     assert_eq!(first.metrics_listen, Some("0.0.0.0:9464".parse().unwrap()));
     assert_eq!(first.api_listen, Some("0.0.0.0:9545".parse().unwrap()));
@@ -504,10 +501,7 @@ fn test_the_network_configuration_sets_twenty_seconds_per_block_without_the_simu
     tx_simulator_env.extend(entries.iter().copied());
     let tx_simulator = parsed(&tx_simulator_env);
     assert_eq!(tx_simulator.params.network, NetworkId(1));
-    assert_eq!(
-        tx_simulator.params.schemes,
-        SchemeSet::single(SignatureScheme::SlhBlake2s128s)
-    );
+    assert_eq!(tx_simulator.params.schemes, SchemeSet::all());
     assert_eq!(tx_simulator.params.block_interval_secs, 20);
     assert_eq!(tx_simulator.params.difficulty_period_blocks, Some(60));
     assert_eq!(tx_simulator.params.difficulty, 36_000_000);

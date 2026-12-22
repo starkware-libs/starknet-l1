@@ -79,11 +79,12 @@ pub const RECOVERY_KEY_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-RECOVERY-KEY
 // the fields of `NodeConfig`, then of `ProducerConfig`.
 
 /// The most bytes of transactions held for pending blocks alone: 256 MiB. A full block is about
-/// 565 fake payments under [`BLOCK_GAS_LIMIT`], about 4.5 MB signed under SLH-BLAKE2s-128s
-/// (7,856-byte signatures), and a header sync fetches up to 16 (`max_blocks_in_flight_per_peer`)
-/// blocks at once, about 72 MB of full ones: room for three syncing peers and the announced
-/// pending blocks besides. Past it a sync can lose its far end and end early (design §4.5
-/// step 8). Within the producer pods' 2 GiB beside the pool and redb's cache.
+/// 565 fake payments under [`BLOCK_GAS_LIMIT`], about 7 MB signed under the four schemes in equal
+/// parts (7,856-byte signatures at 128s, 17,088 at 128f), and a header sync fetches up to 16
+/// (`max_blocks_in_flight_per_peer`) blocks at once, about 113 MB of full ones: room for two
+/// syncing peers and the announced pending blocks besides. Past it a sync can lose its far end
+/// and end early (design §4.5 step 8). Within the producer pods' 2 GiB beside the pool and
+/// redb's cache.
 const HELD_MAX_BYTES: usize = 1 << 28;
 /// The most transactions the pool holds.
 const POOL_MAX_TXS: usize = 10_000;

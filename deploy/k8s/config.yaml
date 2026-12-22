@@ -1,8 +1,8 @@
 # The network's parameters. Every process must run with the same values, so they live in one
 # place. PRODUCERS must equal the `replicas` of the producer StatefulSet (producers.yaml).
 #
-# The network itself is the node's defaults, which are the testnet's: network 1, scheme
-# SLH-BLAKE2s-128s, a block every 20 seconds, a starting difficulty of 36,000,000 expected
+# The network itself is the node's defaults, which are the testnet's: network 1, all four
+# signature schemes, a block every 20 seconds, a starting difficulty of 36,000,000 expected
 # hashes per block, and bids from 10,000,000,000 to 200,000,000,000,000 base units per gas (no
 # maximum for alerts). The difficulty only decides the pace of the first period of 60 blocks,
 # which the adjustment corrects: on a GKE core a miner does about 564,000 hashes a second, so

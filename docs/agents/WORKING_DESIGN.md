@@ -1738,8 +1738,8 @@ The actions:
   a change to a guardian or watcher trigger a check of every account that names it?
 - **The signature scheme** (to change later). The schemes a network accepts are a config value, a set
   of one or more of SLH-DSA over BLAKE2s or over SHA-2, each at the 128s and 128f parameters.
-  SLH-BLAKE2s-128s is the one the authorization proofs verify and the devnet runs by default; the proofs
-  verify none of the others yet. A transaction with a signature under a scheme outside the set is never
+  A devnet node accepts all four by default. SLH-BLAKE2s-128s is the one the authorization proofs verify;
+  they verify none of the others yet. A transaction with a signature under a scheme outside the set is never
   includable (4.4, step 2). An account's keys may be of any scheme of the set, so one network holds
   accounts of different schemes, and an account that adds a key of another scheme holds keys of several.
   All four rest on a hash function alone. Their tags in the encoding are 1 (SLH-DSA-SHA2-128s),

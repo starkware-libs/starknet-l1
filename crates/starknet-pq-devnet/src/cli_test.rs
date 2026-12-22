@@ -29,10 +29,7 @@ fn run_without_flags_is_a_node_that_produces_blocks() {
     assert_eq!(config.params.difficulty, DEFAULT_DIFFICULTY);
     assert_eq!(config.params.fee_params, DEFAULT_FEE_PARAMS);
     assert_eq!(config.params.network, DEFAULT_NETWORK);
-    assert_eq!(
-        config.params.schemes,
-        SchemeSet::single(SignatureScheme::SlhBlake2s128s)
-    );
+    assert_eq!(config.params.schemes, SchemeSet::all());
     assert_eq!(config.params.block_interval_secs, 20);
     // The difficulty is adjusted unless the command line says otherwise.
     assert_eq!(config.params.difficulty_period_blocks, Some(60));
