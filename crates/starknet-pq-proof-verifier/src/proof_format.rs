@@ -77,7 +77,7 @@ impl ProofFormat {
         match self {
             Self::Standard => CircuitKeys {
                 leaf_circuit_hash: digest_of_hex(
-                    b"36babb5fe5754cdc7e61aac176e7a28c0e64b3d526d8699c10fe0953a3308b35",
+                    b"4b023b149795aa4871e8ec968dc216733ab581c5339228144f82248b3af7a559",
                 ),
                 leaf_fold_circuit_hash: digest_of_hex(
                     b"01634ff008cdc9e269fba402df36a877795830308c8c3de10877afc2fc407a30",
@@ -91,7 +91,7 @@ impl ProofFormat {
             },
             Self::InsecureTest => CircuitKeys {
                 leaf_circuit_hash: digest_of_hex(
-                    b"120587900aadd1adb350d7990beb490553e54cf548cdb9c3f041c88c710c680c",
+                    b"6c196730f34a67ca2c0e8582473e18da090d51f91baf5114b6f65db9b1afab0a",
                 ),
                 leaf_fold_circuit_hash: digest_of_hex(
                     b"4c90390d404b1871863be083ec912d23cb38ab4d854da7f76aa98e5d0882c592",

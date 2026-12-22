@@ -3,10 +3,11 @@
 
 use circuits::context::Context;
 use circuits::ivalue::IValue;
+use circuits::ops::Guess;
 use stwo::core::fields::qm31::QM31;
 
 use super::{INITIAL_STATE, compress, sum};
-use crate::byte_wires::{Word, guess_words};
+use crate::byte_wires::Word;
 
 #[test]
 fn test_sha256_of_abc_and_a_changed_output_wire() {
@@ -15,7 +16,7 @@ fn test_sha256_of_abc_and_a_changed_output_wire() {
     let mut block = [0; 16];
     block[0] = 0x61626380;
     block[15] = 24;
-    let message = block_wires(&mut context, &block);
+    let message = block.map(QM31::pack_u32).guess(&mut context);
     let digest = compress(&mut context, state, message);
     assert_eq!(
         digest.map(|word| context.get(*word.raw()).unpack_u32()),
@@ -40,12 +41,12 @@ fn test_sha256_chains_two_blocks_for_the_56_byte_vector() {
     first_block[..56].copy_from_slice(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq");
     first_block[56] = 0x80;
     let (words, _) = first_block.as_chunks::<4>();
-    let first_words = std::array::from_fn(|index| u32::from_be_bytes(words[index]));
-    let block = block_wires(&mut context, &first_words);
+    let first_words: [u32; 16] = std::array::from_fn(|index| u32::from_be_bytes(words[index]));
+    let block = first_words.map(QM31::pack_u32).guess(&mut context);
     let state = compress(&mut context, state, block);
     let mut last_block = [0; 16];
     last_block[15] = 448;
-    let block = block_wires(&mut context, &last_block);
+    let block = last_block.map(QM31::pack_u32).guess(&mut context);
     let digest = compress(&mut context, state, block);
     assert_eq!(
         digest.map(|word| context.get(*word.raw()).unpack_u32()),
@@ -61,14 +62,8 @@ fn test_sha256_chains_two_blocks_for_the_56_byte_vector() {
 #[test]
 fn test_seven_maximum_words_carry_six_out_of_both_limbs() {
     let mut context = Context::<QM31>::default();
-    let words = guess_words(&mut context, &[u32::MAX; 7]);
+    let words = [u32::MAX; 7].map(QM31::pack_u32).guess(&mut context);
     let result = sum(&mut context, &words);
     assert_eq!(context.get(*result.raw()).unpack_u32(), 0xffff_fff9);
     assert!(context.finalize(false).is_circuit_valid());
-}
-
-fn block_wires(context: &mut Context<QM31>, block: &[u32; 16]) -> [Word; 16] {
-    guess_words(context, block)
-        .try_into()
-        .unwrap_or_else(|_| panic!("one SHA-256 block"))
 }

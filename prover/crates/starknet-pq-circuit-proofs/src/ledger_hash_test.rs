@@ -6,7 +6,7 @@ use starknet_pq_ledger_core::domain_tags::{ADDRESS_TAG, AUTHORIZATION_LIST_TAG};
 use starknet_pq_ledger_core::{LedgerHash, LedgerHasher};
 use stwo::core::fields::qm31::QM31;
 
-use crate::byte_wires::guess_bytes;
+use crate::byte_wires::byte_wires_test::guessed_bytes;
 use crate::ledger_hash::ledger_hash;
 
 #[test]
@@ -19,7 +19,7 @@ fn test_ledger_hash_gadget_matches_the_native_ledger_hash() {
                 .map(|index| u8::try_from((index * 41 + 5) % 256).expect("below 256"))
                 .collect();
             let mut context = Context::<QM31>::new();
-            let data_bytes = guess_bytes(&mut context, &data);
+            let data_bytes = guessed_bytes(&mut context, &data);
             let digest = ledger_hash(&mut context, domain, &data_bytes);
             let expected = LedgerHasher::hash(domain, &data);
             for (index, word) in expected.as_bytes().as_chunks::<4>().0.iter().enumerate() {

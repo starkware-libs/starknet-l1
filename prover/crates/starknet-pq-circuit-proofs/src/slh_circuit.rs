@@ -17,7 +17,7 @@ use circuits::blake::blake2s_u32s;
 use circuits::context::{Context, Var};
 use circuits::ivalue::{IValue, qm31_from_u32s};
 use circuits::ops::{add, cond_flip_u32, sub};
-use circuits::utils::{le_u32s_from_bytes, select_by_index};
+use circuits::utils::{le_u32s_from_bytes, select_by_index, words_from_bytes};
 use circuits::wrappers::{U32_N_BYTES, U32Wrapper};
 use starknet_pq_ledger_core::hash::domain_prefix;
 use starknet_pq_ledger_core::slh_blake2s::{
@@ -30,7 +30,7 @@ use starknet_pq_ledger_core::{DIGEST_BYTES, DomainTag};
 
 use crate::byte_wires::{
     Byte, Message, Word, assert_equal_words, bits, constant_bytes, from_bits, pack_limbs,
-    small_word, word_bits, word_from_bits, word_limbs, words,
+    small_word, word_bits, word_from_bits, word_limbs,
 };
 use crate::slh_sha2::{self, Sha2Hashes};
 
@@ -50,7 +50,7 @@ impl KeyWords {
     /// The two halves, PK.seed and PK.root, of a 32-byte SLH public key's bytes.
     pub fn from_bytes<Value: IValue>(context: &mut Context<Value>, public_key: &[Byte]) -> Self {
         assert_eq!(public_key.len(), 2 * N, "PK.seed || PK.root");
-        let all = words(context, public_key);
+        let all = words_from_bytes(context, public_key);
         Self {
             pk_seed: std::array::from_fn(|index| all[index]),
             pk_root: std::array::from_fn(|index| all[NODE_WORDS + index]),
@@ -303,7 +303,8 @@ fn h_msg<Value: IValue>(
     message: &[Byte],
 ) -> Vec<Word> {
     let mut input = Message::new();
-    input.push_bytes(context, &constant_bytes(&domain_prefix(H_MSG_TAG)));
+    let prefix = constant_bytes(context, &domain_prefix(H_MSG_TAG));
+    input.push_bytes(context, &prefix);
     input.push_words(randomizer);
     input.push_words(&key.pk_seed);
     input.push_words(&key.pk_root);
@@ -313,7 +314,7 @@ fn h_msg<Value: IValue>(
         return digest.0.to_vec();
     }
 
-    let prefix = constant_bytes(&domain_prefix(H_MSG_MGF1_TAG));
+    let prefix = constant_bytes(context, &domain_prefix(H_MSG_MGF1_TAG));
     let mut output = Vec::new();
     for counter in (0_u32..).take(params.digest_bytes.div_ceil(DIGEST_BYTES)) {
         let mut block = Message::new();
@@ -321,7 +322,8 @@ fn h_msg<Value: IValue>(
         block.push_words(randomizer);
         block.push_words(&key.pk_seed);
         block.push_words(&digest.0);
-        block.push_bytes(context, &constant_bytes(&counter.to_be_bytes()));
+        let counter = constant_bytes(context, &counter.to_be_bytes());
+        block.push_bytes(context, &counter);
         output.extend(block.hash(context).0);
     }
     output.truncate(params.digest_bytes.div_ceil(U32_N_BYTES));

@@ -17,7 +17,7 @@
 //! proofs of several lists become one proof of the same size, whose output a verifier
 //! recomputes from the lists' outputs in the order they were combined.
 //!
-//! - `byte_wires`: byte, word and bit gadgets, and BLAKE2s hashing of bytes.
+//! - `byte_wires`: word and bit gadgets, constant bytes, and BLAKE2s hashing of bytes.
 //! - `sha256`: SHA-256 compression on constrained words.
 //! - `ledger_hash`: the protocol's hash in the circuit, the one place that follows it.
 //! - `slh_sha2`: SHA2 message and tree hashes with compressed addresses for SLH-DSA.

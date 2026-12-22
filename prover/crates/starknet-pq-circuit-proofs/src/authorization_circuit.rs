@@ -25,17 +25,16 @@
 
 use circuits::context::{Context, FinalizedContext};
 use circuits::ivalue::{IValue, NoValue};
-use circuits::utils::le_u32s_from_bytes;
-use circuits::wrappers::U32_N_BYTES;
+use circuits::ops::Guess;
+use circuits::utils::{le_u32s_from_bytes, words_from_bytes};
+use circuits::wrappers::{U8Wrapper, U32_N_BYTES};
 use starknet_pq_ledger_core::authorization::TX_AUTHORIZATION_CONTEXT;
 use starknet_pq_ledger_core::domain_tags::{ADDRESS_TAG, AUTHORIZATION_LIST_TAG};
 use starknet_pq_ledger_core::slh_dsa::{N, SMALL_128, pure_message};
 use starknet_pq_ledger_core::{DIGEST_BYTES, Encode, SignatureScheme};
 use stwo::core::fields::qm31::QM31;
 
-use crate::byte_wires::{
-    Byte, assert_equal_words, constant_bytes, guess_bytes, guess_words, words,
-};
+use crate::byte_wires::{Byte, Word, assert_equal_words, constant_bytes};
 use crate::ledger_hash::ledger_hash;
 use crate::slh_circuit::{KeyWords, verify_blake2s_signature};
 use crate::tx_signature::TxSignature;
@@ -96,6 +95,33 @@ impl AuthorizationWitness {
     }
 }
 
+/// The wires of a witness, guessed in its order: each byte and word range-checked.
+pub(crate) struct AuthorizationWires {
+    tx_hash: [Byte; DIGEST_BYTES],
+    key_hash: [Byte; DIGEST_BYTES],
+    public_key: [Byte; PUBLIC_KEY_BYTES],
+    signature: [Word; SIGNATURE_WORDS],
+}
+
+impl<Value: IValue> Guess<Value> for AuthorizationWitness {
+    type Target = AuthorizationWires;
+
+    fn guess(&self, context: &mut Context<Value>) -> AuthorizationWires {
+        AuthorizationWires {
+            tx_hash: self.tx_hash.map(U8Wrapper::<Value>::from_u8).guess(context),
+            key_hash: self
+                .key_hash
+                .map(U8Wrapper::<Value>::from_u8)
+                .guess(context),
+            public_key: self
+                .public_key
+                .map(U8Wrapper::<Value>::from_u8)
+                .guess(context),
+            signature: self.signature_words.map(Value::pack_u32).guess(context),
+        }
+    }
+}
+
 /// The leaf circuit for `witnesses`, in list order, with every wire's value: what the prover
 /// proves. Not yet padded.
 pub(crate) fn leaf_with_witness(witnesses: &[AuthorizationWitness]) -> FinalizedContext<QM31> {
@@ -112,42 +138,35 @@ fn build<Value: IValue>(witnesses: &[AuthorizationWitness]) -> FinalizedContext<
     let mut context = Context::<Value>::new();
     let mut list_entries = Vec::new();
     for witness in witnesses {
-        let tx_hash = guess_bytes(&mut context, &witness.tx_hash);
-        let key_hash = guess_bytes(&mut context, &witness.key_hash);
-        verify_signature_of_key(&mut context, witness, &tx_hash, &key_hash);
-        list_entries.extend_from_slice(&tx_hash);
-        list_entries.extend_from_slice(&key_hash);
+        let wires = witness.guess(&mut context);
+        verify_signature_of_key(&mut context, &wires);
+        list_entries.extend_from_slice(&wires.tx_hash);
+        list_entries.extend_from_slice(&wires.key_hash);
     }
     let list_hash = ledger_hash(&mut context, AUTHORIZATION_LIST_TAG, &list_entries);
     context.set_outputs(&list_hash);
     context.finalize(false)
 }
 
-/// Constrains `witness`'s key to have the hash `key_hash`, and its signature to verify on
-/// `tx_hash` under [`TX_AUTHORIZATION_CONTEXT`].
+/// Constrains the key of `wires` to have its key hash, and its signature to verify on its
+/// transaction hash under [`TX_AUTHORIZATION_CONTEXT`].
 fn verify_signature_of_key<Value: IValue>(
     context: &mut Context<Value>,
-    witness: &AuthorizationWitness,
-    tx_hash: &[Byte],
-    key_hash: &[Byte],
+    wires: &AuthorizationWires,
 ) {
-    let public_key = guess_bytes(context, &witness.public_key);
-    let encoded_key = [
-        constant_bytes(&SignatureScheme::SlhBlake2s128s.encode()),
-        public_key.clone(),
-    ]
-    .concat();
+    let scheme_tag = constant_bytes(context, &SignatureScheme::SlhBlake2s128s.encode());
+    let encoded_key = [scheme_tag.as_slice(), &wires.public_key].concat();
     let hash_of_key = ledger_hash(context, ADDRESS_TAG, &encoded_key);
-    let key_hash_words = words(context, key_hash);
+    let key_hash_words = words_from_bytes(context, &wires.key_hash);
     assert_equal_words(context, &hash_of_key.0, &key_hash_words);
 
-    let key = KeyWords::from_bytes(context, &public_key);
-    let signature = guess_words(context, &witness.signature_words);
+    let key = KeyWords::from_bytes(context, &wires.public_key);
     // FIPS 205 Section 10.2's framing of a pure signature's message, before the message itself.
     let message_prefix = pure_message(TX_AUTHORIZATION_CONTEXT, &[])
         .expect("the transaction context is under 256 bytes");
-    let message: Vec<Byte> = [constant_bytes(&message_prefix), tx_hash.to_vec()].concat();
-    verify_blake2s_signature(context, &SMALL_128, &key, &signature, &message);
+    let message_prefix = constant_bytes(context, &message_prefix);
+    let message = [message_prefix.as_slice(), &wires.tx_hash].concat();
+    verify_blake2s_signature(context, &SMALL_128, &key, &wires.signature, &message);
 }
 
 #[cfg(test)]

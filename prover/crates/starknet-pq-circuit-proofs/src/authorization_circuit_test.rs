@@ -150,7 +150,7 @@ fn test_each_signature_adds_the_same_rows() {
         raw_component_sizes(&leaf_shape(1)),
         ComponentSizes {
             eq: 1_459,
-            qm31_ops: 70_355,
+            qm31_ops: 70_399,
             m31_to_u32: 4_192,
             triple_xor: 33_848,
             blake_g_gate: 338_480,
@@ -160,7 +160,7 @@ fn test_each_signature_adds_the_same_rows() {
         raw_component_sizes(&leaf_shape(3)),
         ComponentSizes {
             eq: 4_377,
-            qm31_ops: 210_045,
+            qm31_ops: 210_235,
             m31_to_u32: 12_576,
             triple_xor: 101_528,
             blake_g_gate: 1_015_280,
@@ -172,7 +172,7 @@ fn test_each_signature_adds_the_same_rows() {
         raw_component_sizes(&leaf_shape(99)),
         ComponentSizes {
             eq: 144_441,
-            qm31_ops: 6_915_357,
+            qm31_ops: 6_922_561,
             m31_to_u32: 415_008,
             triple_xor: 3_350_168,
             blake_g_gate: 33_501_680,

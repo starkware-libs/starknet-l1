@@ -3,12 +3,13 @@
 
 use circuits::context::Context;
 use circuits::ivalue::IValue;
-use circuits::ops::eq;
-use circuits::wrappers::U32_N_BYTES;
+use circuits::ops::{Constant, Guess, eq};
+use circuits::utils::words_from_bytes;
+use circuits::wrappers::{U8Wrapper, U32_N_BYTES};
 use starknet_pq_ledger_core::slh_blake2s::ADRS_WORDS;
 use starknet_pq_ledger_core::slh_dsa::{N, Params};
 
-use crate::byte_wires::{Byte, Word, constant_bytes, guess_bytes, word_from_bytes, words};
+use crate::byte_wires::{Byte, Word, constant_bytes};
 use crate::sha256::{DIGEST_BYTES, INITIAL_STATE, compress};
 use crate::slh_circuit::{KeyWords, NodeWords};
 
@@ -23,7 +24,8 @@ pub(crate) struct Sha2Hashes {
 impl Sha2Hashes {
     pub(crate) fn new<Value: IValue>(context: &mut Context<Value>, seed: &NodeWords) -> Self {
         let mut block = little_endian_bytes(context, seed);
-        block.resize(BLOCK_BYTES, Byte::Constant(0));
+        let zero = U8Wrapper::from(0).constant(context);
+        block.resize(BLOCK_BYTES, zero);
         let initial = INITIAL_STATE.map(|word| Word::const_u32(context, word));
         let seeded = compress_block(context, initial, &block);
         Self { seeded }
@@ -39,7 +41,7 @@ impl Sha2Hashes {
         let mut input = compressed_address(context, adrs);
         input.extend(little_endian_bytes(context, values.as_flattened()));
         let digest = sha256(context, Some(self.seeded), input);
-        words(context, &digest[..N])
+        words_from_bytes(context, &digest[..N])
             .try_into()
             .expect("one SLH node")
     }
@@ -62,10 +64,10 @@ pub(crate) fn message_digest<Value: IValue>(
     let mut output = Vec::new();
     for counter in (0_u32..).take(params.digest_bytes.div_ceil(DIGEST_BYTES)) {
         let mut block = seed.clone();
-        block.extend(constant_bytes(&counter.to_be_bytes()));
+        block.extend(constant_bytes(context, &counter.to_be_bytes()));
         output.extend(sha256(context, None, block));
     }
-    words(context, &output[..params.digest_bytes])
+    words_from_bytes(context, &output[..params.digest_bytes])
 }
 
 /// FIPS 205 section 11.2, ADRSc. The shared traversal packs layer and type
@@ -77,7 +79,7 @@ fn compressed_address<Value: IValue>(
 ) -> Vec<Byte> {
     let [layer, _, kind, _] = word_bytes(context, *first);
     let [key_low, key_high, chain_low, chain_high] = word_bytes(context, *pair);
-    let zero = Byte::Constant(0);
+    let zero = U8Wrapper::from(0).constant(context);
     let mut address = vec![layer];
     address.extend(word_bytes(context, *tree_high).into_iter().rev());
     address.extend(word_bytes(context, *tree_low).into_iter().rev());
@@ -101,11 +103,12 @@ fn sha256<Value: IValue>(
         .and_then(|len| u64::try_from(len).ok())
         .and_then(|len| len.checked_mul(8))
         .expect("an SLH preimage fits the SHA-256 length field");
-    input.push(Byte::Constant(0x80));
+    input.push(U8Wrapper::from(0x80).constant(context));
+    let zero = U8Wrapper::from(0).constant(context);
     while input.len() % BLOCK_BYTES != BLOCK_BYTES - LENGTH_BYTES {
-        input.push(Byte::Constant(0));
+        input.push(zero);
     }
-    input.extend(constant_bytes(&bit_length.to_be_bytes()));
+    input.extend(constant_bytes(context, &bit_length.to_be_bytes()));
     let mut state =
         seeded.unwrap_or_else(|| INITIAL_STATE.map(|word| Word::const_u32(context, word)));
     let (blocks, remainder) = input.as_chunks::<BLOCK_BYTES>();
@@ -130,7 +133,7 @@ fn compress_block<Value: IValue>(
     let message = std::array::from_fn(|index| {
         let mut bytes = chunks[index];
         bytes.reverse();
-        word_from_bytes(context, bytes)
+        Word::from_bytes(context, bytes)
     });
     compress(context, state, message)
 }
@@ -151,13 +154,15 @@ fn word_bytes<Value: IValue>(context: &mut Context<Value>, word: Word) -> [Byte;
         let (constant, _) = constants
             .get_index(index)
             .expect("index of a registered constant");
-        return constant.unpack_u32().to_le_bytes().map(Byte::Constant);
+        let bytes = constant.unpack_u32().to_le_bytes();
+        return bytes.map(|byte| U8Wrapper::from(byte).constant(context));
     }
     let value = context.get(*word.raw()).unpack_u32();
-    let bytes = guess_bytes(context, &value.to_le_bytes())
-        .try_into()
-        .expect("four bytes");
-    let packed = word_from_bytes(context, bytes);
+    let bytes = value
+        .to_le_bytes()
+        .map(U8Wrapper::<Value>::from_u8)
+        .guess(context);
+    let packed = Word::from_bytes(context, bytes);
     eq(context, *packed.raw(), *word.raw());
     bytes
 }

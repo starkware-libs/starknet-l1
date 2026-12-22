@@ -3,7 +3,9 @@
 
 use circuits::context::Context;
 use circuits::ivalue::{IValue, qm31_from_u32s};
-use circuits::ops::guess;
+use circuits::ops::{Guess, guess};
+use circuits::utils::le_u32s_from_bytes;
+use circuits::wrappers::U8Wrapper;
 use starknet_pq_ledger_core::authorization::TX_AUTHORIZATION_CONTEXT;
 use starknet_pq_ledger_core::slh_blake2s::Blake2sSlh;
 use starknet_pq_ledger_core::slh_dsa::{
@@ -12,9 +14,10 @@ use starknet_pq_ledger_core::slh_dsa::{
 use starknet_pq_ledger_core::{SigningKey, TxHash};
 use stwo::core::fields::qm31::QM31;
 
-use crate::byte_wires::{bits, constant_bytes, guess_bytes, guess_words};
+use crate::byte_wires::byte_wires_test::guessed_bytes;
+use crate::byte_wires::{Word, bits, constant_bytes};
 use crate::slh_circuit::{
-    KeyWords, verify_blake2s_signature, verify_sha2_128s_signature, wots_digits,
+    KeyWords, NODE_WORDS, verify_blake2s_signature, verify_sha2_128s_signature, wots_digits,
 };
 
 const MESSAGE: &[u8] = b"\x00\x03ctxa message the circuit hashes";
@@ -91,8 +94,9 @@ fn test_another_message_or_key_fails_the_circuit() {
 fn test_circuit_digits_are_the_native_digits() {
     for node in [[0u8; N], [0xff; N], *b"0123456789abcdef"] {
         let mut context = Context::<QM31>::default();
-        let words = guess_words(&mut context, &node_words(&node));
-        let digits = wots_digits(&mut context, &words.try_into().expect("four words"));
+        let words: [u32; NODE_WORDS] = le_u32s_from_bytes(node);
+        let words = words.map(QM31::pack_u32).guess(&mut context);
+        let digits = wots_digits(&mut context, &words);
         let values: Vec<u32> = digits
             .iter()
             .map(|digit| QM31::unpack_u32(&context.get(digit.value)))
@@ -137,10 +141,12 @@ fn vector_bytes(vector: &str, field: &str) -> Vec<u8> {
 
 fn sha2_holds(public_key: &[u8], signature: &[u32], message: &[u8]) -> bool {
     let mut context = Context::<QM31>::default();
-    let public_key = guess_bytes(&mut context, public_key);
+    let public_key = guessed_bytes(&mut context, public_key);
     let key = KeyWords::from_bytes(&mut context, &public_key);
-    let signature = guess_words(&mut context, signature);
-    verify_sha2_128s_signature(&mut context, &key, &signature, &constant_bytes(message));
+    let signature_values: Vec<_> = signature.iter().map(|word| QM31::pack_u32(*word)).collect();
+    let signature: Vec<Word> = signature_values.guess(&mut context);
+    let message = constant_bytes(&mut context, message);
+    verify_sha2_128s_signature(&mut context, &key, &signature, &message);
     context.finalize(false).is_circuit_valid()
 }
 
@@ -182,10 +188,15 @@ fn build<Value: IValue>(
     signature: &[u32],
     message: &[u8],
 ) {
-    let key_bytes = guess_bytes(context, public_key);
+    let key_bytes = public_key.map(U8Wrapper::<Value>::from_u8).guess(context);
     let key = KeyWords::from_bytes(context, &key_bytes);
-    let signature = guess_words(context, signature);
-    verify_blake2s_signature(context, params, &key, &signature, &constant_bytes(message));
+    let signature_values: Vec<_> = signature
+        .iter()
+        .map(|word| Value::pack_u32(*word))
+        .collect();
+    let signature: Vec<Word> = signature_values.guess(context);
+    let message = constant_bytes(context, message);
+    verify_blake2s_signature(context, params, &key, &signature, &message);
 }
 
 fn holds(params: &Params, public_key: &[u8; 32], signature: &[u32], message: &[u8]) -> bool {

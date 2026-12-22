@@ -1,62 +1,29 @@
-//! Byte, word and bit gadgets over the circuit framework's wires.
+//! Word and bit gadgets over the circuit framework's wires, and BLAKE2s hashing of bytes.
 //!
 //! A word is a `u32` in the in-circuit BLAKE2s form: one QM31 wire `(low_u16, high_u16, 0, 0)`,
-//! that is `low + high · i`. A byte is a constant or a wire range-checked to `0..256`; bytes pack
-//! into words little-endian, as BLAKE2s reads its message. A bit is a wire constrained to 0 or 1.
+//! that is `low + high · i`. A byte is a wire range-checked to `0..256`, the circuits crate's
+//! `U8Wrapper`; bytes pack into words little-endian, as BLAKE2s reads its message. A bit is a
+//! wire constrained to 0 or 1.
 
 use circuits::blake::blake2s_u32s;
 use circuits::context::{Context, Var};
 use circuits::hash::HashValue;
 use circuits::ivalue::{IValue, qm31_from_u32s};
-use circuits::ops::{Guess, add, eq, guess, mul};
-use circuits::wrappers::{U16Wrapper, U32_N_BYTES, U32Wrapper};
-use stwo::core::fields::qm31::QM31;
+use circuits::ops::{Constant, Guess, add, eq, guess, mul};
+use circuits::utils::words_from_bytes;
+use circuits::wrappers::{U8Wrapper, U16Wrapper, U32_N_BYTES, U32Wrapper};
 
 /// A `u32` word wire.
 pub type Word = U32Wrapper<Var>;
 
-/// A byte of a hash preimage: a constant, or a wire whose value is range-checked to `0..256`.
-#[derive(Clone, Copy, Debug)]
-pub enum Byte {
-    Constant(u8),
-    Wire(Var),
-}
+/// A byte wire.
+pub type Byte = U8Wrapper<Var>;
 
-/// `bytes` as constants.
-pub fn constant_bytes(bytes: &[u8]) -> Vec<Byte> {
-    bytes.iter().copied().map(Byte::Constant).collect()
-}
-
-/// Guesses each of `bytes` as a wire range-checked to `0..256`. The byte and 255 minus the byte
-/// are each guessed as a 16-bit value, and their sum is constrained to 255: a byte of 256 or more
-/// would need a complement past `2^16`, which the 16-bit check rejects.
-pub fn guess_bytes<Value: IValue>(context: &mut Context<Value>, bytes: &[u8]) -> Vec<Byte> {
-    let max_byte = context.constant(qm31_from_u32s(255, 0, 0, 0));
+/// `bytes` as constant wires.
+pub fn constant_bytes<Value: IValue>(context: &mut Context<Value>, bytes: &[u8]) -> Vec<Byte> {
     bytes
         .iter()
-        .map(|byte| {
-            let value = guess_u16(context, u32::from(*byte));
-            let complement = guess_u16(context, 255 - u32::from(*byte));
-            let sum = add(context, value, complement);
-            eq(context, sum, max_byte);
-            Byte::Wire(value)
-        })
-        .collect()
-}
-
-/// Guesses `value` as a wire range-checked to `0..2^16`.
-fn guess_u16<Value: IValue>(context: &mut Context<Value>, value: u32) -> Var {
-    let value = U16Wrapper::new_unsafe(Value::from_qm31(qm31_from_u32s(value, 0, 0, 0)));
-    *value.guess(context).raw()
-}
-
-/// Guesses each of `values` as a word whose two limbs are range-checked to `0..2^16`.
-pub fn guess_words<Value: IValue>(context: &mut Context<Value>, values: &[u32]) -> Vec<Word> {
-    values
-        .iter()
-        .map(|value| {
-            U32Wrapper::<Value>::from_u32wrapper_qm31(QM31::pack_u32(*value)).guess(context)
-        })
+        .map(|byte| U8Wrapper::from(*byte).constant(context))
         .collect()
 }
 
@@ -82,6 +49,12 @@ pub fn word_limbs<Value: IValue>(context: &mut Context<Value>, word: Word) -> [V
     let packed = pack_limbs(context, low, high);
     eq(context, *packed.raw(), *word.raw());
     [low, high]
+}
+
+/// Guesses `value` as a wire range-checked to `0..2^16`.
+fn guess_u16<Value: IValue>(context: &mut Context<Value>, value: u32) -> Var {
+    let value = U16Wrapper::new_unsafe(Value::from_qm31(qm31_from_u32s(value, 0, 0, 0)));
+    *value.guess(context).raw()
 }
 
 /// Constrains `bit` to 0 or 1: in a field, `b · b = b` has no other solution.
@@ -147,66 +120,6 @@ pub fn word_from_bits<Value: IValue>(context: &mut Context<Value>, bits: &[Var])
     pack_limbs(context, low, high)
 }
 
-/// Packs `bytes` into little-endian 32-bit words, the last zero-padded.
-pub fn words<Value: IValue>(context: &mut Context<Value>, bytes: &[Byte]) -> Vec<Word> {
-    bytes
-        .chunks(U32_N_BYTES)
-        .map(|chunk| {
-            let mut word = [Byte::Constant(0); U32_N_BYTES];
-            word[..chunk.len()].copy_from_slice(chunk);
-            word_from_bytes(context, word)
-        })
-        .collect()
-}
-
-/// The word of four little-endian bytes.
-pub fn word_from_bytes<Value: IValue>(
-    context: &mut Context<Value>,
-    [byte_0, byte_1, byte_2, byte_3]: [Byte; U32_N_BYTES],
-) -> Word {
-    if let [
-        Byte::Constant(value_0),
-        Byte::Constant(value_1),
-        Byte::Constant(value_2),
-        Byte::Constant(value_3),
-    ] = [byte_0, byte_1, byte_2, byte_3]
-    {
-        return Word::const_u32(
-            context,
-            u32::from_le_bytes([value_0, value_1, value_2, value_3]),
-        );
-    }
-    let low = limb(context, byte_0, byte_1);
-    let high = limb(context, byte_2, byte_3);
-    pack_limbs(context, low, high)
-}
-
-/// The 16-bit limb `low + 256 * high`.
-fn limb<Value: IValue>(context: &mut Context<Value>, low: Byte, high: Byte) -> Var {
-    if let (Byte::Constant(low), Byte::Constant(high)) = (low, high) {
-        let value = u32::from(low) + 256 * u32::from(high);
-        return context.constant(qm31_from_u32s(value, 0, 0, 0));
-    }
-    let low = wire(context, low);
-    let high = wire(context, high);
-    let base = context.constant(qm31_from_u32s(256, 0, 0, 0));
-    let high_part = mul(context, high, base);
-    add(context, low, high_part)
-}
-
-fn wire<Value: IValue>(context: &mut Context<Value>, byte: Byte) -> Var {
-    match byte {
-        Byte::Wire(var) => var,
-        Byte::Constant(value) => context.constant(qm31_from_u32s(u32::from(value), 0, 0, 0)),
-    }
-}
-
-/// The in-circuit BLAKE2s of `bytes`.
-pub fn hash_bytes<Value: IValue>(context: &mut Context<Value>, bytes: &[Byte]) -> HashValue<Var> {
-    let message_words = words(context, bytes);
-    blake2s_u32s(context, message_words, bytes.len())
-}
-
 /// A BLAKE2s message built from word-aligned runs of words and runs of bytes, so values already
 /// held as words are hashed without splitting them into bytes.
 #[derive(Default)]
@@ -227,7 +140,7 @@ impl Message {
         self.pending_bytes.extend_from_slice(bytes);
         let num_whole = self.pending_bytes.len() / U32_N_BYTES * U32_N_BYTES;
         let whole: Vec<Byte> = self.pending_bytes.drain(..num_whole).collect();
-        let packed = words(context, &whole);
+        let packed = words_from_bytes(context, &whole);
         self.words.extend(packed);
     }
 
@@ -243,7 +156,7 @@ impl Message {
 
     /// The in-circuit BLAKE2s of the message.
     pub fn hash<Value: IValue>(mut self, context: &mut Context<Value>) -> HashValue<Var> {
-        let tail = words(context, &self.pending_bytes);
+        let tail = words_from_bytes(context, &self.pending_bytes);
         self.words.extend(tail);
         blake2s_u32s(context, self.words, self.num_bytes)
     }
@@ -263,4 +176,4 @@ pub fn assert_equal_words<Value: IValue>(
 
 #[cfg(test)]
 #[path = "byte_wires_test.rs"]
-mod byte_wires_test;
+pub(crate) mod byte_wires_test;
