@@ -703,10 +703,12 @@ To change what runs:
 
 - Every producer has one miner. For more hash rate, raise `MINER_THREADS` in `producers.yaml`
   and its CPU request with it, a core per thread.
-- A miner's blocks pay the reward address of the producer it mines on. That producer counts
-  as its own the blocks it stored from proofs handed in to it, whatever they pay, so setting
-  `REWARD_ADDRESS` in `producers.yaml` to pay another address leaves the dashboard's shares as
-  they are. A producer forgets its own blocks when it restarts.
+- Set `REWARD_ADDRESS` in `producers.yaml` to change which address a miner pays. Each node
+  counts main-chain blocks above genesis stored from proofs submitted to it, regardless of the address.
+  The dashboard divides the hourly change in that count by the same node's net height gain.
+  It leaves a gap when height stays flat or falls, or the count resets on restart. A reorg
+  can push a share below 0% or above 100%. Replacing another node's block with two of
+  this node's blocks gives a net gain of one and a share of 200%.
 
 ### A devnet deployed before the miner was on the mining calls
 

@@ -89,7 +89,7 @@ pub struct ProcessInfo {
 pub struct MetricsSnapshot {
     pub status: Status,
     pub node: NodeMetrics,
-    /// Blocks reorgs took out of the main chain since the process started.
+    /// Blocks removed by observed reorgs since the process started.
     pub blocks_dropped: u64,
     /// Gas of the main chain's blocks above genesis.
     pub chain_gas: u128,
@@ -416,17 +416,17 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
     );
     out.counter(
         "spq_chain_reorgs_total",
-        "Head changes that took at least one block out of the main chain.",
+        "Observed head changes that dropped at least one main-chain block.",
         status.num_reorgs,
     );
     out.counter(
         "spq_chain_blocks_dropped_total",
-        "Blocks reorgs took out of the main chain.",
+        "Blocks removed by observed reorgs.",
         snapshot.blocks_dropped,
     );
     out.gauge(
         "spq_chain_reorg_max_depth",
-        "Blocks the deepest reorg took out of the main chain.",
+        "Blocks removed by the deepest observed reorg.",
         status.max_reorg_depth,
     );
     out.gauge(

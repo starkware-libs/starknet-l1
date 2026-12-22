@@ -17,10 +17,11 @@ use starknet_pq_p2p::config::NodeConfig;
 use starknet_pq_p2p::hash::{Address, BlockHash};
 use starknet_pq_p2p::node::Node;
 use starknet_pq_p2p::rules::ConsensusRules;
-use starknet_pq_p2p::storage::{ChainHead, MemoryStorage, Storage};
+use starknet_pq_p2p::storage::{MemoryStorage, Storage};
 use starknet_pq_p2p::units::Height;
 use tokio::sync::Mutex;
-use tokio::sync::broadcast::error::{RecvError, TryRecvError};
+use tokio::sync::broadcast::Receiver;
+use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
@@ -373,103 +374,95 @@ fn short_address(address: Address) -> String {
     format!("{}..{}", &text[..6], &text[text.len() - 6..])
 }
 
-/// Logs the producer's events and keeps the chain watch on its head.
-///
-/// One line per head the producer settles on: a burst of head changes (a sync, a reorg of
-/// several blocks) is waited out and logged as one line that counts the blocks. The head the
-/// producer started at is in the start line and not logged again: the watch is already on it.
 fn spawn_event_log(handle: NodeHandle, chain_watch: Arc<Mutex<ChainWatch>>) -> JoinHandle<()> {
-    let mut events = handle.subscribe();
+    let events = handle.subscribe();
     tokio::spawn(async move {
-        // An event taken out of the channel while skipping through a burst of head changes.
-        let mut taken = None;
-        loop {
-            let event = match taken.take() {
-                Some(event) => event,
-                None => events.recv().await,
-            };
-            match event {
-                Ok(NodeEvent::HeadChanged(mut head)) => {
-                    loop {
-                        match events.try_recv() {
-                            Ok(NodeEvent::HeadChanged(newer)) => head = newer,
-                            Ok(other) => {
-                                taken = Some(Ok(other));
-                                break;
-                            }
-                            Err(TryRecvError::Lagged(missed)) => {
-                                taken = Some(Err(RecvError::Lagged(missed)));
-                                break;
-                            }
-                            Err(TryRecvError::Empty | TryRecvError::Closed) => break,
-                        }
-                    }
-                    log_head(&handle, &chain_watch, head).await;
-                }
-                Ok(NodeEvent::PeerConnected {
-                    peer,
-                    addr,
-                    direction,
-                }) => {
-                    let peers = handle.num_peers().await.unwrap_or(0);
-                    info!(target: "producer::peers", %peer, %addr, ?direction, peers, "peer connected");
-                }
-                Ok(NodeEvent::PeerDisconnected { peer, addr }) => {
-                    let peers = handle.num_peers().await.unwrap_or(0);
-                    info!(target: "producer::peers", %peer, %addr, peers, "peer disconnected");
-                }
-                Err(RecvError::Lagged(missed)) => {
-                    warn!(target: "producer::chain", missed, "event log fell behind")
-                }
-                Err(RecvError::Closed) => break,
-            }
-        }
+        let _ = log_events(
+            events,
+            || log_head(&handle, &chain_watch),
+            || handle.num_peers(),
+        )
+        .await;
     })
 }
 
-/// Updates the chain watch and logs the new head and any reorg.
+// The node may have advanced before subscription or while the logger was behind.
+// Treat notifications as wakeups so a buffered head can never undo a refresh.
+async fn log_events<Refresh, Peers>(
+    mut events: Receiver<NodeEvent>,
+    mut refresh_head: impl FnMut() -> Refresh,
+    num_peers: impl Fn() -> Peers,
+) -> Result<(), ServiceStopped>
+where
+    Refresh: Future<Output = Result<(), ServiceStopped>>,
+    Peers: Future<Output = Result<usize, ServiceStopped>>,
+{
+    refresh_head().await?;
+    loop {
+        match events.recv().await {
+            Ok(NodeEvent::HeadChanged(_)) => refresh_head().await?,
+            Ok(NodeEvent::PeerConnected {
+                peer,
+                addr,
+                direction,
+            }) => {
+                let peers = num_peers().await?;
+                info!(target: "producer::peers", %peer, %addr, ?direction, peers, "peer connected");
+            }
+            Ok(NodeEvent::PeerDisconnected { peer, addr }) => {
+                let peers = num_peers().await?;
+                info!(target: "producer::peers", %peer, %addr, peers, "peer disconnected");
+            }
+            Err(RecvError::Lagged(missed)) => {
+                warn!(target: "producer::chain", missed, "event log fell behind");
+                refresh_head().await?;
+            }
+            Err(RecvError::Closed) => return Ok(()),
+        }
+    }
+}
+
 #[expect(
     clippy::await_holding_invalid_type,
-    reason = "a head move reads headers between its steps, and two moves must not interleave"
+    reason = "only the logger moves the chain watch and the header service never locks it"
 )]
-async fn log_head(handle: &NodeHandle, chain_watch: &Mutex<ChainWatch>, head: ChainHead) {
-    let mut chain_watch = chain_watch.lock().await;
-    let switch = chain_watch
-        .head_changed(head, |block_hash| {
-            let handle = handle.clone();
-            async move {
-                let stored = handle.header(block_hash).await.ok()??;
-                let own = handle.is_own_block(block_hash).await.ok()?;
-                Some((stored, own))
-            }
+async fn log_head(
+    handle: &NodeHandle,
+    chain_watch: &Mutex<ChainWatch>,
+) -> Result<(), ServiceStopped> {
+    let head = handle.head().await?;
+    let mut watch = chain_watch.lock().await;
+    if watch.head().hash == head.hash {
+        return Ok(());
+    }
+    let switch = watch
+        .head_changed(head, |hash| async move {
+            let header = handle.header(hash).await.ok()??;
+            let own = handle.is_own_block(hash).await.ok()?;
+            Some((header, own))
         })
         .await;
+    let new_head = watch.head();
+    drop(watch);
     let switch = match switch {
         Ok(switch) => switch,
         Err(error) => {
             warn!(target: "producer::chain", %error, "head not followed");
-            return;
+            return Ok(());
         }
     };
-    if switch.added == 0 && switch.dropped == 0 {
-        return;
-    }
-    let new_head = chain_watch.head();
-    drop(chain_watch);
-    let producer = if new_head.own {
-        "own".to_string()
-    } else {
-        short_address(new_head.reward_address)
-    };
+    let reward_address = short_address(new_head.reward_address);
+    let own = new_head.own;
     let (height, head, added) = (switch.height.0, short(head.hash), switch.added);
     if switch.dropped > 0 {
         info!(
             target: "producer::chain",
-            height, %head, dropped = switch.dropped, added, %producer, "reorg"
+            height, %head, dropped = switch.dropped, added, own, %reward_address, "reorg"
         );
     } else {
-        info!(target: "producer::chain", height, %head, added, %producer, "new head");
+        info!(target: "producer::chain", height, %head, added, own, %reward_address, "new head");
     }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -455,13 +455,6 @@ proptest! {
                     u64::try_from(num_blocks).unwrap()
                 );
             }
-            // An address whose blocks have all left the chain leaves the map.
-            let reward_addresses: HashSet<Address> = above_genesis
-                .iter()
-                .map(|block| block.reward_address)
-                .collect();
-            prop_assert_eq!(watch.num_blocks_by.len(), reward_addresses.len());
-
             prop_assert_eq!(watch.num_reorgs(), num_reorgs);
             prop_assert_eq!(watch.max_reorg_depth(), max_reorg_depth);
             prop_assert_eq!(watch.blocks_dropped(), blocks_dropped);
@@ -470,7 +463,6 @@ proptest! {
             let started = ChainWatch::from_main_chain(chain.iter().copied());
             prop_assert_eq!(started.gas_used, watch.gas_used);
             prop_assert_eq!(started.num_blocks_with_txs, watch.num_blocks_with_txs);
-            prop_assert_eq!(&started.num_blocks_by, &watch.num_blocks_by);
         }
     }
 }

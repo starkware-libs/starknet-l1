@@ -3,8 +3,6 @@
 //! figures the design wants from a test network (design §7.1).
 
 use core::fmt;
-use std::collections::HashMap;
-use std::collections::hash_map::Entry;
 
 use starknet_pq_metrics::histogram::Histogram;
 use starknet_pq_p2p::block::BlockHeader;
@@ -78,8 +76,6 @@ pub struct ChainWatch {
     gas_used: u128,
     num_blocks_with_txs: u64,
     num_own_blocks: u64,
-    /// Blocks per reward address. An address with no block on the chain has no entry.
-    num_blocks_by: HashMap<Address, u64>,
     num_reorgs: u64,
     max_reorg_depth: u64,
     blocks_dropped: u64,
@@ -119,7 +115,6 @@ impl ChainWatch {
             gas_used: 0,
             num_blocks_with_txs: 0,
             num_own_blocks: 0,
-            num_blocks_by: HashMap::new(),
             num_reorgs: 0,
             max_reorg_depth: 0,
             blocks_dropped: 0,
@@ -230,7 +225,6 @@ impl ChainWatch {
         if block.own {
             self.num_own_blocks += 1;
         }
-        *self.num_blocks_by.entry(block.reward_address).or_insert(0) += 1;
         self.main_chain.push(block);
     }
 
@@ -242,12 +236,6 @@ impl ChainWatch {
         }
         if block.own {
             self.num_own_blocks -= 1;
-        }
-        if let Entry::Occupied(mut num_blocks) = self.num_blocks_by.entry(block.reward_address) {
-            *num_blocks.get_mut() -= 1;
-            if *num_blocks.get() == 0 {
-                num_blocks.remove();
-            }
         }
     }
 
@@ -262,19 +250,9 @@ impl ChainWatch {
             .expect("the chain always holds genesis")
     }
 
-    /// Main-chain blocks above genesis rewarded to `reward_address`.
+    /// Counts blocks above genesis paying `reward_address` by scanning the main chain.
     pub fn blocks_by(&self, reward_address: Address) -> u64 {
-        let num_blocks = self
-            .num_blocks_by
-            .get(&reward_address)
-            .copied()
-            .unwrap_or(0);
-        debug_assert_eq!(
-            num_blocks,
-            self.count(|block| block.reward_address == reward_address),
-            "the count kept per reward address is the count on the chain",
-        );
-        num_blocks
+        self.count(|block| block.reward_address == reward_address)
     }
 
     /// Main-chain blocks this node stored from proofs handed in to it, as far as it remembers
@@ -311,8 +289,7 @@ impl ChainWatch {
         self.gas_used
     }
 
-    /// The blocks above genesis that `predicate` holds for, by walking the chain: what the
-    /// kept totals are checked against in a debug build.
+    /// Counts matching blocks above genesis.
     fn count(&self, predicate: impl Fn(&ChainBlock) -> bool) -> u64 {
         u64::try_from(
             self.main_chain[1..]

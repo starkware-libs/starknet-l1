@@ -39,9 +39,9 @@ process's log and the directory where the full logs are kept.
 |---|---|
 | any step, ending in `(<name> exited)` | That process's log, which ends with the error. `Address already in use` means another run holds the ports; set `BASE_PORT`. |
 | every process answers | A process that started but does not serve its metrics endpoint. |
-| the chain reaches height | The miner's status lines in its log (see the miner's step below), block relay or validation. `new head` lines in the producers' logs show whose block each is; `spq_blocks_invalid_total` shows a rejected block. |
+| the chain reaches height | The miner's status lines in its log (see the miner's step below), block relay or validation. `new head` lines in the producers' logs show whether the node stored the tip from a miner's proof (`own`) and which address it pays; `spq_blocks_invalid_total` shows a rejected block. |
 | the second producer's API | The second producer's log. The step's line shows the HTTP status of `/health` and the answer to `spq_getHead`: status `000` and `no answer` mean nothing answered on the API port. |
-| the miner's proofs were accepted | The miner's status lines in its log: `polls failed` rising means the first producer's mining port is not reached or refuses the cookie; `refused` means a proof the producer judged wrong. `own blocks` in the step's own line, below the height, means blocks that pay another address than the first producer's, which the miner names. |
+| the miner's proofs were accepted | The miner's status lines in its log: `polls failed` rising means the first producer's mining port is not reached or refuses the cookie; `refused` means a proof the producer judged wrong. |
 | payments are included | The transaction simulator, transaction relay or the pool. The simulator's status line reports `sent`, `confirmed` and `pending`. |
 | delayed payments wait | The transaction simulator's co-signed transfers of the accounts with a guardian, or its following of them through the node's status index (`spq_tx_simulator_transfers_waiting`). `docs/DEVNET.md` says which accounts wait and for how long. |
 | recovery is pending | The transaction simulator's recovery of account 5, signed by its guardian alone; the step's line shows what `spq_getAccount` returned for the account. |

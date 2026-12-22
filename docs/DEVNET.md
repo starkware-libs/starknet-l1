@@ -622,8 +622,8 @@ mining RPC" above:
 | Line | Meaning |
 |---|---|
 | `block producer started … height=H` | the process is up; `H` > 0 means it continued from its data directory |
-| `new head height=H … added=N producer=…` | the chain grew by `N` blocks (more than 1 after a sync); `producer=own` for its own block |
-| `reorg … dropped=D added=N` | `D` blocks left the chain for a branch with more work |
+| `new head height=H … added=N own=… reward_address=…` | the chain grew by `N` blocks. `own=true` means this node stored the tip from a miner's proof. The address shows who gets paid. |
+| `reorg … dropped=D added=N own=… reward_address=…` | the node replaced `D` blocks with `N` blocks. The ownership and reward fields describe the new tip. |
 | `block production paused: no template` / `block production resumed` | the producer has no template to serve (for example, during sync), then has one again |
 | `block production started: a mining call came` / `block production stopped: no mining call` | a pool called a node that was not producing, which builds templates from then on; no call came for 10 block intervals, and the node builds none until the next |
 | `peer connected` / `peer disconnected … peers=N` | a connection opened or closed, with the count after it |
@@ -651,7 +651,7 @@ The others are gauges.
 | `spq_chain_height`, `spq_chain_head_hash_prefix` | the head: its height, and the first six bytes of its hash as a number, equal on processes with the same head |
 | `spq_chain_head_timestamp_seconds`, `spq_chain_head_gas_used` | the head's header |
 | `spq_chain_gas`, `spq_chain_blocks_with_txs`, `spq_chain_own_blocks` | the main chain above genesis: its gas, its blocks with transactions, its blocks this node stored from proofs a miner handed in to it with `submitauxblock` since it started, whatever address they pay (those from before a restart are not among them) |
-| `spq_chain_reorgs_total`, `spq_chain_blocks_dropped_total`, `spq_chain_reorg_max_depth` | reorgs, the blocks they took out of the chain, and the deepest one |
+| `spq_chain_reorgs_total`, `spq_chain_blocks_dropped_total`, `spq_chain_reorg_max_depth` | observed reorgs, blocks they removed and the deepest observed reorg. After missed notifications the monitor catches up to the current head. Intermediate switches can go uncounted. |
 | `spq_proven_height` | the height of the last block of the node's proven chain (design section 8.4), 0 while it has none: a chain proof the node verified attests which keys signed the transactions of the blocks up to it, and nothing of their headers, state or execution |
 | `spq_peers` | connected peers |
 | `spq_pool_txs` | transactions in the pool |

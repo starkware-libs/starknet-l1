@@ -1,10 +1,13 @@
 use std::collections::BTreeSet;
+use std::future::ready;
 use std::net::SocketAddr;
 
+use starknet_pq_net::service::NodeEvent;
 use starknet_pq_p2p::hash::BlockHash;
-use starknet_pq_p2p::units::Height;
+use starknet_pq_p2p::units::{Height, PeerId};
+use tokio::sync::broadcast;
 
-use super::{PeerChanges, Status, refresh_peers};
+use super::{PeerChanges, Status, log_events, refresh_peers};
 
 #[test]
 fn the_status_line_shows_every_figure_and_where_the_proven_chain_ends() {
@@ -60,4 +63,32 @@ fn a_changed_name_keeps_addresses_still_configured_elsewhere() {
             removed: vec![shared_peer]
         }
     );
+}
+
+#[tokio::test]
+async fn subscription_and_lag_each_refresh_the_head_without_another_block() {
+    let (sender, events) = broadcast::channel(1);
+    // Only a peer event survives the gap.
+    for peer in [PeerId(1), PeerId(2)] {
+        sender
+            .send(NodeEvent::PeerDisconnected {
+                peer,
+                addr: SocketAddr::from(([127, 0, 0, 1], 1000)),
+            })
+            .unwrap();
+    }
+    drop(sender);
+
+    let mut num_refreshes = 0;
+    log_events(
+        events,
+        || {
+            num_refreshes += 1;
+            ready(Ok(()))
+        },
+        || ready(Ok(0)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(num_refreshes, 2);
 }
