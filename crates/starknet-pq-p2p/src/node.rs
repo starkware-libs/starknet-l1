@@ -271,18 +271,30 @@ impl NodeMetrics {
 /// Why the local pool refused a transaction (design §4.4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// The nonce is below the account's: used on this chain.
-    Expired,
-    /// The nonce is above the account's. An account has a single live transaction, the one
-    /// with its next nonce; its wallet sends the following one after that one is included.
-    NonceTooHigh,
+    /// The account has already used this nonce.
+    NonceTooLow {
+        /// The account's next nonce at the head used for admission.
+        expected_nonce: Nonce,
+    },
+    /// The pool holds one transaction per sender at the account's next nonce.
+    /// A wallet waits for inclusion before submitting the following nonce.
+    NonceTooHigh {
+        /// The account's next nonce at the head used for admission.
+        expected_nonce: Nonce,
+    },
     InsufficientFunds,
     /// The transaction cannot fit under the pool limits.
     PoolFull,
     /// The price increase is attainable but the bid falls short.
-    ReplacementUnderpriced,
+    ReplacementUnderpriced {
+        /// The hash of the transaction in the sender's pool slot at refusal.
+        pool_tx_hash: TxHash,
+    },
     /// The action ranks lower or the required price exceeds the applicable maximum.
-    ReplacementNotAllowed,
+    ReplacementNotAllowed {
+        /// The hash of the transaction in the sender's pool slot at refusal.
+        pool_tx_hash: TxHash,
+    },
     /// Execution rejected the offer at the current head. A different policy or balance
     /// can change the result.
     RuleNotMet(TxFailure),

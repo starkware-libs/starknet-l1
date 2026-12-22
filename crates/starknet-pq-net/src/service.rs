@@ -30,7 +30,7 @@ use starknet_pq_p2p::proven_ranges_reply::RangeListing;
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::rules::ConsensusRules;
 use starknet_pq_p2p::storage::{AccountRecord, BlockBody, ChainHead, Storage, StoredHeader};
-use starknet_pq_p2p::transaction::{Nonce, Transaction};
+use starknet_pq_p2p::transaction::Transaction;
 use starknet_pq_p2p::transfer_status::{DelayedStatus, DelayedStatusError};
 use starknet_pq_p2p::tx_list_entry::{TxListEntry, listed_tx_hashes};
 use starknet_pq_p2p::units::{Height, NetworkId, PeerId};
@@ -268,16 +268,6 @@ pub struct SyncState {
     pub num_peers: usize,
 }
 
-/// Admission and its supporting facts, captured in the same service turn.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SubmitReport {
-    pub outcome: SubmitOutcome,
-    /// The sender's next nonce at the canonical head when the node handled this submission.
-    pub expected_nonce: Nonce,
-    /// The transaction holding the sender's pool slot after this attempt.
-    pub pool_tx: Option<TxHash>,
-}
-
 /// The service stopped, so the handle's request could not be served.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ServiceStopped;
@@ -296,8 +286,7 @@ const STATIC_PEER_WARN_EVERY: u32 = 12;
 enum Command {
     SubmitTransaction(Box<Transaction>, oneshot::Sender<SubmitOutcome>),
     SubmitTransactionTo(Box<Transaction>, PeerId, oneshot::Sender<SubmitOutcome>),
-    SubmitTransactionReporting(Box<Transaction>, oneshot::Sender<SubmitReport>),
-    OutcomeBeforeAuthorization(Box<Transaction>, oneshot::Sender<Option<SubmitReport>>),
+    OutcomeBeforeAuthorization(Box<Transaction>, oneshot::Sender<Option<SubmitOutcome>>),
     PoolPeers(oneshot::Sender<Vec<(PeerId, SocketAddr)>>),
     RemoveStaticPeer(SocketAddr),
     RebroadcastTransaction(TxHash, oneshot::Sender<bool>),
@@ -418,23 +407,11 @@ impl NodeHandle {
             .await
     }
 
-    /// [`Self::submit_transaction`], also returning the sender's nonce and pool slot
-    /// in the same turn of the service.
-    pub async fn submit_transaction_reporting(
-        &self,
-        transaction: Transaction,
-    ) -> Result<SubmitReport, ServiceStopped> {
-        self.ask(|reply| Command::SubmitTransactionReporting(Box::new(transaction), reply))
-            .await
-    }
-
-    /// [`Node::outcome_before_authorization`], with the sender's nonce and pool slot in the
-    /// same turn of the service: `None` means submitting `transaction` verifies its
-    /// authorization.
+    /// Returns the submission outcome or `None` if the caller must verify the authorization.
     pub async fn outcome_before_authorization(
         &self,
         transaction: Transaction,
-    ) -> Result<Option<SubmitReport>, ServiceStopped> {
+    ) -> Result<Option<SubmitOutcome>, ServiceStopped> {
         self.ask(|reply| Command::OutcomeBeforeAuthorization(Box::new(transaction), reply))
             .await
     }
@@ -1055,26 +1032,8 @@ where
             Command::SubmitTransaction(transaction, reply) => {
                 let _ = reply.send(self.node.submit_transaction(*transaction, now));
             }
-            Command::SubmitTransactionReporting(transaction, reply) => {
-                let sender = transaction.body.sender;
-                let outcome = self.node.submit_transaction(*transaction, now);
-                let _ = reply.send(SubmitReport {
-                    outcome,
-                    expected_nonce: self.node.account(sender).nonce,
-                    pool_tx: self.node.pool().of_sender(sender),
-                });
-            }
             Command::OutcomeBeforeAuthorization(transaction, reply) => {
-                let sender = transaction.body.sender;
-                let report = self
-                    .node
-                    .outcome_before_authorization(&transaction)
-                    .map(|outcome| SubmitReport {
-                        outcome,
-                        expected_nonce: self.node.account(sender).nonce,
-                        pool_tx: self.node.pool().of_sender(sender),
-                    });
-                let _ = reply.send(report);
+                let _ = reply.send(self.node.outcome_before_authorization(&transaction));
             }
             Command::SubmitTransactionTo(transaction, peer, reply) => {
                 let _ = reply.send(self.node.submit_transaction_to(*transaction, peer, now));

@@ -439,10 +439,10 @@ address bytes before signing. The node checks for zero amounts (16), then the se
 anywhere in the list (29), then the first adjacent pair that is equal (30) or descending (31).
 
 An empty data column means the error omits `data`. Roles are `owner`, `guardian`
-or `watcher`. Signature indices are zero-based within a role. A pool hash may be
-null. Both `replacement_allowed_at` and `lowering_allowed_at` are inclusive Unix
-timestamps. Code 19 compares base delays on chain. Codes 26 and 27 concern the
-local pool.
+or `watcher`. Signature indices are zero-based within a role. Both
+`replacement_allowed_at` and `lowering_allowed_at` are inclusive Unix timestamps.
+Code 19 compares base delays on chain. Codes 26 and 27 always include
+`pool_tx_hash`, the hash of the sender's transaction in the local pool at refusal.
 
 All bids must meet the minimum. Transfers and policy changes must also stay at or below the maximum. Either price error (13 or 33) takes
 precedence over signature and replacement errors. A disabled scheme takes

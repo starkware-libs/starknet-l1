@@ -22,7 +22,7 @@ use starknet_pq_ledger_core::{
 use starknet_pq_net::framing::{read_message, write_message};
 use starknet_pq_net::service::{
     AccountAtHead, BlockContents, BlockParts, BlockReadError, BlockSelector, HeadWithHeader,
-    NodeEvent, NodeHandle, ServiceConfig, SubmitReport, SyncState, TxStatus, start,
+    NodeEvent, NodeHandle, ServiceConfig, SyncState, TxStatus, start,
 };
 use starknet_pq_net::transport::{NoSessionAuth, dial};
 use starknet_pq_p2p::block::BlockHeader;
@@ -288,12 +288,16 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
     let next_hash = next.tx_hash(NETWORK);
     assert_eq!(
         producer.submit_transaction(next.clone()).await.unwrap(),
-        SubmitOutcome::Refused(Refusal::NonceTooHigh)
+        SubmitOutcome::Refused(Refusal::NonceTooHigh {
+            expected_nonce: Nonce(0)
+        })
     );
     let cheaper = signed(payment_body(0, 1, payee, 7));
     assert_eq!(
         producer.submit_transaction(cheaper).await.unwrap(),
-        SubmitOutcome::Refused(Refusal::ReplacementUnderpriced)
+        SubmitOutcome::Refused(Refusal::ReplacementUnderpriced {
+            pool_tx_hash: tx_hash
+        })
     );
 
     wait_for("a template containing the payment", || async {
@@ -564,11 +568,8 @@ async fn a_burst_of_requests_larger_than_the_send_queue_is_answered_in_full() {
     .await;
 }
 
-/// The reads a process outside the node asks through the handle, as the JSON-RPC API does:
-/// each answers in one turn of the service, so what it returns belongs to one head, and a
-/// refusal carries the nonce and pool slot observed when the node made its decision.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_local_submission_reports_the_nonce_and_pool_slot_of_its_own_turn() {
+async fn local_submissions_and_reads_use_the_canonical_head() {
     let node = spawn_node(true, false).await;
     let payer = payer_address();
     let recipient = Address(Digest([7; 32]));
@@ -607,12 +608,8 @@ async fn a_local_submission_reports_the_nonce_and_pool_slot_of_its_own_turn() {
     let first = payment(0, recipient, 100);
     let first_hash = first.tx_hash(NETWORK);
     assert_eq!(
-        node.submit_transaction_reporting(first).await.unwrap(),
-        SubmitReport {
-            outcome: SubmitOutcome::Pool,
-            expected_nonce: Nonce(0),
-            pool_tx: Some(first_hash),
-        }
+        node.submit_transaction(first).await.unwrap(),
+        SubmitOutcome::Pool
     );
     assert_eq!(
         node.tx_status(first_hash).await.unwrap(),
@@ -625,28 +622,27 @@ async fn a_local_submission_reports_the_nonce_and_pool_slot_of_its_own_turn() {
 
     assert_eq!(node.account_at_head(payer).await.unwrap(), funded);
 
-    // Refused: another transaction at the same nonce that pays no more, then the next nonce
-    // before this one is included. Each report carries the pool transaction and the nonce the
-    // refusal was decided against.
     let rival = payment(0, recipient, 101);
     let rival_hash = rival.tx_hash(NETWORK);
     assert_eq!(
-        node.submit_transaction_reporting(rival).await.unwrap(),
-        SubmitReport {
-            outcome: SubmitOutcome::Refused(Refusal::ReplacementUnderpriced),
-            expected_nonce: Nonce(0),
-            pool_tx: Some(first_hash),
-        }
-    );
-    assert_eq!(
-        node.submit_transaction_reporting(payment(1, recipient, 100))
+        node.outcome_before_authorization(rival.clone())
             .await
             .unwrap(),
-        SubmitReport {
-            outcome: SubmitOutcome::Refused(Refusal::NonceTooHigh),
-            expected_nonce: Nonce(0),
-            pool_tx: Some(first_hash),
-        }
+        None
+    );
+    assert_eq!(
+        node.submit_transaction(rival).await.unwrap(),
+        SubmitOutcome::Refused(Refusal::ReplacementUnderpriced {
+            pool_tx_hash: first_hash
+        })
+    );
+    assert_eq!(
+        node.outcome_before_authorization(payment(1, recipient, 100))
+            .await
+            .unwrap(),
+        Some(SubmitOutcome::Refused(Refusal::NonceTooHigh {
+            expected_nonce: Nonce(0)
+        }))
     );
     assert_eq!(node.tx_status(rival_hash).await.unwrap().inclusion, None);
 

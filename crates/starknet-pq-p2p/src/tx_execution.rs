@@ -49,7 +49,7 @@ pub struct ExecutionParams {
 pub enum TxFailure {
     DisabledScheme,
     Body(TxBodyError),
-    Nonce { expected: u64, found: u64 },
+    Nonce { expected: Nonce, found: Nonce },
     BrokenInvariant(BrokenInvariant),
     Preparation(PreparationError),
     PriceAboveMaximum,
@@ -212,8 +212,8 @@ fn execute_action(
     let mut sender = state.account(body.sender);
     if body.nonce != sender.nonce {
         return Err(TxFailure::Nonce {
-            expected: *sender.nonce,
-            found: *body.nonce,
+            expected: sender.nonce,
+            found: body.nonce,
         });
     }
     let row = state.account_policy_state(body.sender);

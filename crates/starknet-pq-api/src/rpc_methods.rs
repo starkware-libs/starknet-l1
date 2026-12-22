@@ -11,11 +11,11 @@ use starknet_pq_ledger_core::{
     AlertTransitionError, DecodeError, PolicyAction, PolicyChangeError, PreparationError,
     RoleListError, SignaturePosition, SignerError, TransactionDecodeError, TxBodyError,
 };
-use starknet_pq_net::service::{BlockParts, NodeHandle, SubmitReport};
+use starknet_pq_net::service::{BlockParts, NodeHandle};
 use starknet_pq_p2p::hash::TxHash;
 use starknet_pq_p2p::node::{Refusal, SubmitOutcome};
 use starknet_pq_p2p::storage::ChainHead;
-use starknet_pq_p2p::transaction::{MAX_TRANSACTION_BYTES, Nonce, Transaction};
+use starknet_pq_p2p::transaction::{MAX_TRANSACTION_BYTES, Transaction};
 use starknet_pq_p2p::tx_execution::TxFailure;
 use tokio::sync::Semaphore;
 use tracing::debug;
@@ -196,18 +196,16 @@ async fn get_block(
     result.with_raw(&block, aux_pow.as_ref()).map(Some)
 }
 
-/// Use the nonce and pool slot captured when the node refused this submission.
-fn refusal_error(
-    refusal: Refusal,
-    action: PolicyAction,
-    expected_nonce: Nonce,
-    pool_tx_hash: Option<TxHash>,
-) -> ApiError {
+fn refusal_error(refusal: Refusal, action: PolicyAction) -> ApiError {
     match refusal {
-        Refusal::Expired => ApiError::NonceTooLow { expected_nonce },
-        Refusal::NonceTooHigh => ApiError::NonceTooHigh { expected_nonce },
-        Refusal::ReplacementNotAllowed => ApiError::ReplacementNotAllowed { pool_tx_hash },
-        Refusal::ReplacementUnderpriced => ApiError::ReplacementUnderpriced { pool_tx_hash },
+        Refusal::NonceTooLow { expected_nonce } => ApiError::NonceTooLow { expected_nonce },
+        Refusal::NonceTooHigh { expected_nonce } => ApiError::NonceTooHigh { expected_nonce },
+        Refusal::ReplacementNotAllowed { pool_tx_hash } => {
+            ApiError::ReplacementNotAllowed { pool_tx_hash }
+        }
+        Refusal::ReplacementUnderpriced { pool_tx_hash } => {
+            ApiError::ReplacementUnderpriced { pool_tx_hash }
+        }
         Refusal::InsufficientFunds => ApiError::InsufficientFunds,
         Refusal::PoolFull => ApiError::PoolFull,
         Refusal::RuleNotMet(failure) => rule_error(action, failure),
@@ -378,13 +376,13 @@ async fn submit_transaction(
     // the node orders them: they read a few rows in one turn of the service loop, where a
     // signature check takes a permit. A transaction the state refuses, such as one from an
     // account that cannot pay, is answered without verifying its signatures.
-    if let Some(report) = context
+    if let Some(outcome) = context
         .node
         .outcome_before_authorization(transaction.clone())
         .await
         .map_err(ApiError::from)?
     {
-        return submit_result(tx_hash, action, &report);
+        return submit_result(tx_hash, action, outcome);
     }
     // The signature is verified here, off the node's service loop, so one that does not verify
     // never takes the loop's time. The node verifies again what it is handed, as it does a
@@ -407,28 +405,23 @@ async fn submit_transaction(
         reason: format!("signature verification task failed: {error}"),
     })?;
     verifies.map_err(|error| signature_error(action, error))?;
-    let report = context
+    let outcome = context
         .node
-        .submit_transaction_reporting(transaction)
+        .submit_transaction(transaction)
         .await
         .map_err(ApiError::from)?;
-    submit_result(tx_hash, action, &report)
+    submit_result(tx_hash, action, outcome)
 }
 
-/// The answer to a submission of `tx_hash`, whose action is `action`, from the node's `report`.
 fn submit_result(
     tx_hash: TxHash,
     action: PolicyAction,
-    report: &SubmitReport,
+    outcome: SubmitOutcome,
 ) -> Result<SubmitResult, ErrorObjectOwned> {
-    let status = match report.outcome {
+    let status = match outcome {
         SubmitOutcome::Pool => StatusName::Pool,
         SubmitOutcome::AlreadyIncluded => StatusName::Included,
-        SubmitOutcome::Refused(refusal) => {
-            return Err(
-                refusal_error(refusal, action, report.expected_nonce, report.pool_tx).into(),
-            );
-        }
+        SubmitOutcome::Refused(refusal) => return Err(refusal_error(refusal, action).into()),
         SubmitOutcome::InvalidSignature => {
             return Err(ApiError::Internal {
                 reason: "the node rejected a signature that passed native verification".to_owned(),

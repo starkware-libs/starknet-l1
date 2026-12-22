@@ -1,46 +1,38 @@
 use starknet_pq_ledger_core::Delay;
 use starknet_pq_p2p::broken_invariant::BrokenInvariant;
 use starknet_pq_p2p::hash::{BlockHash, Digest, TxHash};
+use starknet_pq_p2p::transaction::Nonce;
 use starknet_pq_p2p::units::Height;
 use starknet_pq_pow::work::Work;
 
 use super::*;
 
 #[test]
-fn a_refusal_carries_the_nonce_and_the_pool_transaction_of_the_turn_that_refused() {
-    assert_eq!(
-        refusal_error(Refusal::Expired, PolicyAction::Alert, Nonce(7), None),
-        ApiError::NonceTooLow {
-            expected_nonce: Nonce(7)
-        }
-    );
-    assert_eq!(
-        refusal_error(Refusal::NonceTooHigh, PolicyAction::Alert, Nonce(7), None),
-        ApiError::NonceTooHigh {
-            expected_nonce: Nonce(7)
-        }
-    );
-    assert_eq!(
-        refusal_error(
-            Refusal::ReplacementUnderpriced,
-            PolicyAction::Alert,
-            Nonce(7),
-            Some(TxHash(Digest([2; 32])))
-        ),
-        ApiError::ReplacementUnderpriced {
-            pool_tx_hash: Some(TxHash(Digest([2; 32])))
-        }
-    );
-}
-
-#[test]
-fn every_other_refusal_maps_to_its_own_error() {
+fn each_refusal_reports_its_rpc_error_and_details() {
+    let expected_nonce = Nonce(7);
+    let pool_tx_hash = TxHash(Digest([2; 32]));
     for (refusal, error) in [
+        (
+            Refusal::NonceTooLow { expected_nonce },
+            ApiError::NonceTooLow { expected_nonce },
+        ),
+        (
+            Refusal::NonceTooHigh { expected_nonce },
+            ApiError::NonceTooHigh { expected_nonce },
+        ),
+        (
+            Refusal::ReplacementUnderpriced { pool_tx_hash },
+            ApiError::ReplacementUnderpriced { pool_tx_hash },
+        ),
+        (
+            Refusal::ReplacementNotAllowed { pool_tx_hash },
+            ApiError::ReplacementNotAllowed { pool_tx_hash },
+        ),
         (Refusal::InsufficientFunds, ApiError::InsufficientFunds),
         (Refusal::PoolFull, ApiError::PoolFull),
     ] {
         assert_eq!(
-            refusal_error(refusal, PolicyAction::Alert, Nonce(7), None),
+            refusal_error(refusal, PolicyAction::Alert),
             error,
             "{refusal:?}"
         );
@@ -101,12 +93,7 @@ fn test_rule_failures_report_the_matching_rpc_error() {
         (TxFailure::Overflow, ApiError::ArithmeticOverflow),
     ] {
         assert_eq!(
-            refusal_error(
-                Refusal::RuleNotMet(failure),
-                PolicyAction::Alert,
-                Nonce(7),
-                None
-            ),
+            refusal_error(Refusal::RuleNotMet(failure), PolicyAction::Alert),
             error,
             "{failure:?}"
         );

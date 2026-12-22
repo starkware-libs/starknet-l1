@@ -18,7 +18,8 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
     let signature = Some(json!({"role":"owner","signature_index":2}));
     let role = Role::Owner;
     let signature_index = 2;
-    let pool_tx_hash = Some(TxHash(Digest([2; 32])));
+    let pool_tx_hash = TxHash(Digest([2; 32]));
+    let replacement = Some(json!({"pool_tx_hash": format!("0x{}", "02".repeat(32))}));
     vec![
         (
             ApiError::MalformedTransaction,
@@ -166,13 +167,13 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
             ApiError::ReplacementUnderpriced { pool_tx_hash },
             26,
             "REPLACEMENT_UNDERPRICED",
-            Some(json!({"pool_tx_hash": format!("0x{}", "02".repeat(32))})),
+            replacement.clone(),
         ),
         (
-            ApiError::ReplacementNotAllowed { pool_tx_hash: None },
+            ApiError::ReplacementNotAllowed { pool_tx_hash },
             27,
             "REPLACEMENT_NOT_ALLOWED",
-            Some(json!({"pool_tx_hash":null})),
+            replacement,
         ),
         (
             ApiError::HeadMoved { head: head_ref() },

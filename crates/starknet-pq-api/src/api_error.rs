@@ -78,9 +78,9 @@ pub enum ApiError {
     /// The transaction cannot enter the pool under its capacity and admission limits.
     PoolFull,
     /// The bid falls short of the price increase required to replace a pooled transaction.
-    ReplacementUnderpriced { pool_tx_hash: Option<TxHash> },
+    ReplacementUnderpriced { pool_tx_hash: TxHash },
     /// The competing action or delay has precedence under the pool replacement rules.
-    ReplacementNotAllowed { pool_tx_hash: Option<TxHash> },
+    ReplacementNotAllowed { pool_tx_hash: TxHash },
     /// The requested head no longer matches the current chain head.
     HeadMoved { head: HeadRef },
     /// A payment names its own sender.

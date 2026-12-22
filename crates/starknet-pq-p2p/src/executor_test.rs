@@ -498,15 +498,15 @@ fn a_failing_transaction_leaves_the_state_unchanged() {
         (
             transaction(1, 5, 1, 2, 1),
             TxFailure::Nonce {
-                expected: 1,
-                found: 5,
+                expected: Nonce(1),
+                found: Nonce(5),
             },
         ),
         (
             transaction(1, 0, 1, 2, 1),
             TxFailure::Nonce {
-                expected: 1,
-                found: 0,
+                expected: Nonce(1),
+                found: Nonce(0),
             },
         ),
         (transaction(1, 1, 1, 2, FUNDS), TxFailure::Balance),
@@ -623,8 +623,8 @@ fn a_block_may_hold_several_transactions_of_one_account_with_consecutive_nonces(
         Err(StateFailure::Tx {
             index: 0,
             failure: TxFailure::Nonce {
-                expected: 0,
-                found: 1
+                expected: Nonce(0),
+                found: Nonce(1)
             }
         })
     );
@@ -692,8 +692,8 @@ fn check_kind_at_head_names_each_outcome() {
     assert_eq!(
         check(&storage, &transaction(1, 2, 1, 2, 100)),
         Err(TxFailure::Nonce {
-            expected: 0,
-            found: 2
+            expected: Nonce(0),
+            found: Nonce(2)
         })
     );
     assert_eq!(
@@ -728,8 +728,8 @@ fn check_kind_at_head_names_each_outcome() {
     assert_eq!(
         check(&storage, &transaction(1, 3, 1, 2, 100)),
         Err(TxFailure::Nonce {
-            expected: 4,
-            found: 3
+            expected: Nonce(4),
+            found: Nonce(3)
         })
     );
     let overflowing = transfer_body(

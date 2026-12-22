@@ -1178,7 +1178,9 @@ fn a_same_nonce_transaction_that_misses_the_margin_is_refused_before_its_authori
     // A local submission is refused the same way.
     assert_eq!(
         node.submit_transaction(transaction(1, 0, 10, 3, 1_002), NOW),
-        SubmitOutcome::Refused(Refusal::ReplacementUnderpriced)
+        SubmitOutcome::Refused(Refusal::ReplacementUnderpriced {
+            pool_tx_hash: pooled.tx_hash(TEST_NETWORK)
+        })
     );
     assert_eq!(node.metrics().signatures_verified, signatures_verified);
     assert_eq!(node.metrics().txs_refused, txs_refused + 3);
@@ -1245,14 +1247,17 @@ fn test_rejected_replacements_do_not_read_the_incumbent_from_storage() {
     .unwrap();
     node.drain_actions();
     let peer = pool_peer(&mut node, 1);
-    deliver(&mut node, peer, &transaction(1, 0, 10, 2, 100));
+    let pooled = transaction(1, 0, 10, 2, 100);
+    deliver(&mut node, peer, &pooled);
+    let expected_hash = pooled.tx_hash(TEST_NETWORK);
     let rival = transaction(1, 0, 10, 2, 101);
     let check = |node: &mut Node<CountingStorage, FixedTargetRules>| {
         let before = node.storage().num_tx_reads.get();
         for _ in 0..2 {
             assert!(matches!(
                 node.check_offered_tx(&rival),
-                Err(NotAdmitted::Refused(Refusal::ReplacementUnderpriced))
+                Err(NotAdmitted::Refused(Refusal::ReplacementUnderpriced { pool_tx_hash }))
+                    if pool_tx_hash == expected_hash
             ));
         }
         assert_eq!(node.storage().num_tx_reads.get(), before);
@@ -1909,22 +1914,25 @@ fn a_local_submission_is_placed_and_announced() {
     let mut node = new_node();
     let peer = pool_peer(&mut node, 1);
     let tx = transaction(1, 0, 2, 2, 100);
+    let pool_tx_hash = tx.tx_hash(TEST_NETWORK);
     assert_eq!(
         node.submit_transaction(tx.clone(), NOW),
         SubmitOutcome::Pool
     );
     assert_eq!(
         messages_to(&node.drain_actions(), peer),
-        vec![Message::TxAnnounce(vec![tx.tx_hash(TEST_NETWORK)])]
+        vec![Message::TxAnnounce(vec![pool_tx_hash])]
     );
     assert_eq!(node.submit_transaction(tx, NOW), SubmitOutcome::Pool);
     assert_eq!(
         node.submit_transaction(transaction(1, 0, 1, 2, 100), NOW),
-        SubmitOutcome::Refused(Refusal::ReplacementUnderpriced)
+        SubmitOutcome::Refused(Refusal::ReplacementUnderpriced { pool_tx_hash })
     );
     assert_eq!(
         node.submit_transaction(transaction(1, 1, 2, 2, 100), NOW),
-        SubmitOutcome::Refused(Refusal::NonceTooHigh)
+        SubmitOutcome::Refused(Refusal::NonceTooHigh {
+            expected_nonce: Nonce(0)
+        })
     );
     assert_eq!(
         node.submit_transaction(transaction(1, 0, 2, 2, FUNDS), NOW),
@@ -1941,6 +1949,7 @@ fn a_local_submission_is_placed_and_announced() {
 fn the_checks_before_authorization_answer_as_submitting_does() {
     let mut node = new_node();
     let tx = transaction(1, 0, 2, 2, 100);
+    let pool_tx_hash = tx.tx_hash(TEST_NETWORK);
     // One that passes them leaves the answer to its authorization.
     assert_eq!(node.outcome_before_authorization(&tx), None);
     node.submit_transaction(tx.clone(), NOW);
@@ -1950,7 +1959,9 @@ fn the_checks_before_authorization_answer_as_submitting_does() {
         (tx, SubmitOutcome::Pool),
         (
             transaction(1, 1, 2, 2, 100),
-            SubmitOutcome::Refused(Refusal::NonceTooHigh),
+            SubmitOutcome::Refused(Refusal::NonceTooHigh {
+                expected_nonce: Nonce(0),
+            }),
         ),
         (
             transaction(2, 0, 2, 3, FUNDS),
@@ -1973,9 +1984,35 @@ fn the_checks_before_authorization_answer_as_submitting_does() {
     }
     assert_eq!(
         node.submit_transaction(underpriced, NOW),
-        SubmitOutcome::Refused(Refusal::ReplacementUnderpriced)
+        SubmitOutcome::Refused(Refusal::ReplacementUnderpriced { pool_tx_hash })
     );
     assert_eq!(node.metrics().txs_refused, refused + 5);
+}
+
+#[test]
+fn a_replacement_refusal_names_the_transaction_that_took_the_slot_during_verification() {
+    let mut config = funded(&[(1, FUNDS)]);
+    config.fee_params = FeeParams::new(GasPrice(1), GasPrice(10)).unwrap();
+    let mut node = node_with(config);
+    assert_eq!(
+        node.submit_transaction(bid(1, 2, 7), NOW),
+        SubmitOutcome::Pool
+    );
+    let rival = bid(1, 2, 9);
+    assert_eq!(node.outcome_before_authorization(&rival), None);
+
+    // A bid at the cap takes the slot while the caller verifies the rival.
+    let capped_bid = bid(1, 2, 10);
+    let pool_tx_hash = capped_bid.tx_hash(TEST_NETWORK);
+    assert_eq!(
+        node.submit_transaction(capped_bid, NOW),
+        SubmitOutcome::Pool
+    );
+    assert_eq!(node.outcome_before_authorization(&rival), None);
+    assert_eq!(
+        node.submit_transaction(rival, NOW),
+        SubmitOutcome::Refused(Refusal::ReplacementNotAllowed { pool_tx_hash })
+    );
 }
 
 #[test]
@@ -2013,7 +2050,9 @@ fn the_checks_before_authorization_report_an_included_transaction() {
     // Another copy of the same nonce is spent.
     assert_eq!(
         node.outcome_before_authorization(&transaction(1, 0, 2, 2, 101)),
-        Some(SubmitOutcome::Refused(Refusal::Expired))
+        Some(SubmitOutcome::Refused(Refusal::NonceTooLow {
+            expected_nonce: Nonce(1)
+        }))
     );
 }
 
@@ -4018,7 +4057,9 @@ fn test_submission_reports_inclusion_when_it_completes_a_pending_block() {
     assert_eq!(node.head().hash, block.hash());
     assert_eq!(
         node.submit_transaction(transaction(1, 0, 2, 2, 101), NOW),
-        SubmitOutcome::Refused(Refusal::Expired)
+        SubmitOutcome::Refused(Refusal::NonceTooLow {
+            expected_nonce: Nonce(1)
+        })
     );
 }
 

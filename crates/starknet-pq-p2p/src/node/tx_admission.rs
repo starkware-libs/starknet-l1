@@ -57,7 +57,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             // A replacement refusal names the sender's pool transaction, which only a caller
             // with the sender's keys learns.
             | Err(NotAdmitted::Refused(
-                Refusal::ReplacementUnderpriced | Refusal::ReplacementNotAllowed,
+                Refusal::ReplacementUnderpriced { .. } | Refusal::ReplacementNotAllowed { .. },
             )) => None,
             Err(not_admitted) => {
                 if matches!(not_admitted, NotAdmitted::Refused(_)) {
@@ -168,8 +168,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             &transaction.authorization.signers(),
         ) {
             Ok(outcome) => Ok(outcome.gas),
-            Err(TxFailure::Nonce { expected, found }) if found < expected => Err(Refusal::Expired),
-            Err(TxFailure::Nonce { .. }) => Err(Refusal::NonceTooHigh),
+            Err(TxFailure::Nonce { expected, found }) if found < expected => {
+                Err(Refusal::NonceTooLow {
+                    expected_nonce: expected,
+                })
+            }
+            Err(TxFailure::Nonce { expected, .. }) => Err(Refusal::NonceTooHigh {
+                expected_nonce: expected,
+            }),
             Err(TxFailure::Balance) => Err(Refusal::InsufficientFunds),
             Err(failure) => Err(Refusal::RuleNotMet(failure)),
         }
@@ -228,6 +234,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// Compare bids at the same head. A stale incumbent yields to any valid replacement.
     fn replacement(&mut self, body: &TxBody, id: TxHash) -> Result<(), Refusal> {
         let head = self.chain.head().hash;
+        let forbidden_replacement = Refusal::ReplacementNotAllowed { pool_tx_hash: id };
         let cached = self.pool.get(id).and_then(|entry| entry.checked_bid);
         let policy_state = self.account_policy_state(body.sender);
         let active = policy_state
@@ -266,7 +273,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         } else {
             let incumbent = self.pool.transaction(id).expect("pooled incumbent");
             let old = if self.check_state(incumbent).is_ok() {
-                Some(bid(&incumbent.body).ok_or(Refusal::ReplacementNotAllowed)?)
+                Some(bid(&incumbent.body).ok_or(forbidden_replacement)?)
             } else {
                 None
             };
@@ -277,15 +284,17 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             return Ok(());
         };
         bid(body)
-            .ok_or(Refusal::ReplacementNotAllowed)?
+            .ok_or(forbidden_replacement)?
             .replaces(
                 old,
                 self.config.replace_bump_percent,
                 self.config.fee_params.max_price(),
             )
             .map_err(|reason| match reason {
-                ReplacementRefusal::NotAllowed => Refusal::ReplacementNotAllowed,
-                ReplacementRefusal::Underpriced => Refusal::ReplacementUnderpriced,
+                ReplacementRefusal::NotAllowed => forbidden_replacement,
+                ReplacementRefusal::Underpriced => {
+                    Refusal::ReplacementUnderpriced { pool_tx_hash: id }
+                }
             })
     }
 
