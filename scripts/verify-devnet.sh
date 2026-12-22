@@ -57,7 +57,7 @@ trap 'exit 143' TERM
 # Blocks about every second on a development machine, where the miner's one thread computes
 # about 9 million hashes a second; the difficulty adjustment is off so the pace does not change
 # during the run.
-common=(--network 4242 --difficulty 9000000 --fixed-difficulty --block-interval-secs 1
+common=(--devnet --network 4242 --difficulty 9000000 --fixed-difficulty --block-interval-secs 1
     --status-secs 2 --run-secs "$run_secs")
 names=(producer-0 producer-1 tx-simulator miner)
 metrics_ports=("$((base_port + 100))" "$((base_port + 101))" "$((base_port + 199))")

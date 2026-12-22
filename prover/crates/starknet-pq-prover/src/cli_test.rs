@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 
+use starknet_pq_devnet::chain_params::{ChainParams, DEVNET_PARAMS};
 use starknet_pq_devnet::cli::{CliError, default_config};
 use starknet_pq_devnet::testnet_preset::NetworkChoice;
 use starknet_pq_p2p::checkpoint_cap::CheckpointCap;
@@ -131,19 +132,23 @@ fn test_a_prover_takes_its_own_flags_and_gives_the_rest_to_its_node() {
     };
     expected.max_ranges_in_flight = 1;
     expected.reorg_depth = 10_000;
-    expected.devnet.params.network = NetworkId(7);
+    expected.devnet.params = ChainParams {
+        network: NetworkId(7),
+        ..DEVNET_PARAMS
+    };
     expected.devnet.network = NetworkChoice::Devnet;
     expected.devnet.peers = vec!["127.0.0.1:9000".parse().unwrap()];
     assert_eq!(
         parse(&[
             "prove",
+            "--devnet",
+            "--range-blocks",
+            "1024",
             "--network",
             "7",
             "--range-signatures",
             "16384",
             "--insecure-test-proofs",
-            "--range-blocks",
-            "1024",
             "--peer",
             "127.0.0.1:9000",
             "--range-depth",
@@ -217,7 +222,7 @@ fn test_a_prover_does_not_mine_and_needs_the_scheme_the_proofs_cover() {
         "SLH-DSA-SHA2-128s,SLH-BLAKE2s-128f,SLH-DSA-SHA2-128f",
     ] {
         assert_eq!(
-            parse(&[&["prove"][..], &listen, &["--scheme", schemes]].concat()),
+            parse(&[&["prove"][..], &listen, &["--devnet", "--scheme", schemes]].concat()),
             Err(ProverCliError::ProvenSchemeNotAccepted),
             "{schemes}"
         );
@@ -225,18 +230,21 @@ fn test_a_prover_does_not_mine_and_needs_the_scheme_the_proofs_cover() {
     // A network that accepts it and another: the transactions signed only under it are
     // proven, and the others are not covered.
     let mut expected = default_prove_config();
-    expected.devnet.params.schemes = SchemeSet::new(&[
-        SignatureScheme::SlhDsaSha2_128s,
-        SignatureScheme::SlhBlake2s128s,
-    ])
-    .unwrap();
+    expected.devnet.params = ChainParams {
+        schemes: SchemeSet::new(&[
+            SignatureScheme::SlhDsaSha2_128s,
+            SignatureScheme::SlhBlake2s128s,
+        ])
+        .unwrap(),
+        ..DEVNET_PARAMS
+    };
     expected.devnet.network = NetworkChoice::Devnet;
     assert_eq!(
         parse(
             &[
                 &["prove"][..],
                 &listen,
-                &["--scheme", "SLH-BLAKE2s-128s,SLH-DSA-SHA2-128s"]
+                &["--devnet", "--scheme", "SLH-BLAKE2s-128s,SLH-DSA-SHA2-128s"]
             ]
             .concat()
         ),

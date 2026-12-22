@@ -30,7 +30,7 @@ pub const TX_SIMULATOR_USAGE: &str = concat!(
 usage: spq-tx-simulator [--listen ADDR] [--peer ADDR]... [--txs-per-block N]
                         [--seed N] [--split-accounts] [--simulator-id N]
                         [--simulator-settings FILE] [--tx-simulator-accounts N]
-                        [--data-dir DIR] [--block-interval-secs N] [--difficulty N]
+                        [--data-dir DIR] [--devnet] [--block-interval-secs N] [--difficulty N]
                         [--fixed-difficulty] [--min-price N] [--max-price N] [--scheme NAME[,NAME]]
                         [--network N] [--metrics-listen ADDR] [--api-listen ADDR]
                         [--status-secs N] [--run-secs N] [--verbose]

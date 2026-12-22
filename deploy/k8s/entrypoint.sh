@@ -29,11 +29,14 @@
 #   PEERS             (every node) the peers to dial, space-separated host:port or IPv4:port, in
 #                     place of the producers' names. Set but empty: none. Unset: the names
 #   PRODUCERS         number of producers in the network
+#   DEVNET            (every node) true: the network is a development network (`--devnet`),
+#                     whose settings are the six below. false (default): the node joins the
+#                     testnet, and takes none of them. The same in every process
 #   NETWORK, SCHEME, BLOCK_INTERVAL_SECS, DIFFICULTY, MIN_PRICE, MAX_PRICE
-#                     (every node) the network's id, signature schemes (names separated by
-#                     commas), block interval, starting difficulty, and minimum bid and
-#                     maximum transfer and policy bid in base units per gas, the same in every
-#                     process. Unset: the node's defaults, which are the testnet's
+#                     (every node, with DEVNET=true only) the network's id, signature schemes
+#                     (names separated by commas), block interval, starting difficulty, and
+#                     minimum bid and maximum transfer and policy bid in base units per gas,
+#                     the same in every process. Unset: a development network's default
 #   PRODUCER_PREFIX   the producers' StatefulSet name (default producer)
 #   PEER_DOMAIN       the producers' headless Service (default producers)
 #   PORT              the port every node listens on (default 9000)
@@ -95,8 +98,18 @@ optional_flag() {
 # Every node's pod is dialed and probed on its port, and a binary given no --listen may keep to
 # localhost.
 args=(--data-dir "$data_dir" --status-secs "${STATUS_SECS:-30}" --listen "0.0.0.0:$port")
-# The node's defaults are the testnet's: a pod passes the network's settings only where a
-# devnet wants other values.
+# A node joins the testnet unless DEVNET says it is a development network's, whose settings a
+# pod passes only where it wants other values than the defaults. The node refuses a setting
+# without DEVNET=true.
+devnet=${DEVNET:-false}
+case "$devnet" in
+true) args+=(--devnet) ;;
+false) ;;
+*)
+    echo "DEVNET must be true or false, got $devnet" >&2
+    exit 1
+    ;;
+esac
 optional_flag --network NETWORK
 optional_flag --scheme SCHEME
 optional_flag --block-interval-secs BLOCK_INTERVAL_SECS

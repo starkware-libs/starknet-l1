@@ -1,22 +1,24 @@
 # The network's parameters. Every process must run with the same values, so they live in one
 # place. PRODUCERS must equal the `replicas` of the producer StatefulSet (producers.yaml).
 #
-# The network itself is the node's defaults, which are the testnet's: network 1, all four
-# signature schemes, a block every 20 seconds, a starting difficulty of 36,000,000 expected
+# The network is a development network (DEVNET: "true") of the default values: network 1, all
+# four signature schemes, a block every 20 seconds, a starting difficulty of 36,000,000 expected
 # hashes per block, and bids from 10,000,000,000 to 200,000,000,000,000 base units per gas (no
-# maximum for alerts). The difficulty only decides the pace of the first period of 60 blocks,
-# which the adjustment corrects: on a GKE core a miner does about 564,000 hashes a second, so
-# with the three shipped the first blocks take about 21 seconds, and with one about 64. For a
-# devnet of other values set NETWORK, SCHEME, BLOCK_INTERVAL_SECS, DIFFICULTY, MIN_PRICE or
-# MAX_PRICE here (entrypoint.sh); any of them, changed on a running devnet, makes another chain
-# and needs fresh volumes. The nodes listen on port 9000, which the Services and container
-# ports name: PORT moves it only together with them. Simulator load settings are in
-# tx-simulator.yaml.
+# maximum for alerts). For now these are the testnet's too, so the two have the same genesis.
+# The difficulty only decides the pace of the first period of 60 blocks, which the adjustment
+# corrects: on a GKE core a miner does about 564,000 hashes a second, so with the three shipped
+# the first blocks take about 21 seconds, and with one about 64. For a devnet of other values
+# set NETWORK, SCHEME, BLOCK_INTERVAL_SECS, DIFFICULTY, MIN_PRICE or MAX_PRICE here
+# (entrypoint.sh); any of them, changed on a running devnet, makes another chain and needs
+# fresh volumes. With DEVNET "false" the nodes join the testnet, and do not start if one of them
+# is set. The nodes listen on port 9000, which the Services and container ports name: PORT moves
+# it only together with them. Simulator load settings are in tx-simulator.yaml.
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: spq-network
 data:
+  DEVNET: "true"
   PRODUCERS: "3"
   STATUS_SECS: "30"
   # Where each pod answers GET /metrics; keep equal to the `metrics` container port.

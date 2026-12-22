@@ -2,7 +2,8 @@ use super::*;
 use starknet_pq_api::aux_calls::TargetName;
 
 use crate::chain_params::{
-    ChainParams, DEFAULT_BLOCK_INTERVAL_SECS, DEFAULT_FEE_PARAMS, DIFFICULTY_PERIOD_BLOCKS,
+    ChainParams, DEFAULT_BLOCK_INTERVAL_SECS, DEFAULT_FEE_PARAMS, DEVNET_PARAMS,
+    DIFFICULTY_PERIOD_BLOCKS,
 };
 use crate::mining_rpc_config::{DEFAULT_MINING_LISTEN, MiningRpcConfig};
 use crate::testnet_preset::{NetworkChoice, TESTNET_PARAMS};
@@ -48,54 +49,143 @@ fn run_without_flags_is_a_node_that_produces_blocks() {
     assert_eq!(config.checkpoint_cap.map(CheckpointCap::get), Some(5));
 }
 
-fn network_of(args: &[&str]) -> NetworkChoice {
+fn config_of(args: &[&str]) -> DevnetConfig {
     match parse(args) {
-        Ok(Command::Run(config)) => config.network,
+        Ok(Command::Run(config)) => *config,
         other => panic!("{args:?}: a config, got {other:?}"),
     }
 }
 
 #[test]
-fn a_node_with_the_testnet_s_network_rules_joins_the_testnet() {
+fn no_flags_join_the_testnet() {
     for process in ["run", "non-producer"] {
-        assert_eq!(network_of(&[process]), NetworkChoice::Testnet);
-        // What a node chooses for itself, and a rule restated as it is.
+        // What a node chooses for itself leaves it on the testnet.
         for flags in [
-            &["--verbose"][..],
+            &[][..],
+            &["--verbose"],
             &["--no-proofs"],
             &["--data-dir", "/var/lib/spq"],
-            &["--network", "1"],
-            &["--difficulty", "36000000"],
-            &["--block-interval-secs", "20"],
-            &["--min-price", "10000000000"],
-            &["--max-price", "200000000000000"],
-            &[
-                "--scheme",
-                "SLH-DSA-SHA2-128s,SLH-BLAKE2s-128s,SLH-BLAKE2s-128f,SLH-DSA-SHA2-128f",
-            ],
         ] {
             let args = [&[process], flags].concat();
-            assert_eq!(network_of(&args), NetworkChoice::Testnet, "{args:?}");
+            let config = config_of(&args);
+            assert_eq!(config.network, NetworkChoice::Testnet, "{args:?}");
+            assert_eq!(config.params, TESTNET_PARAMS, "{args:?}");
         }
     }
 }
 
 #[test]
-fn a_node_with_another_network_rule_is_a_devnet_s() {
+fn devnet_alone_keeps_the_default_values() {
     for process in ["run", "non-producer"] {
-        for flags in [
-            &["--network", "2"][..],
-            &["--difficulty", "1000"],
-            &["--min-price", "7"],
-            &["--max-price", "100000000000000"],
-            &["--scheme", "slh-dsa-sha2-128s"],
-            &["--block-interval-secs", "21"],
+        let config = config_of(&[process, "--devnet"]);
+        assert_eq!(config.network, NetworkChoice::Devnet);
+        assert_eq!(config.params, DEVNET_PARAMS);
+    }
+}
+
+#[test]
+fn every_network_rule_needs_devnet() {
+    let fee_params = |min_price: u128, max_price: u128| {
+        FeeParams::new(GasPrice(min_price), GasPrice(max_price)).unwrap()
+    };
+    // Each rule, and what a devnet given it alone starts from.
+    let rules: [(&[&str], ChainParams); 7] = [
+        (
+            &["--network", "7"],
+            ChainParams {
+                network: NetworkId(7),
+                ..DEVNET_PARAMS
+            },
+        ),
+        (
+            &["--scheme", "SLH-DSA-SHA2-128s"],
+            ChainParams {
+                schemes: SchemeSet::single(SignatureScheme::SlhDsaSha2_128s),
+                ..DEVNET_PARAMS
+            },
+        ),
+        (
+            &["--difficulty", "9"],
+            ChainParams {
+                difficulty: 9,
+                ..DEVNET_PARAMS
+            },
+        ),
+        (
             &["--fixed-difficulty"],
-        ] {
-            let args = [&[process], flags].concat();
-            assert_eq!(network_of(&args), NetworkChoice::Devnet, "{args:?}");
+            ChainParams {
+                difficulty_period_blocks: None,
+                ..DEVNET_PARAMS
+            },
+        ),
+        (
+            &["--block-interval-secs", "5"],
+            ChainParams {
+                block_interval_secs: 5,
+                ..DEVNET_PARAMS
+            },
+        ),
+        (
+            &["--min-price", "1"],
+            ChainParams {
+                fee_params: fee_params(1, DEVNET_PARAMS.fee_params.max_price().0),
+                ..DEVNET_PARAMS
+            },
+        ),
+        (
+            &["--max-price", "300000000000000"],
+            ChainParams {
+                fee_params: fee_params(DEVNET_PARAMS.fee_params.min_price().0, 300_000_000_000_000),
+                ..DEVNET_PARAMS
+            },
+        ),
+    ];
+    // A rule that restates its default, and one whose price bounds a devnet would refuse, are
+    // refused for the missing flag too.
+    let refused_alone = [&["--network", "1"][..], &["--max-price", "1"]];
+    for process in ["run", "non-producer"] {
+        for rule in rules.iter().map(|(rule, _)| *rule).chain(refused_alone) {
+            assert_eq!(
+                parse(&[&[process], rule].concat()),
+                Err(CliError::NeedsDevnet {
+                    flag: rule[0].to_string()
+                }),
+                "{rule:?}"
+            );
+        }
+        for (rule, expected) in rules {
+            for args in [
+                [&[process, "--devnet"], rule].concat(),
+                [&[process], rule, &["--devnet"]].concat(),
+            ] {
+                let config = config_of(&args);
+                assert_eq!(config.network, NetworkChoice::Devnet, "{args:?}");
+                assert_eq!(config.params, expected, "{args:?}");
+            }
         }
     }
+}
+
+#[test]
+fn a_missing_devnet_names_the_first_rule_and_leaves_help() {
+    assert_eq!(
+        parse(&["run", "--fixed-difficulty", "--network", "7"]),
+        Err(CliError::NeedsDevnet {
+            flag: "--fixed-difficulty".to_string()
+        })
+    );
+    assert_eq!(
+        CliError::NeedsDevnet {
+            flag: "--network".to_string()
+        }
+        .to_string(),
+        "`--network` sets a rule of the network, which only a development network (--devnet) \
+         lets you choose"
+    );
+    assert_eq!(
+        parse(&["run", "--network", "7", "--help"]),
+        Ok(Command::Help)
+    );
 }
 
 #[test]
@@ -189,6 +279,7 @@ fn a_node_with_a_verifier_keeps_its_last_five_checkpoints_or_as_many_as_it_is_to
 fn every_flag_applies() {
     let parsed = parse(&[
         "run",
+        "--devnet",
         "--listen",
         "127.0.0.1:9000",
         "--peer",
@@ -324,11 +415,11 @@ fn numbers_are_checked_for_shape_and_range() {
         })
     );
     assert_eq!(
-        parse(&["run", "--min-price", "0"]),
+        parse(&["run", "--devnet", "--min-price", "0"]),
         Err(CliError::PriceBounds(PriceBoundsError))
     );
     assert_eq!(
-        parse(&["run", "--max-price", "6", "--min-price", "7"]),
+        parse(&["run", "--devnet", "--max-price", "6", "--min-price", "7"]),
         Err(CliError::PriceBounds(PriceBoundsError))
     );
     let too_large = format!("{}0", u128::MAX);
@@ -338,7 +429,9 @@ fn numbers_are_checked_for_shape_and_range() {
             flag: "--max-price".to_string()
         })
     );
-    let Ok(Command::Run(config)) = parse(&["run", "--max-price", "1", "--min-price", "1"]) else {
+    let Ok(Command::Run(config)) =
+        parse(&["run", "--devnet", "--max-price", "1", "--min-price", "1"])
+    else {
         panic!("equal positive bounds are valid");
     };
     assert_eq!(
@@ -358,7 +451,7 @@ fn numbers_are_checked_for_shape_and_range() {
         );
     }
     for (within, difficulty) in [("2", 2), ("18446744073709551615", u64::MAX)] {
-        let Ok(Command::Run(config)) = parse(&["run", "--difficulty", within]) else {
+        let Ok(Command::Run(config)) = parse(&["run", "--devnet", "--difficulty", within]) else {
             panic!("a difficulty of {within} is in range");
         };
         assert_eq!(config.params.difficulty, difficulty);
@@ -470,7 +563,7 @@ fn errors_display_their_cause() {
 
 #[test]
 fn usage_names_the_default_difficulty() {
-    assert!(USAGE.contains(&format!("(default {})", TESTNET_PARAMS.difficulty)));
+    assert!(USAGE.contains(&format!("(default {})", DEVNET_PARAMS.difficulty)));
     assert!(USAGE.contains(&format!("(default {DEFAULT_BLOCK_INTERVAL_SECS})")));
     assert!(USAGE.contains(&format!("Every {DIFFICULTY_PERIOD_BLOCKS} blocks")));
     // The name the mining port answers the full target under when it is told none.
@@ -483,7 +576,8 @@ fn usage_names_the_default_difficulty() {
 #[test]
 fn the_scheme_is_named_as_the_ledger_names_it() {
     for scheme in SignatureScheme::ALL {
-        let Ok(Command::Run(config)) = parse(&["run", "--scheme", scheme.name()]) else {
+        let Ok(Command::Run(config)) = parse(&["run", "--devnet", "--scheme", scheme.name()])
+        else {
             panic!("{scheme} is a scheme");
         };
         assert_eq!(config.params.schemes, SchemeSet::single(scheme));
@@ -500,9 +594,12 @@ fn the_scheme_is_named_as_the_ledger_names_it() {
 
 #[test]
 fn the_scheme_flag_takes_several_schemes_separated_by_commas() {
-    let Ok(Command::Run(config)) =
-        parse(&["run", "--scheme", "SLH-BLAKE2s-128s,slh-dsa-sha2-128s"])
-    else {
+    let Ok(Command::Run(config)) = parse(&[
+        "run",
+        "--devnet",
+        "--scheme",
+        "SLH-BLAKE2s-128s,slh-dsa-sha2-128s",
+    ]) else {
         panic!("two schemes parse");
     };
     assert_eq!(
@@ -536,7 +633,7 @@ fn the_scheme_flag_takes_several_schemes_separated_by_commas() {
     let example = "SLH-DSA-SHA2-128s,SLH-BLAKE2s-128s";
     assert_eq!(USAGE.matches("[--scheme NAME[,NAME]]").count(), 1);
     assert!(USAGE.contains(&format!("--scheme {example}")));
-    let Ok(Command::Run(config)) = parse(&["run", "--scheme", example]) else {
+    let Ok(Command::Run(config)) = parse(&["run", "--devnet", "--scheme", example]) else {
         panic!("the usage's example parses");
     };
     assert_eq!(
@@ -698,7 +795,7 @@ fn the_difficulty_is_fixed_only_when_asked() {
             adjusted.params.difficulty_period_blocks,
             Some(DIFFICULTY_PERIOD_BLOCKS)
         );
-        let Ok(Command::Run(fixed)) = parse(&[command, "--fixed-difficulty"]) else {
+        let Ok(Command::Run(fixed)) = parse(&[command, "--devnet", "--fixed-difficulty"]) else {
             panic!("{command} --fixed-difficulty parses");
         };
         assert_eq!(fixed.params.difficulty_period_blocks, None);

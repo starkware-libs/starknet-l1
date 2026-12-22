@@ -55,6 +55,7 @@ impl Process {
         args.extend(
             [
                 // Fast blocks at a low difficulty: the adjustment would slow them to seconds.
+                "--devnet",
                 "--network",
                 "46",
                 "--difficulty",

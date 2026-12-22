@@ -4,7 +4,9 @@ use super::*;
 
 use crate::fake_payments::MIN_PAYMENT_INTERVAL;
 use crate::simulator::DEFAULT_SEED;
-use starknet_pq_devnet::chain_params::{DEFAULT_BLOCK_INTERVAL_SECS, DIFFICULTY_PERIOD_BLOCKS};
+use starknet_pq_devnet::chain_params::{
+    DEFAULT_BLOCK_INTERVAL_SECS, DEVNET_PARAMS, DIFFICULTY_PERIOD_BLOCKS,
+};
 use starknet_pq_devnet::cli::{USAGE, default_config};
 
 fn parse(args: &[&str]) -> Result<Command<TxSimulatorConfig>, CliError> {
@@ -117,8 +119,20 @@ fn only_its_own_flag_splits_its_accounts_over_the_producers() {
 fn the_tx_simulator_spreads_its_payments_per_block_over_the_block_interval() {
     // Whichever of the two flags comes first.
     for args in [
-        ["--txs-per-block", "141", "--block-interval-secs", "60"],
-        ["--block-interval-secs", "60", "--txs-per-block", "141"],
+        [
+            "--devnet",
+            "--txs-per-block",
+            "141",
+            "--block-interval-secs",
+            "60",
+        ],
+        [
+            "--block-interval-secs",
+            "60",
+            "--txs-per-block",
+            "141",
+            "--devnet",
+        ],
     ] {
         let config = parsed(&args);
         // A minute over 141 payments, to the millisecond below.
@@ -202,6 +216,7 @@ fn test_simulator_settings_do_not_change_the_chain() {
 #[test]
 fn the_node_s_flags_reach_the_simulator_s_node() {
     let config = parsed(&[
+        "--devnet",
         "--network",
         "42",
         "--metrics-listen",
@@ -231,9 +246,7 @@ fn the_node_s_flags_reach_the_simulator_s_node() {
 
 #[test]
 fn usage_names_the_simulator_s_defaults_and_bounds() {
-    assert!(
-        TX_SIMULATOR_USAGE.contains(&format!("(default {})", default_config().params.difficulty))
-    );
+    assert!(TX_SIMULATOR_USAGE.contains(&format!("(default {})", DEVNET_PARAMS.difficulty)));
     assert!(TX_SIMULATOR_USAGE.contains(&format!("(default {DEFAULT_BLOCK_INTERVAL_SECS})")));
     assert!(TX_SIMULATOR_USAGE.contains(&format!("Every {DIFFICULTY_PERIOD_BLOCKS} blocks")));
     // The least time between two payments, as a rate.

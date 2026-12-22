@@ -1,7 +1,7 @@
 use starknet_pq_p2p::hash::BlockHash;
 
 use super::*;
-use crate::chain_params::{FUNDED_BALANCE, FundedAccounts};
+use crate::chain_params::{DEVNET_PARAMS, FUNDED_BALANCE, FundedAccounts};
 
 #[test]
 fn the_preset_has_the_pinned_genesis_hash() {
@@ -35,4 +35,11 @@ fn another_genesis_hash_is_refused() {
         check_genesis_hash(TESTNET_GENESIS_HASH, TESTNET_GENESIS_HASH),
         Ok(())
     );
+}
+
+/// `docs/DEVNET.md` says so. A change that parts the two on purpose changes that text and this
+/// test.
+#[test]
+fn a_devnet_of_the_default_values_has_the_testnet_s_parameters() {
+    assert_eq!(DEVNET_PARAMS, TESTNET_PARAMS);
 }

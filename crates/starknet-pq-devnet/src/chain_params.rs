@@ -302,6 +302,21 @@ impl ChainParams {
     }
 }
 
+/// What a development network starts from before its flags change a rule. Written apart from
+/// the testnet's, [`TESTNET_PARAMS`](crate::testnet_preset::TESTNET_PARAMS), which may change
+/// without it. For now the two are equal, so a devnet of these values has the testnet's genesis
+/// and the two can be peers.
+pub const DEVNET_PARAMS: ChainParams = ChainParams {
+    network: NetworkId(1),
+    // Expected hashes per block at the start. About 20 seconds for three miners of 600,000
+    // SHA-256d hashes per second each.
+    difficulty: 36_000_000,
+    fee_params: DEFAULT_FEE_PARAMS,
+    schemes: SchemeSet::all(),
+    block_interval_secs: DEFAULT_BLOCK_INTERVAL_SECS,
+    difficulty_period_blocks: Some(DIFFICULTY_PERIOD_BLOCKS),
+};
+
 /// Deterministic development keys, including the policies workers install at nonce zero.
 /// All of these keys are public test fixtures.
 #[derive(Default)]

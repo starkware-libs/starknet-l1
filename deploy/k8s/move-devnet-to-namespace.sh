@@ -24,8 +24,8 @@
 #   deploy/k8s/move-devnet-to-namespace.sh --context <context> --old-namespace <old> \
 #       --new-namespace <new> --registry <registry> [options]
 #
-#   --network <n>          The new network's NETWORK number. Default: the old one's plus one.
-#                          The old network's number is refused.
+#   --network <n>          The new network's NETWORK number, set with DEVNET "true". Default:
+#                          the old one's plus one. The old network's number is refused.
 #   --ingress-file <file>  The manifests of the public address: this checkout's
 #                          api-ingress.yaml with the host and issuer applied to the old
 #                          namespace. Its objects are deleted there by name and applied to the
@@ -56,7 +56,8 @@ unset CDPATH
 . "$(dirname "$0")/devnet-steps.sh"
 
 network_config=spq-network
-# The NETWORK of a node given none: the testnet's, the network of a ConfigMap that names none.
+# The NETWORK of a node given none: the testnet's, and a development network's default, the
+# network of a ConfigMap that names none.
 node_default_network=1
 reserved_address_annotation=kubernetes.io/ingress.global-static-ip-name
 
@@ -310,8 +311,10 @@ if ! "$resume"; then
     advice_on_failure="$old_namespace was not touched. To remove the namespace this run made: $remove_new_namespace"
 
     begin "give the new network the number $new_network"
-    # In place of the NETWORK config.yaml names, if it names one, right after `data:`.
-    awk -v entry="  NETWORK: \"$new_network\"" '/^  NETWORK: /{ next } { print } /^data:$/{ print entry }' \
+    # A network of a number of its own is a development network. Both lines, in place of the ones
+    # config.yaml has, if it has them, right after `data:`.
+    awk -v devnet='  DEVNET: "true"' -v network="  NETWORK: \"$new_network\"" \
+        '/^  (DEVNET|NETWORK): /{ next } { print } /^data:$/{ print devnet; print network }' \
         "$devnet_dir/config.yaml" >"$devnet_dir/config.yaml.new"
     mv "$devnet_dir/config.yaml.new" "$devnet_dir/config.yaml"
     if [ "$(grep -c "^  NETWORK: \"$new_network\"\$" "$devnet_dir/config.yaml")" != 1 ]; then

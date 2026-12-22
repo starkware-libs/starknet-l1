@@ -1,6 +1,7 @@
-//! The testnet's genesis, compiled into the node: the network a node joins when no flag changes
-//! a network rule. The preset is literals, so such a node derives no key, and it checks that the
-//! settings it was built with still give the genesis hash pinned here.
+//! The testnet's genesis, compiled into the node: the network a node joins unless it is told to
+//! join a development network (`--devnet`). The preset is literals, so a testnet node derives no
+//! key, and it checks that the settings it was built with still give the genesis hash pinned
+//! here.
 
 use core::fmt;
 
@@ -20,17 +21,17 @@ pub enum NetworkChoice {
     /// The network of [`TESTNET_PARAMS`], with the genesis accounts of
     /// [`TESTNET_GENESIS_ACCOUNTS`].
     Testnet,
-    /// A network of the node's own parameters, funding the accounts whose keys anyone can
-    /// derive from them.
+    /// A development network (`--devnet`): of the node's own parameters, funding the accounts
+    /// whose keys anyone can derive from them.
     Devnet,
 }
 
 /// The testnet's parameters.
 pub const TESTNET_PARAMS: ChainParams = ChainParams {
     network: NetworkId(1),
-    // Expected hashes per block at the start, as `deploy/k8s/config.yaml` has it. About 20
-    // seconds for three miners of 600,000 SHA-256d hashes per second each, one thread on a
-    // cloud core. Producers do not hash, so their number does not count.
+    // Expected hashes per block at the start. About 20 seconds for three miners of 600,000
+    // SHA-256d hashes per second each, one thread on a cloud core. Producers do not hash, so
+    // their number does not count.
     difficulty: 36_000_000,
     fee_params: DEFAULT_FEE_PARAMS,
     schemes: SchemeSet::all(),

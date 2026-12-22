@@ -146,10 +146,11 @@ Before the first deployment, check `config.yaml`. A devnet that already runs
 the miners that were peers is moved first: "A devnet deployed before the miner was on the
 mining calls".
 
-The network itself is the node's defaults, which are the testnet's: `config.yaml` names none
-of its settings, and a pod passes none of them. For a devnet of other values, add any of these
-to `config.yaml`; each must be the same on every node, and changing one starts a different
-chain:
+`config.yaml` sets `DEVNET: "true"`: the network is a development network, of the node's
+default values, which for now are the testnet's. With `DEVNET: "false"`, or without it, the
+nodes join the testnet and do not start if one of the settings below is set. For a devnet of
+other values, add any of these to `config.yaml`; each must be the same on every node, and
+changing one starts a different chain:
 
 - `NETWORK`: any number; processes of different networks refuse each other. Default 1.
 - `SCHEME`: the signature schemes, names separated by commas. Default all four:
@@ -227,9 +228,10 @@ deploy/k8s/move-devnet-to-namespace.sh --context <context> --old-namespace <old>
 ```
 
 1. It builds and pushes the image, makes the new namespace (which must not exist yet) and
-   applies the manifests there, with a `NETWORK` number other than the old network's (the old
-   one's plus one, or `--network`; a network whose `config.yaml` names none is network 1, the
-   node's default), so that the two refuse each other even if something connects them.
+   applies the manifests there as a devnet (`DEVNET: "true"`), with a `NETWORK` number other
+   than the old network's (the old one's plus one, or `--network`; a network whose `config.yaml`
+   names none is network 1, the node's default), so that the two refuse each other even if
+   something connects them.
 2. It waits until the new network's pods are ready and its chain has grown by 3 blocks. If
    that never happens the run fails, the old namespace has not been touched, and the last
    lines say how to remove the new one.

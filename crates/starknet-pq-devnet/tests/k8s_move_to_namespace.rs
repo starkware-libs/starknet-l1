@@ -94,8 +94,8 @@ case "$1 $2" in
         echo "spq_chain_height $height"
         ;;
     "apply -k")
-        # The network number the applied manifests carry.
-        grep 'NETWORK:' "$3/config.yaml" >>"$STUB_DIR/applied-networks" || true
+        # Whether the applied manifests carry a development network, and its number.
+        grep -E '^  (DEVNET|NETWORK):' "$3/config.yaml" >>"$STUB_DIR/applied-networks" || true
         ;;
     "apply -f")
         case "$3" in
@@ -659,7 +659,10 @@ fn both_confirmations_start_the_new_network_move_the_address_and_delete_the_old_
     assert_eq!(run.changes(), expected);
 
     // The new network has a number of its own, the old one's plus one.
-    assert_eq!(run.kept("applied-networks"), "  NETWORK: \"8\"\n");
+    assert_eq!(
+        run.kept("applied-networks"),
+        "  DEVNET: \"true\"\n  NETWORK: \"8\"\n"
+    );
     // Both networks were shown side by side before the first question.
     let table: Vec<&str> = run
         .stdout
@@ -904,7 +907,10 @@ fn the_new_network_never_takes_the_old_networks_number() {
         &[],
     );
     assert_eq!(run.exit_code, 0, "{}", run.stderr);
-    assert_eq!(run.kept("applied-networks"), "  NETWORK: \"42\"\n");
+    assert_eq!(
+        run.kept("applied-networks"),
+        "  DEVNET: \"true\"\n  NETWORK: \"42\"\n"
+    );
 
     // An old network whose ConfigMap names no NETWORK is of the node's default, 1.
     let run = move_devnet(
@@ -914,7 +920,10 @@ fn the_new_network_never_takes_the_old_networks_number() {
         &[("STUB_OLD_NETWORK", "")],
     );
     assert_eq!(run.exit_code, 0, "{}", run.stderr);
-    assert_eq!(run.kept("applied-networks"), "  NETWORK: \"2\"\n");
+    assert_eq!(
+        run.kept("applied-networks"),
+        "  DEVNET: \"true\"\n  NETWORK: \"2\"\n"
+    );
 
     // One that names something else, or has no ConfigMap, stops the run.
     for (env, reason) in [

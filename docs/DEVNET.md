@@ -10,6 +10,12 @@ processes print and export. The [README](../README.md) has the short version.
 RPC. Only miners do the proof of work. The producers adjust difficulty every
 60 blocks to target `BLOCK_INTERVAL_SECS`.
 
+A node, the transaction simulator's and the prover's included, joins the testnet unless it is
+given `--devnet`. Only with `--devnet` does it take the flags that set the network's rules:
+`--network`, `--scheme`, `--difficulty`, `--fixed-difficulty`, `--block-interval-secs`,
+`--min-price` and `--max-price`. For now a devnet that sets none of them has the testnet's
+genesis, so its nodes and the testnet's can be peers. `scripts/devnet.sh` passes `--devnet`.
+
 Genesis funds a demo faucet and a simulator source. The transaction simulator
 (`spq-tx-simulator`, its own binary in its own crate, which the node does not link) funds its
 own workers from that source, signs their payments and tracks their balances and nonces. It
@@ -27,8 +33,8 @@ catch up and compare the hash from `spq_getBlock` at a shared height with a heal
 before restoring traffic. If the history is unavailable, restore a verified backup into
 a separate directory. Leave the other nodes running.
 
-Set `MIN_PRICE` and `MAX_PRICE` for `scripts/devnet.sh`, or pass `--min-price` and
-`--max-price` to every node and simulator. The defaults are 10,000,000,000 and
+Set `MIN_PRICE` and `MAX_PRICE` for `scripts/devnet.sh`, or pass `--devnet` with
+`--min-price` and `--max-price` to every node and simulator. The defaults are 10,000,000,000 and
 200,000,000,000,000 STRK base units per gas. Both are positive `u128` values and the
 maximum must cover the minimum. Changing either creates a different chain and
 requires fresh data directories. The demo wallet and simulator bid the minimum by default.
@@ -58,8 +64,8 @@ docker run -d -v snl1:/data -p 9000:9000 <registry>/spq-devnet:<tag> --peer <hos
 ```
 
 Any flag of `spq-devnet run` goes after the image's name the same way; a `--data-dir` there
-replaces `/data`. The network's flags (`--network`, `--scheme`, `--difficulty`, ...) must
-match its peers'. `-p 9000:9000` reaches the node, which listens on `0.0.0.0:9000` unless
+replaces `/data`. The network's flags, which need `--devnet` (`--network`, `--scheme`, `--difficulty`,
+...) must match its peers'. `-p 9000:9000` reaches the node, which listens on `0.0.0.0:9000` unless
 `--listen` says otherwise. The image runs as user
 10001, which owns `/data`: a new named volume takes that owner, and a host directory mounted
 there must be writable by it. The Kubernetes pods run the same image with

@@ -31,7 +31,7 @@
 set -euo pipefail
 
 count=${1:-3}
-network_args=(--network 1 --difficulty "${DIFFICULTY:-90000000}"
+network_args=(--devnet --network 1 --difficulty "${DIFFICULTY:-90000000}"
     --block-interval-secs "${BLOCK_INTERVAL_SECS:-10}")
 if [ -n "${MIN_PRICE:-}" ]; then
     network_args+=(--min-price "$MIN_PRICE")

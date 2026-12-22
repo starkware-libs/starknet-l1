@@ -18,9 +18,12 @@ images:
 # The network's parameters, in the ConfigMap every pod reads. They MUST be identical in the
 # values of every cluster of the network: a node with another one is on another chain.
 network:
-  # The network itself is the node's defaults, the testnet's: these values. For a network of
-  # other values set any of them; a change makes another chain, which the volumes of the old
-  # one refuse (deploy/k8s/README.md, "Start over").
+  # false: the nodes join the testnet, whose values are fixed. true: the network is a
+  # development network, of the values below unless others are set; for now they are the
+  # testnet's, and the two have the same genesis. The render fails on a value set while devnet
+  # is false. A change of a value makes another chain, which the volumes of the old one refuse
+  # (deploy/k8s/README.md, "Start over").
+  devnet: false
   # id: "1"
   # scheme: SLH-DSA-SHA2-128s,SLH-BLAKE2s-128s,SLH-BLAKE2s-128f,SLH-DSA-SHA2-128f
   # blockIntervalSecs: 20

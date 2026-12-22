@@ -13,7 +13,7 @@
 //!   the period took, as in Bitcoin, so that the network holds its block interval.
 //! - [`devnet_rules`]: the consensus rules made of the above.
 //! - [`testnet_preset`]: the testnet's parameters, genesis accounts and genesis hash, for a
-//!   node whose flags change no network rule.
+//!   node not told to join a development network (`--devnet`).
 //! - [`devnet_producer`]: the block producer library composed with the above, and the run loop
 //!   of a node, which processes built on the devnet extend.
 //! - [`metrics_endpoint`]: the process's figures in the Prometheus text format, served over

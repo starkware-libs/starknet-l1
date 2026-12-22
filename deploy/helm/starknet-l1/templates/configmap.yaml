@@ -7,11 +7,19 @@ metadata:
   labels:
     {{- include "spq.labels" . | nindent 4 }}
 data:
-  {{- /* Each of these that is unset or null is the node's default, the testnet's. A value
-  that is set is passed as it is, 0 included, which `with` would drop. */}}
+  {{- if not (kindIs "bool" .Values.network.devnet) }}
+  {{- fail (printf "network.devnet must be true or false, got %s" (toJson .Values.network.devnet)) }}
+  {{- end }}
+  DEVNET: {{ .Values.network.devnet | quote }}
+  {{- /* Each of these that is unset or null is the node's default. A value that is set is
+  passed as it is, 0 included, which `with` would drop. Only a development network has them:
+  without network.devnet the nodes would refuse one and never start. */}}
   {{- range $variable, $key := dict "NETWORK" "id" "SCHEME" "scheme" "BLOCK_INTERVAL_SECS" "blockIntervalSecs" "DIFFICULTY" "difficulty" "MIN_PRICE" "minPrice" "MAX_PRICE" "maxPrice" }}
   {{- $value := index $.Values.network $key }}
   {{- if not (kindIs "invalid" $value) }}
+  {{- if not $.Values.network.devnet }}
+  {{- fail (printf "network.%s sets a rule of the network, which only a development network (network.devnet: true) lets you choose" $key) }}
+  {{- end }}
   {{ $variable }}: {{ $value | quote }}
   {{- end }}
   {{- end }}

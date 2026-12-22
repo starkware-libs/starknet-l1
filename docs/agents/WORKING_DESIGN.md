@@ -2326,13 +2326,16 @@ different genesis hashes and no common block (3.3). The digest omits the chain I
 difficulty adjustment rule and block subsidy. The genesis header binds the starting target.
 A devnet also binds the difficulty adjustment to its data directory.
 
-**The testnet preset.** A node of `starknet-pq-devnet`, or of a process built on it, joins the testnet when no
-flag changes a network rule: the network id, starting difficulty, price bounds, signature schemes, block interval
-or difficulty adjustment (`testnet_preset::TESTNET_PARAMS`). Its genesis accounts, the demo faucet and the
-simulator source, are literals in the node, which derives no key to fund them. Before it opens storage it refuses
-to start unless its parameters are the testnet's and its settings give the pinned genesis hash, which covers
-neither the block interval nor the difficulty adjustment. Anyone can still derive the keys of the two accounts. A node with another network rule
-derives its funded accounts from its parameters.
+**The testnet preset.** A node of `starknet-pq-devnet`, or of a process built on it, joins the testnet unless it
+is given `--devnet`. The testnet's rules are fixed (`testnet_preset::TESTNET_PARAMS`), and without `--devnet` the
+command line takes no flag that sets one: the network id, starting difficulty, price bounds, signature schemes,
+block interval or difficulty adjustment. Its genesis accounts, the demo faucet and the simulator source, are
+literals in the node, which derives no key to fund them. Before it opens storage it refuses to start unless its
+parameters are the testnet's and its settings give the pinned genesis hash, which covers neither the block
+interval nor the difficulty adjustment. Anyone can still derive the keys of the two accounts. A node given
+`--devnet` starts from `chain_params::DEVNET_PARAMS`, which those flags change, and derives its funded accounts
+from its parameters. For now those defaults equal the testnet's, so a devnet that changes none of them has the
+testnet's genesis, and the two can be peers.
 
 **The state after genesis** is a config value, `genesis_accounts`: a list of (address, balance). It is **empty** on
 a real network: every account has balance 0 and nonce 0. A development network, the testnet included, may fill

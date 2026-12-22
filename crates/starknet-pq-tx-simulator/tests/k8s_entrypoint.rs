@@ -4,8 +4,9 @@
 //! worker dials the prover alone. A producer serves the mining calls on localhost alone, and the
 //! miner beside it in its pod is no node: it mines there with the producer's cookie and pays the
 //! producer. Over several clusters (deploy/helm/starknet-l1) a producer and its miner are given
-//! the producer's number and every node its peers. A pod takes the network's settings from the
-//! node's defaults, the testnet's, unless its environment names others. The node image alone
+//! the producer's number and every node its peers. A pod joins the testnet unless its
+//! environment says it is a development network's (`DEVNET=true`), whose settings it takes from
+//! the node's defaults unless the environment names others. The node image alone
 //! runs the node with the flags after its name, so every pod of that image starts the
 //! entrypoint.
 
@@ -19,13 +20,14 @@ use std::path::PathBuf;
 use std::process::Command as Process;
 use std::time::Duration;
 
-use starknet_pq_devnet::chain_params::{DEFAULT_FEE_PARAMS, reward_address};
-use starknet_pq_devnet::cli::{Command, default_config, parse_args};
+use starknet_pq_devnet::chain_params::{DEFAULT_FEE_PARAMS, DEVNET_PARAMS, reward_address};
+use starknet_pq_devnet::cli::{CliError, Command, parse_args};
 use starknet_pq_devnet::devnet_producer::DevnetConfig;
 use starknet_pq_devnet::mining_rpc_config::DEFAULT_MINING_LISTEN;
 use starknet_pq_devnet::rpc_miner_config::{
     DEFAULT_MINING_RPC, RpcMinerCommand, RpcMinerConfig, RpcMinerCredential, parse_rpc_miner_args,
 };
+use starknet_pq_devnet::testnet_preset::{NetworkChoice, TESTNET_PARAMS};
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::NetworkId;
@@ -128,8 +130,8 @@ fn a_producer_pod_mines_and_dials_the_producers_before_it() {
     assert!(first.peer_names.is_empty() && first.peers.is_empty());
     assert_eq!(first.listen, "0.0.0.0:9000".parse().unwrap());
     assert_eq!(first.data_dir, Some("/data".into()));
-    // The node's defaults, the testnet's.
-    assert_eq!(first.params, default_config().params);
+    // The testnet's.
+    assert_eq!(first.params, TESTNET_PARAMS);
     assert_eq!(first.params.network, NetworkId(1));
     assert_eq!(first.params.difficulty, 36_000_000);
     assert_eq!(first.params.schemes, SchemeSet::all());
@@ -416,8 +418,44 @@ fn every_kind_of_pod_is_deployed_and_scraped() {
 }
 
 #[test]
+fn a_pod_without_devnet_joins_the_testnet() {
+    for devnet in [&[][..], &[("DEVNET", "false")], &[("DEVNET", "")]] {
+        for role in ["producer", "sync", "tx-simulator"] {
+            let env = [&[("ROLE", role), ("POD_NAME", "producer-0")], devnet].concat();
+            let node = parsed(&env);
+            assert_eq!(node.network, NetworkChoice::Testnet, "{env:?}");
+            assert_eq!(node.params, TESTNET_PARAMS, "{env:?}");
+        }
+    }
+    let node = parsed(&[("ROLE", "sync"), ("DEVNET", "true")]);
+    assert_eq!(node.network, NetworkChoice::Devnet);
+    assert_eq!(node.params, DEVNET_PARAMS);
+}
+
+#[test]
+fn a_network_number_without_devnet_does_not_start() {
+    let words = entrypoint(&[("ROLE", "sync"), ("NETWORK", "7")]).unwrap();
+    assert_eq!(
+        parse_args(words.into_iter().map(Into::into)),
+        Err(CliError::NeedsDevnet {
+            flag: "--network".to_string()
+        })
+    );
+}
+
+#[test]
+fn a_devnet_value_other_than_true_or_false_is_refused() {
+    let refused = entrypoint(&[("ROLE", "sync"), ("DEVNET", "1")]);
+    assert_eq!(
+        refused.unwrap_err(),
+        "DEVNET must be true or false, got 1\n"
+    );
+}
+
+#[test]
 fn test_the_network_s_block_interval_and_start_difficulty_reach_every_pod() {
     let settings = [
+        ("DEVNET", "true"),
         ("NETWORK", "7"),
         ("SCHEME", "SLH-DSA-SHA2-128s,SLH-BLAKE2s-128s"),
         ("BLOCK_INTERVAL_SECS", "60"),
@@ -489,6 +527,7 @@ fn test_the_network_configuration_sets_twenty_seconds_per_block_without_the_simu
     assert_eq!(
         names,
         [
+            "DEVNET",
             "PRODUCERS",
             "STATUS_SECS",
             "METRICS_PORT",
@@ -500,6 +539,7 @@ fn test_the_network_configuration_sets_twenty_seconds_per_block_without_the_simu
     let mut tx_simulator_env = vec![("ROLE", "tx-simulator")];
     tx_simulator_env.extend(entries.iter().copied());
     let tx_simulator = parsed(&tx_simulator_env);
+    assert_eq!(tx_simulator.network, NetworkChoice::Devnet);
     assert_eq!(tx_simulator.params.network, NetworkId(1));
     assert_eq!(tx_simulator.params.schemes, SchemeSet::all());
     assert_eq!(tx_simulator.params.block_interval_secs, 20);
@@ -747,7 +787,8 @@ fn the_prover_pod_proves_with_workers_and_dials_every_producer() {
 #[test]
 fn a_proving_worker_pod_dials_the_prover_alone() {
     assert_eq!(
-        command_line(&[("ROLE", "prover-worker")]).unwrap(),
+        // The network's settings, which every pod reads, are not the worker's.
+        command_line(&[("ROLE", "prover-worker"), ("DEVNET", "true")]).unwrap(),
         ["spq-prover", "work", "--prover", "prover-0.provers:9100"]
     );
     assert_eq!(
@@ -824,7 +865,11 @@ fn a_producer_pod_serves_the_mining_calls_on_localhost_alone() {
 
 #[test]
 fn a_miner_container_mines_on_the_producer_of_its_pod_for_that_producer() {
-    let env = [("ROLE", "miner"), ("POD_NAME", "producer-0")];
+    let env = [
+        ("ROLE", "miner"),
+        ("POD_NAME", "producer-0"),
+        ("DEVNET", "true"),
+    ];
     // `spq-miner` takes its flags alone, with no command word before them.
     let words = miner_entrypoint(&env);
     assert!(words[0].starts_with("--"), "{words:?}");
@@ -833,6 +878,7 @@ fn a_miner_container_mines_on_the_producer_of_its_pod_for_that_producer() {
     // producer serves them where the miner looks by default.
     for flag in [
         "--listen",
+        "--devnet",
         "--network",
         "--data-dir",
         "--peer",

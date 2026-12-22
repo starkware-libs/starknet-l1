@@ -15,7 +15,7 @@ use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::NetworkId;
 use starknet_pq_proof_verifier::ProofFormat;
 
-use crate::chain_params::{MAX_BLOCK_INTERVAL_SECS, MIN_DIFFICULTY};
+use crate::chain_params::{DEVNET_PARAMS, MAX_BLOCK_INTERVAL_SECS, MIN_DIFFICULTY};
 use crate::devnet_producer::DevnetConfig;
 use crate::mining_rpc_config::{MiningFlags, MiningFlagsError, MiningPassword};
 use crate::testnet_preset::{NetworkChoice, TESTNET_PARAMS};
@@ -31,6 +31,19 @@ const DEFAULT_CHECKPOINT_CAP: CheckpointCap = match CheckpointCap::new(5) {
 };
 /// The value of `--keep-checkpoints` for a node that keeps every checkpoint.
 const KEEP_ALL_CHECKPOINTS: &str = "all";
+
+/// The flags that set a rule of the network, which a command line takes only with `--devnet`.
+/// Every flag [`parse_flags`] writes to the devnet's parameters is here: one left out would be
+/// ignored without `--devnet`, not refused.
+const NETWORK_RULE_FLAGS: [&str; 7] = [
+    "--network",
+    "--scheme",
+    "--difficulty",
+    "--fixed-difficulty",
+    "--block-interval-secs",
+    "--min-price",
+    "--max-price",
+];
 
 /// The flags every node takes first: where it listens and whom it dials.
 #[macro_export]
@@ -54,6 +67,11 @@ macro_rules! node_flags {
         "  --data-dir DIR        keep the chain, the state and the pool in DIR and continue from them
                         on the next run; without it they are in memory and every run starts
                         from genesis. One directory per process
+  --devnet              join a development network, whose rules --network,
+                        --block-interval-secs, --min-price, --max-price, --difficulty,
+                        --fixed-difficulty and --scheme set; without one of them a rule keeps
+                        its default. Without --devnet the node joins the testnet, whose rules
+                        are fixed, and takes none of these flags
   --block-interval-secs N
                         the block interval, 1 to 86400 (default 20). Every 60 blocks the
                         difficulty is set again from the time they took, so as to hold it,
@@ -115,7 +133,8 @@ macro_rules! run_and_proof_flags {
 macro_rules! network_rule {
     () => {
         "\
-Every process of a network must be started with the same --network, --block-interval-secs,
+A process joins the testnet unless it is given --devnet. Every process of a development
+network must be started with --devnet and the same --network, --block-interval-secs,
 --difficulty, --fixed-difficulty, --min-price, --max-price and --scheme.
 Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
 "
@@ -126,8 +145,8 @@ Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
 pub const USAGE: &str = concat!(
     "\
 usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--data-dir DIR]
-                      [--block-interval-secs N] [--difficulty N] [--fixed-difficulty] [--min-price N] [--max-price N]
-                      [--scheme NAME[,NAME]] [--network N]
+                      [--devnet] [--block-interval-secs N] [--difficulty N] [--fixed-difficulty]
+                      [--min-price N] [--max-price N] [--scheme NAME[,NAME]] [--network N]
                       [--metrics-listen ADDR] [--api-listen ADDR] [--status-secs N]
                       [--mining-listen ADDR] [--mining-user USER --mining-password PW]
                       [--mining-auth ENTRY]... [--mining-cookie-file PATH] [--mining-no-auth]
@@ -135,10 +154,10 @@ usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--data-dir DIR]
                       [--run-secs N] [--verbose] [--insecure-test-proofs | --no-proofs]
                       [--keep-signatures] [--keep-checkpoints N|all]
 
-`run` runs one node of a Starknet L1 development network: the real producer (relay, sync,
-templates, signature verification, execution) with the devnet's parameters. Every node
-produces blocks, and does no proof of work: it hands block candidates to the miners that call
-its mining RPC, and has a block once one of them hands in a proof of work for one. A node with
+`run` runs one Starknet L1 node: the real producer (relay, sync, templates, signature
+verification, execution). Every node produces blocks, and does no proof of work: it hands
+block candidates to the miners that call its mining RPC, and has a block once one of them
+hands in a proof of work for one. A node with
 a data directory serves the mining calls on 127.0.0.1:9550 with no flag, to callers that read
 its cookie file, as Bitcoin Core and Dogecoin Core serve their RPC. A network without a miner
 makes no blocks.
@@ -219,6 +238,9 @@ pub enum CliError {
     UnknownScheme(String),
     /// The value of `--scheme` names this scheme more than once.
     RepeatedScheme(SignatureScheme),
+    /// A flag that sets a rule of the network, on a command line without `--devnet`: a node
+    /// without it joins the testnet, whose rules are fixed. `flag` is the first such flag.
+    NeedsDevnet { flag: String },
     /// `--keep-checkpoints` with `--no-proofs`: the node would verify no proof, and so keep
     /// no checkpoint.
     KeepCheckpointsWithoutProofs,
@@ -276,6 +298,11 @@ impl fmt::Display for CliError {
             Self::RepeatedScheme(scheme) => {
                 write!(formatter, "`--scheme` names {scheme} more than once")
             }
+            Self::NeedsDevnet { flag } => write!(
+                formatter,
+                "`{flag}` sets a rule of the network, which only a development network \
+                 (--devnet) lets you choose"
+            ),
             Self::KeepCheckpointsWithoutProofs => write!(
                 formatter,
                 "`--keep-checkpoints` needs a proof verifier, and `--no-proofs` gives none"
@@ -336,7 +363,7 @@ pub fn default_config() -> DevnetConfig {
 /// # Errors
 ///
 /// The first argument that is not UTF-8, or the first that is missing, unknown, malformed or
-/// out of range.
+/// out of range; or else the first flag that sets a network rule without `--devnet`.
 pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, CliError> {
     let args = unicode_args(args)?;
     let Some((command, flags)) = args.split_first() else {
@@ -385,8 +412,12 @@ fn unicode_args(args: impl IntoIterator<Item = OsString>) -> Result<Vec<String>,
 /// flags if `node_flags` says so.
 fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliError> {
     let mut config = default_config();
-    let mut min_price = config.params.fee_params.min_price();
-    let mut max_price = config.params.fee_params.max_price();
+    let mut is_devnet = false;
+    let mut first_rule_flag = None;
+    // The rules of the network the command line asks for, if it is a development network's.
+    let mut devnet_params = DEVNET_PARAMS;
+    let mut min_price = devnet_params.fee_params.min_price();
+    let mut max_price = devnet_params.fee_params.max_price();
     let mut mining_flags = MiningFlags::default();
     let mut is_checkpoint_cap_given = false;
     let producer = node_flags == NodeFlags::WithProducer;
@@ -397,6 +428,13 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
     while let Some(flag) = flags.next() {
         if flag == "--help" || flag == "-h" {
             return Ok(Command::Help);
+        }
+        if NETWORK_RULE_FLAGS.contains(&flag.as_str()) {
+            first_rule_flag.get_or_insert(flag);
+        }
+        if flag == "--devnet" {
+            is_devnet = true;
+            continue;
         }
         if flag == "--verbose" {
             config.verbose = true;
@@ -419,7 +457,7 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
             continue;
         }
         if flag == "--fixed-difficulty" {
-            config.params.difficulty_period_blocks = None;
+            devnet_params.difficulty_period_blocks = None;
             continue;
         }
         // The flag is recognized before its value is read, so a stray word or an unknown
@@ -477,16 +515,16 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
                 }
             }
             RunFlag::Difficulty => {
-                config.params.difficulty = parse_in_range(flag, value, MIN_DIFFICULTY, u64::MAX)?;
+                devnet_params.difficulty = parse_in_range(flag, value, MIN_DIFFICULTY, u64::MAX)?;
             }
-            RunFlag::Scheme => config.params.schemes = parse_schemes(value)?,
+            RunFlag::Scheme => devnet_params.schemes = parse_schemes(value)?,
             RunFlag::ApiListen => config.api_listen = Some(parse_addr(flag, value)?),
             RunFlag::BlockIntervalSecs => {
-                config.params.block_interval_secs =
+                devnet_params.block_interval_secs =
                     parse_in_range(flag, value, 1, MAX_BLOCK_INTERVAL_SECS)?;
             }
             RunFlag::Network => {
-                config.params.network = NetworkId(parse_in_range(flag, value, 0, u64::MAX)?);
+                devnet_params.network = NetworkId(parse_in_range(flag, value, 0, u64::MAX)?);
             }
             RunFlag::MetricsListen => config.metrics_listen = Some(parse_addr(flag, value)?),
             RunFlag::MiningListen => mining_flags.listen = Some(parse_addr(flag, value)?),
@@ -509,14 +547,16 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
             }
         }
     }
-    config.params.fee_params =
-        FeeParams::new(min_price, max_price).map_err(CliError::PriceBounds)?;
-    // After every flag that sets a network rule, the prices last.
-    config.network = if config.params == TESTNET_PARAMS {
-        NetworkChoice::Testnet
-    } else {
-        NetworkChoice::Devnet
-    };
+    // After every flag: `--devnet` may follow the rules it allows. Without it the config keeps
+    // the testnet's rules, which it starts with.
+    if is_devnet {
+        devnet_params.fee_params =
+            FeeParams::new(min_price, max_price).map_err(CliError::PriceBounds)?;
+        config.params = devnet_params;
+        config.network = NetworkChoice::Devnet;
+    } else if let Some(flag) = first_rule_flag {
+        return Err(CliError::NeedsDevnet { flag: flag.clone() });
+    }
     // After every flag: the data directory may follow on the command line. A node that
     // produces no blocks serves no mining calls, and takes none of their flags.
     config.produce_blocks = producer;
