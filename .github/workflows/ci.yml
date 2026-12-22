@@ -325,6 +325,27 @@ jobs:
           helm template spq "$CHART" -f "$CHART/values.example.yaml" --set network.id=0 \
             >"$RUNNER_TEMP/network-0.yaml"
           grep -x '  NETWORK: "0"' "$RUNNER_TEMP/network-0.yaml"
+      # Without the annotations cert-manager neither makes nor renews the API's certificate.
+      - name: The certificate's issuer reaches the Ingress only when set
+        run: |
+          set -euo pipefail
+          tls=(--set api.tls.enabled=true --set api.tls.secretName=api-tls)
+          helm template spq "$CHART" -f "$CHART/values.example.yaml" "${tls[@]}" >"$RUNNER_TEMP/tls.yaml"
+          if grep 'cert-manager.io/' "$RUNNER_TEMP/tls.yaml"; then
+            echo "no issuer is set, but the Ingress names cert-manager" >&2
+            exit 1
+          fi
+          tls+=(--set api.tls.clusterIssuer=example-issuer)
+          helm template spq "$CHART" -f "$CHART/values.example.yaml" "${tls[@]}" \
+            --set 'api.tls.hosts={api.example.com}' >"$RUNNER_TEMP/issuer.yaml"
+          grep -x '    cert-manager.io/cluster-issuer: "example-issuer"' "$RUNNER_TEMP/issuer.yaml"
+          grep -x '    acme.cert-manager.io/http01-edit-in-place: "true"' "$RUNNER_TEMP/issuer.yaml"
+          grep -x '    cert-manager.io/issue-temporary-certificate: "true"' "$RUNNER_TEMP/issuer.yaml"
+          if refusal=$(helm template spq "$CHART" -f "$CHART/values.example.yaml" "${tls[@]}" 2>&1 >/dev/null); then
+            echo "the chart renders an issuer with no hosts" >&2
+            exit 1
+          fi
+          grep -F 'api.tls.hosts is required with api.tls.clusterIssuer' <<<"$refusal"
       # A running simulator refuses other probabilities, so setting them changes its pod.
       - name: Scheme probabilities reach the simulator's settings only when set
         run: |

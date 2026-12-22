@@ -27,7 +27,8 @@ Required, with no default. The render fails without them:
 - `producer.number`: 1 to `network.producers`, a different one in every cluster.
 - `producer.p2pIP`: the reserved regional address of this cluster's producer.
 - `api.globalStaticIPName`, while `api.ingress.enabled` is on, and `api.tls.secretName` with
-  `api.tls.enabled`.
+  `api.tls.enabled`. With `api.tls.clusterIssuer`, a cert-manager ClusterIssuer fills that Secret
+  for `api.tls.hosts`, which it then requires.
 
 Usually set: `peers`, the `IPv4:port` P2P addresses of the other clusters' producers.
 

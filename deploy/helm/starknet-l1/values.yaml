@@ -120,6 +120,9 @@ api:
     enabled: false
     secretName: ""
     hosts: []
+    # The name of a cert-manager ClusterIssuer, which then makes and renews the certificate for
+    # `hosts` in that Secret. Empty: the Secret is yours to make.
+    clusterIssuer: ""
 
 # The prover, its proving workers and a node that syncs from genesis (deploy/k8s/prover). One
 # prover per network: enable it in one cluster only.

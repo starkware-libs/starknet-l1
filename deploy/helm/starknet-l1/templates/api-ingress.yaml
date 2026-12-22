@@ -69,11 +69,22 @@ metadata:
     kubernetes.io/ingress.allow-http: "true"
     {{- if .Values.api.tls.enabled }}
     networking.gke.io/v1beta1.FrontendConfig: {{ $name }}-api
+    {{- with .Values.api.tls.clusterIssuer }}
+    # The issuer fills api.tls.secretName through cert-manager. An HTTP-01 challenge is answered
+    # through this Ingress, which holds the address the host names point at, and the load
+    # balancer serves a temporary certificate until the first one is issued.
+    cert-manager.io/cluster-issuer: {{ . | quote }}
+    acme.cert-manager.io/http01-edit-in-place: "true"
+    cert-manager.io/issue-temporary-certificate: "true"
+    {{- end }}
     {{- end }}
 spec:
   {{- if .Values.api.tls.enabled }}
   tls:
     - secretName: {{ required "api.tls.secretName is required with api.tls.enabled" .Values.api.tls.secretName }}
+      {{- if and .Values.api.tls.clusterIssuer (not .Values.api.tls.hosts) }}
+      {{- fail "api.tls.hosts is required with api.tls.clusterIssuer: the names the certificate is for" }}
+      {{- end }}
       {{- with .Values.api.tls.hosts }}
       hosts:
         {{- toYaml . | nindent 8 }}
