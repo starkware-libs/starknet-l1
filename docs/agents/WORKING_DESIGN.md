@@ -287,8 +287,9 @@ through them (`Executor::apply_block`, item 34):
     - **Replacement.** The pool holds one transaction per sender. Recheck the
       incumbent before comparing. For the same nonce, ChangePolicy outranks
       Alert, which outranks Transfer. Among changes or among transfers, shorter
-      base delays win. Ties and competing alerts require the configured bump on
-      the signed price. See [pool comparison](ACCOUNT_TX_DESIGN.md#configurable-policy-replacement-in-the-pool).
+      base delays win. Each bid uses the base delay from authorization at the
+      head, excluding watcher extensions. Ties and competing alerts require
+      the configured bump on the signed price. See [pool comparison](ACCOUNT_TX_DESIGN.md#configurable-policy-replacement-in-the-pool).
     - **Templates.** `Executor::block_fields` runs the release phase and then the selected
       transactions once, at the template's timestamp, and gives the template's gas, its release
       commitment, the transactions it leaves out and which of those failed; the list root is that

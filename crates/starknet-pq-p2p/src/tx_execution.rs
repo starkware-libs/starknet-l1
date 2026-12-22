@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use starknet_pq_ledger_core::transaction::total_amount;
 use starknet_pq_ledger_core::{
-    AccountPolicyState, Action, Address, Amount, BalanceError, DelayParams, DelayedTransfer,
+    AccountPolicyState, Action, Address, Amount, BalanceError, Delay, DelayParams, DelayedTransfer,
     FeeParams, GasAmount, MAX_BLOCK_TIMESTAMP, NetworkId, Nonce, PolicyRef, PreparationError,
     PreparedAction, PublicKey, RoleLists, SchemeSet, Transfers, TxBody, TxBodyError, WatcherState,
     balance_after, inclusion_gas, num_new_recipients, prepare_action,
@@ -79,13 +79,15 @@ impl From<BalanceError> for TxFailure {
     }
 }
 
-/// What a transaction that executed took, beside what it wrote.
+/// The gas, fee and delays of an executed transaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TxOutcome {
     /// Its gas, in the state it executed against.
     pub gas: GasAmount,
     /// Full fee paid to the block's reward address.
     pub fee: Amount,
+    /// The selected triplet's delay before watcher extensions. Zero for alerts.
+    pub base_delay: Delay,
     /// The initial deadline in Unix seconds, only for a transfer queued by this action.
     pub release_time: Option<u64>,
 }
@@ -250,7 +252,7 @@ fn execute_action(
     if let Some(policy) = &guardian {
         load_activation_watchers(state, policy, now, &mut watchers);
     }
-    let prepared = prepare_action(
+    let (prepared, base_delay) = prepare_action(
         body,
         signers,
         now,
@@ -336,6 +338,7 @@ fn execute_action(
         TxOutcome {
             gas,
             fee,
+            base_delay,
             release_time,
         },
         resolved,

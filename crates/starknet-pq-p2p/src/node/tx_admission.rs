@@ -1,7 +1,7 @@
 //! Admission, replacement and expiry in the local transaction pool (design §4.4).
 
 use crate::pool_replacement::{PoolAction, ReplacementBid, ReplacementRefusal};
-use starknet_pq_ledger_core::{Action, FeeParams, GasAmount, PolicyRef, SchemeSet};
+use starknet_pq_ledger_core::{Action, Delay, FeeParams, GasAmount, SchemeSet};
 
 use crate::authorization_record::RecordSigners;
 use crate::hash::TxHash;
@@ -11,7 +11,7 @@ use crate::pool::{CheckedBid, PoolEntry};
 use crate::rules::ConsensusRules;
 use crate::storage::{Storage, WriteOp};
 use crate::transaction::{Transaction, TxBody, authorization_digest, size_bytes};
-use crate::tx_execution::{TxFailure, check_body};
+use crate::tx_execution::{TxFailure, TxOutcome, check_body};
 use crate::tx_list_entry::TxListEntry;
 
 use crate::node::{CopySource, Node, NotAdmitted, Offer, Refusal, SubmitOutcome, row_signers};
@@ -157,28 +157,27 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.admission_rules().check_body(body).is_ok()
     }
 
-    /// Returns the gas required at the current head or the reason for refusal.
+    /// Returns the outcome at the current head or the reason for refusal.
     /// A later release or policy activation can change eligibility before inclusion.
-    pub(super) fn check_state(&self, transaction: &Transaction) -> Result<GasAmount, Refusal> {
-        match self.executor.check_action_at_head(
-            &self.storage,
-            &self.config.execution_params(),
-            self.chain.head_timestamp(),
-            &transaction.body,
-            &transaction.authorization.signers(),
-        ) {
-            Ok(outcome) => Ok(outcome.gas),
-            Err(TxFailure::Nonce { expected, found }) if found < expected => {
-                Err(Refusal::NonceTooLow {
+    pub(super) fn check_state(&self, transaction: &Transaction) -> Result<TxOutcome, Refusal> {
+        self.executor
+            .check_action_at_head(
+                &self.storage,
+                &self.config.execution_params(),
+                self.chain.head_timestamp(),
+                &transaction.body,
+                &transaction.authorization.signers(),
+            )
+            .map_err(|failure| match failure {
+                TxFailure::Nonce { expected, found } if found < expected => Refusal::NonceTooLow {
                     expected_nonce: expected,
-                })
-            }
-            Err(TxFailure::Nonce { expected, .. }) => Err(Refusal::NonceTooHigh {
-                expected_nonce: expected,
-            }),
-            Err(TxFailure::Balance) => Err(Refusal::InsufficientFunds),
-            Err(failure) => Err(Refusal::RuleNotMet(failure)),
-        }
+                },
+                TxFailure::Nonce { expected, .. } => Refusal::NonceTooHigh {
+                    expected_nonce: expected,
+                },
+                TxFailure::Balance => Refusal::InsufficientFunds,
+                failure => Refusal::RuleNotMet(failure),
+            })
     }
 
     /// Checks whether `transaction` meets the admission rules, including signature validity (§4.4).
@@ -215,83 +214,63 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         Ok(())
     }
 
-    /// Checks eligibility at the head and any required replacement bid.
+    /// Checks eligibility and replacement at the head. Returns gas and any occupied slot.
     fn check_state_and_replacement(
         &mut self,
         transaction: &Transaction,
         tx_hash: TxHash,
-    ) -> Result<(), Refusal> {
-        self.check_state(transaction)?;
+    ) -> Result<(GasAmount, Option<TxHash>), Refusal> {
+        let outcome = self.check_state(transaction)?;
+        let incumbent = self.pool.of_sender(transaction.sender());
         // A new authorization for a known body does not bid against itself.
-        if let Some(id) = self.pool.of_sender(transaction.sender())
+        if let Some(id) = incumbent
             && id != tx_hash
         {
-            self.replacement(&transaction.body, id)?;
+            self.replacement(&transaction.body, outcome.base_delay, id)?;
         }
-        Ok(())
+        Ok((outcome.gas, incumbent))
     }
 
     /// Compare bids at the same head. A stale incumbent yields to any valid replacement.
-    fn replacement(&mut self, body: &TxBody, id: TxHash) -> Result<(), Refusal> {
+    fn replacement(&mut self, body: &TxBody, base_delay: Delay, id: TxHash) -> Result<(), Refusal> {
         let head = self.chain.head().hash;
-        let forbidden_replacement = Refusal::ReplacementNotAllowed { pool_tx_hash: id };
-        let cached = self.pool.get(id).and_then(|entry| entry.checked_bid);
-        let policy_state = self.account_policy_state(body.sender);
-        let active = policy_state
-            .active
-            .as_ref()
-            .map_or(PolicyRef::Initial, PolicyRef::Stored);
-        let bid = |body: &TxBody| {
-            let action = match &body.action {
-                Action::Transfer {
-                    triplet_index: index,
-                    ..
-                } => PoolAction::Transfer(
-                    active
-                        .transfer_triplets()
-                        .get(usize::from(index.get()))?
-                        .delay(),
-                ),
-                Action::ChangePolicy {
-                    triplet_index: index,
-                    ..
-                } => PoolAction::ChangePolicy(
-                    active
-                        .change_policy_triplets()
-                        .get(usize::from(index.get()))?
-                        .delay(),
-                ),
+        let entry = self.pool.get(id).expect("pooled incumbent");
+        let bid = |body: &TxBody, delay| ReplacementBid {
+            action: match body.action {
+                Action::Transfer { .. } => PoolAction::Transfer(delay),
+                Action::ChangePolicy { .. } => PoolAction::ChangePolicy(delay),
                 Action::Alert { .. } => PoolAction::Alert,
-            };
-            Some(ReplacementBid {
-                action,
-                price: body.price,
-            })
+            },
+            price: body.price,
         };
-        let old = if let Some(checked) = cached.filter(|checked| checked.head == head) {
-            checked.bid
+        let checked_bid = if let Some(cached_bid) = entry.checked_bid
+            && cached_bid.head == head
+        {
+            cached_bid
         } else {
-            let incumbent = self.pool.transaction(id).expect("pooled incumbent");
-            let old = if self.check_state(incumbent).is_ok() {
-                Some(bid(&incumbent.body).ok_or(forbidden_replacement)?)
-            } else {
-                None
+            let checked_bid = CheckedBid {
+                head,
+                bid: self
+                    .check_state(&entry.transaction)
+                    .ok()
+                    .map(|outcome| bid(&entry.transaction.body, outcome.base_delay)),
             };
-            self.pool.record_bid(id, CheckedBid { head, bid: old });
-            old
+            self.pool.record_bid(id, checked_bid);
+            checked_bid
         };
-        let Some(old) = old else {
+        let Some(incumbent_bid) = checked_bid.bid else {
             return Ok(());
         };
-        bid(body)
-            .ok_or(forbidden_replacement)?
+        bid(body, base_delay)
             .replaces(
-                old,
+                incumbent_bid,
                 self.config.replace_bump_percent,
                 self.config.fee_params.max_price(),
             )
             .map_err(|reason| match reason {
-                ReplacementRefusal::NotAllowed => forbidden_replacement,
+                ReplacementRefusal::NotAllowed => {
+                    Refusal::ReplacementNotAllowed { pool_tx_hash: id }
+                }
                 ReplacementRefusal::Underpriced => {
                     Refusal::ReplacementUnderpriced { pool_tx_hash: id }
                 }
@@ -411,13 +390,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         transaction: Transaction,
         offer: Offer,
     ) -> Result<(), Refusal> {
-        let body = &transaction.body;
-        let gas = self.check_state(&transaction)?;
+        let (gas, incumbent) = self.check_state_and_replacement(&transaction, tx_hash)?;
         let size_bytes = size_bytes(&transaction);
-        if let Some(id) = self.pool.of_sender(body.sender) {
-            if id != tx_hash {
-                self.replacement(body, id)?;
-            }
+        if let Some(id) = incumbent {
             if !self.pool.fits_replacement(id, size_bytes) {
                 return Err(Refusal::PoolFull);
             }
@@ -425,7 +400,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         } else {
             let evicted = self
                 .pool
-                .room_for(size_bytes, body.price)
+                .room_for(size_bytes, transaction.body.price)
                 .ok_or(Refusal::PoolFull)?;
             for id in evicted {
                 let entry = self.pool.evict(id).expect("selected for eviction");

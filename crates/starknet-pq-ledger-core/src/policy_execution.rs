@@ -83,6 +83,7 @@ impl std::error::Error for PreparationError {}
 /// this block. Absent accounts use the initial policy. Absent watchers are idle.
 /// A watcher opts into alerts through its own policy threshold. Configurable policies
 /// may name any watcher address without a network whitelist.
+/// Returns the action and its base delay before watcher extensions.
 ///
 /// # Errors
 ///
@@ -96,7 +97,7 @@ pub fn prepare_action<'a, 'w>(
     mut watcher: impl FnMut(Address) -> &'w WatcherState,
     enabled: SchemeSet,
     unsafe_schemes: &[SignatureScheme],
-) -> Result<PreparedAction, PreparationError> {
+) -> Result<(PreparedAction, Delay), PreparationError> {
     if timestamp > MAX_BLOCK_TIMESTAMP {
         return Err(PreparationError::InvalidTimestamp { timestamp });
     }
@@ -119,7 +120,7 @@ pub fn prepare_action<'a, 'w>(
         )
         .map_err(PreparationError::Signers)?;
 
-    match &body.action {
+    let prepared = match &body.action {
         Action::Transfer { transfers, .. } => {
             if sender.is_some_and(|view| view.pending.is_some()) {
                 return Err(PreparationError::PendingChange);
@@ -128,12 +129,13 @@ pub fn prepare_action<'a, 'w>(
                 total_amount(transfers.as_slice()).ok_or(PreparationError::AmountOverflow)?;
             let wait = base_delay.max(active.watcher_delay(|id| watcher(id).current()));
             if wait == Delay::Zero {
-                return Ok(PreparedAction::Pay { total });
+                PreparedAction::Pay { total }
+            } else {
+                PreparedAction::Queue {
+                    release_time: due(timestamp, wait.seconds()),
+                    cancel_count: current.map_or(CancelCount(0), AccountPolicyState::cancel_count),
+                }
             }
-            Ok(PreparedAction::Queue {
-                release_time: due(timestamp, wait.seconds()),
-                cancel_count: current.map_or(CancelCount(0), AccountPolicyState::cancel_count),
-            })
         }
         Action::ChangePolicy {
             triplet_index: index,
@@ -141,14 +143,15 @@ pub fn prepare_action<'a, 'w>(
         } => AccountPolicyState::request(current, proposal.clone(), *index, timestamp, watcher)
             .map(Box::new)
             .map(PreparedAction::ChangePolicy)
-            .map_err(PreparationError::ChangePolicy),
+            .map_err(PreparationError::ChangePolicy)?,
         Action::Alert { level } => {
             let mut next = watcher(body.sender).clone();
             next.transition(*level, timestamp)
                 .map_err(PreparationError::Alert)?;
-            Ok(PreparedAction::Alert(next))
+            PreparedAction::Alert(next)
         }
-    }
+    };
+    Ok((prepared, base_delay))
 }
 
 /// Decision for a due entry before checking the sender's available balance.

@@ -137,6 +137,7 @@ fn valid_at_head(gas: u128) -> Result<TxOutcome, TxFailure> {
     Ok(TxOutcome {
         gas: GasAmount(u64::try_from(gas).unwrap()),
         fee: Amount(gas),
+        base_delay: Delay::Zero,
         release_time: None,
     })
 }

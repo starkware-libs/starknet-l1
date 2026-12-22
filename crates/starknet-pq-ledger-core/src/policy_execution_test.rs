@@ -244,6 +244,7 @@ fn prepare(
         enabled,
         &[],
     )
+    .map(|(action, _)| action)
 }
 
 fn configure(delay: Delay, watchers: Vec<Address>) -> AccountPolicyState {

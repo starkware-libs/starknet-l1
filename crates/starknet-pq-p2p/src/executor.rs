@@ -274,7 +274,7 @@ impl Executor {
             .map_err(|failure| StateFailure::Release { failure })
     }
 
-    /// Reports gas, fee and any release time of the transaction with `body`, signed by
+    /// Reports gas, fee, base delay and any release time for `body`, signed by
     /// `signers`, for admission at the current head (design §4.4 step 4). Uses `now` in Unix
     /// seconds without running releases or applying the transaction.
     pub fn check_action_at_head(

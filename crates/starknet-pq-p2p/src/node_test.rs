@@ -1303,12 +1303,15 @@ fn test_rejected_replacements_do_not_read_the_incumbent_from_storage() {
     let rival = transaction(1, 0, 10, 2, 101);
     let check = |node: &mut Node<CountingStorage, FixedTargetRules>| {
         let before = node.storage().num_tx_reads.get();
-        for _ in 0..2 {
+        // Check both transactions on the first offer at each head, only the rival thereafter.
+        for expected_policy_reads in [2, 1] {
+            node.storage().num_policy_reads.set(0);
             assert!(matches!(
                 node.check_offered_tx(&rival),
                 Err(NotAdmitted::Refused(Refusal::ReplacementUnderpriced { pool_tx_hash }))
                     if pool_tx_hash == expected_hash
             ));
+            assert_eq!(node.storage().num_policy_reads.get(), expected_policy_reads);
         }
         assert_eq!(node.storage().num_tx_reads.get(), before);
     };
@@ -2648,7 +2651,7 @@ fn leaving_a_block_whose_undo_record_is_gone_panics() {
     announce(&mut node, peer, &side_b);
 }
 
-/// Counts write batches and reads of transactions, accounts and watcher rows.
+/// Counts write batches and reads of transactions, accounts, policies and watcher rows.
 #[derive(Default)]
 struct CountingStorage {
     inner: MemoryStorage,
@@ -2657,6 +2660,7 @@ struct CountingStorage {
     num_tx_reads: std::cell::Cell<usize>,
     num_watcher_reads: std::cell::Cell<usize>,
     num_account_reads: std::cell::Cell<usize>,
+    num_policy_reads: std::cell::Cell<usize>,
 }
 
 impl CountingStorage {
@@ -2671,6 +2675,7 @@ impl StateStorage for CountingStorage {
         self.inner.account(address)
     }
     fn account_policy_state(&self, address: Address) -> Option<AccountPolicyState> {
+        self.num_policy_reads.set(self.num_policy_reads.get() + 1);
         self.inner.account_policy_state(address)
     }
     fn watcher(&self, address: Address) -> WatcherState {
@@ -8622,34 +8627,72 @@ fn test_a_template_leaves_out_a_transaction_that_fails_and_the_last_ones_above_t
 }
 
 #[test]
-fn test_shorter_triplet_replaces_an_expensive_transfer() {
-    let short = Triplet::INITIAL;
-    let long = Triplet::new(false, 1, Delay::TenMinutes).unwrap();
-    let policy = AccountPolicy::new(
+fn a_due_policy_sets_replacement_priority_despite_a_shared_watcher_deadline() {
+    let short_rule = Triplet::INITIAL;
+    let long_rule = Triplet::new(false, 1, Delay::TenMinutes).unwrap();
+    let proposal = AccountPolicy::new(
         BoundedVec::new(vec![
             LogicalKey::new(signing_key(1).public_key().clone(), None).unwrap(),
         ])
         .unwrap(),
-        BoundedVec::new(vec![long, short]).unwrap(),
-        BoundedVec::new(vec![short]).unwrap(),
+        BoundedVec::new(vec![long_rule, short_rule]).unwrap(),
+        BoundedVec::new(vec![short_rule]).unwrap(),
         None,
-        BoundedVec::new(vec![]).unwrap(),
+        BoundedVec::new(vec![address(5)]).unwrap(),
         Some(1),
         None,
     )
     .unwrap();
-    let mut node = node_with_policy(funded(&[(1, FUNDS), (2, FUNDS)]), 1, policy);
-    let expensive = transaction(1, 0, 50, 2, 100);
-    let mut lower = body(1, 0, 1, 2, 100);
-    let TxAction::Transfer { triplet_index, .. } = &mut lower.action else {
+    let mut node = node_with(funded(&[(1, FUNDS)]));
+    let now = node.chain.head_timestamp();
+    // The stored policy has just one six-hour rule. The proposal takes effect at this head.
+    let prior_policy = configured(policy(&[1], Delay::SixHours, vec![]));
+    let policy_state = AccountPolicyState::request(
+        Some(&prior_policy),
+        proposal,
+        first_row(),
+        now - Delay::SixHours.seconds(),
+        |_| unreachable!(),
+    )
+    .unwrap();
+    let in_force = |time| policy_state.in_force(time, |_| unreachable!());
+    assert_eq!(in_force(now - 1).pending.unwrap().1, now);
+    assert_eq!(in_force(now).pending, None);
+    let mut watcher = WatcherState::default();
+    watcher.transition(Delay::TwoHours, now).unwrap();
+    node.storage.write(vec![
+        WriteOp::PutStateRow(StateRow::AccountPolicyState(address(1), Some(policy_state))),
+        WriteOp::PutStateRow(StateRow::Watcher(address(5), watcher)),
+    ]);
+    let expensive_transfer = transaction(1, 0, 2, 2, 100);
+    let mut cheaper_body = body(1, 0, 1, 2, 100);
+    let TxAction::Transfer { triplet_index, .. } = &mut cheaper_body.action else {
         unreachable!()
     };
     *triplet_index = TripletIndex::new(1).unwrap();
-    let cheaper = signed_by(1, lower);
-    let next = cheaper.tx_hash(TEST_NETWORK);
-    assert_eq!(node.submit_transaction(expensive, NOW), SubmitOutcome::Pool);
-    assert_eq!(node.submit_transaction(cheaper, NOW), SubmitOutcome::Pool);
-    assert!(node.pool().contains(next));
+    let cheaper_transfer = signed_by(1, cheaper_body);
+    for (tx, rule) in [
+        (&expensive_transfer, long_rule),
+        (&cheaper_transfer, short_rule),
+    ] {
+        let outcome = node.check_state(tx).unwrap();
+        assert_eq!(outcome.base_delay, rule.delay());
+        assert_eq!(outcome.release_time, Some(now + Delay::TwoHours.seconds()));
+    }
+    let pool_tx_hash = cheaper_transfer.tx_hash(TEST_NETWORK);
+    assert_eq!(
+        node.submit_transaction(expensive_transfer.clone(), NOW),
+        SubmitOutcome::Pool
+    );
+    assert_eq!(
+        node.submit_transaction(cheaper_transfer, NOW),
+        SubmitOutcome::Pool
+    );
+    assert_eq!(
+        node.submit_transaction(expensive_transfer, NOW),
+        SubmitOutcome::Refused(Refusal::ReplacementNotAllowed { pool_tx_hash })
+    );
+    assert!(node.pool().contains(pool_tx_hash));
 }
 
 #[test]
