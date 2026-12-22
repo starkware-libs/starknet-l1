@@ -22,6 +22,7 @@ pub mod fee;
 pub mod gas;
 pub mod hash;
 pub mod height;
+pub mod inclusion_gas;
 pub mod logical_key;
 pub mod lower_hex;
 pub mod metadata;
