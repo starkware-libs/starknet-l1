@@ -135,6 +135,14 @@ impl SignatureScheme {
         }
     }
 
+    /// The scheme whose [`Self::name`] is `name`, whatever the case of its letters, as a command
+    /// line names one; `None` if no scheme has that name.
+    pub fn from_name_ignoring_case(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|scheme| scheme.name().eq_ignore_ascii_case(name))
+    }
+
     /// The one-byte wire ID used by public keys, signatures and network discovery.
     pub const fn tag(self) -> u8 {
         match self {

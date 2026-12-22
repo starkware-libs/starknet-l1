@@ -1,0 +1,28 @@
+[package]
+name = "starknet-pq-key-file"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "A Starknet L1 account's private key as one line of text, and `spq-keygen`, which makes one to pipe into a secret store"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "spq-keygen"
+path = "src/main.rs"
+
+[dependencies]
+starknet-pq-ledger-core = { path = "../starknet-pq-ledger-core" }
+# The seeds of `spq-keygen devnet`.
+starknet-pq-devnet-accounts = { path = "../starknet-pq-devnet-accounts" }
+# Hex without branches or tables on the data, for the seed. Already in the tree through discv5.
+base16ct = { version = "1.0.0", default-features = false }
+getrandom = { version = "0.3.4", default-features = false, features = ["std"] }
+zeroize.workspace = true
+
+[dev-dependencies]
+# Key files for the tests of reading them.
+tempfile = "3.27.0"

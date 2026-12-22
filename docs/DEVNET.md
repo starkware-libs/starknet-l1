@@ -560,6 +560,31 @@ After missing a full interval, the simulator resumes at the target rate without
 starting extra jobs to catch up.
 Signing speed, available senders and block capacity limit actual throughput.
 
+## Making an account key
+
+`spq-keygen` makes the private key of an account that is to hold funds: one line, the signature
+scheme's name, a space and the seed in lowercase hex, from the operating system's random number generator.
+The key goes to stdout and its address to stderr, and it refuses to write a key to a terminal.
+Pipe it into the secret store's command that reads a secret from stdin, so it is never on a screen,
+in the shell's history or in a file:
+
+```bash
+cargo build --release -p starknet-pq-key-file
+target/release/spq-keygen | <command that stores a secret read from stdin>
+```
+
+Keep the printed address, and before funding it check that the store holds its key: this prints
+the address of the stored key, which must be the same.
+
+```bash
+<command that writes the stored secret to stdout> | target/release/spq-keygen address
+```
+
+`--scheme NAME` picks another scheme than SLH-BLAKE2s-128s. For tests only,
+`spq-keygen devnet --network N --scheme-index I` writes the key of a devnet's account, which anyone
+can derive. `I` counts only the accounts of the chosen scheme. A devnet funds two accounts, of its
+schemes in turn, and the command does not check that this is one of them.
+
 ## Reading the logs
 
 Each process prints a status line every few seconds (`h=… head=… peers=… pool=…`, and `proven=…`, the

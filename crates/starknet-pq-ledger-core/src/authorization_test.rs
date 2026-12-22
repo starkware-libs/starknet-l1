@@ -70,6 +70,36 @@ fn test_scheme_tags_names_and_order_are_pinned() {
     assert_eq!(SLH_DSA_128F.to_string(), "SLH-DSA-SHA2-128f");
 }
 
+#[test]
+fn test_a_scheme_is_found_by_its_whole_name_in_any_case() {
+    for scheme in SignatureScheme::ALL {
+        for name in [
+            scheme.name().to_owned(),
+            scheme.name().to_ascii_lowercase(),
+            scheme.name().to_ascii_uppercase(),
+        ] {
+            assert_eq!(
+                SignatureScheme::from_name_ignoring_case(&name),
+                Some(scheme),
+                "{name}"
+            );
+        }
+    }
+    for name in [
+        "",
+        "SLH-BLAKE2s",
+        " SLH-BLAKE2s-128s",
+        "SLH-BLAKE2s-128s ",
+        "slh_blake2s_128s",
+    ] {
+        assert_eq!(
+            SignatureScheme::from_name_ignoring_case(name),
+            None,
+            "{name:?}"
+        );
+    }
+}
+
 /// Tag 0 was a lattice scheme's, with a 1,312-byte key and a 2,420-byte signature. The scheme is
 /// removed and its tag is no scheme's: nothing that carries it decodes, at that scheme's lengths
 /// or at the lengths of the schemes that stay.

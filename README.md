@@ -105,6 +105,7 @@ See [`docs/DEVNET.md`](docs/DEVNET.md) for more on running a devnet.
 | `crates/starknet-pq-devnet` | The `spq-devnet` binary, a node, and the `spq-miner` binary, a miner. |
 | `crates/starknet-pq-tx-simulator` | The `spq-tx-simulator` binary, the transaction simulator, which the node does not link. |
 | `crates/starknet-pq-devnet-accounts` | The accounts a devnet funds at genesis, shared with the demo wallet's signer. |
+| `crates/starknet-pq-key-file` | An account's private key file, and the `spq-keygen` binary that makes one. The node does not link it. |
 | `crates/starknet-pq-test-utils`, `crates/starknet-pq-metrics` | Test fixtures and shared metric types. |
 | `prover/` | Separate workspace (nightly toolchain): authorization proofs and the `spq-prover` binary. |
 | `docs/` | Devnet guide, wallet key derivation, transaction vectors and design notes. |

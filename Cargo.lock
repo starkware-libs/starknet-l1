@@ -3195,6 +3195,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "starknet-pq-key-file"
+version = "0.1.0"
+dependencies = [
+ "base16ct",
+ "getrandom 0.3.4",
+ "starknet-pq-devnet-accounts",
+ "starknet-pq-ledger-core",
+ "tempfile",
+ "zeroize",
+]
+
+[[package]]
 name = "starknet-pq-ledger-core"
 version = "0.1.0"
 dependencies = [

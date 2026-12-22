@@ -656,9 +656,7 @@ fn parse_schemes(value: &str) -> Result<SchemeSet, CliError> {
     let schemes = value
         .split(',')
         .map(|name| {
-            SignatureScheme::ALL
-                .into_iter()
-                .find(|scheme| scheme.name().eq_ignore_ascii_case(name))
+            SignatureScheme::from_name_ignoring_case(name)
                 .ok_or_else(|| CliError::UnknownScheme(name.to_string()))
         })
         .collect::<Result<Vec<_>, _>>()?;
