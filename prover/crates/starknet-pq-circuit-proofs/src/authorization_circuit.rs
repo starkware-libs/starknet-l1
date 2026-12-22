@@ -27,7 +27,7 @@ use circuits::context::{Context, FinalizedContext};
 use circuits::ivalue::{IValue, NoValue};
 use starknet_pq_ledger_core::authorization::TX_AUTHORIZATION_CONTEXT;
 use starknet_pq_ledger_core::domain_tags::{ADDRESS_TAG, AUTHORIZATION_LIST_TAG};
-use starknet_pq_ledger_core::slh_dsa::SMALL_128;
+use starknet_pq_ledger_core::slh_dsa::{SMALL_128, pure_message};
 use starknet_pq_ledger_core::{DIGEST_BYTES, Encode, SignatureScheme};
 use stwo::core::fields::qm31::QM31;
 
@@ -136,14 +136,10 @@ fn verify_signature_of_key<Value: IValue>(
 
     let key = key_words(context, &public_key);
     let signature = guess_words(context, &witness.signature_words);
-    let context_len = u8::try_from(TX_AUTHORIZATION_CONTEXT.len())
+    // FIPS 205 Section 10.2's framing of a pure signature's message, before the message itself.
+    let message_prefix = pure_message(TX_AUTHORIZATION_CONTEXT, &[])
         .expect("the transaction context is under 256 bytes");
-    let message: Vec<Byte> = [
-        constant_bytes(&[0, context_len]),
-        constant_bytes(TX_AUTHORIZATION_CONTEXT),
-        tx_hash.to_vec(),
-    ]
-    .concat();
+    let message: Vec<Byte> = [constant_bytes(&message_prefix), tx_hash.to_vec()].concat();
     verify_blake2s_signature(context, &SMALL_128, &key, &signature, &message);
 }
 
