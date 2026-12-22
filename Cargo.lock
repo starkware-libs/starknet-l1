@@ -633,7 +633,7 @@ dependencies = [
 [[package]]
 name = "circuit-common"
 version = "2.4.0"
-source = "git+https://github.com/starkware-libs/proving?rev=27d1eff8e5cb5bc122382062a49d119fbee8e148#27d1eff8e5cb5bc122382062a49d119fbee8e148"
+source = "git+https://github.com/starkware-libs/proving?rev=b083a6a72a36a6ae78d0622f287febeca8eb49a1#b083a6a72a36a6ae78d0622f287febeca8eb49a1"
 dependencies = [
  "circuits",
  "circuits-stark-verifier",
@@ -646,7 +646,7 @@ dependencies = [
 [[package]]
 name = "circuit-serialize"
 version = "2.4.0"
-source = "git+https://github.com/starkware-libs/proving?rev=27d1eff8e5cb5bc122382062a49d119fbee8e148#27d1eff8e5cb5bc122382062a49d119fbee8e148"
+source = "git+https://github.com/starkware-libs/proving?rev=b083a6a72a36a6ae78d0622f287febeca8eb49a1#b083a6a72a36a6ae78d0622f287febeca8eb49a1"
 dependencies = [
  "circuits",
  "circuits-stark-verifier",
@@ -656,7 +656,7 @@ dependencies = [
 [[package]]
 name = "circuit-verifier"
 version = "2.4.0"
-source = "git+https://github.com/starkware-libs/proving?rev=27d1eff8e5cb5bc122382062a49d119fbee8e148#27d1eff8e5cb5bc122382062a49d119fbee8e148"
+source = "git+https://github.com/starkware-libs/proving?rev=b083a6a72a36a6ae78d0622f287febeca8eb49a1#b083a6a72a36a6ae78d0622f287febeca8eb49a1"
 dependencies = [
  "circuit-common",
  "circuits",
@@ -671,7 +671,7 @@ dependencies = [
 [[package]]
 name = "circuits"
 version = "2.4.0"
-source = "git+https://github.com/starkware-libs/proving?rev=27d1eff8e5cb5bc122382062a49d119fbee8e148#27d1eff8e5cb5bc122382062a49d119fbee8e148"
+source = "git+https://github.com/starkware-libs/proving?rev=b083a6a72a36a6ae78d0622f287febeca8eb49a1#b083a6a72a36a6ae78d0622f287febeca8eb49a1"
 dependencies = [
  "blake2",
  "hashbrown 0.17.1",
@@ -685,7 +685,7 @@ dependencies = [
 [[package]]
 name = "circuits-stark-verifier"
 version = "2.4.0"
-source = "git+https://github.com/starkware-libs/proving?rev=27d1eff8e5cb5bc122382062a49d119fbee8e148#27d1eff8e5cb5bc122382062a49d119fbee8e148"
+source = "git+https://github.com/starkware-libs/proving?rev=b083a6a72a36a6ae78d0622f287febeca8eb49a1#b083a6a72a36a6ae78d0622f287febeca8eb49a1"
 dependencies = [
  "circuits",
  "hashbrown 0.17.1",
@@ -3391,7 +3391,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 [[package]]
 name = "stwo"
 version = "2.4.0"
-source = "git+https://github.com/starkware-libs/proving?rev=27d1eff8e5cb5bc122382062a49d119fbee8e148#27d1eff8e5cb5bc122382062a49d119fbee8e148"
+source = "git+https://github.com/starkware-libs/proving?rev=b083a6a72a36a6ae78d0622f287febeca8eb49a1#b083a6a72a36a6ae78d0622f287febeca8eb49a1"
 dependencies = [
  "blake2",
  "blake3",
@@ -3419,7 +3419,7 @@ dependencies = [
 [[package]]
 name = "stwo-cairo-common"
 version = "2.4.0"
-source = "git+https://github.com/starkware-libs/proving?rev=27d1eff8e5cb5bc122382062a49d119fbee8e148#27d1eff8e5cb5bc122382062a49d119fbee8e148"
+source = "git+https://github.com/starkware-libs/proving?rev=b083a6a72a36a6ae78d0622f287febeca8eb49a1#b083a6a72a36a6ae78d0622f287febeca8eb49a1"
 dependencies = [
  "bytemuck",
  "itertools 0.12.1",
@@ -3438,7 +3438,7 @@ dependencies = [
 [[package]]
 name = "stwo-cairo-serialize"
 version = "2.4.0"
-source = "git+https://github.com/starkware-libs/proving?rev=27d1eff8e5cb5bc122382062a49d119fbee8e148#27d1eff8e5cb5bc122382062a49d119fbee8e148"
+source = "git+https://github.com/starkware-libs/proving?rev=b083a6a72a36a6ae78d0622f287febeca8eb49a1#b083a6a72a36a6ae78d0622f287febeca8eb49a1"
 dependencies = [
  "starknet-types-core",
  "stwo",
@@ -3448,7 +3448,7 @@ dependencies = [
 [[package]]
 name = "stwo-cairo-serialize-derive"
 version = "2.4.0"
-source = "git+https://github.com/starkware-libs/proving?rev=27d1eff8e5cb5bc122382062a49d119fbee8e148#27d1eff8e5cb5bc122382062a49d119fbee8e148"
+source = "git+https://github.com/starkware-libs/proving?rev=b083a6a72a36a6ae78d0622f287febeca8eb49a1#b083a6a72a36a6ae78d0622f287febeca8eb49a1"
 dependencies = [
  "quote",
  "syn 2.0.119",
@@ -3457,7 +3457,7 @@ dependencies = [
 [[package]]
 name = "stwo-cairo-utils"
 version = "2.4.0"
-source = "git+https://github.com/starkware-libs/proving?rev=27d1eff8e5cb5bc122382062a49d119fbee8e148#27d1eff8e5cb5bc122382062a49d119fbee8e148"
+source = "git+https://github.com/starkware-libs/proving?rev=b083a6a72a36a6ae78d0622f287febeca8eb49a1#b083a6a72a36a6ae78d0622f287febeca8eb49a1"
 dependencies = [
  "env_logger",
  "log",
@@ -3468,7 +3468,7 @@ dependencies = [
 [[package]]
 name = "stwo-constraint-framework"
 version = "2.4.0"
-source = "git+https://github.com/starkware-libs/proving?rev=27d1eff8e5cb5bc122382062a49d119fbee8e148#27d1eff8e5cb5bc122382062a49d119fbee8e148"
+source = "git+https://github.com/starkware-libs/proving?rev=b083a6a72a36a6ae78d0622f287febeca8eb49a1#b083a6a72a36a6ae78d0622f287febeca8eb49a1"
 dependencies = [
  "hashbrown 0.17.1",
  "itertools 0.12.1",
