@@ -25,10 +25,11 @@
 
 use circuits::context::{Context, FinalizedContext};
 use circuits::ivalue::{IValue, NoValue};
+use circuits::utils::le_u32s_from_bytes;
 use circuits::wrappers::U32_N_BYTES;
 use starknet_pq_ledger_core::authorization::TX_AUTHORIZATION_CONTEXT;
 use starknet_pq_ledger_core::domain_tags::{ADDRESS_TAG, AUTHORIZATION_LIST_TAG};
-use starknet_pq_ledger_core::slh_dsa::{SMALL_128, pure_message};
+use starknet_pq_ledger_core::slh_dsa::{N, SMALL_128, pure_message};
 use starknet_pq_ledger_core::{DIGEST_BYTES, Encode, SignatureScheme};
 use stwo::core::fields::qm31::QM31;
 
@@ -39,16 +40,23 @@ use crate::ledger_hash::ledger_hash;
 use crate::slh_circuit::{KeyWords, verify_blake2s_signature};
 use crate::tx_signature::TxSignature;
 
-/// Bytes of an SLH-BLAKE2s-128s public key: PK.seed || PK.root.
-const PUBLIC_KEY_BYTES: usize = 32;
+/// Bytes of an SLH-BLAKE2s-128s public key: PK.seed || PK.root, n bytes each.
+const PUBLIC_KEY_BYTES: usize = 2 * N;
 
-/// One entry's witness: the entry itself, and the key and signature that make it true.
+/// Bytes of an SLH-BLAKE2s-128s signature.
+const SIGNATURE_BYTES: usize = SMALL_128.signature_bytes();
+
+/// Words of an SLH-BLAKE2s-128s signature.
+const SIGNATURE_WORDS: usize = SIGNATURE_BYTES / U32_N_BYTES;
+
+/// One entry's witness: the entry itself, and the key and signature that make it true, the
+/// signature as the little-endian words the circuit reads it in.
 #[derive(Clone)]
 pub(crate) struct AuthorizationWitness {
     pub tx_hash: [u8; DIGEST_BYTES],
     pub key_hash: [u8; DIGEST_BYTES],
     pub public_key: [u8; PUBLIC_KEY_BYTES],
-    pub signature_words: Vec<u32>,
+    pub signature_words: [u32; SIGNATURE_WORDS],
 }
 
 impl AuthorizationWitness {
@@ -60,6 +68,11 @@ impl AuthorizationWitness {
             SignatureScheme::SlhBlake2s128s,
             "the circuit verifies SLH-BLAKE2s-128s only"
         );
+        let signature_bytes: [u8; SIGNATURE_BYTES] = authorization
+            .signature()
+            .as_bytes()
+            .try_into()
+            .expect("an SLH-BLAKE2s-128s signature is 7,856 bytes");
         Self {
             tx_hash: signature.tx_hash.0.0,
             key_hash: authorization.public_key().key_hash().0.0,
@@ -68,14 +81,7 @@ impl AuthorizationWitness {
                 .as_bytes()
                 .try_into()
                 .expect("an SLH-BLAKE2s-128s key is 32 bytes"),
-            signature_words: authorization
-                .signature()
-                .as_bytes()
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|chunk| u32::from_le_bytes(*chunk))
-                .collect(),
+            signature_words: le_u32s_from_bytes(signature_bytes),
         }
     }
 
@@ -85,7 +91,7 @@ impl AuthorizationWitness {
             tx_hash: [0; DIGEST_BYTES],
             key_hash: [0; DIGEST_BYTES],
             public_key: [0; PUBLIC_KEY_BYTES],
-            signature_words: vec![0; SMALL_128.signature_bytes() / U32_N_BYTES],
+            signature_words: [0; SIGNATURE_WORDS],
         }
     }
 }

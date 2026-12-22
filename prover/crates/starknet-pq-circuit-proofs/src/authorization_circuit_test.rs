@@ -66,9 +66,9 @@ fn test_another_key_under_an_entry_fails_the_circuit() {
     let witnesses = signed_witnesses(2);
     let mut swapped = witnesses.clone();
     swapped[0].public_key = witnesses[1].public_key;
-    swapped[0].signature_words = witnesses[1].signature_words.clone();
+    swapped[0].signature_words = witnesses[1].signature_words;
     swapped[1].public_key = witnesses[0].public_key;
-    swapped[1].signature_words = witnesses[0].signature_words.clone();
+    swapped[1].signature_words = witnesses[0].signature_words;
     assert!(!holds(&swapped).is_circuit_valid());
 }
 
