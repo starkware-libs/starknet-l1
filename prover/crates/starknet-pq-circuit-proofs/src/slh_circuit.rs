@@ -16,8 +16,9 @@
 use circuits::blake::blake2s_u32s;
 use circuits::context::{Context, Var};
 use circuits::ivalue::{IValue, qm31_from_u32s};
-use circuits::ops::{add, cond_flip, eq, guess, mul, sub};
-use circuits::wrappers::U32Wrapper;
+use circuits::ops::{add, cond_flip_u32, eq, guess, mul, sub};
+use circuits::utils::le_u32s_from_bytes;
+use circuits::wrappers::{U32_N_BYTES, U32Wrapper};
 use starknet_pq_ledger_core::hash::domain_prefix;
 use starknet_pq_ledger_core::slh_blake2s::{
     ADRS_WORDS, F_TAG, H_MSG_MGF1_TAG, H_MSG_TAG, H_TAG, T_TAG,
@@ -26,13 +27,13 @@ use starknet_pq_ledger_core::slh_dsa::{AdrsType, FAST_128, LEN, LEN1, N, Params,
 use starknet_pq_ledger_core::{DIGEST_BYTES, DomainTag};
 
 use crate::byte_wires::{
-    Byte, Message, WORD_BYTES, Word, assert_bit, assert_equal_words, bits, constant_bytes,
-    constant_word, from_bits, pack_limbs, small_word, word_bits, word_from_bits, word_limbs, words,
+    Byte, Message, Word, assert_bit, assert_equal_words, bits, constant_bytes, from_bits,
+    pack_limbs, small_word, word_bits, word_from_bits, word_limbs, words,
 };
 use crate::slh_sha2::{self, Sha2Hashes};
 
 /// Words of an n-byte node.
-pub const NODE_WORDS: usize = N / WORD_BYTES;
+pub const NODE_WORDS: usize = N / U32_N_BYTES;
 
 /// An n-byte node as words.
 pub type NodeWords = [Word; NODE_WORDS];
@@ -55,13 +56,16 @@ impl KeyWords {
     }
 }
 
+/// Words of the ledger hash's framing of an 8-byte tag: the tag's length, then the tag.
+const TAG_PREFIX_WORDS: usize = 3;
+
 /// The tweakable hash functions F, H and T_l of the BLAKE2s instantiation, with their constant
 /// prefixes: the circuit's `Blake2sSlh`, under one PK.seed.
 struct Blake2sHashes {
     pk_seed: NodeWords,
-    f_prefix: Vec<Word>,
-    h_prefix: Vec<Word>,
-    t_prefix: Vec<Word>,
+    f_prefix: [Word; TAG_PREFIX_WORDS],
+    h_prefix: [Word; TAG_PREFIX_WORDS],
+    t_prefix: [Word; TAG_PREFIX_WORDS],
 }
 
 impl Blake2sHashes {
@@ -88,7 +92,7 @@ impl Blake2sHashes {
         for value in values {
             message.extend_from_slice(value);
         }
-        let num_bytes = message.len() * WORD_BYTES;
+        let num_bytes = message.len() * U32_N_BYTES;
         let digest = blake2s_u32s(context, message, num_bytes);
         std::array::from_fn(|index| digest.0[index])
     }
@@ -159,20 +163,16 @@ impl Hashes {
     }
 }
 
-/// The ledger hash's framing of `tag` as constant words: 8-byte tags make it three.
-fn tag_words<Value: IValue>(context: &mut Context<Value>, tag: DomainTag) -> Vec<Word> {
-    let prefix = domain_prefix(tag);
-    assert_eq!(
-        prefix.len() % WORD_BYTES,
-        0,
-        "8-byte tags frame to whole words"
-    );
-    prefix
-        .as_chunks::<WORD_BYTES>()
-        .0
-        .iter()
-        .map(|chunk| constant_word(context, u32::from_le_bytes(*chunk)))
-        .collect()
+/// The ledger hash's framing of `tag`, an 8-byte tag, as constant words.
+fn tag_words<Value: IValue>(
+    context: &mut Context<Value>,
+    tag: DomainTag,
+) -> [Word; TAG_PREFIX_WORDS] {
+    let prefix: [u8; U32_N_BYTES * TAG_PREFIX_WORDS] = domain_prefix(tag)
+        .try_into()
+        .expect("8-byte tags frame to three words");
+    let words: [u32; TAG_PREFIX_WORDS] = le_u32s_from_bytes(prefix);
+    words.map(|word| Word::const_u32(context, word))
 }
 
 /// The address words that do not change along a tree: the first word, layer | type << 16, and
@@ -189,7 +189,7 @@ impl TreeAddress {
         kind: AdrsType,
         tree: [Word; 2],
     ) -> Self {
-        let first = constant_word(context, u32::from(layer) | ((kind as u32) << 16));
+        let first = Word::const_u32(context, u32::from(layer) | ((kind as u32) << 16));
         Self { first, tree }
     }
 
@@ -264,7 +264,7 @@ fn verify_signature<Value: IValue>(
 ) {
     assert_eq!(
         signature.len(),
-        params.signature_bytes() / WORD_BYTES,
+        params.signature_bytes() / U32_N_BYTES,
         "a whole signature"
     );
     let (signature, []) = signature.as_chunks::<NODE_WORDS>() else {
@@ -322,7 +322,7 @@ fn h_msg<Value: IValue>(
         block.push_bytes(context, &constant_bytes(&counter.to_be_bytes()));
         output.extend(block.hash(context).0);
     }
-    output.truncate(params.digest_bytes.div_ceil(WORD_BYTES));
+    output.truncate(params.digest_bytes.div_ceil(U32_N_BYTES));
     output
 }
 
@@ -349,8 +349,8 @@ fn split_digest<Value: IValue>(
     // Bit `position` of the stream: byte position / 8, from its most significant bit.
     let stream_bit = |position: usize| -> Var {
         let byte = position / 8;
-        let bit_in_word = 8 * (byte % WORD_BYTES) + 7 - position % 8;
-        digest_bits[byte / WORD_BYTES][bit_in_word]
+        let bit_in_word = 8 * (byte % U32_N_BYTES) + 7 - position % 8;
+        digest_bits[byte / U32_N_BYTES][bit_in_word]
     };
     // Each FORS index is a run of a bits, read least significant bit first.
     let fors_height = params.fors_height;
@@ -408,7 +408,7 @@ fn fors_pk_from_sig<Value: IValue>(
             let adrs = tree_address.with(pair, small_word(leaf_position));
             let mut node = hashes.f(context, &adrs, secret);
             for (height, sibling) in auth.iter().enumerate() {
-                let (left, right) = ordered(context, index_bits[height], &node, sibling);
+                let (left, right) = cond_flip_node(context, index_bits[height], &node, sibling);
                 // The parent's index: tree_index · 2^(a − height − 1) + (index >> (height + 1)).
                 let parent_base =
                     constant(context, tree_index << (params.fors_height - height - 1));
@@ -496,7 +496,7 @@ fn xmss_pk_from_sig<Value: IValue>(
     let tree_address = TreeAddress::new(context, layer, AdrsType::Tree, tree);
     let zero = context.zero();
     for (height, sibling) in auth.iter().enumerate() {
-        let (left, right) = ordered(context, leaf_bits[height], &node, sibling);
+        let (left, right) = cond_flip_node(context, leaf_bits[height], &node, sibling);
         let parent_index = from_bits(context, &leaf_bits[height + 1..]);
         let parent_height = constant(context, height + 1);
         let pair = pack_limbs(context, zero, parent_height);
@@ -560,7 +560,7 @@ fn chain<Value: IValue>(
 }
 
 /// `(node, sibling)` if `node_is_right` is 0, `(sibling, node)` if it is 1: the children in order.
-fn ordered<Value: IValue>(
+fn cond_flip_node<Value: IValue>(
     context: &mut Context<Value>,
     node_is_right: Var,
     node: &NodeWords,
@@ -569,14 +569,8 @@ fn ordered<Value: IValue>(
     let mut left = *node;
     let mut right = *sibling;
     for index in 0..NODE_WORDS {
-        let (first, second) = cond_flip(
-            context,
-            node_is_right,
-            *node[index].raw(),
-            *sibling[index].raw(),
-        );
-        left[index] = U32Wrapper::new_unsafe(first);
-        right[index] = U32Wrapper::new_unsafe(second);
+        (left[index], right[index]) =
+            cond_flip_u32(context, node_is_right, node[index], sibling[index]);
     }
     (left, right)
 }

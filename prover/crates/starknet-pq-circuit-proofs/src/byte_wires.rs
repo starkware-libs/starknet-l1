@@ -9,11 +9,8 @@ use circuits::context::{Context, Var};
 use circuits::hash::HashValue;
 use circuits::ivalue::{IValue, qm31_from_u32s};
 use circuits::ops::{Guess, add, eq, guess, mul};
-use circuits::wrappers::{U16Wrapper, U32Wrapper};
+use circuits::wrappers::{U16Wrapper, U32_N_BYTES, U32Wrapper};
 use stwo::core::fields::qm31::QM31;
-
-/// Bytes per message word of the in-circuit BLAKE2s.
-pub const WORD_BYTES: usize = 4;
 
 /// A `u32` word wire.
 pub type Word = U32Wrapper<Var>;
@@ -63,15 +60,10 @@ pub fn guess_words<Value: IValue>(context: &mut Context<Value>, values: &[u32]) 
         .collect()
 }
 
-/// The constant word `value`.
-pub fn constant_word<Value: IValue>(context: &mut Context<Value>, value: u32) -> Word {
-    U32Wrapper::const_u32(context, value)
-}
-
 /// The word with limbs `low` and `high`, each a field element below `2^16`: `low + high · i`.
 pub fn pack_limbs<Value: IValue>(context: &mut Context<Value>, low: Var, high: Var) -> Word {
-    let i = context.constant(qm31_from_u32s(0, 1, 0, 0));
-    let high_part = mul(context, high, i);
+    let imaginary_unit = context.i();
+    let high_part = mul(context, high, imaginary_unit);
     U32Wrapper::new_unsafe(add(context, low, high_part))
 }
 
@@ -158,9 +150,9 @@ pub fn word_from_bits<Value: IValue>(context: &mut Context<Value>, bits: &[Var])
 /// Packs `bytes` into little-endian 32-bit words, the last zero-padded.
 pub fn words<Value: IValue>(context: &mut Context<Value>, bytes: &[Byte]) -> Vec<Word> {
     bytes
-        .chunks(WORD_BYTES)
+        .chunks(U32_N_BYTES)
         .map(|chunk| {
-            let mut word = [Byte::Constant(0); WORD_BYTES];
+            let mut word = [Byte::Constant(0); U32_N_BYTES];
             word[..chunk.len()].copy_from_slice(chunk);
             word_from_bytes(context, word)
         })
@@ -170,7 +162,7 @@ pub fn words<Value: IValue>(context: &mut Context<Value>, bytes: &[Byte]) -> Vec
 /// The word of four little-endian bytes.
 pub fn word_from_bytes<Value: IValue>(
     context: &mut Context<Value>,
-    [byte_0, byte_1, byte_2, byte_3]: [Byte; WORD_BYTES],
+    [byte_0, byte_1, byte_2, byte_3]: [Byte; U32_N_BYTES],
 ) -> Word {
     if let [
         Byte::Constant(value_0),
@@ -179,7 +171,7 @@ pub fn word_from_bytes<Value: IValue>(
         Byte::Constant(value_3),
     ] = [byte_0, byte_1, byte_2, byte_3]
     {
-        return constant_word(
+        return Word::const_u32(
             context,
             u32::from_le_bytes([value_0, value_1, value_2, value_3]),
         );
@@ -233,7 +225,7 @@ impl Message {
     pub fn push_bytes<Value: IValue>(&mut self, context: &mut Context<Value>, bytes: &[Byte]) {
         self.num_bytes += bytes.len();
         self.pending_bytes.extend_from_slice(bytes);
-        let num_whole = self.pending_bytes.len() / WORD_BYTES * WORD_BYTES;
+        let num_whole = self.pending_bytes.len() / U32_N_BYTES * U32_N_BYTES;
         let whole: Vec<Byte> = self.pending_bytes.drain(..num_whole).collect();
         let packed = words(context, &whole);
         self.words.extend(packed);
@@ -245,7 +237,7 @@ impl Message {
             self.pending_bytes.is_empty(),
             "words start on a word boundary"
         );
-        self.num_bytes += words.len() * WORD_BYTES;
+        self.num_bytes += words.len() * U32_N_BYTES;
         self.words.extend_from_slice(words);
     }
 

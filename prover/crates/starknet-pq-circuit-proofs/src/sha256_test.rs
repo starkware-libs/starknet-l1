@@ -6,12 +6,12 @@ use circuits::ivalue::IValue;
 use stwo::core::fields::qm31::QM31;
 
 use super::{INITIAL_STATE, compress, sum};
-use crate::byte_wires::{Word, constant_word, guess_words};
+use crate::byte_wires::{Word, guess_words};
 
 #[test]
 fn test_sha256_of_abc_and_a_changed_output_wire() {
     let mut context = Context::<QM31>::default();
-    let state = INITIAL_STATE.map(|word| constant_word(&mut context, word));
+    let state = INITIAL_STATE.map(|word| Word::const_u32(&mut context, word));
     let mut block = [0; 16];
     block[0] = 0x61626380;
     block[15] = 24;
@@ -35,7 +35,7 @@ fn test_sha256_of_abc_and_a_changed_output_wire() {
 #[test]
 fn test_sha256_chains_two_blocks_for_the_56_byte_vector() {
     let mut context = Context::<QM31>::default();
-    let state = INITIAL_STATE.map(|word| constant_word(&mut context, word));
+    let state = INITIAL_STATE.map(|word| Word::const_u32(&mut context, word));
     let mut first_block = [0_u8; 64];
     first_block[..56].copy_from_slice(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq");
     first_block[56] = 0x80;

@@ -25,6 +25,7 @@
 
 use circuits::context::{Context, FinalizedContext};
 use circuits::ivalue::{IValue, NoValue};
+use circuits::wrappers::U32_N_BYTES;
 use starknet_pq_ledger_core::authorization::TX_AUTHORIZATION_CONTEXT;
 use starknet_pq_ledger_core::domain_tags::{ADDRESS_TAG, AUTHORIZATION_LIST_TAG};
 use starknet_pq_ledger_core::slh_dsa::{SMALL_128, pure_message};
@@ -32,7 +33,7 @@ use starknet_pq_ledger_core::{DIGEST_BYTES, Encode, SignatureScheme};
 use stwo::core::fields::qm31::QM31;
 
 use crate::byte_wires::{
-    Byte, WORD_BYTES, assert_equal_words, constant_bytes, guess_bytes, guess_words, words,
+    Byte, assert_equal_words, constant_bytes, guess_bytes, guess_words, words,
 };
 use crate::ledger_hash::ledger_hash;
 use crate::slh_circuit::{KeyWords, verify_blake2s_signature};
@@ -84,7 +85,7 @@ impl AuthorizationWitness {
             tx_hash: [0; DIGEST_BYTES],
             key_hash: [0; DIGEST_BYTES],
             public_key: [0; PUBLIC_KEY_BYTES],
-            signature_words: vec![0; SMALL_128.signature_bytes() / WORD_BYTES],
+            signature_words: vec![0; SMALL_128.signature_bytes() / U32_N_BYTES],
         }
     }
 }

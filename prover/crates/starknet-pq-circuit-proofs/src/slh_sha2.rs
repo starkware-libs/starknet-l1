@@ -4,12 +4,11 @@
 use circuits::context::Context;
 use circuits::ivalue::IValue;
 use circuits::ops::eq;
+use circuits::wrappers::U32_N_BYTES;
 use starknet_pq_ledger_core::slh_blake2s::ADRS_WORDS;
 use starknet_pq_ledger_core::slh_dsa::{N, Params};
 
-use crate::byte_wires::{
-    Byte, WORD_BYTES, Word, constant_bytes, constant_word, guess_bytes, word_from_bytes, words,
-};
+use crate::byte_wires::{Byte, Word, constant_bytes, guess_bytes, word_from_bytes, words};
 use crate::sha256::{DIGEST_BYTES, INITIAL_STATE, compress};
 use crate::slh_circuit::{KeyWords, NodeWords};
 
@@ -25,7 +24,7 @@ impl Sha2Hashes {
     pub(crate) fn new<Value: IValue>(context: &mut Context<Value>, seed: &NodeWords) -> Self {
         let mut block = little_endian_bytes(context, seed);
         block.resize(BLOCK_BYTES, Byte::Constant(0));
-        let initial = INITIAL_STATE.map(|word| constant_word(context, word));
+        let initial = INITIAL_STATE.map(|word| Word::const_u32(context, word));
         let seeded = compress_block(context, initial, &block);
         Self { seeded }
     }
@@ -108,7 +107,7 @@ fn sha256<Value: IValue>(
     }
     input.extend(constant_bytes(&bit_length.to_be_bytes()));
     let mut state =
-        seeded.unwrap_or_else(|| INITIAL_STATE.map(|word| constant_word(context, word)));
+        seeded.unwrap_or_else(|| INITIAL_STATE.map(|word| Word::const_u32(context, word)));
     let (blocks, remainder) = input.as_chunks::<BLOCK_BYTES>();
     assert!(remainder.is_empty(), "the padding ends on a block");
     for block in blocks {
@@ -125,9 +124,9 @@ fn compress_block<Value: IValue>(
     state: [Word; 8],
     block: &[Byte],
 ) -> [Word; 8] {
-    let (chunks, remainder) = block.as_chunks::<WORD_BYTES>();
+    let (chunks, remainder) = block.as_chunks::<U32_N_BYTES>();
     assert!(remainder.is_empty());
-    assert_eq!(chunks.len(), BLOCK_BYTES / WORD_BYTES);
+    assert_eq!(chunks.len(), BLOCK_BYTES / U32_N_BYTES);
     let message = std::array::from_fn(|index| {
         let mut bytes = chunks[index];
         bytes.reverse();
@@ -144,7 +143,7 @@ fn little_endian_bytes<Value: IValue>(context: &mut Context<Value>, values: &[Wo
 }
 
 /// Constrain each byte to its range and bind all four to the source word.
-fn word_bytes<Value: IValue>(context: &mut Context<Value>, word: Word) -> [Byte; WORD_BYTES] {
+fn word_bytes<Value: IValue>(context: &mut Context<Value>, word: Word) -> [Byte; U32_N_BYTES] {
     // Context appends constants in wire allocation order. Match the wire itself,
     // never its witness value, so building without values gives the same circuit.
     let constants = context.constants();

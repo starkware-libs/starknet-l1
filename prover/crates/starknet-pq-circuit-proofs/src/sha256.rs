@@ -9,7 +9,7 @@ use circuits::context::{Context, Var};
 use circuits::ivalue::{IValue, qm31_from_u32s};
 use circuits::ops::{Guess, add, eq, guess, mul, pointwise_mul, sub};
 
-use crate::byte_wires::{Word, bits, constant_word, pack_limbs};
+use crate::byte_wires::{Word, bits, pack_limbs};
 
 /// SHA-256 starts the first block with these eight words (FIPS 180-4 section 5.3.3).
 pub const INITIAL_STATE: [u32; 8] = [
@@ -51,7 +51,7 @@ pub fn compress<Value: IValue>(
     }
 
     let mut working_state = state;
-    let zero = constant_word(context, 0);
+    let zero = Word::const_u32(context, 0);
     for (constant, word) in ROUND_CONSTANTS.into_iter().zip(schedule) {
         let [a, b, c, d, e, f, g, h] = working_state;
         let sigma1 = big_sigma(context, e, 6, 11, 25);
@@ -59,7 +59,7 @@ pub fn compress<Value: IValue>(
         let difference = triple_xor(context, f, g, zero);
         let selected_bits = majority(context, e, difference, zero);
         let choice = triple_xor(context, g, selected_bits, zero);
-        let round_constant = constant_word(context, constant);
+        let round_constant = Word::const_u32(context, constant);
         let sigma0 = big_sigma(context, a, 2, 13, 22);
         let majority = majority(context, a, b, c);
         // Fold T1 and T2 into the two final sums. Only their low 32 bits matter.
@@ -107,7 +107,7 @@ fn sum<Value: IValue>(context: &mut Context<Value>, terms: &[Word]) -> Word {
     let base = context.constant(qm31_from_u32s(1 << 16, 0, 0, 0));
     let overflow = mul(context, base, *carries.raw());
     let right = add(context, *result.raw(), overflow);
-    let imaginary_unit = context.constant(qm31_from_u32s(0, 1, 0, 0));
+    let imaginary_unit = context.i();
     let carry_in = mul(context, imaginary_unit, low_carry);
     let left = add(context, total, carry_in);
     eq(context, left, right);
@@ -136,7 +136,7 @@ fn majority<Value: IValue>(context: &mut Context<Value>, a: Word, b: Word, c: Wo
 fn swap_limbs<Value: IValue>(context: &mut Context<Value>, word: Var) -> Var {
     let signs = context.constant(qm31_from_u32s(1, 0, 0, 0) - qm31_from_u32s(0, 1, 0, 0));
     let conjugate = pointwise_mul(context, word, signs);
-    let imaginary_unit = context.constant(qm31_from_u32s(0, 1, 0, 0));
+    let imaginary_unit = context.i();
     mul(context, conjugate, imaginary_unit)
 }
 
@@ -153,8 +153,8 @@ fn rotate_right<Value: IValue>(context: &mut Context<Value>, word: Word, count: 
         };
     }
     let mask = (1_u32 << shift) - 1;
-    let mask_word = constant_word(context, mask | (mask << 16));
-    let zero = constant_word(context, 0);
+    let mask_word = Word::const_u32(context, mask | (mask << 16));
+    let zero = Word::const_u32(context, 0);
     let low_bits = majority(context, word, mask_word, zero);
     let upper_bits = sub(context, *word.raw(), *low_bits.raw());
     // In M31, 2^(31-shift) is the inverse of 2^shift. The mask makes division exact.
@@ -195,8 +195,8 @@ fn small_sigma<Value: IValue>(
     let left = rotate_right(context, word, first);
     let middle = rotate_right(context, word, second);
     let rotation = rotate_right(context, word, shift);
-    let keep = constant_word(context, u32::MAX >> shift);
-    let zero = constant_word(context, 0);
+    let keep = Word::const_u32(context, u32::MAX >> shift);
+    let zero = Word::const_u32(context, 0);
     let right = majority(context, rotation, keep, zero);
     triple_xor(context, left, middle, right)
 }
