@@ -14,7 +14,9 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use starknet_pq_devnet::chain_params::{ChainParams, DEFAULT_FEE_PARAMS, reward_address};
+use starknet_pq_devnet::chain_params::{
+    ChainParams, DEFAULT_FEE_PARAMS, FundedAccounts, reward_address,
+};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_ledger_core::Address;
@@ -105,11 +107,14 @@ where
 
 /// The head and the records of the funded accounts and the producer's reward account. Only
 /// for a node whose head stands still.
-async fn snapshot(node: &DevnetProducer) -> (ChainHead, Vec<AccountRecord>) {
+async fn snapshot(
+    node: &DevnetProducer,
+    devnet_accounts: &FundedAccounts,
+) -> (ChainHead, Vec<AccountRecord>) {
     let head = node.handle().head().await.unwrap();
     let mut accounts = Vec::new();
-    for index in 0..node.accounts.len() {
-        let address = node.accounts.address(index);
+    for index in 0..devnet_accounts.len() {
+        let address = devnet_accounts.address(index);
         accounts.push(node.handle().account(address).await.unwrap());
     }
     for index in 0..8 {
@@ -132,6 +137,7 @@ fn confirmed(tx_simulator: &TxSimulator) -> u64 {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_restarted_producer_continues_from_its_stored_head_and_state() {
+    let devnet_accounts = FundedAccounts::new(&PARAMS);
     let directory = TempDir::new().unwrap();
     let producer_dir = directory.path().join("producer");
     let tx_simulator_dir = directory.path().join("tx-simulator");
@@ -159,7 +165,7 @@ async fn a_restarted_producer_continues_from_its_stored_head_and_state() {
 
     // Second run, alone and without mining: the head and the state come from the disk.
     let restarted = launch(&config(vec![], Some(&producer_dir))).await.unwrap();
-    let (head, accounts) = snapshot(&restarted).await;
+    let (head, accounts) = snapshot(&restarted, &devnet_accounts).await;
     assert!(
         head.height >= seen_head.height,
         "{head:?} is behind {seen_head:?}"
@@ -181,7 +187,7 @@ async fn a_restarted_producer_continues_from_its_stored_head_and_state() {
     // state holds every transaction the transaction simulator saw confirmed, each of which raised
     // its account's nonce by one. They need not be of different accounts: an account's urgent order
     // goes before the other accounts' turns.
-    let num_transactions: u64 = accounts[restarted.accounts.len()..]
+    let num_transactions: u64 = accounts[devnet_accounts.len()..]
         .iter()
         .map(|record| *record.nonce)
         .sum();
@@ -204,7 +210,10 @@ async fn a_restarted_producer_continues_from_its_stored_head_and_state() {
         verifier.handle().head().await.unwrap() == head
     })
     .await;
-    assert_eq!(snapshot(&verifier).await, (head, accounts.clone()));
+    assert_eq!(
+        snapshot(&verifier, &devnet_accounts).await,
+        (head, accounts.clone())
+    );
     verifier.shutdown().await;
     restarted.shutdown().await;
 
@@ -288,6 +297,7 @@ async fn a_restarted_producer_continues_from_its_stored_head_and_state() {
 async fn common_snapshot(
     first: &DevnetProducer,
     second: &DevnetProducer,
+    devnet_accounts: &FundedAccounts,
 ) -> (ChainHead, Vec<AccountRecord>, Vec<AccountRecord>) {
     let workers: Vec<_> = (0..8)
         .map(|index| PARAMS.worker_key(0, index).address())
@@ -295,8 +305,9 @@ async fn common_snapshot(
     let started = Instant::now();
     loop {
         let before = first.handle().head().await.unwrap();
-        let (second_head, second_accounts) = moving_snapshot(second, &workers).await;
-        let (first_head, first_accounts) = moving_snapshot(first, &workers).await;
+        let (second_head, second_accounts) =
+            moving_snapshot(second, devnet_accounts, &workers).await;
+        let (first_head, first_accounts) = moving_snapshot(first, devnet_accounts, &workers).await;
         if before == first_head && first_head == second_head {
             return (first_head, first_accounts, second_accounts);
         }
@@ -311,13 +322,14 @@ async fn common_snapshot(
 /// [`snapshot`] of a node whose head moves: read again until the head stood still meanwhile.
 async fn moving_snapshot(
     node: &DevnetProducer,
+    devnet_accounts: &FundedAccounts,
     workers: &[Address],
 ) -> (ChainHead, Vec<AccountRecord>) {
     loop {
         let head = node.handle().head().await.unwrap();
         let mut accounts = Vec::new();
-        for index in 0..node.accounts.len() {
-            let address = node.accounts.address(index);
+        for index in 0..devnet_accounts.len() {
+            let address = devnet_accounts.address(index);
             accounts.push(node.handle().account(address).await.unwrap());
         }
         for &address in workers {
@@ -339,6 +351,7 @@ async fn moving_snapshot(
 /// nobody to send to while it is down, dials it again, and its payments are included again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_producer_restarted_while_another_mines_catches_up_and_mines_again() {
+    let devnet_accounts = FundedAccounts::new(&PARAMS);
     let directory = TempDir::new().unwrap();
     let restarted_dir = directory.path().join("restarted");
 
@@ -409,7 +422,8 @@ async fn a_producer_restarted_while_another_mines_catches_up_and_mines_again() {
         confirmed(&tx_simulator) >= sent_before_restart + 3
     })
     .await;
-    let (head, running_accounts, restarted_accounts) = common_snapshot(&running, &second_run).await;
+    let (head, running_accounts, restarted_accounts) =
+        common_snapshot(&running, &second_run, &devnet_accounts).await;
     assert!(head.height > rejoined_at);
     assert_eq!(running_accounts, restarted_accounts);
     // The block it stopped at is still part of what it stores.

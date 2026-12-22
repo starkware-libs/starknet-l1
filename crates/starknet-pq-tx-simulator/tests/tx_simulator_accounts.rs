@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use starknet_pq_devnet::chain_params::{
-    ChainParams, DEFAULT_FEE_PARAMS, FUNDED_BALANCE, reward_address,
+    ChainParams, DEFAULT_FEE_PARAMS, FUNDED_BALANCE, FundedAccounts, reward_address,
 };
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
@@ -85,6 +85,7 @@ async fn wait_for(simulator: &TxSimulator, num_active_accounts: usize, confirmed
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_two_simulators_fund_independent_accounts_and_reload_without_a_reset() {
+    let devnet_accounts = FundedAccounts::new(&PARAMS);
     let producer = launch(&config(vec![], true)).await.unwrap();
     let address = producer.handle().local_addr().unwrap();
     let miner = LocalMiner::launch(&producer, reward_address(1))
@@ -110,7 +111,7 @@ async fn test_two_simulators_fund_independent_accounts_and_reload_without_a_rese
         .unwrap();
     wait_for(&first, 3, 4).await;
     wait_for(&second, 3, 4).await;
-    let source = producer.accounts.address(1);
+    let source = devnet_accounts.address(1);
     assert_eq!(
         producer.handle().account(source).await.unwrap().nonce,
         Nonce(2)
@@ -118,7 +119,7 @@ async fn test_two_simulators_fund_independent_accounts_and_reload_without_a_rese
     assert_eq!(
         producer
             .handle()
-            .account(producer.accounts.address(0))
+            .account(devnet_accounts.address(0))
             .await
             .unwrap(),
         AccountRecord {

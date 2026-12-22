@@ -12,7 +12,9 @@
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use starknet_pq_devnet::chain_params::{ChainParams, DEFAULT_FEE_PARAMS, reward_address};
+use starknet_pq_devnet::chain_params::{
+    ChainParams, DEFAULT_FEE_PARAMS, FundedAccounts, reward_address,
+};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_ledger_core::Address;
@@ -97,13 +99,14 @@ where
 /// read before and after to make sure the head did not move in between.
 async fn snapshot(
     producer: &DevnetProducer,
+    devnet_accounts: &FundedAccounts,
     workers: &[Address],
 ) -> (ChainHead, Vec<AccountRecord>) {
     loop {
         let head = producer.handle().head().await.unwrap();
         let mut accounts = Vec::new();
-        for index in 0..producer.accounts.len() {
-            let address = producer.accounts.address(index);
+        for index in 0..devnet_accounts.len() {
+            let address = devnet_accounts.address(index);
             accounts.push(producer.handle().account(address).await.unwrap());
         }
         for &address in workers {
@@ -129,6 +132,7 @@ async fn all_heads_agree_at(producers: &[DevnetProducer], height: Height) -> boo
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn three_producers_converge_on_one_chain_and_one_state() {
+    let devnet_accounts = FundedAccounts::new(&PARAMS);
     let producer_0 = launch(&config(vec![], true)).await.unwrap();
     let addr_0 = producer_0.handle().local_addr().unwrap();
     let producer_1 = launch(&config(vec![addr_0], true)).await.unwrap();
@@ -177,7 +181,7 @@ async fn three_producers_converge_on_one_chain_and_one_state() {
     wait_for("the same state at the same head", || async {
         let mut snapshots = Vec::with_capacity(producers.len());
         for producer in &producers {
-            snapshots.push(snapshot(producer, &workers).await);
+            snapshots.push(snapshot(producer, &devnet_accounts, &workers).await);
         }
         let same_head = snapshots
             .iter()

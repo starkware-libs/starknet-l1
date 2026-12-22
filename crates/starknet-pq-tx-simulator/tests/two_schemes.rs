@@ -4,7 +4,9 @@
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use starknet_pq_devnet::chain_params::{ChainParams, DEFAULT_FEE_PARAMS, reward_address};
+use starknet_pq_devnet::chain_params::{
+    ChainParams, DEFAULT_FEE_PARAMS, FundedAccounts, reward_address,
+};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, api_network_info, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_ledger_core::Height;
@@ -79,7 +81,10 @@ async fn accounts_of_both_schemes_are_funded_in_turn_and_their_payments_included
     let producer = launch(&config(vec![], true)).await.unwrap();
     let producer_addr = producer.handle().local_addr().unwrap();
 
-    let network = api_network_info(&params(), &producer.accounts);
+    let network = api_network_info(
+        &params(),
+        &FundedAccounts::new(&params()).genesis_accounts(),
+    );
     assert_eq!(
         network.schemes,
         [

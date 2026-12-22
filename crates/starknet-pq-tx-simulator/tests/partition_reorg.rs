@@ -16,7 +16,7 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use starknet_pq_devnet::chain_params::{
-    BLOCK_REWARD, ChainParams, DEFAULT_FEE_PARAMS, FUNDED_BALANCE, reward_address,
+    BLOCK_REWARD, ChainParams, DEFAULT_FEE_PARAMS, FUNDED_BALANCE, FundedAccounts, reward_address,
 };
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
@@ -70,11 +70,14 @@ fn config(peers: Vec<SocketAddr>, produce_blocks: bool) -> DevnetConfig {
     }
 }
 
-/// The records of the accounts the genesis state funds, as `producer` holds them.
-async fn funded_accounts(producer: &DevnetProducer) -> Vec<AccountRecord> {
+/// The records of `devnet_accounts`, which the genesis state funds, as `producer` holds them.
+async fn funded_accounts(
+    producer: &DevnetProducer,
+    devnet_accounts: &FundedAccounts,
+) -> Vec<AccountRecord> {
     let mut accounts = Vec::new();
-    for index in 0..producer.accounts.len() {
-        let address = producer.accounts.address(index);
+    for index in 0..devnet_accounts.len() {
+        let address = devnet_accounts.address(index);
         accounts.push(producer.handle().account(address).await.unwrap());
     }
     accounts
@@ -95,6 +98,7 @@ where
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_follower_switches_to_a_heavier_chain_mined_apart_and_reverts_its_state() {
+    let devnet_accounts = FundedAccounts::new(&PARAMS);
     // The first producer mines the transaction simulator's transactions; the follower relays and
     // holds its chain.
     let first_producer = launch(&config(vec![], true)).await.unwrap();
@@ -152,7 +156,7 @@ async fn a_follower_switches_to_a_heavier_chain_mined_apart_and_reverts_its_stat
     );
     // The follower applied the stale blocks: funded accounts spent, and the first producer was
     // paid for every block.
-    let stale_accounts = funded_accounts(&follower).await;
+    let stale_accounts = funded_accounts(&follower, &devnet_accounts).await;
     assert!(stale_accounts.iter().any(|record| *record.nonce > 0));
     let first_reward = follower
         .handle()
@@ -201,7 +205,7 @@ async fn a_follower_switches_to_a_heavier_chain_mined_apart_and_reverts_its_stat
         nonce: Nonce(0),
     };
     assert!(
-        funded_accounts(&follower)
+        funded_accounts(&follower, &devnet_accounts)
             .await
             .iter()
             .all(|record| *record == genesis_record)

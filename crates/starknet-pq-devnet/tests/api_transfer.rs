@@ -16,8 +16,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use starknet_pq_api::hex_param::from_hex;
-use starknet_pq_devnet::chain_params::{CHAIN_ID, ChainParams, FUNDED_BALANCE, reward_address};
-use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, NODE_COMMIT, launch, run};
+use starknet_pq_devnet::chain_params::{
+    CHAIN_ID, ChainParams, FUNDED_BALANCE, FundedAccounts, reward_address,
+};
+use starknet_pq_devnet::devnet_producer::{DevnetConfig, NODE_COMMIT, launch, run};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_ledger_core::domain_tags::{SIGNERS_TAG, TX_LIST_LEAF_TAG};
 use starknet_pq_ledger_core::{
@@ -241,14 +243,27 @@ fn initial_policy_state() -> Value {
 
 /// A transfer of `amount` from the payer to `recipient` at `nonce`, signed with the payer's
 /// key.
-fn transfer(node: &DevnetProducer, nonce: u64, recipient: Address, amount: u128) -> Transaction {
-    signed(node, transfer_body(node, nonce, recipient, amount))
+fn transfer(
+    devnet_accounts: &FundedAccounts,
+    nonce: u64,
+    recipient: Address,
+    amount: u128,
+) -> Transaction {
+    signed(
+        devnet_accounts,
+        transfer_body(devnet_accounts, nonce, recipient, amount),
+    )
 }
 
-fn transfer_body(node: &DevnetProducer, nonce: u64, recipient: Address, amount: u128) -> TxBody {
+fn transfer_body(
+    devnet_accounts: &FundedAccounts,
+    nonce: u64,
+    recipient: Address,
+    amount: u128,
+) -> TxBody {
     TxBody {
         version: TransactionVersion::V1,
-        sender: node.accounts.address(PAYER),
+        sender: devnet_accounts.address(PAYER),
         nonce: Nonce(nonce),
         price: GasPrice(PRICE),
         action: Action::Transfer {
@@ -264,14 +279,13 @@ fn transfer_body(node: &DevnetProducer, nonce: u64, recipient: Address, amount: 
 }
 
 /// `body` signed with the payer's key.
-fn signed(node: &DevnetProducer, body: TxBody) -> Transaction {
-    signed_by(node, PAYER, body)
+fn signed(devnet_accounts: &FundedAccounts, body: TxBody) -> Transaction {
+    signed_by(devnet_accounts, PAYER, body)
 }
 
 /// `body` signed with the key of funded account `account` alone.
-fn signed_by(node: &DevnetProducer, account: usize, body: TxBody) -> Transaction {
-    let owner = node
-        .accounts
+fn signed_by(devnet_accounts: &FundedAccounts, account: usize, body: TxBody) -> Transaction {
+    let owner = devnet_accounts
         .key(account)
         .authorize_tx(&body.tx_hash(PARAMS.network))
         .unwrap();
@@ -312,6 +326,7 @@ async fn wait_for_api_ready(api: SocketAddr) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code() {
+    let devnet_accounts = FundedAccounts::new(&PARAMS);
     let producer = launch(&config(vec![], true)).await.unwrap();
     let producer_addr = producer.handle().local_addr().unwrap();
     let api_node = launch(&config(vec![producer_addr], false)).await.unwrap();
@@ -322,11 +337,11 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
 
     let genesis_hash = to_prefixed_hex(
         PARAMS
-            .genesis_header(api_node.accounts.genesis_accounts())
+            .genesis_header(devnet_accounts.genesis_accounts())
             .hash()
             .as_bytes(),
     );
-    let payer = to_prefixed_hex(api_node.accounts.address(PAYER).as_bytes());
+    let payer = to_prefixed_hex(devnet_accounts.address(PAYER).as_bytes());
     // An address nobody was ever paid at: the transfer creates its record.
     let recipient_address = Address::from([0xab; 32]);
     let recipient = to_prefixed_hex(recipient_address.as_bytes());
@@ -403,7 +418,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     );
 
     // --- Submission reports the pool while the chain still has no inclusion.
-    let paid = transfer(&api_node, 0, recipient_address, AMOUNT);
+    let paid = transfer(&devnet_accounts, 0, recipient_address, AMOUNT);
     let paid_hash = to_prefixed_hex(paid.tx_hash(PARAMS.network).as_bytes());
     let pooled = json!({"hash": paid_hash, "status": "pool"});
     assert_eq!(submit(api, &paid).await["result"], pooled);
@@ -431,7 +446,11 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     // --- Refusals while it waits in the pool, each under its code.
     // The account's next transaction, before this one is included.
     assert_eq!(
-        refused(api, &transfer(&api_node, 1, recipient_address, AMOUNT)).await,
+        refused(
+            api,
+            &transfer(&devnet_accounts, 1, recipient_address, AMOUNT)
+        )
+        .await,
         (
             11,
             "NONCE_TOO_HIGH".to_string(),
@@ -447,7 +466,11 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     );
     // Another transaction at the same nonce that pays no more.
     assert_eq!(
-        refused(api, &transfer(&api_node, 0, recipient_address, AMOUNT + 1)).await,
+        refused(
+            api,
+            &transfer(&devnet_accounts, 0, recipient_address, AMOUNT + 1)
+        )
+        .await,
         (
             26,
             "REPLACEMENT_UNDERPRICED".to_string(),
@@ -457,15 +480,15 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     // The bid fits the price field but exceeds the network maximum.
     let expensive = TxBody {
         price: GasPrice(u128::MAX),
-        ..transfer_body(&api_node, 0, recipient_address, AMOUNT)
+        ..transfer_body(&devnet_accounts, 0, recipient_address, AMOUNT)
     };
     assert_eq!(
-        refused(api, &signed(&api_node, expensive)).await,
+        refused(api, &signed(&devnet_accounts, expensive)).await,
         (13, "PRICE_ABOVE_MAXIMUM".to_string(), Value::Null)
     );
     // A zero amount fails before the pool conflict.
     assert_eq!(
-        refused(api, &transfer(&api_node, 0, recipient_address, 0)).await,
+        refused(api, &transfer(&devnet_accounts, 0, recipient_address, 0)).await,
         (16, "ZERO_TRANSFER_AMOUNT".to_string(), Value::Null)
     );
     // An empty list is valid and competes for the same nonce like any other transfer.
@@ -474,10 +497,10 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             triplet_index: TripletIndex::new(0).unwrap(),
             transfers: Transfers::new(Vec::new()).expect("no transfer is in bounds"),
         },
-        ..transfer_body(&api_node, 0, recipient_address, AMOUNT)
+        ..transfer_body(&devnet_accounts, 0, recipient_address, AMOUNT)
     };
     assert_eq!(
-        refused(api, &signed(&api_node, no_recipient)).await,
+        refused(api, &signed(&devnet_accounts, no_recipient)).await,
         (
             26,
             "REPLACEMENT_UNDERPRICED".to_string(),
@@ -489,10 +512,10 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         action: Action::Alert {
             level: Delay::TwoHours,
         },
-        ..transfer_body(&api_node, 0, recipient_address, AMOUNT)
+        ..transfer_body(&devnet_accounts, 0, recipient_address, AMOUNT)
     };
     assert_eq!(
-        refused(api, &signed(&api_node, alert)).await,
+        refused(api, &signed(&devnet_accounts, alert)).await,
         (8, "ROLE_DISABLED".to_string(), json!({"role":"watcher"}))
     );
     // A valid transaction with one bit of its signature changed: the signature's last byte,
@@ -516,7 +539,8 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     // A replacement of the pooled payment whose signature does not verify is answered for its
     // signature: the refusal of a replacement names the sender's pool transaction, which only
     // the sender's keys may learn.
-    let mut tampered_replacement = transfer(&api_node, 0, recipient_address, AMOUNT + 1).encode();
+    let mut tampered_replacement =
+        transfer(&devnet_accounts, 0, recipient_address, AMOUNT + 1).encode();
     let last_signature_byte = tampered_replacement.len() - 2;
     tampered_replacement[last_signature_byte] ^= 1;
     assert_eq!(
@@ -534,7 +558,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     );
     // One the state refuses is answered for that before its signature is checked: the next
     // nonce's transfer with the same bit changed is NONCE_TOO_HIGH, not INVALID_SIGNATURE.
-    let mut tampered_ahead = transfer(&api_node, 1, recipient_address, AMOUNT).encode();
+    let mut tampered_ahead = transfer(&devnet_accounts, 1, recipient_address, AMOUNT).encode();
     let last_signature_byte = tampered_ahead.len() - 2;
     tampered_ahead[last_signature_byte] ^= 1;
     assert_eq!(
@@ -555,7 +579,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     let other_scheme = SignatureScheme::SlhDsaSha2_128s;
     let other_key =
         SigningKey::from_seed(other_scheme, &vec![7; other_scheme.seed_bytes()]).unwrap();
-    let wrong_scheme_body = transfer_body(&api_node, 0, recipient_address, AMOUNT);
+    let wrong_scheme_body = transfer_body(&devnet_accounts, 0, recipient_address, AMOUNT);
     let wrong_scheme = Transaction {
         authorization: RoleLists::from_single_signers(
             Some(
@@ -725,7 +749,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     let entry = without_bodies["tx_entries"][0].as_object_mut().unwrap();
     entry.remove("body");
     assert_eq!(entry.remove("effect"), Some(json!("paid")));
-    let payer_key = api_node.accounts.key(PAYER).public_key();
+    let payer_key = devnet_accounts.key(PAYER).public_key();
     assert_eq!(
         without_bodies["tx_entries"],
         json!([{
@@ -856,7 +880,11 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         json!({"hash": paid_hash, "status": "included"})
     );
     assert_eq!(
-        refused(api, &transfer(&api_node, 0, recipient_address, AMOUNT + 7)).await,
+        refused(
+            api,
+            &transfer(&devnet_accounts, 0, recipient_address, AMOUNT + 7)
+        )
+        .await,
         (
             10,
             "NONCE_TOO_LOW".to_string(),
@@ -866,7 +894,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     assert_eq!(
         refused(
             api,
-            &transfer(&api_node, 1, recipient_address, *FUNDED_BALANCE)
+            &transfer(&devnet_accounts, 1, recipient_address, *FUNDED_BALANCE)
         )
         .await,
         (12, "INSUFFICIENT_FUNDS".to_string(), Value::Null)
@@ -1024,7 +1052,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     assert_eq!(answers[1]["error"], wrong_path("/v0/submit"), "{answers}");
     // A submission sent as a notification, with no id, is never run: not alone on /v0, and not
     // fifty in a batch on /v0/submit. The node checks no signature and holds nothing new.
-    let unsent = transfer(&api_node, 1, recipient_address, AMOUNT);
+    let unsent = transfer(&devnet_accounts, 1, recipient_address, AMOUNT);
     let notification = json!({
         "jsonrpc": "2.0", "method": "spq_submitTransaction",
         "params": {"transaction": to_prefixed_hex(&unsent.encode())},
@@ -1087,6 +1115,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
+    let devnet_accounts = FundedAccounts::new(&PARAMS);
     let producer = launch(&config(vec![], true)).await.unwrap();
     let producer_addr = producer.handle().local_addr().unwrap();
     let api_node = launch(&config(vec![producer_addr], false)).await.unwrap();
@@ -1100,14 +1129,14 @@ async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
         core::array::from_fn(|index| 0x40 + u8::try_from(index).unwrap());
     let recipient_address = Address::from([0xcd; 32]);
     let recipient = to_prefixed_hex(recipient_address.as_bytes());
-    let payer = to_prefixed_hex(api_node.accounts.address(PAYER).as_bytes());
+    let payer = to_prefixed_hex(devnet_accounts.address(PAYER).as_bytes());
     let body = TxBody {
         metadata: Some(Metadata(metadata_bytes)),
-        ..transfer_body(&api_node, 0, recipient_address, AMOUNT)
+        ..transfer_body(&devnet_accounts, 0, recipient_address, AMOUNT)
     };
     let body_length = body.encoded_len();
     assert_eq!(body_length, 141);
-    let sent = signed(&api_node, body);
+    let sent = signed(&devnet_accounts, body);
     let sent_hash = to_prefixed_hex(sent.tx_hash(PARAMS.network).as_bytes());
 
     // A field whose first byte is neither 0, for none, nor 1, for some, is refused before any
@@ -1178,6 +1207,7 @@ async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
+    let devnet_accounts = FundedAccounts::new(&PARAMS);
     let producer = launch(&config(vec![], true)).await.unwrap();
     let producer_addr = producer.handle().local_addr().unwrap();
     let api_node = launch(&config(vec![producer_addr], false)).await.unwrap();
@@ -1188,9 +1218,8 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
 
     // Install a watcher policy before sending an alert at the next nonce.
     let watchtower = 0;
-    let sender = api_node.accounts.address(watchtower);
-    let key =
-        LogicalKey::new(api_node.accounts.key(watchtower).public_key().clone(), None).unwrap();
+    let sender = devnet_accounts.address(watchtower);
+    let key = LogicalKey::new(devnet_accounts.key(watchtower).public_key().clone(), None).unwrap();
     let initial = BoundedVec::new(vec![Triplet::INITIAL]).unwrap();
     let policy = AccountPolicy::new(
         BoundedVec::new(vec![key]).unwrap(),
@@ -1204,13 +1233,13 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
     .unwrap();
     let make = |nonce, action, price| {
         signed_by(
-            &api_node,
+            &devnet_accounts,
             watchtower,
             TxBody {
                 sender,
                 action,
                 price: GasPrice(price),
-                ..transfer_body(&api_node, nonce, Address::default(), AMOUNT)
+                ..transfer_body(&devnet_accounts, nonce, Address::default(), AMOUNT)
             },
         )
     };
@@ -1266,7 +1295,7 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
     let account = result(
         api,
         "spq_getAccount",
-        json!({"address": to_prefixed_hex(api_node.accounts.address(watchtower).as_bytes())}),
+        json!({"address": to_prefixed_hex(devnet_accounts.address(watchtower).as_bytes())}),
     )
     .await;
     assert_eq!(
@@ -1280,6 +1309,7 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_transfer_that_waits_is_queued_until_its_release_time() {
+    let devnet_accounts = FundedAccounts::new(&PARAMS);
     let producer = launch(&config(vec![], true)).await.unwrap();
     let producer_addr = producer.handle().local_addr().unwrap();
     let api_node = launch(&config(vec![producer_addr], false)).await.unwrap();
@@ -1292,17 +1322,17 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
         .unwrap();
 
     // The owner installs the policy. The guardian can co-sign at nonce zero.
-    let policy = api_node.accounts.policy(DELAYED_PAYER);
+    let policy = devnet_accounts.policy(DELAYED_PAYER);
     let setup = signed_by(
-        &api_node,
+        &devnet_accounts,
         DELAYED_PAYER,
         TxBody {
-            sender: api_node.accounts.address(DELAYED_PAYER),
+            sender: devnet_accounts.address(DELAYED_PAYER),
             action: Action::ChangePolicy {
                 triplet_index: TripletIndex::new(0).unwrap(),
                 proposed_policy: policy.clone(),
             },
-            ..transfer_body(&api_node, 0, Address::default(), AMOUNT)
+            ..transfer_body(&devnet_accounts, 0, Address::default(), AMOUNT)
         },
     );
     let setup_hash = to_prefixed_hex(setup.tx_hash(PARAMS.network).as_bytes());
@@ -1326,26 +1356,20 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
         let account = result(
             api,
             "spq_getAccount",
-            json!({"address": to_prefixed_hex(api_node.accounts.address(DELAYED_PAYER).as_bytes())}),
+            json!({"address": to_prefixed_hex(devnet_accounts.address(DELAYED_PAYER).as_bytes())}),
         )
         .await;
         (account["policy_state"]["in_force"]["guardian"]
-            == to_prefixed_hex(api_node.accounts.address(GUARDIAN).as_bytes()))
+            == to_prefixed_hex(devnet_accounts.address(GUARDIAN).as_bytes()))
         .then_some(())
     })
     .await;
     let body = TxBody {
-        sender: api_node.accounts.address(DELAYED_PAYER),
-        ..transfer_body(&api_node, 1, Address::from([0xac; 32]), AMOUNT)
+        sender: devnet_accounts.address(DELAYED_PAYER),
+        ..transfer_body(&devnet_accounts, 1, Address::from([0xac; 32]), AMOUNT)
     };
     let tx_hash = body.tx_hash(PARAMS.network);
-    let sign = |account: usize| {
-        api_node
-            .accounts
-            .key(account)
-            .authorize_tx(&tx_hash)
-            .unwrap()
-    };
+    let sign = |account: usize| devnet_accounts.key(account).authorize_tx(&tx_hash).unwrap();
     let transfer = Transaction {
         authorization: RoleLists::from_single_signers(
             Some(sign(DELAYED_PAYER)),

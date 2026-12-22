@@ -30,7 +30,9 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use starknet_pq_authorization_proof::AuthorizationEntry;
-use starknet_pq_devnet::chain_params::{ChainParams, DEFAULT_FEE_PARAMS, reward_address};
+use starknet_pq_devnet::chain_params::{
+    ChainParams, DEFAULT_FEE_PARAMS, FundedAccounts, reward_address,
+};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_ledger_core::Digest;
@@ -507,7 +509,8 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
             .signatures_verified,
         u64::try_from(num_uncovered_signatures).unwrap()
     );
-    let genesis = (0..node.accounts.len()).map(|index| node.accounts.address(index));
+    let devnet_accounts = FundedAccounts::new(&params());
+    let genesis = (0..devnet_accounts.len()).map(|index| devnet_accounts.address(index));
     let workers = (0..4).map(|index| params().worker_key(0, index).address());
     for (index, address) in genesis.chain(workers).enumerate() {
         assert_eq!(

@@ -15,7 +15,7 @@ use starknet_pq_api::mining_credential::MiningAuth;
 use starknet_pq_api::mining_server::{MiningLimits, MiningServer, serve_mining};
 use starknet_pq_api::network_info::{API_VERSION, NetworkInfo};
 use starknet_pq_api::node_build::NodeBuild;
-use starknet_pq_ledger_core::TransactionVersion;
+use starknet_pq_ledger_core::{Address, Amount, TransactionVersion};
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::checkpoint_cap::CheckpointCap;
@@ -96,8 +96,8 @@ pub struct DevnetConfig {
 /// A launched devnet node: the real producer's node with the devnet's parameters.
 pub struct DevnetProducer {
     pub producer: RunningProducer,
-    /// The accounts the network's genesis funds, with their keys.
-    pub accounts: Arc<FundedAccounts>,
+    /// The accounts the network's genesis funds, each with its balance then.
+    genesis_accounts: Arc<[(Address, Amount)]>,
     /// The database file, for a process that keeps its chain on disk.
     storage_path: Option<PathBuf>,
 }
@@ -159,7 +159,7 @@ impl DevnetProducer {
         starknet_pq_api::api_server::serve(
             listener,
             self.handle().clone(),
-            api_network_info(params, &self.accounts),
+            api_network_info(params, &self.genesis_accounts),
             ApiLimits::default(),
         )
     }
@@ -213,15 +213,16 @@ impl DevnetProducer {
 /// A data directory bound to another network, or a node launch failure.
 pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
     let params = config.params;
-    let accounts = tokio::task::spawn_blocking(move || FundedAccounts::new(&params))
-        .await
-        .map_err(|error| RunError::Io(io::Error::other(error)))?;
-    let accounts = Arc::new(accounts);
+    let genesis_accounts: Arc<[(Address, Amount)]> =
+        tokio::task::spawn_blocking(move || FundedAccounts::new(&params).genesis_accounts())
+            .await
+            .map_err(|error| RunError::Io(io::Error::other(error)))?
+            .into();
     let producer = config.produce_blocks.then(ChainParams::producer_config);
     let mut node_config =
         config
             .params
-            .node_config(accounts.genesis_accounts(), config.relay_txs, producer);
+            .node_config(genesis_accounts.to_vec(), config.relay_txs, producer);
     node_config.replace_proven_signatures = config.replace_proven_signatures;
     node_config.checkpoint_cap = config.checkpoint_cap;
     let rules = config.params.rules();
@@ -246,7 +247,7 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
     };
     Ok(DevnetProducer {
         producer,
-        accounts,
+        genesis_accounts,
         storage_path: config
             .data_dir
             .as_ref()
@@ -331,18 +332,22 @@ pub const NODE_COMMIT: Option<&str> = option_env!("SPQ_NODE_COMMIT");
 const TX_VERSIONS: &[u8] = &[TransactionVersion::V1.number()];
 
 /// What the API's `spq_getNetwork` answers for the devnet `params` describe, whose genesis
-/// funds `accounts`.
-pub fn api_network_info(params: &ChainParams, accounts: &FundedAccounts) -> NetworkInfo {
+/// funds `genesis_accounts`.
+pub fn api_network_info(
+    params: &ChainParams,
+    genesis_accounts: &[(Address, Amount)],
+) -> NetworkInfo {
     NetworkInfo {
         api_version: API_VERSION,
         network_id: params.network,
-        genesis_hash: params.genesis_header(accounts.genesis_accounts()).hash(),
+        genesis_hash: params.genesis_header(genesis_accounts.to_vec()).hash(),
         schemes: params.schemes.iter().collect(),
         tx_versions: TX_VERSIONS,
         block_interval_seconds: DecimalU64(params.block_interval_secs),
         max_future_timestamp_seconds: DecimalU64(MAX_FUTURE_TIMESTAMP_SECS),
         funded_accounts: Some(DecimalU64(
-            u64::try_from(accounts.len()).expect("two genesis accounts"),
+            u64::try_from(genesis_accounts.len())
+                .expect("the number of genesis accounts fits in u64"),
         )),
         // An empty value is a build that was given no commit.
         node_commit: NODE_COMMIT.filter(|commit| !commit.is_empty()),
