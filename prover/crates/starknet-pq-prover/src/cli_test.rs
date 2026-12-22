@@ -1,6 +1,7 @@
 use std::ffi::OsString;
 
 use starknet_pq_devnet::cli::{CliError, default_config};
+use starknet_pq_devnet::testnet_preset::NetworkChoice;
 use starknet_pq_p2p::checkpoint_cap::CheckpointCap;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
@@ -131,6 +132,7 @@ fn test_a_prover_takes_its_own_flags_and_gives_the_rest_to_its_node() {
     expected.max_ranges_in_flight = 1;
     expected.reorg_depth = 10_000;
     expected.devnet.params.network = NetworkId(7);
+    expected.devnet.network = NetworkChoice::Devnet;
     expected.devnet.peers = vec!["127.0.0.1:9000".parse().unwrap()];
     assert_eq!(
         parse(&[
@@ -228,6 +230,7 @@ fn test_a_prover_does_not_mine_and_needs_the_scheme_the_proofs_cover() {
         SignatureScheme::SlhBlake2s128s,
     ])
     .unwrap();
+    expected.devnet.network = NetworkChoice::Devnet;
     assert_eq!(
         parse(
             &[

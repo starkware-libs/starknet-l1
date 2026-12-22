@@ -1,7 +1,11 @@
 use super::*;
 use starknet_pq_api::aux_calls::TargetName;
 
+use crate::chain_params::{
+    ChainParams, DEFAULT_BLOCK_INTERVAL_SECS, DEFAULT_FEE_PARAMS, DIFFICULTY_PERIOD_BLOCKS,
+};
 use crate::mining_rpc_config::{DEFAULT_MINING_LISTEN, MiningRpcConfig};
+use crate::testnet_preset::{NetworkChoice, TESTNET_PARAMS};
 
 /// Parses `args` as a node's command line: `non-producer` stands for a node that produces no
 /// blocks, as a process built on the devnet runs one, whose flags follow it, and any other word
@@ -26,9 +30,10 @@ fn run_without_flags_is_a_node_that_produces_blocks() {
     let config = default_config();
     assert_eq!(config.listen, addr("0.0.0.0:9000"));
     assert!(config.produce_blocks);
-    assert_eq!(config.params.difficulty, DEFAULT_DIFFICULTY);
+    assert_eq!(config.network, NetworkChoice::Testnet);
+    assert_eq!(config.params.difficulty, 36_000_000);
     assert_eq!(config.params.fee_params, DEFAULT_FEE_PARAMS);
-    assert_eq!(config.params.network, DEFAULT_NETWORK);
+    assert_eq!(config.params.network, NetworkId(1));
     assert_eq!(config.params.schemes, SchemeSet::all());
     assert_eq!(config.params.block_interval_secs, 20);
     // The difficulty is adjusted unless the command line says otherwise.
@@ -41,6 +46,56 @@ fn run_without_flags_is_a_node_that_produces_blocks() {
     assert_eq!(config.proof_format, Some(ProofFormat::Standard));
     assert!(config.replace_proven_signatures);
     assert_eq!(config.checkpoint_cap.map(CheckpointCap::get), Some(5));
+}
+
+fn network_of(args: &[&str]) -> NetworkChoice {
+    match parse(args) {
+        Ok(Command::Run(config)) => config.network,
+        other => panic!("{args:?}: a config, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_node_with_the_testnet_s_network_rules_joins_the_testnet() {
+    for process in ["run", "non-producer"] {
+        assert_eq!(network_of(&[process]), NetworkChoice::Testnet);
+        // What a node chooses for itself, and a rule restated as it is.
+        for flags in [
+            &["--verbose"][..],
+            &["--no-proofs"],
+            &["--data-dir", "/var/lib/spq"],
+            &["--network", "1"],
+            &["--difficulty", "36000000"],
+            &["--block-interval-secs", "20"],
+            &["--min-price", "10000000000"],
+            &["--max-price", "200000000000000"],
+            &[
+                "--scheme",
+                "SLH-DSA-SHA2-128s,SLH-BLAKE2s-128s,SLH-BLAKE2s-128f,SLH-DSA-SHA2-128f",
+            ],
+        ] {
+            let args = [&[process], flags].concat();
+            assert_eq!(network_of(&args), NetworkChoice::Testnet, "{args:?}");
+        }
+    }
+}
+
+#[test]
+fn a_node_with_another_network_rule_is_a_devnet_s() {
+    for process in ["run", "non-producer"] {
+        for flags in [
+            &["--network", "2"][..],
+            &["--difficulty", "1000"],
+            &["--min-price", "7"],
+            &["--max-price", "100000000000000"],
+            &["--scheme", "slh-dsa-sha2-128s"],
+            &["--block-interval-secs", "21"],
+            &["--fixed-difficulty"],
+        ] {
+            let args = [&[process], flags].concat();
+            assert_eq!(network_of(&args), NetworkChoice::Devnet, "{args:?}");
+        }
+    }
 }
 
 #[test]
@@ -183,6 +238,7 @@ fn every_flag_applies() {
                 block_interval_secs: 60,
                 difficulty_period_blocks: None,
             },
+            network: NetworkChoice::Devnet,
             relay_txs: true,
             produce_blocks: true,
             data_dir: Some("/var/lib/spq/producer-3".into()),
@@ -414,7 +470,7 @@ fn errors_display_their_cause() {
 
 #[test]
 fn usage_names_the_default_difficulty() {
-    assert!(USAGE.contains(&format!("(default {DEFAULT_DIFFICULTY})")));
+    assert!(USAGE.contains(&format!("(default {})", TESTNET_PARAMS.difficulty)));
     assert!(USAGE.contains(&format!("(default {DEFAULT_BLOCK_INTERVAL_SECS})")));
     assert!(USAGE.contains(&format!("Every {DIFFICULTY_PERIOD_BLOCKS} blocks")));
     // The name the mining port answers the full target under when it is told none.

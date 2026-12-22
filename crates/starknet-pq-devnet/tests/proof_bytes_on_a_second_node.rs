@@ -21,6 +21,7 @@ use starknet_pq_devnet::chain_params::{CHAIN_ID, ChainParams, DEFAULT_FEE_PARAMS
 use starknet_pq_devnet::devnet_producer::{
     DevnetConfig, DevnetProducer, STORAGE_FILE_NAME, launch,
 };
+use starknet_pq_devnet::testnet_preset::NetworkChoice;
 use starknet_pq_ledger_core::{DecodeError, Encode as _, decode_exact};
 use starknet_pq_miner::aux_block::AuxBlock;
 use starknet_pq_miner::aux_rpc_client::AuxRpcClient;
@@ -52,6 +53,7 @@ fn config(peers: Vec<SocketAddr>, produce_blocks: bool, data_dir: &Path) -> Devn
             block_interval_secs: 10,
             difficulty_period_blocks: None,
         },
+        network: NetworkChoice::Devnet,
         relay_txs: true,
         produce_blocks,
         status_interval: Duration::from_secs(1),

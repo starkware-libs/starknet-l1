@@ -30,6 +30,7 @@ use starknet_pq_devnet::metrics_endpoint::{MAX_CONCURRENT_SCRAPES, MAX_REQUEST_B
 use starknet_pq_devnet::mining_rpc_config::MiningRpcConfig;
 use starknet_pq_devnet::rpc_miner::RpcMiner;
 use starknet_pq_devnet::rpc_miner_config::{RpcMinerConfig, RpcMinerCredential};
+use starknet_pq_devnet::testnet_preset::NetworkChoice;
 use starknet_pq_miner::aux_rpc_endpoint::AuxRpcEndpoint;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
@@ -88,6 +89,7 @@ fn relay_config() -> DevnetConfig {
             block_interval_secs: 10,
             difficulty_period_blocks: None,
         },
+        network: NetworkChoice::Devnet,
         relay_txs: true,
         produce_blocks: false,
         data_dir: None,

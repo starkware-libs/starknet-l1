@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use starknet_pq_devnet::chain_params::{ChainParams, DEFAULT_FEE_PARAMS};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
+use starknet_pq_devnet::testnet_preset::NetworkChoice;
 use starknet_pq_net::framing::{read_message, write_message};
 use starknet_pq_net::transport::accept_peer;
 use starknet_pq_p2p::hash::BlockHash;
@@ -33,6 +34,7 @@ fn config(peers: Vec<SocketAddr>) -> DevnetConfig {
             block_interval_secs: 10,
             difficulty_period_blocks: None,
         },
+        network: NetworkChoice::Devnet,
         relay_txs: false,
         produce_blocks: false,
         data_dir: None,

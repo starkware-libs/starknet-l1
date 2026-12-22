@@ -22,6 +22,7 @@ use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch, run};
 use starknet_pq_devnet::mining_rpc_config::MiningRpcConfig;
 use starknet_pq_devnet::rpc_miner::RpcMiner;
 use starknet_pq_devnet::rpc_miner_config::{RpcMinerConfig, RpcMinerCredential};
+use starknet_pq_devnet::testnet_preset::NetworkChoice;
 use starknet_pq_miner::aux_rpc_endpoint::AuxRpcEndpoint;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
@@ -52,6 +53,7 @@ fn config(peers: Vec<SocketAddr>, producer_dir: Option<PathBuf>) -> DevnetConfig
             block_interval_secs: 10,
             difficulty_period_blocks: None,
         },
+        network: NetworkChoice::Devnet,
         relay_txs: true,
         produce_blocks: producer_dir.is_some(),
         status_interval: Duration::from_secs(1),

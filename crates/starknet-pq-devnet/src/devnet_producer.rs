@@ -44,6 +44,10 @@ use crate::metrics_endpoint::{
     next_scrape, render, render_mining_port,
 };
 use crate::mining_rpc_config::MiningRpcConfig;
+use crate::testnet_preset::{
+    NetworkChoice, NotTestnetParams, TESTNET_GENESIS_ACCOUNTS, TESTNET_GENESIS_HASH,
+    TESTNET_PARAMS, check_genesis_hash,
+};
 
 /// The database file inside a process's data directory.
 pub const STORAGE_FILE_NAME: &str = "chain.redb";
@@ -56,6 +60,8 @@ pub struct DevnetConfig {
     /// Peers to dial by `host:port` name, resolved again every few seconds.
     pub peer_names: Vec<String>,
     pub params: ChainParams,
+    /// Which network the node joins: what its genesis funds, and whether its hash is checked.
+    pub network: NetworkChoice,
     /// Whether the node keeps a transaction pool and peers announce transactions to it. A
     /// producer does; the transaction simulator's node does not.
     pub relay_txs: bool,
@@ -205,19 +211,26 @@ impl DevnetProducer {
     }
 }
 
-/// Launches the real producer's node with the devnet's configuration, rules and funded
-/// accounts.
+/// Launches the real producer's node with the devnet's configuration and rules, and the genesis
+/// accounts of `config.network`: the preset's for [`NetworkChoice::Testnet`], deriving no key,
+/// else the funded accounts of `config.params`.
 ///
 /// # Errors
 ///
-/// A data directory bound to another network, or a node launch failure.
+/// A testnet node whose settings give another genesis hash than the preset's, or whose `params`
+/// are not [`TESTNET_PARAMS`] ([`NotTestnetParams`]), both before any storage is opened; a data
+/// directory bound to another network; or a node launch failure.
 pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
-    let params = config.params;
-    let genesis_accounts: Arc<[(Address, Amount)]> =
-        tokio::task::spawn_blocking(move || FundedAccounts::new(&params).genesis_accounts())
-            .await
-            .map_err(|error| RunError::Io(io::Error::other(error)))?
-            .into();
+    let genesis_accounts: Arc<[(Address, Amount)]> = match config.network {
+        NetworkChoice::Testnet => TESTNET_GENESIS_ACCOUNTS.into(),
+        NetworkChoice::Devnet => {
+            let params = config.params;
+            tokio::task::spawn_blocking(move || FundedAccounts::new(&params).genesis_accounts())
+                .await
+                .map_err(|error| RunError::Io(io::Error::other(error)))?
+                .into()
+        }
+    };
     let producer = config.produce_blocks.then(ChainParams::producer_config);
     let mut node_config =
         config
@@ -225,6 +238,17 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
             .node_config(genesis_accounts.to_vec(), config.relay_txs, producer);
     node_config.replace_proven_signatures = config.replace_proven_signatures;
     node_config.checkpoint_cap = config.checkpoint_cap;
+    match config.network {
+        NetworkChoice::Testnet => {
+            check_genesis_hash(TESTNET_GENESIS_HASH, node_config.genesis_header().hash())
+                .map_err(|wrong_genesis| RunError::Io(io::Error::other(wrong_genesis)))?;
+            // The hash does not cover the block interval or the difficulty adjustment.
+            if config.params != TESTNET_PARAMS {
+                return Err(RunError::Io(io::Error::other(NotTestnetParams)));
+            }
+        }
+        NetworkChoice::Devnet => {}
+    }
     let rules = config.params.rules();
     let run = RunConfig {
         listen: config.listen,
@@ -599,3 +623,7 @@ async fn task_end(task: Option<&mut JoinHandle<TaskStopped>>) -> String {
         None => std::future::pending().await,
     }
 }
+
+#[cfg(test)]
+#[path = "devnet_producer_test.rs"]
+mod devnet_producer_test;

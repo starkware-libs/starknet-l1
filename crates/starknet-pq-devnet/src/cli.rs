@@ -15,19 +15,11 @@ use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::NetworkId;
 use starknet_pq_proof_verifier::ProofFormat;
 
-use crate::chain_params::{
-    ChainParams, DEFAULT_BLOCK_INTERVAL_SECS, DEFAULT_FEE_PARAMS, DIFFICULTY_PERIOD_BLOCKS,
-    MAX_BLOCK_INTERVAL_SECS, MIN_DIFFICULTY,
-};
+use crate::chain_params::{MAX_BLOCK_INTERVAL_SECS, MIN_DIFFICULTY};
 use crate::devnet_producer::DevnetConfig;
 use crate::mining_rpc_config::{MiningFlags, MiningFlagsError, MiningPassword};
+use crate::testnet_preset::{NetworkChoice, TESTNET_PARAMS};
 
-/// Expected hashes per block at the start when `--difficulty` is not given: the testnet's
-/// (`deploy/k8s/config.yaml`), so that a node joins it with no flag. About 20 seconds for three
-/// miners of 600,000 SHA-256d hashes per second each, one thread on a cloud core. Producers do
-/// not hash, so their number does not count.
-const DEFAULT_DIFFICULTY: u64 = 36_000_000;
-const DEFAULT_NETWORK: NetworkId = NetworkId(1);
 pub const DEFAULT_STATUS_SECS: u64 = 5;
 pub const MAX_STATUS_SECS: u64 = 3_600;
 
@@ -319,14 +311,8 @@ pub fn default_config() -> DevnetConfig {
         listen: DEFAULT_LISTEN,
         peers: Vec::new(),
         peer_names: Vec::new(),
-        params: ChainParams {
-            network: DEFAULT_NETWORK,
-            difficulty: DEFAULT_DIFFICULTY,
-            fee_params: DEFAULT_FEE_PARAMS,
-            schemes: SchemeSet::all(),
-            block_interval_secs: DEFAULT_BLOCK_INTERVAL_SECS,
-            difficulty_period_blocks: Some(DIFFICULTY_PERIOD_BLOCKS),
-        },
+        params: TESTNET_PARAMS,
+        network: NetworkChoice::Testnet,
         relay_txs: true,
         produce_blocks: true,
         data_dir: None,
@@ -525,6 +511,12 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
     }
     config.params.fee_params =
         FeeParams::new(min_price, max_price).map_err(CliError::PriceBounds)?;
+    // After every flag that sets a network rule, the prices last.
+    config.network = if config.params == TESTNET_PARAMS {
+        NetworkChoice::Testnet
+    } else {
+        NetworkChoice::Devnet
+    };
     // After every flag: the data directory may follow on the command line. A node that
     // produces no blocks serves no mining calls, and takes none of their flags.
     config.produce_blocks = producer;

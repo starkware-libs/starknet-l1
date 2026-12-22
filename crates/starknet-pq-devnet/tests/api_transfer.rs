@@ -21,6 +21,7 @@ use starknet_pq_devnet::chain_params::{
 };
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, NODE_COMMIT, launch, run};
 use starknet_pq_devnet::local_miner::LocalMiner;
+use starknet_pq_devnet::testnet_preset::NetworkChoice;
 use starknet_pq_ledger_core::domain_tags::{SIGNERS_TAG, TX_LIST_LEAF_TAG};
 use starknet_pq_ledger_core::{
     AccountPolicy, BLOCK_GAS_LIMIT, BoundedVec, Delay, Encode, FeeParams, GasPrice, LogicalKey,
@@ -76,6 +77,7 @@ fn config(peers: Vec<SocketAddr>, produce_blocks: bool) -> DevnetConfig {
         peers,
         peer_names: vec![],
         params: PARAMS,
+        network: NetworkChoice::Devnet,
         relay_txs: true,
         produce_blocks,
         status_interval: Duration::from_secs(1),

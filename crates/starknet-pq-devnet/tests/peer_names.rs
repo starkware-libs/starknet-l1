@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use starknet_pq_devnet::chain_params::{ChainParams, DEFAULT_FEE_PARAMS, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
+use starknet_pq_devnet::testnet_preset::NetworkChoice;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{Height, NetworkId};
@@ -25,6 +26,7 @@ fn config(produce_blocks: bool, peer_names: Vec<String>) -> DevnetConfig {
             block_interval_secs: 10,
             difficulty_period_blocks: None,
         },
+        network: NetworkChoice::Devnet,
         relay_txs: true,
         produce_blocks,
         data_dir: None,

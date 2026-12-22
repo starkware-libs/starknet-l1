@@ -8,6 +8,7 @@ use tokio::net::TcpStream;
 use super::*;
 use crate::chain_params::{BLOCK_REWARD, ChainParams, DEFAULT_FEE_PARAMS, reward_address};
 use crate::devnet_producer::{DevnetConfig, launch};
+use crate::testnet_preset::NetworkChoice;
 
 const WAIT: Duration = Duration::from_secs(60);
 const TARGET_HEIGHT: Height = Height(3);
@@ -27,6 +28,7 @@ fn config(produce_blocks: bool) -> DevnetConfig {
             block_interval_secs: 10,
             difficulty_period_blocks: None,
         },
+        network: NetworkChoice::Devnet,
         relay_txs: true,
         produce_blocks,
         status_interval: Duration::from_secs(1),

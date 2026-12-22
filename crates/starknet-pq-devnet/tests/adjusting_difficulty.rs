@@ -19,6 +19,7 @@ use starknet_pq_devnet::chain_params::{ChainParams, DEFAULT_FEE_PARAMS, reward_a
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::difficulty_adjustment::DifficultyAdjustment;
 use starknet_pq_devnet::local_miner::LocalMiner;
+use starknet_pq_devnet::testnet_preset::NetworkChoice;
 use starknet_pq_net::service::NodeEvent;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::scheme_set::SchemeSet;
@@ -55,6 +56,7 @@ fn config(params: ChainParams, peers: Vec<SocketAddr>, produce_blocks: bool) -> 
         peers,
         peer_names: vec![],
         params,
+        network: NetworkChoice::Devnet,
         relay_txs: true,
         produce_blocks,
         data_dir: None,

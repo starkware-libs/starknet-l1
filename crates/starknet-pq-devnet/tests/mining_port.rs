@@ -21,6 +21,7 @@ use starknet_pq_devnet::chain_params::{
 };
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch, run};
 use starknet_pq_devnet::mining_rpc_config::MiningRpcConfig;
+use starknet_pq_devnet::testnet_preset::NetworkChoice;
 use starknet_pq_ledger_core::Encode as _;
 use starknet_pq_miner::aux_block::AuxBlock;
 use starknet_pq_miner::aux_rpc_client::{AuxRpcClient, AuxRpcError};
@@ -52,6 +53,7 @@ fn config(data_dir: Option<PathBuf>, mining_rpc: MiningRpcConfig) -> DevnetConfi
             block_interval_secs: 10,
             difficulty_period_blocks: None,
         },
+        network: NetworkChoice::Devnet,
         relay_txs: true,
         produce_blocks: false,
         status_interval: Duration::from_secs(1),

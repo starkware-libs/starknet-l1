@@ -24,14 +24,17 @@ impl SchemeSet {
     ///
     /// [`SchemeSetError::Empty`] if `schemes` is empty, and [`SchemeSetError::Repeated`] for the
     /// first scheme it names twice.
-    pub fn new(schemes: &[SignatureScheme]) -> Result<Self, SchemeSetError> {
+    pub const fn new(schemes: &[SignatureScheme]) -> Result<Self, SchemeSetError> {
         let mut members = 0;
-        for &scheme in schemes {
+        let mut position = 0;
+        while position < schemes.len() {
+            let scheme = schemes[position];
             let bit = bit_of(scheme);
             if members & bit != 0 {
                 return Err(SchemeSetError::Repeated(scheme));
             }
             members |= bit;
+            position += 1;
         }
         if members == 0 {
             return Err(SchemeSetError::Empty);
@@ -47,8 +50,11 @@ impl SchemeSet {
     }
 
     /// The set of every scheme the code supports ([`SignatureScheme::ALL`]).
-    pub fn all() -> Self {
-        Self::new(&SignatureScheme::ALL).expect("ALL names every scheme once")
+    pub const fn all() -> Self {
+        match Self::new(&SignatureScheme::ALL) {
+            Ok(schemes) => schemes,
+            Err(_) => panic!("ALL names every scheme once"),
+        }
     }
 
     /// Whether `scheme` is a member.
