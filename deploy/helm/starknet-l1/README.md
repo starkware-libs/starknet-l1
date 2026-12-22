@@ -51,7 +51,9 @@ Replace fractional overrides before upgrading. Budget one CPU per busy signer in
 `simulator.resources.requests.cpu` when sizing the pod.
 These values update a dedicated ConfigMap. Once Kubernetes projects the file,
 the simulator picks up the settings without a restart. Set accounts or targetTps to zero
-to pause. See [simulator settings](../../../docs/DEVNET.md#configure-a-simulator).
+to pause. `simulator.schemeProbabilities` sets the percentage of accounts that sign with
+each scheme and restarts the simulator when it changes. Left empty, the accounts take the
+network's schemes in turn. See [simulator settings](../../../docs/DEVNET.md#configure-a-simulator).
 
 Leave `prover.enabled: false` in all clusters but one so only one prover handles
 each range.

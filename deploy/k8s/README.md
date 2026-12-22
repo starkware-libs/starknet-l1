@@ -298,6 +298,9 @@ Edit `load.json` in the `spq-simulator-load` ConfigMap in `tx-simulator.yaml`.
 The default is `{"active_accounts":500,"target_tps":2}`. Apply the updated
 manifest. Once Kubernetes projects the file, the simulator picks it up on its
 next settings check without restarting. Set either value to zero to pause.
+Add `"scheme_probabilities":{"SLH-BLAKE2s-128s":80,"SLH-BLAKE2s-128f":20}` to choose the
+percentage of accounts per signature scheme, then restart the simulator. Without it the
+accounts take the network's schemes in turn.
 See [simulator settings](../../docs/DEVNET.md#configure-a-simulator) for bounds
 and restart behavior. The simulator uses the cluster number and pod ordinal for
 its stable ID. Keep each pair unique on the network.

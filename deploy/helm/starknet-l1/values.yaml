@@ -91,6 +91,11 @@ simulator:
   accounts: 500
   targetTps: 2
   signingWorkers: 1
+  # The share of the accounts that sign with each scheme, in whole percentages totaling 100, of
+  # schemes the network accepts. Empty: the accounts take the network's schemes in turn. A change
+  # restarts the simulator, whose accounts can then have other addresses. For example:
+  #   schemeProbabilities: {SLH-BLAKE2s-128s: 80, SLH-BLAKE2s-128f: 20}
+  schemeProbabilities: {}
   splitAccounts: true
   storage:
     size: 20Gi

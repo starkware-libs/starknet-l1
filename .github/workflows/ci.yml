@@ -325,3 +325,47 @@ jobs:
           helm template spq "$CHART" -f "$CHART/values.example.yaml" --set network.id=0 \
             >"$RUNNER_TEMP/network-0.yaml"
           grep -x '  NETWORK: "0"' "$RUNNER_TEMP/network-0.yaml"
+      # A running simulator refuses other probabilities, so setting them changes its pod.
+      - name: Scheme probabilities reach the simulator's settings only when set
+        run: |
+          set -euo pipefail
+          if grep -E 'load.json:.*scheme_probabilities|checksum/scheme-probabilities' "$RUNNER_TEMP/rendered.yaml"; then
+            echo "the example values set no probabilities, but the simulator is given some" >&2
+            exit 1
+          fi
+          helm template spq "$CHART" -f "$CHART/values.example.yaml" \
+            --set simulator.schemeProbabilities.SLH-BLAKE2s-128s=80 \
+            --set simulator.schemeProbabilities.SLH-BLAKE2s-128f=20 \
+            >"$RUNNER_TEMP/probabilities.yaml"
+          grep -xF '  load.json: "{\"active_accounts\":166,\"scheme_probabilities\":{\"SLH-BLAKE2s-128f\":20,\"SLH-BLAKE2s-128s\":80},\"signing_workers\":1,\"target_tps\":2}"' \
+            "$RUNNER_TEMP/probabilities.yaml"
+          grep -E '^        checksum/scheme-probabilities: [0-9a-f]{64}$' "$RUNNER_TEMP/probabilities.yaml"
+          helm template spq "$CHART" -f "$CHART/values.example.yaml" \
+            --set simulator.schemeProbabilities.SLH-BLAKE2s-128s=100 \
+            --set simulator.schemeProbabilities.SLH-DSA-SHA2-128s=0 \
+            --set simulator.schemeProbabilities.SLH-DSA-SHA2-128f=0 >"$RUNNER_TEMP/one-scheme.yaml"
+          grep -F '\"scheme_probabilities\":{\"SLH-BLAKE2s-128s\":100,\"SLH-DSA-SHA2-128f\":0,\"SLH-DSA-SHA2-128s\":0}' \
+            "$RUNNER_TEMP/one-scheme.yaml"
+          refuses() {
+            local refusal
+            if refusal=$(helm template spq "$CHART" -f "$CHART/values.example.yaml" \
+              --set-json "simulator.schemeProbabilities=$1" 2>&1 >/dev/null); then
+              echo "the chart renders the probabilities $1" >&2
+              return 1
+            fi
+            grep -F "$2" <<<"$refusal"
+          }
+          refuses '[100]' 'must be a map of schemes to percentages, got [100]'
+          refuses '100' 'must be a map of schemes to percentages, got 100'
+          refuses '[]' 'must be a map of schemes to percentages, got []'
+          refuses '0' 'must be a map of schemes to percentages, got 0'
+          refuses 'false' 'must be a map of schemes to percentages, got false'
+          refuses '""' 'must be a map of schemes to percentages, got ""'
+          refuses '{"SLH-BLAKE2s-129s":100}' 'names the unknown scheme SLH-BLAKE2s-129s'
+          refuses '{"SLH-BLAKE2s-128s":100,"SLH-BLAKE2s-128F":0}' 'names the unknown scheme SLH-BLAKE2s-128F'
+          refuses '{"SLH-BLAKE2s-128s":80,"SLH-BLAKE2s-128f":10}' 'must total 100, got 90'
+          refuses '{"SLH-BLAKE2s-128s":80,"SLH-BLAKE2s-128f":21}' 'must total 100, got 101'
+          refuses '{"SLH-BLAKE2s-128s":101}' 'must be a whole number from 0 to 100, got 101'
+          refuses '{"SLH-BLAKE2s-128s":-1}' 'must be a whole number from 0 to 100, got -1'
+          refuses '{"SLH-BLAKE2s-128s":99.5}' 'must be a whole number from 0 to 100, got 99.5'
+          refuses '{"SLH-BLAKE2s-128s":"100"}' 'must be a whole number from 0 to 100, got "100"'

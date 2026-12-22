@@ -1,12 +1,16 @@
 {{- if .Values.simulator.enabled }}
 {{- $name := include "spq.name" . -}}
-# The simulator reloads this projection without restarting the pod.
+{{- include "spq.checkSchemeProbabilities" . -}}
+{{- $load := dict "active_accounts" .Values.simulator.accounts "target_tps" .Values.simulator.targetTps "signing_workers" .Values.simulator.signingWorkers -}}
+{{- with .Values.simulator.schemeProbabilities }}{{ $_ := set $load "scheme_probabilities" . }}{{ end -}}
+# The simulator reloads this projection without restarting the pod, but for
+# scheme_probabilities: the pod's checksum annotation restarts it when they change.
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: {{ $name }}-simulator-load
 data:
-  load.json: {{ dict "active_accounts" .Values.simulator.accounts "target_tps" .Values.simulator.targetTps "signing_workers" .Values.simulator.signingWorkers | toJson | quote }}
+  load.json: {{ $load | toJson | quote }}
 ---
 apiVersion: v1
 kind: Service
@@ -41,6 +45,10 @@ spec:
       annotations:
         {{- include "spq.scrapeAnnotations" . | nindent 8 }}
         checksum/network: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- /* A running simulator refuses settings with other probabilities: a change restarts it. */}}
+        {{- with .Values.simulator.schemeProbabilities }}
+        checksum/scheme-probabilities: {{ toJson . | sha256sum }}
+        {{- end }}
     spec:
       terminationGracePeriodSeconds: 30
       {{- include "spq.podSecurityContext" . | nindent 6 }}

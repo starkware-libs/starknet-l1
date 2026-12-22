@@ -33,6 +33,33 @@ app.kubernetes.io/instance: {{ .root.Release.Name }}
 {{- $number -}}
 {{- end -}}
 
+{{/* Fails unless simulator.schemeProbabilities is unset, empty, or a map of schemes to whole
+percentages totaling 100: the simulator does not start on anything else. The schemes are
+SignatureScheme::ALL in starknet-pq-ledger-core. Whether the network accepts them is not
+checked. */}}
+{{- define "spq.checkSchemeProbabilities" -}}
+{{- $probabilities := .Values.simulator.schemeProbabilities -}}
+{{- if not (or (kindIs "map" $probabilities) (kindIs "invalid" $probabilities)) -}}
+{{- fail (printf "simulator.schemeProbabilities must be a map of schemes to percentages, got %s" (toJson $probabilities)) -}}
+{{- end -}}
+{{- with $probabilities -}}
+{{- $schemes := list "SLH-DSA-SHA2-128s" "SLH-BLAKE2s-128s" "SLH-BLAKE2s-128f" "SLH-DSA-SHA2-128f" -}}
+{{- $total := 0 -}}
+{{- range $scheme, $percent := . -}}
+{{- if not (has $scheme $schemes) -}}
+{{- fail (printf "simulator.schemeProbabilities names the unknown scheme %s, not one of %s" $scheme (join ", " $schemes)) -}}
+{{- end -}}
+{{- if not (regexMatch "^(0|[1-9][0-9]?|100)$" (toJson $percent)) -}}
+{{- fail (printf "simulator.schemeProbabilities.%s must be a whole number from 0 to 100, got %s" $scheme (toJson $percent)) -}}
+{{- end -}}
+{{- $total = add $total (int $percent) -}}
+{{- end -}}
+{{- if ne (int $total) 100 -}}
+{{- fail (printf "simulator.schemeProbabilities must total 100, got %d" (int $total)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{/* This cluster's producer's P2P address by its pod's name, for the nodes of the cluster. */}}
 {{- define "spq.localProducer" -}}
 {{- printf "%s-producer-0.%s-producers:9000" (include "spq.name" .) (include "spq.name" .) -}}
