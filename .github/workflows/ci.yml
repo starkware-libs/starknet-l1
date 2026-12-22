@@ -292,6 +292,12 @@ jobs:
       CHART: deploy/helm/starknet-l1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The chart's dashboard is deploy/k8s/dashboard.json for several clusters, written by the
+      # script, so a change to the devnet's panels reaches it.
+      - name: The chart's dashboard is generated from the devnet's
+        run: |
+          python3 -m unittest discover -s .github/scripts -p 'helm_dashboard_test.py'
+          python3 .github/scripts/helm_dashboard.py --check
       - name: Install helm and kubeconform
         run: |
           set -euo pipefail

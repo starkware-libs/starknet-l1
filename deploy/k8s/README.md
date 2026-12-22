@@ -391,6 +391,11 @@ first. A dashboard widget has a title and no description, so what each panel sho
 in "How to read this dashboard", a seventh collapsed group at the end; keep it in step with
 the panels.
 
+The Helm chart's dashboard, `deploy/helm/starknet-l1/dashboard.json`, is this file for a devnet
+over several clusters, keyed by `location` and `pod` where this one is by `pod`. After a
+change here, run `python3 .github/scripts/helm_dashboard.py` to write it again; CI fails until
+it is ("The dashboard" in the chart's README).
+
 ```
 gcloud monitoring dashboards create --project <project> --config-from-file dashboard.json
 ```

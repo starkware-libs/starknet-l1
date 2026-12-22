@@ -91,3 +91,37 @@ what keeps it from an address outside the cluster.
 `ports.p2p` is gone too: the P2P port is 9000, and a values file that still sets it changes
 nothing. The `network` values a release set before its settings were the node's defaults
 still apply, and keep it on its chain.
+
+## The dashboard
+
+`dashboard.json` is a Cloud Monitoring dashboard of every cluster of the devnet together, for
+a project that holds their metrics. It is `deploy/k8s/dashboard.json` made for this chart by
+`.github/scripts/helm_dashboard.py`: the rows and lines are told apart by `location` and `pod`,
+since every cluster has a pod of each name, and the processes table names the region first. The
+namespace is `starknet-l1`, the event annotations name no cluster, and for three clusters
+"Processes reporting" turns red below 9 and "Payments waiting" yellow from 360.
+Its last group, "How to read this dashboard", explains the panels, and "The dashboard" in
+`deploy/k8s/README.md` their queries.
+
+Do not edit the file: change `deploy/k8s/dashboard.json` and run
+
+```
+python3 .github/scripts/helm_dashboard.py
+```
+
+CI fails when the file is not what the script writes. For another namespace or number of
+clusters, change `NAMESPACE` or `CLUSTERS` and `CLUSTERS_IN_WORDS` in the script.
+
+It reads the metrics the PodMonitoring has Managed Prometheus collect. Create it once:
+
+```
+gcloud monitoring dashboards create --project <project> --config-from-file deploy/helm/starknet-l1/dashboard.json
+```
+
+and update it in place after a change, with the `etag` of the version it replaces:
+
+```
+etag=$(gcloud monitoring dashboards describe <dashboard id> --project <project> --format='value(etag)')
+jq --arg etag "$etag" '. + {etag: $etag}' deploy/helm/starknet-l1/dashboard.json > /tmp/dashboard.json
+gcloud monitoring dashboards update <dashboard id> --project <project> --config-from-file /tmp/dashboard.json
+```
