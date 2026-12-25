@@ -4,7 +4,7 @@
 import { webcrypto } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-import { networkSchemes, signerTag } from "../lib/networkSchemes.mjs";
+import { ALL_SCHEMES, signerTag } from "../lib/networkSchemes.mjs";
 import init, { WalletKey, seedLength } from "../signer-pkg/demo_wallet_signer.js";
 
 const url = process.argv[2] ?? "http://127.0.0.1:9545/v0";
@@ -262,12 +262,10 @@ check(
   Array.isArray(network.tx_versions) && network.tx_versions.includes(WALLET_TX_VERSION),
   `the node must accept transaction version ${WALLET_TX_VERSION}, got ${JSON.stringify(network.tx_versions)}`,
 );
-const schemes = networkSchemes(network.schemes);
-check(schemes !== undefined, "expected supported signature scheme names in increasing wire order");
-console.log(`network ${network.chain_id}, ${schemes.join(", ")}, ${network.funded_accounts} funded accounts, API ${network.api_version}`);
+console.log(`network ${network.chain_id}, ${network.funded_accounts} funded accounts, API ${network.api_version}`);
 
-/** A key of `scheme`, the network's first when left out, from a fresh random seed. */
-const freshKey = (scheme = schemes[0]) => {
+/** A key of `scheme`, the first when left out, from a fresh random seed. */
+const freshKey = (scheme = ALL_SCHEMES[0]) => {
   const seed = webcrypto.getRandomValues(new Uint8Array(seedLength(scheme)));
   return WalletKey.fromSeed(scheme, "0x" + Buffer.from(seed).toString("hex"));
 };
@@ -276,20 +274,19 @@ const freshKey = (scheme = schemes[0]) => {
 // owner signs alone.
 check(Number(network.funded_accounts) === 2, "expected the faucet and simulator source at genesis");
 const faucetIndex = 0;
-const fundedKey = (index) => WalletKey.funded(network.chain_id, index, schemes);
+const fundedKey = (index) => WalletKey.funded(network.chain_id, index);
 const faucet = fundedKey(faucetIndex);
 const faucetState = await call("spq_getAccount", { address: faucet.address });
 check(faucetState.exists && BigInt(faucetState.balance) > 0n, `funded account ${faucetIndex} holds nothing at ${faucet.address}`);
 console.log(`ok  funded account ${faucetIndex} holds ${faucetState.balance} at ${faucet.address}`);
 
-const own = freshKey(schemes.find((scheme) => scheme === "SLH-BLAKE2s-128s"));
+const own = freshKey("SLH-BLAKE2s-128s");
 // Cover each account's setup and payments, including the eighteen-signature transfer.
 const funding = 10_000_000n * BigInt(network.fee_params.min_price);
 const mint = await pay("mint to a new account", network, faucet, own.address, funding);
 const first = await pay("the account's first payment", network, own, faucet.address, 1_000n);
 const second = await pay("the account's second payment", network, own, faucet.address, 1_000n);
 check(first.gas === second.gas, "first and second payments must cost the same");
-// The faucet and the new account can use different schemes.
 check(mint.newAccountGas === 1_000_000 && second.newAccountGas === 0, "only the mint creates a record");
 
 const oddIndex = 501;
@@ -458,9 +455,8 @@ console.log(`ok  the recovered account pays with its new key: nonce ${withReplac
 
 // Key rotation: the owner, signing with the recovery's key, replaces it with another under the
 // owner's change rule, and the new key pays.
-// The new key is of the network's last scheme: another than the account's when it accepts several,
-// as a wallet's rotation may pick.
-const rotated = freshKey(schemes.at(-1));
+// The new key is of another scheme than the account's, as a wallet's rotation may pick.
+const rotated = freshKey(ALL_SCHEMES.at(-1));
 const rotatedPolicy = {
   ...recoveredPolicy,
   keys: [{ slots: [slot(rotated)] }],

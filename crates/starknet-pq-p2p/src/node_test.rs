@@ -3,8 +3,8 @@
 use starknet_pq_ledger_core::{
     AccountPolicy, AccountPolicyState, BLOCK_GAS_LIMIT, BoundedVec, ChainId, DecodeError, Delay,
     Encode as _, FeeParams, GasAmount, GasPrice, LogicalKey, MAX_TXS_PER_BLOCK, Metadata,
-    PreparationError, RoleLists, SignaturePosition, SignatureScheme, SignerError, SigningKey,
-    Triplet, TripletIndex, TxBodyError, decode_exact,
+    PreparationError, RoleLists, SignaturePosition, SignerError, SigningKey, Triplet, TripletIndex,
+    TxBodyError, decode_exact,
     inclusion_gas::{self, InclusionGasContext},
 };
 use starknet_pq_test_utils::{FAKE_NETWORK, FakeTxGenerator};
@@ -36,7 +36,6 @@ use crate::release_outcome::{
 };
 use crate::rules::FixedTargetRules;
 use crate::rules::test_support::rules;
-use crate::scheme_set::SchemeSet;
 use crate::signature_type::{SignatureTypeTotals, TypeTotals};
 use crate::storage::{
     BlockTx, BlockUndo, DelayedTransfer, DelayedTransferKey, MemoryStorage, PruneFloors,
@@ -1384,29 +1383,9 @@ fn the_same_failed_authorization_is_not_verified_twice() {
 
 #[test]
 fn a_transaction_outside_the_networks_limits_disconnects_its_sender() {
-    // Signed under a scheme that is not the network's.
-    let key = SigningKey::slh_dsa_sha2_128s(&[5; 48]);
-    let other_scheme_body = TxBody {
-        sender: key.address(),
-        ..body(1, 0, 2, 2, 100)
-    };
-    let owner = key.authorize_tx(&other_scheme_body.tx_hash(TEST_NETWORK));
-    let other_scheme = Transaction {
-        body: other_scheme_body,
-        authorization: RoleLists::from_single_signers(Some(owner), None),
-    };
-    assert_eq!(
-        other_scheme.authorization.verify_signatures(
-            &other_scheme.tx_hash(TEST_NETWORK),
-            SchemeSet::single(SignatureScheme::SlhDsaSha2_128s)
-        ),
-        Ok(()),
-        "a valid signature all the same"
-    );
     // A body that breaks a rule it is held to on its own: a transfer of no amount.
     let no_amount = signed_by(1, body(1, 0, 2, 2, 0));
     for (tx, reason) in [
-        (other_scheme, TxFailure::DisabledScheme),
         (bid(2, 1, 0), TxFailure::PriceBelowMinimum),
         (no_amount, TxFailure::Body(TxBodyError::ZeroTransferAmount)),
     ] {
@@ -1453,7 +1432,7 @@ fn an_out_of_bounds_bid_cannot_compete_or_trigger_signature_verification() {
 }
 
 #[test]
-fn a_network_of_two_schemes_admits_both_and_puts_them_in_one_block() {
+fn transactions_signed_under_two_schemes_share_a_block() {
     // An SLH-DSA-SHA2-128s account at the hash of its key, so with its key's initial policy.
     let sha2_key = SigningKey::slh_dsa_sha2_128s(&[6; 48]);
     let mut config = with_producer(funded(&[(1, FUNDS), (3, FUNDS)]));
@@ -1471,32 +1450,6 @@ fn a_network_of_two_schemes_admits_both_and_puts_them_in_one_block() {
     };
     // The test accounts' scheme, SLH-BLAKE2s-128s.
     let blake2s_tx = transaction(1, 0, 2, 3, 100);
-
-    // On a network of SLH-BLAKE2s-128s alone, the SLH-DSA-SHA2-128s transaction is never
-    // includable, under a valid signature all the same.
-    assert_eq!(
-        config.signature_schemes,
-        SchemeSet::single(SignatureScheme::SlhBlake2s128s)
-    );
-    assert_eq!(
-        sha2_tx.authorization.verify_signatures(
-            &sha2_tx.tx_hash(TEST_NETWORK),
-            SchemeSet::single(SignatureScheme::SlhDsaSha2_128s)
-        ),
-        Ok(())
-    );
-    let mut one_scheme = node_with(config.clone());
-    assert_eq!(
-        one_scheme.submit_transaction(sha2_tx.clone(), NOW),
-        SubmitOutcome::NeverIncludable(TxFailure::DisabledScheme)
-    );
-
-    // A network of both admits both.
-    config.signature_schemes = SchemeSet::new(&[
-        SignatureScheme::SlhBlake2s128s,
-        SignatureScheme::SlhDsaSha2_128s,
-    ])
-    .unwrap();
     let mut node = node_with(config);
     for tx in [&blake2s_tx, &sha2_tx] {
         assert!(matches!(
@@ -1580,11 +1533,7 @@ fn the_next_announcer_is_asked_after_a_foreign_key_but_not_after_a_row_the_polic
         let mut node = new_node();
         let (peer, other) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
         let tx_hash = tx.tx_hash(TEST_NETWORK);
-        assert_eq!(
-            tx.authorization
-                .verify_signatures(&tx_hash, SchemeSet::single(TEST_SCHEME)),
-            Ok(())
-        );
+        assert_eq!(tx.authorization.verify_signatures(&tx_hash), Ok(()));
         for announcer in [peer, other] {
             node.handle_message(announcer, Message::TxAnnounce(vec![tx_hash]), NOW);
         }
@@ -4378,10 +4327,7 @@ fn test_a_pending_blocks_transaction_signed_under_keys_that_are_not_the_accounts
     assert_eq!(
         impostor
             .authorization
-            .verify_signatures(
-                &impostor.tx_hash(TEST_NETWORK),
-                SchemeSet::single(TEST_SCHEME)
-            )
+            .verify_signatures(&impostor.tx_hash(TEST_NETWORK))
             .map(|_| ()),
         Ok(())
     );
@@ -5708,13 +5654,9 @@ fn extend_to(node: &mut TestNode, peer: PeerId, height: Height) {
     }
 }
 
-/// A config that funds accounts 1, 2 and 3 on a network of [`TWO_UPGRADES`] which accepts the
-/// schemes of both keys of [`node_with_a_backup_key`].
+/// A config that funds accounts 1, 2 and 3 on a network of [`TWO_UPGRADES`].
 pub(super) fn backup_key_config() -> NodeConfig {
-    let mut config = upgraded(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]));
-    config.signature_schemes =
-        SchemeSet::new(&[SignatureScheme::SlhDsaSha2_128f, TEST_SCHEME]).unwrap();
-    config
+    upgraded(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]))
 }
 
 /// The first key of accounts 1 and 3 on [`node_with_a_backup_key`], of a scheme that

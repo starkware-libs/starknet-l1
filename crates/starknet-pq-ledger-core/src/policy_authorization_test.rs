@@ -1,6 +1,6 @@
 use crate::{
     AccountPolicy, Address, BoundedVec, Delay, LogicalKey, PolicyAction, PolicyRef, PublicKey,
-    RoleLists, SchemeSet, SignaturePosition, SignatureScheme, SignerError, Triplet, TripletIndex,
+    RoleLists, SignaturePosition, SignatureScheme, SignerError, Triplet, TripletIndex,
 };
 
 const SHA: SignatureScheme = SignatureScheme::SlhDsaSha2_128s;
@@ -11,33 +11,21 @@ fn test_initial_key_binds_the_address_and_cannot_issue_alerts() {
     let owner = key(SHA, 1);
     let sender = (owner.address(), PolicyRef::Initial);
     let entries = signers(vec![owner], vec![]);
-    let check = |action, address, scheme| {
-        entries.authorize(
-            action,
-            (address, sender.1),
-            || None,
-            SchemeSet::single(scheme),
-            &[],
-        )
-    };
-    assert_eq!(check(transfer(0), sender.0, SHA), Ok(Delay::Zero));
+    let check = |action, address| entries.authorize(action, (address, sender.1), || None, &[]);
+    assert_eq!(check(transfer(0), sender.0), Ok(Delay::Zero));
     assert_eq!(
-        check(transfer(0), [0; 32].into(), SHA),
+        check(transfer(0), [0; 32].into()),
         Err(SignerError::UnauthorizedKey(SignaturePosition::Sender(0)))
     );
     assert_eq!(
-        check(transfer(0), sender.0, BLAKE),
-        Err(SignerError::WrongScheme(SignaturePosition::Sender(0)))
-    );
-    assert_eq!(
-        check(transfer(1), sender.0, SHA),
+        check(transfer(1), sender.0),
         Err(SignerError::MissingTriplet {
             index: 1,
             num_rows: 1
         })
     );
     assert_eq!(
-        check(PolicyAction::Alert, sender.0, SHA),
+        check(PolicyAction::Alert, sender.0),
         Err(SignerError::WatcherDisabled)
     );
 }
@@ -50,7 +38,6 @@ fn test_exact_counts_and_scheme_selection_apply_to_any_subset_of_keys() {
             action,
             ([8; 32].into(), PolicyRef::Stored(&active)),
             || None,
-            SchemeSet::new(&[SHA, BLAKE]).unwrap(),
             unsafe_schemes,
         )
     };
@@ -104,7 +91,6 @@ fn test_guardian_counts_separately_and_does_not_consult_its_own_guardian() {
             action,
             ([8; 32].into(), PolicyRef::Stored(&owner)),
             || account,
-            SchemeSet::single(SHA),
             &[],
         )
     };
@@ -177,7 +163,6 @@ fn test_guardian_must_match_the_named_account_and_use_its_selected_key() {
             PolicyAction::ChangePolicy(TripletIndex::new(0).unwrap()),
             (sender_address, PolicyRef::Stored(&owner_policy)),
             || Some((supplied_guardian, PolicyRef::Stored(&guardian_policy))),
-            SchemeSet::new(&[SHA, BLAKE]).unwrap(),
             unsafe_schemes,
         )
     };

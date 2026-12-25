@@ -283,12 +283,6 @@ fn usage_names_the_simulator_s_defaults_and_bounds() {
     )));
     assert!(TX_SIMULATOR_USAGE.contains(&format!("(default {DEFAULT_TXS_PER_BLOCK})")));
     assert!(TX_SIMULATOR_USAGE.contains(&format!("(default {DEFAULT_SEED})")));
-    let example = "SLH-DSA-SHA2-128s,SLH-BLAKE2s-128s";
-    assert_eq!(
-        TX_SIMULATOR_USAGE.matches("[--scheme NAME[,NAME]]").count(),
-        1
-    );
-    assert!(TX_SIMULATOR_USAGE.contains(&format!("--scheme {example}")));
     // Each binary's usage names its own flags and not the other's.
     assert!(
         !TX_SIMULATOR_USAGE.contains("--producer") && !TX_SIMULATOR_USAGE.contains("--mining-")

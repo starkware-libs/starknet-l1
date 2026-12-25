@@ -6,7 +6,7 @@ use core::fmt;
 use starknet_pq_ledger_core::domain_tags::GENESIS_CONFIG_TAG;
 use starknet_pq_ledger_core::{
     Amount, DelayParams, Encode, FeeParams, GasAmount, Height, LedgerHash, LedgerHasher,
-    MAX_BLOCK_TIMESTAMP, MAX_TX_GAS, SignatureScheme, encode_len, encode_list,
+    MAX_BLOCK_TIMESTAMP, MAX_TX_GAS, encode_len,
 };
 use starknet_pq_pow::compact_target::CompactTarget;
 
@@ -20,7 +20,6 @@ use crate::pool::PoolLimits;
 use crate::pruning::{PruneBatchTxs, min_prune_batch_txs};
 use crate::release_outcome::release_commitment;
 use crate::retention::Retention;
-use crate::scheme_set::SchemeSet;
 use crate::tx_execution::ExecutionParams;
 use crate::units::{ChainId, ProtocolVersion};
 use crate::upgrades::{UpgradeId, Upgrades};
@@ -67,9 +66,6 @@ pub struct NodeConfig {
     /// development network may fund accounts here. The genesis hash covers the list in this
     /// order ([`Self::genesis_config_digest`]).
     pub genesis_accounts: Vec<(Address, Amount)>,
-    /// The signature schemes the network accepts: a transaction with a signature under another
-    /// scheme is never includable. An account's keys may be of any of these.
-    pub signature_schemes: SchemeSet,
     /// The most gas the transactions of one block may have together; at least
     /// [`MAX_TX_GAS`], so every transaction fits a block of its own.
     pub block_gas_limit: GasAmount,
@@ -170,7 +166,6 @@ impl NodeConfig {
     pub fn execution_params(&self, height: Height) -> ExecutionParams {
         ExecutionParams {
             chain_id: self.chain_id,
-            signature_schemes: self.signature_schemes,
             unsafe_schemes: self.upgrades.at(height).unsafe_schemes,
             fee_params: self.fee_params,
             delay_params: self.delay_params,
@@ -181,9 +176,8 @@ impl NodeConfig {
     /// [`GENESIS_CONFIG_TAG`]`, config)` over what every node of the network must agree on
     /// besides the header's own fields, the upgrades and the caller's `ConsensusRules`. The
     /// preimage is, in the canonical encoding: `chain_id`; `genesis_accounts` as a `u32` count,
-    /// then each address and its balance as a `u128`, in the list's order; `signature_schemes`
-    /// as a `u32` count, then each scheme's tag in tag order; `block_gas_limit`; `fee_params`;
-    /// `delay_params`; and `max_txs_per_block` as a `u64`.
+    /// then each address and its balance as a `u128`, in the list's order; `block_gas_limit`;
+    /// `fee_params`; `delay_params`; and `max_txs_per_block` as a `u64`.
     pub fn genesis_config_digest(&self) -> Digest {
         let mut preimage = self.chain_id.encode();
         encode_len(self.genesis_accounts.len(), &mut preimage);
@@ -191,8 +185,6 @@ impl NodeConfig {
             address.encode_to(&mut preimage);
             balance.encode_to(&mut preimage);
         }
-        let schemes: Vec<SignatureScheme> = self.signature_schemes.iter().collect();
-        encode_list(&schemes, &mut preimage);
         self.block_gas_limit.encode_to(&mut preimage);
         self.fee_params.encode_to(&mut preimage);
         self.delay_params.encode_to(&mut preimage);

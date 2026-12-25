@@ -141,7 +141,7 @@ The [account design](ACCOUNT_TX_DESIGN.md) details the rules implemented in
     A [policy](ACCOUNT_TX_DESIGN.md#complete-account-policy) stores 1–12 logical
     keys. A guardian threshold is at most six, even for a policy with twelve
     keys. Owner and watcher thresholds can use all twelve. Within each [logical key](ACCOUNT_TX_DESIGN.md#logical-keys), select
-    the first safe enabled slot, falling back to the first enabled slot.
+    the first safe slot, falling back to the first slot.
     Transfer and ChangePolicy each have their own ordered list of 1–6
     [triplets](ACCOUNT_TX_DESIGN.md#triplet-encoding). Each row specifies a
     guardian requirement, an exact owner count and a base delay. Every action
@@ -236,7 +236,7 @@ through them (`Executor::apply_block`, item 34):
       changing the inclusion gas of a transfer. A pending change can activate and
       change the required signatures. A guardian can change its own threshold.
 
-    **Checks and parameters.** Check the body against the enabled schemes and price bounds
+    **Checks and parameters.** Check the body against the price bounds
     before signature verification and replacement. Execution enforces the same bounds, checks
     the nonce and authorizes the action under the policies in force at its block position.
     `FeeParams` sets the price bounds. `DelayParams` sets the block release budget.
@@ -338,8 +338,8 @@ through them (`Executor::apply_block`, item 34):
       promised to queued payments. An intentional overdraft needs only its fee.
       With `single_key` enabled, every worker keeps its own initial key and sends
       only immediate transfers. The simulator signs and submits them normally.
-      Workers cycle through the network schemes unless `scheme_probabilities`
-      assigns integer percentages totaling 100 to enabled schemes. The simulator
+      Workers cycle through the four signature schemes unless `scheme_probabilities`
+      assigns them integer percentages totaling 100. The simulator
       draws once per worker from the chain ID, simulator ID and worker index.
       These percentages describe workers, so transaction shares can differ.
       Both options are fixed at startup. Changing either can change addresses
@@ -356,11 +356,10 @@ through them (`Executor::apply_block`, item 34):
       With checks on, the wallet waits for a pending change to activate before
       submitting outgoing transfers. After rollback the wallet reads the
       restored policy before selecting keys.
-    - **Signature schemes.** `spq_getNetwork.schemes` lists the enabled
-      scheme names in ascending wire order. Even a single scheme is a list.
-      `unsafe_schemes` lists those that are unsafe in the block after the head
-      (item 38). Funded accounts cycle through `schemes`, using their index
-      within a scheme for key derivation.
+    - **Signature schemes.** `spq_getNetwork.unsafe_schemes` lists those that
+      are unsafe in the block after the head (item 38). Funded accounts take the
+      four schemes in turn, in the order of their tags, using their index within
+      a scheme for key derivation.
     - **API.** `spq_getNetwork.tx_versions` lists accepted versions, currently
       `[1]`. `spq_getBlock` returns ordered transaction entries. With the default
       network parameters, a full block with decoded bodies, raw encodings and
@@ -442,8 +441,8 @@ through them (`Executor::apply_block`, item 34):
     since anyone can open many such connections.
 
     An upgrade names the signature schemes that should no longer sign, because one of them may be broken
-    (`unsafe_schemes`). From the upgrade's height on, a key signs with its first enabled slot of a safe scheme, or
-    with its first enabled slot if none is safe ([logical keys](ACCOUNT_TX_DESIGN.md#logical-keys)). A waiting
+    (`unsafe_schemes`). From the upgrade's height on, a key signs with its first slot of a safe scheme, or
+    with its first slot if none is safe ([logical keys](ACCOUNT_TX_DESIGN.md#logical-keys)). A waiting
     payment signed by a slot that this no longer selects leaves the pool once the next block follows the upgrade
     (E6), and its owner signs it again. A key without a safe slot still signs, so its signature can be forged: an
     account is protected only while such keys, alone or with a guardian that can be forged too, cannot fill a row
@@ -472,8 +471,8 @@ through them (`Executor::apply_block`, item 34):
 The `Storage` trait has in-memory and on-disk implementations. The ledger crate
 (`starknet-pq-ledger-core`) defines transactions, signatures, account records and gas.
 It shares canonical encoding, the ledger hash, addresses, block hashes and heights
-with miners through `starknet-pq-primitives`. A network accepts a set of signature schemes, a
-config value, and each key and signature names its scheme by a tag, so a later scheme is a new tag; every
+with miners through `starknet-pq-primitives`. Every network accepts every signature scheme of the
+ledger. Each key and signature names its scheme by a tag, so a later scheme is a new tag; every
 constant is a field of a config struct, with provisional values.
 
 **The hash function.** The protocol uses `H` (currently BLAKE2s-256) for a transaction's hash, a key hash and an address, a
@@ -1463,7 +1462,7 @@ A block is valid when every rule below holds. The rules split by what they read:
 | **Price**. Every bid meets the minimum. Transfers and policy changes also respect the maximum (item 19). | the network bounds and each transaction's action and price | stateless |
 | **Height**: `height` is the parent header's plus one (item 37) | parent header | stateless |
 | **Timestamp**: `timestamp` is greater than the parent header's and at most `MAX_BLOCK_TIMESTAMP`. A timestamp more than `F` ahead of the local clock is not a rule of the block but of when a node accepts it (6.3) | parent header | stateless |
-| **Authorization**. Each signature verifies on the transaction hash using an enabled scheme. Exact counts and selected public keys match the policies in force (item 30). | account state and transaction | signatures stateless, authority **state** |
+| **Authorization**. Each signature verifies on the transaction hash. Exact counts and selected public keys match the policies in force (item 30). | account state and transaction | signatures stateless, authority **state** |
 | **Release**: the header's `release_commitment` is the root of the final outcomes of the block's release phase (item 30) | account state, the queue of delayed transfers | **state** |
 | **Nonce**: each transaction's nonce equals its sender's nonce at that point of the block | account state | **state** |
 | **Balance**: each sender's balance at that point covers the transaction's debit: amounts sent in that block + `gas × price`. A transfer that waits sends none in its block (item 30) | account state | **state** |
@@ -1650,8 +1649,7 @@ the entry asked for is no reply: it is refused before any of these steps, with n
 answering an earlier `GetTxs` for that hash), and the request waits for its reply or its deadline (2.2 step 7).
 
 1. Malformed or over the size limit → protocol violation (4.8).
-2. **Stateless checks.** Refuse disabled signature schemes and bodies that
-   fail `TxBody::check`. Check the transfer list
+2. **Stateless checks.** Refuse bodies that fail `TxBody::check`. Check the transfer list
    and amounts, the proposed policy or the alert level before reading the account.
    A transfer cannot pay its sender or name recipients out of order or more than once.
    Enforce the network price bounds (item 19), even for a pending block.
@@ -1973,18 +1971,16 @@ The events that add no points:
   After a disconnect, or when the next block follows another upgrade, it also revisits every
   sender in the pool. On any other forward step, should a change to a guardian or watcher
   trigger a check of every account that names it?
-- **The signature scheme** (to change later). The schemes a network accepts are a config value, a set
-  of one or more of SLH-DSA over BLAKE2s or over SHA-2, each at the 128s and 128f parameters.
-  A devnet node accepts all four by default. SLH-DSA-SHA2-128s and SLH-BLAKE2s-128s are the ones the
-  authorization proofs verify; they verify neither 128f scheme yet. A transaction with a signature under a scheme outside the set is never
-  includable (4.4, step 2). An account's keys may be of any scheme of the set, so one network holds
-  accounts of different schemes, and an account that adds a key of another scheme holds keys of several.
+- **The signature scheme** (to change later). Every network accepts four schemes: SLH-DSA over BLAKE2s
+  or over SHA-2, each at the 128s and 128f parameters. A scheme added later is a new rule, so an
+  upgrade brings it (item 38). SLH-DSA-SHA2-128s and SLH-BLAKE2s-128s are the ones the
+  authorization proofs verify; they verify neither 128f scheme yet. An account's keys may
+  be of any scheme, so an account that adds a key of another scheme holds keys of several.
   All four rest on a hash function alone. Their tags in the encoding are 1 (SLH-DSA-SHA2-128s),
   2 (SLH-BLAKE2s-128s), 3 (SLH-BLAKE2s-128f) and 4 (SLH-DSA-SHA2-128f). Tag 0 is no scheme's, and bytes
-  that carry it do not decode. Which of them the network keeps is open.
-  The ledger and peer protocol share one set of enabled schemes. For a
+  that carry it do not decode. Which of them the network keeps is open. For a
   [logical key](ACCOUNT_TX_DESIGN.md#logical-keys), the ledger selects the first
-  safe enabled slot, falling back to the first enabled slot when all are unsafe.
+  safe slot, falling back to the first slot when all are unsafe.
   The upgrade in force at a block's height names the unsafe schemes (item 38). The
   launch rules name none.
   Each key contributes at most one signature within its role.
@@ -2693,8 +2689,7 @@ network (every block locator ends with it, section 3). It is never reverted: it 
 `H("SNPQ/GENESIS-CONFIG/v0", config)` (`NodeConfig::genesis_config_digest`), and the node builds the whole header
 from its config (`NodeConfig::genesis_header`). The preimage is, in the canonical encoding: the chain ID, the
 genesis accounts as a `u32` count, then each address and its balance as a `u128`, in the configured order; the
-enabled signature schemes as a `u32` count, then each tag in tag order, the block gas limit,
-`min_price` and `max_price` as little-endian `u128` values, the block release gas limit,
+block gas limit, `min_price` and `max_price` as little-endian `u128` values, the block release gas limit,
 and the most transactions per block as a `u64`. Nodes that differ on any of those fields have
 different genesis hashes and no common block (3.3). The digest omits the upgrades (item 38), the difficulty
 adjustment rule and block subsidy. The genesis header binds the ID of the first upgrade, its timestamp and the
@@ -2704,7 +2699,7 @@ A devnet also binds the difficulty adjustment to its data directory.
 **The testnet preset.** A node of `starknet-pq-devnet`, or of a process built on it, joins the testnet unless it
 is given `--devnet`. The testnet's rules are fixed (`testnet_preset::TESTNET_PARAMS`), and without `--devnet` the
 command line takes no flag that sets one: the chain ID, genesis timestamp, starting difficulty, price bounds,
-signature schemes, block interval or difficulty adjustment. Its genesis accounts, the demo faucet and the simulator source, are
+block interval or difficulty adjustment. Its genesis accounts, the demo faucet and the simulator source, are
 literals in the node, which derives no key to fund them. Before it opens storage it refuses to start unless its
 parameters are the testnet's and its settings give the pinned genesis hash, which covers neither the block
 interval nor the difficulty adjustment. Anyone can still derive the keys of the two accounts. A node given

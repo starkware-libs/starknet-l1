@@ -30,8 +30,6 @@ use starknet_pq_devnet::rpc_miner_config::{
 use starknet_pq_devnet::testnet_preset::{NetworkChoice, TESTNET_PARAMS};
 use starknet_pq_p2p::pruning::{PruneBatchError, PruneBatchTxs, min_prune_batch_txs};
 use starknet_pq_p2p::retention::Retention;
-use starknet_pq_p2p::scheme_set::SchemeSet;
-use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::ChainId;
 use starknet_pq_proof_verifier::ProofFormat;
 use starknet_pq_storage::storage_engine::StorageEngine;
@@ -137,7 +135,6 @@ fn a_producer_pod_mines_and_dials_the_producers_before_it() {
     assert_eq!(first.params, TESTNET_PARAMS);
     assert_eq!(first.params.chain_id, ChainId::TESTNET);
     assert_eq!(first.params.difficulty, 36_000_000);
-    assert_eq!(first.params.schemes, SchemeSet::all());
     assert!(first.relay_txs);
     assert_eq!(first.metrics_listen, Some("0.0.0.0:9464".parse().unwrap()));
     assert_eq!(
@@ -527,7 +524,6 @@ fn test_the_network_s_block_interval_and_start_difficulty_reach_every_pod() {
         ("DEVNET", "true"),
         ("CHAIN_ID", "DEV_7"),
         ("GENESIS_TIMESTAMP", "1800000000"),
-        ("SCHEME", "SLH-DSA-SHA2-128s,SLH-BLAKE2s-128s"),
         ("BLOCK_INTERVAL_SECS", "60"),
         ("DIFFICULTY", "5000"),
         ("MIN_PRICE", "7"),
@@ -544,14 +540,6 @@ fn test_the_network_s_block_interval_and_start_difficulty_reach_every_pod() {
     assert_eq!(producer.params, tx_simulator.params);
     assert_eq!(producer.params.chain_id, ChainId::from_static("DEV_7"));
     assert_eq!(producer.params.genesis_timestamp, 1_800_000_000);
-    assert_eq!(
-        producer.params.schemes,
-        SchemeSet::new(&[
-            SignatureScheme::SlhDsaSha2_128s,
-            SignatureScheme::SlhBlake2s128s
-        ])
-        .unwrap()
-    );
     assert_eq!(producer.params.block_interval_secs, 60);
     assert_eq!(producer.params.fee_params.min_price().0, 7);
     assert_eq!(producer.params.fee_params.max_price().0, 99);
@@ -612,7 +600,6 @@ fn test_the_network_configuration_sets_twenty_seconds_per_block_without_the_simu
     let tx_simulator = parsed(&tx_simulator_env);
     assert_eq!(tx_simulator.network, NetworkChoice::Devnet);
     assert_eq!(tx_simulator.params.chain_id, ChainId::DEVNET);
-    assert_eq!(tx_simulator.params.schemes, SchemeSet::all());
     assert_eq!(tx_simulator.params.block_interval_secs, 20);
     assert_eq!(tx_simulator.params.difficulty_half_life_blocks, Some(60));
     assert_eq!(tx_simulator.params.difficulty, 36_000_000);

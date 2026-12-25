@@ -31,19 +31,16 @@ pub struct NetworkInfo {
     pub chain_id: ChainId,
     /// The hash of the genesis block: with `chain_id`, what tells one devnet from another.
     pub genesis_hash: BlockHash,
-    /// Enabled signature schemes in strictly increasing wire order, at least one.
-    pub schemes: Vec<SignatureScheme>,
     /// The transaction versions accepted by `spq_submitTransaction`, in strictly increasing order.
     pub tx_versions: &'static [u8],
     /// Target interval between blocks in seconds.
     pub block_interval_seconds: DecimalU64,
     /// How far ahead of a node's clock a block's timestamp may be, in seconds.
     pub max_future_timestamp_seconds: DecimalU64,
-    /// The accounts a devnet's genesis funds, of all its schemes together, whose keys anyone
-    /// can derive; `None` (JSON `null`) on a network that is not a devnet. The schemes take
-    /// them in turn: with `k` schemes, index `i` of the scheme at position `j` of `schemes` is
-    /// funded when `i * k + j < funded_accounts`. With one scheme, the indices below
-    /// `funded_accounts`.
+    /// The accounts a devnet's genesis funds, whose keys anyone can derive; `None` (JSON
+    /// `null`) on a network that is not a devnet. The four signature schemes take them in turn,
+    /// in the order of their wire tags: account `n`, from 0, is index `n / 4` of the scheme with
+    /// tag `n % 4 + 1`.
     pub funded_accounts: Option<DecimalU64>,
     /// The commit the node was built from; `None` (JSON `null`) when the build recorded none.
     pub node_commit: Option<&'static str>,

@@ -25,7 +25,6 @@ use starknet_pq_p2p::message::Message;
 use starknet_pq_p2p::node::NodeMetrics;
 use starknet_pq_p2p::pool::PoolLimits;
 use starknet_pq_p2p::refusal_counts::RefusalReason;
-use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::signature_type::{SignatureType, SignatureTypeTotals, TypeTotals};
 use starknet_pq_p2p::units::ChainId;
 use starknet_pq_pow::work::Work;
@@ -83,8 +82,6 @@ impl Role {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProcessInfo {
     pub chain_id: ChainId,
-    /// The signature schemes the network accepts.
-    pub schemes: SchemeSet,
     pub role: Role,
     /// Expected hashes per block at the genesis block's target.
     pub difficulty: u64,
@@ -427,15 +424,14 @@ pub struct MinerInfo {
 
 /// A miner's figures (`spq-miner`) in the Prometheus text exposition format: the body
 /// of the answer to a scrape of a miner. A miner runs no node, so it has none of [`render`]'s
-/// figures, and its `spq_info` has the role alone: it knows no chain ID or signature scheme.
+/// figures, and its `spq_info` has the role alone: it knows no chain ID.
 /// The counters count since the process started and wrap, as the status line's do.
 pub fn render_miner(info: &MinerInfo, status: &RpcMinerStatus) -> String {
     let mut out = Exposition::new();
     out.open(
         "spq_info",
         "gauge",
-        "The process's role, miner; always 1. A miner runs no node: it has no chain ID or \
-         signature scheme.",
+        "The process's role, miner; always 1. A miner runs no node: it has no chain ID.",
     );
     out.sample("spq_info", &format!("role=\"{}\"", Role::Miner.name()), 1);
     out.gauge(
@@ -485,15 +481,14 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
     let node = &snapshot.node;
 
     let info_labels = format!(
-        "chain_id=\"{}\",scheme=\"{}\",role=\"{}\"",
+        "chain_id=\"{}\",role=\"{}\"",
         info.chain_id,
-        info.schemes,
         info.role.name()
     );
     out.open(
         "spq_info",
         "gauge",
-        "The process's chain ID, signature schemes (names joined by commas) and role; always 1.",
+        "The process's chain ID and role; always 1.",
     );
     out.sample("spq_info", &info_labels, 1);
     out.gauge(

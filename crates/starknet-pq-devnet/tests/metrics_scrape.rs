@@ -32,8 +32,6 @@ use starknet_pq_devnet::testnet_preset::NetworkChoice;
 use starknet_pq_json_rpc_client::json_rpc_endpoint::JsonRpcEndpoint;
 use starknet_pq_p2p::pruning::PruneBatchTxs;
 use starknet_pq_p2p::retention::Retention;
-use starknet_pq_p2p::scheme_set::SchemeSet;
-use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::ChainId;
 use starknet_pq_storage::storage_engine::StorageEngine;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -85,8 +83,6 @@ fn relay_config() -> DevnetConfig {
             chain_id: ChainId::from_static("DEV_77"),
             difficulty: 100_000,
             fee_params: DEFAULT_FEE_PARAMS,
-            // One scheme: the assertions below name it.
-            schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
             block_interval_secs: 10,
             difficulty_half_life_blocks: None,
             ..DEVNET_PARAMS
@@ -151,10 +147,7 @@ async fn scrape_a_relay_at_genesis(printed: Printed) {
         ]
     );
     assert_eq!(
-        sample(
-            exposition,
-            "spq_info{chain_id=\"DEV_77\",scheme=\"SLH-BLAKE2s-128s\",role=\"node\"}"
-        ),
+        sample(exposition, "spq_info{chain_id=\"DEV_77\",role=\"node\"}"),
         "1"
     );
     assert_eq!(sample(exposition, "spq_difficulty_hashes"), "100001");
@@ -326,10 +319,7 @@ async fn a_process_built_on_the_devnet_adds_its_role_its_lines_its_status_and_it
     });
     stopped.expect("the process ran for its time");
     assert_eq!(
-        sample(
-            &exposition,
-            "spq_info{chain_id=\"DEV_77\",scheme=\"SLH-BLAKE2s-128s\",role=\"prover\"}"
-        ),
+        sample(&exposition, "spq_info{chain_id=\"DEV_77\",role=\"prover\"}"),
         "1"
     );
     assert_eq!(sample(&exposition, "spq_extra_total"), "7");
@@ -547,10 +537,7 @@ async fn scrape_a_producer_on_disk(printed: Printed, storage_file: std::path::Pa
     };
     assert!(mining.hashes >= mining.proofs_accepted, "{mining}");
     assert_eq!(
-        sample(
-            &exposition,
-            "spq_info{chain_id=\"DEV_77\",scheme=\"SLH-BLAKE2s-128s\",role=\"node\"}"
-        ),
+        sample(&exposition, "spq_info{chain_id=\"DEV_77\",role=\"node\"}"),
         "1"
     );
     // The database file is what the scrape measured: it exists, and is not empty.

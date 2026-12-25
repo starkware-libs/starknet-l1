@@ -3,8 +3,6 @@ use starknet_pq_p2p::config::{GenesisParams, NodeConfig};
 use starknet_pq_p2p::pool::PoolLimits;
 use starknet_pq_p2p::pruning::PruneBatchTxs;
 use starknet_pq_p2p::retention::Retention;
-use starknet_pq_p2p::scheme_set::SchemeSet;
-use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{ChainId, ProtocolVersion};
 use starknet_pq_p2p::upgrades::Upgrades;
 use starknet_pq_pow::compact_target::CompactTarget;
@@ -22,7 +20,6 @@ pub(super) fn default_node_config() -> NodeConfig {
             difficulty_target: CompactTarget::EASIEST,
         },
         genesis_accounts: Vec::new(),
-        signature_schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
         block_gas_limit: BLOCK_GAS_LIMIT,
         fee_params: FeeParams::new(GasPrice(1), GasPrice(1_000)).unwrap(),
         delay_params: DelayParams::new(BLOCK_GAS_LIMIT)

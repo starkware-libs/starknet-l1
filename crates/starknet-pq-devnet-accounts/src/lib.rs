@@ -1,5 +1,5 @@
-//! The accounts a devnet funds at genesis: the key seed of each, which anyone can derive from
-//! the chain ID and the account's index, and the policy it starts with.
+//! The accounts a devnet funds at genesis: the scheme and the key seed of each, which anyone can
+//! derive from the chain ID and the account's index, and the policy it starts with.
 //!
 //! The devnet node builds its genesis from them, and the demo wallet's signer, compiled to
 //! WebAssembly, derives the same keys in a browser, so this crate depends on little beside
@@ -11,5 +11,6 @@
 mod funded_account;
 
 pub use funded_account::{
-    FUNDED_KEY_TAG, RECOVERED_ACCOUNT_INDEX, SeedSource, funded_policy, funded_seed, has_long_delay,
+    FUNDED_KEY_TAG, RECOVERED_ACCOUNT_INDEX, SeedSource, funded_account, funded_key, funded_policy,
+    funded_seed, has_long_delay,
 };

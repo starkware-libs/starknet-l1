@@ -10,9 +10,7 @@ use starknet_pq_devnet::cli::{
 };
 use starknet_pq_proof_verifier::ProofFormat;
 
-use crate::chain_prover::{
-    DEFAULT_RANGES_IN_FLIGHT, DEFAULT_REORG_DEPTH, MAX_RANGES_IN_FLIGHT, PROVEN_SCHEMES,
-};
+use crate::chain_prover::{DEFAULT_RANGES_IN_FLIGHT, DEFAULT_REORG_DEPTH, MAX_RANGES_IN_FLIGHT};
 use crate::prover_process::ProveConfig;
 use crate::range_policy::{MAX_RANGE_BLOCKS, MAX_RANGE_SIGNATURES, RangePolicy};
 use crate::worker_process::{DEFAULT_REDIAL_INTERVAL, WorkerConfig};
@@ -31,10 +29,10 @@ usage: spq-prover prove --workers-listen ADDR [--range-signatures N] [--range-bl
 
 `prove` runs a prover of a Starknet L1 development network (design section 8.9): a node that
 does not mine. It follows the chain, has its proving workers prove ranges of it, folds each
-range's proof onto one chain proof, and serves the result to the nodes that ask. The network
-must accept a scheme the proofs cover, SLH-DSA-SHA2-128s or SLH-BLAKE2s-128s; a transaction
-with a signature of another scheme is not proven, and nodes fetch it whole. The prover's own
-process proves nothing: without a worker, nothing is proven.
+range's proof onto one chain proof, and serves the result to the nodes that ask. The proofs
+cover signatures of SLH-DSA-SHA2-128s and SLH-BLAKE2s-128s; a transaction with a signature of
+another scheme is not proven, and nodes fetch it whole. The prover's own process proves
+nothing: without a worker, nothing is proven.
 
 `work` runs a proving worker: a process without a node that connects to a prover, proves the
 ranges it is given and sends the proofs back. It takes every core and about 93 GiB of memory
@@ -89,9 +87,6 @@ pub enum ProverCliError {
     UnknownCommand(String),
     /// `prove` without `--workers-listen`.
     MissingWorkersListen,
-    /// `prove` on a network that accepts none of [`PROVEN_SCHEMES`], the schemes the proofs
-    /// cover: no transaction would be proven, so no range would ever close.
-    ProvenSchemeNotAccepted,
     /// A flag of `prove`, of `work` or of the devnet node has no value, or a wrong one.
     Flag(CliError),
     /// A flag `work` does not take, given to it.
@@ -109,15 +104,6 @@ impl fmt::Display for ProverCliError {
             Self::UnknownCommand(command) => write!(formatter, "unknown command `{command}`"),
             Self::MissingWorkersListen => {
                 write!(formatter, "`prove` needs `--workers-listen ADDR`")
-            }
-            Self::ProvenSchemeNotAccepted => {
-                let [first, second] = PROVEN_SCHEMES;
-                write!(
-                    formatter,
-                    "proofs cover {} and {} signatures only, and the network accepts neither",
-                    first.name(),
-                    second.name()
-                )
             }
             Self::Flag(error) => write!(formatter, "{error}"),
             Self::NotForWork(flag) => write!(formatter, "`work` does not take `{flag}`"),
@@ -142,8 +128,7 @@ impl From<CliError> for ProverCliError {
 /// The command is missing or unknown; for `work`, the first argument that is not UTF-8, is
 /// not one of its flags or lacks its value, or `--prover` is not given; for `prove`, a flag
 /// without its value or with one out of range, a flag the devnet node refuses, the devnet
-/// node's `--no-proofs`, which a prover's node does not take, `--workers-listen` not given, or
-/// a network that accepts no scheme the proofs cover.
+/// node's `--no-proofs`, which a prover's node does not take, or `--workers-listen` not given.
 pub fn parse_args(
     args: impl IntoIterator<Item = OsString>,
 ) -> Result<ProverCommand, ProverCliError> {
@@ -229,14 +214,6 @@ fn parse_prove_args(
         Command::Help => return Ok(ProverCommand::Help),
         Command::Run(devnet) => *devnet,
     };
-    // The network must accept a scheme the proofs cover. A transaction with a signature of
-    // another is not covered (design §8.2): its record says so, and nodes fetch it whole.
-    if !PROVEN_SCHEMES
-        .iter()
-        .any(|scheme| devnet.params.schemes.contains(*scheme))
-    {
-        return Err(ProverCliError::ProvenSchemeNotAccepted);
-    }
     // A prover's node produces no blocks: it hands no candidate to a mining call.
     devnet.produce_blocks = false;
     // It serves the mining calls only when told to: the localhost port a node with a data

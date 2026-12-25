@@ -1,6 +1,6 @@
 use crate::{FAKE_NETWORK, FakeAccount};
 use starknet_pq_ledger_core::{
-    AccountPolicy, Action, Address, GasPrice, Nonce, PolicyRef, SchemeLengthError, SchemeSet,
+    AccountPolicy, Action, Address, GasPrice, Nonce, PolicyRef, SchemeLengthError,
     SignaturePosition, SignatureScheme, SignerError, SigningKey, TransactionVersion, Transfers,
     TripletIndex, TxBody,
 };
@@ -57,10 +57,9 @@ fn test_signed_action_is_authorized_for_its_sender() {
         );
         assert!(transaction.authorization.guardian().is_empty());
         assert_eq!(
-            transaction.authorization.verify_signatures(
-                &transaction.tx_hash(FAKE_NETWORK),
-                SchemeSet::single(account.scheme())
-            ),
+            transaction
+                .authorization
+                .verify_signatures(&transaction.tx_hash(FAKE_NETWORK)),
             Ok(())
         );
     }
@@ -70,12 +69,11 @@ fn test_signed_action_is_authorized_for_its_sender() {
 fn test_signature_valid_for_another_sender_is_unauthorized() {
     let owner = account();
     let other = another();
-    let enabled = SchemeSet::single(owner.scheme());
     for nonce in [0, 1] {
         let tx = owner.sign_action(tx_body(other.address(), nonce));
         assert_eq!(
             tx.authorization
-                .verify_signatures(&tx.tx_hash(FAKE_NETWORK), enabled),
+                .verify_signatures(&tx.tx_hash(FAKE_NETWORK)),
             Ok(())
         );
         assert_eq!(
@@ -83,7 +81,6 @@ fn test_signature_valid_for_another_sender_is_unauthorized() {
                 tx.body.action.policy_action(),
                 (other.address(), PolicyRef::Stored(other.policy())),
                 || None,
-                enabled,
                 &[]
             ),
             Err(SignerError::UnauthorizedKey(SignaturePosition::Sender(0)))
@@ -119,7 +116,7 @@ fn test_co_signatures_and_recovery_keep_the_roles_separate() {
         );
         assert_eq!(
             tx.authorization
-                .verify_signatures(&tx.tx_hash(FAKE_NETWORK), SchemeSet::single(owner.scheme())),
+                .verify_signatures(&tx.tx_hash(FAKE_NETWORK)),
             Ok(())
         );
     }

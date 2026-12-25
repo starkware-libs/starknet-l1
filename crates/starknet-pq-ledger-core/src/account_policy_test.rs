@@ -6,8 +6,7 @@ use crate::to_prefixed_hex;
 
 use crate::{
     AccountPolicy, Address, Amount, BoundedVec, DEFAULT_DELAYED_FEE_CAP, DecodeError, Delay,
-    Encode, LogicalKey, PolicyError, PolicyRef, PublicKey, SchemeSet, SignatureScheme, Triplet,
-    decode_exact,
+    Encode, LogicalKey, PolicyError, PolicyRef, PublicKey, SignatureScheme, Triplet, decode_exact,
 };
 
 const SHA: SignatureScheme = SignatureScheme::SlhDsaSha2_128s;
@@ -254,7 +253,7 @@ fn test_decode_checks_the_same_invariants_as_construction() {
 }
 
 #[test]
-fn test_network_and_sender_checks_apply_to_the_complete_proposal() {
+fn test_an_account_can_watch_itself_but_not_guard_itself() {
     let sender = Address::from([1; 32]);
     let mut proposal = AccountPolicy::new(
         list(vec![key(1, Some(2)), key(3, None)]),
@@ -266,17 +265,10 @@ fn test_network_and_sender_checks_apply_to_the_complete_proposal() {
         None,
     )
     .unwrap();
-    assert_eq!(
-        proposal.check_for_account(sender, SchemeSet::single(SHA)),
-        Ok(())
-    );
-    assert_eq!(
-        proposal.check_for_account(sender, SchemeSet::single(BLAKE)),
-        Err(PolicyError::NoEnabledScheme)
-    );
+    assert_eq!(proposal.check_for_account(sender), Ok(()));
     proposal.guardian = Some(sender);
     assert_eq!(
-        proposal.check_for_account(sender, SchemeSet::single(SHA)),
+        proposal.check_for_account(sender),
         Err(PolicyError::SelfGuardian)
     );
 }

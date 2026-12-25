@@ -12,7 +12,7 @@ use starknet_pq_ledger_core::transaction::{Transfer, Transfers};
 use starknet_pq_ledger_core::{
     AccountPolicy, Action, Amount, Authorization, BLOCK_GAS_LIMIT, BoundedVec, ChainId, Delay,
     DelayParams, Digest, FeeParams, GasAmount, GasPrice, LogicalKey, Nonce, PublicKey, RoleLists,
-    SchemeSet, Signature, SignatureScheme, TransactionVersion, Triplet, TripletIndex,
+    Signature, SignatureScheme, TransactionVersion, Triplet, TripletIndex,
 };
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, KeyBits, SignerKeys};
 use starknet_pq_p2p::block::BlockHeader;
@@ -1011,7 +1011,6 @@ fn node<S: Storage>(storage: S) -> Node<S, FixedTargetRules> {
             difficulty_target: CompactTarget::EASIEST,
         },
         genesis_accounts: vec![],
-        signature_schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
         block_gas_limit: BLOCK_GAS_LIMIT,
         fee_params: FeeParams::new(GasPrice(1), GasPrice(1_000)).unwrap(),
         delay_params: DelayParams::new(BLOCK_GAS_LIMIT).unwrap(),
@@ -1576,7 +1575,6 @@ fn apply_generated_block(
     };
     let params = ExecutionParams {
         chain_id: ChainId::DEVNET,
-        signature_schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
         unsafe_schemes: &[],
         fee_params: FeeParams::new(GasPrice(1), GasPrice(1_000)).unwrap(),
         delay_params: DelayParams::new(BLOCK_GAS_LIMIT).unwrap(),

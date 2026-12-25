@@ -86,7 +86,6 @@ function renderSheet(signer: Partial<SignerClient>, api: NodeApi, onMinted = vi.
       signer={signer as SignerClient}
       chainId="SNL1_DEVNET"
       feeParams={{ minPrice: "1", maxPrice: "10" }}
-      schemes={[scheme]}
       faucetIndex={511}
       blockIntervalSeconds={60}
       me={me}

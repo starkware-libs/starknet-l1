@@ -293,13 +293,6 @@ fn signature_error(action: PolicyAction, error: RoleListError) -> ApiError {
                 signature_index,
             }
         }
-        RoleListError::DisabledScheme(position) => {
-            let (role, signature_index) = location(action, position);
-            ApiError::WrongSignatureScheme {
-                role,
-                signature_index,
-            }
-        }
     }
 }
 
@@ -333,7 +326,11 @@ fn signer_error(action: PolicyAction, error: SignerError) -> ApiError {
             signature_error(action, RoleListError::DuplicateSigner(position))
         }
         SignerError::WrongScheme(position) => {
-            signature_error(action, RoleListError::DisabledScheme(position))
+            let (role, signature_index) = location(action, position);
+            ApiError::WrongSignatureScheme {
+                role,
+                signature_index,
+            }
         }
     }
 }
@@ -376,8 +373,7 @@ fn rule_error(action: PolicyAction, failure: TxFailure) -> ApiError {
         TxFailure::Preparation(_)
         | TxFailure::Nonce { .. }
         | TxFailure::TimestampPastBound { .. }
-        | TxFailure::BrokenInvariant(_)
-        | TxFailure::DisabledScheme => ApiError::Internal {
+        | TxFailure::BrokenInvariant(_) => ApiError::Internal {
             reason: format!("unexpected submission error {failure:?}"),
         },
     }
@@ -411,16 +407,11 @@ async fn submit_transaction(
     let sender = transaction.body.sender;
     let action = transaction.body.action.policy_action();
     let chain_id = context.network.chain_id;
-    let rules = context.node.admission_rules();
-    rules
+    context
+        .node
+        .admission_rules()
         .check_body(&transaction.body)
         .map_err(|error| rule_error(action, error))?;
-    // A scheme the network does not accept is named here, with the signature that uses it,
-    // before the node's checks, which would refuse it without saying which signature.
-    transaction
-        .authorization
-        .check_schemes(rules.signature_schemes)
-        .map_err(|error| signature_error(action, error))?;
     let tx_hash = transaction.tx_hash(chain_id);
     // Admission's checks before the authorization (design §4.4 steps 2 and 4) come first, as
     // the node orders them: they read a few rows in one turn of the service loop, where a
@@ -443,9 +434,7 @@ async fn submit_transaction(
             reason: "signature checks are closed".to_owned(),
         })?;
     let (transaction, verifies) = tokio::task::spawn_blocking(move || {
-        let verifies = transaction
-            .authorization
-            .verify_signatures(&tx_hash, rules.signature_schemes);
+        let verifies = transaction.authorization.verify_signatures(&tx_hash);
         drop(permit);
         (transaction, verifies)
     })

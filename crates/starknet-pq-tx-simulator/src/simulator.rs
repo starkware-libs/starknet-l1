@@ -341,7 +341,6 @@ impl Workload {
                 default_signing_workers(),
             )?,
         };
-        load.workers.scheme_probabilities.validate(params.schemes)?;
         load.check_budget(&params, config.id)?;
         let payments = FakePayments::new(
             config.seed,

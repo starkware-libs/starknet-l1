@@ -4,17 +4,16 @@ use starknet_pq_ledger_core::PolicyRef;
 
 #[test]
 fn scheme_selection_is_independent_of_the_policy() {
-    let mut params = default_config().params;
-    let blake = SignatureScheme::SlhBlake2s128f;
+    let params = default_config().params;
+    let [first, second, ..] = SignatureScheme::ALL;
     let sha = SignatureScheme::SlhDsaSha2_128f;
-    params.schemes = SchemeSet::new(&[blake, sha]).unwrap();
     let single = WorkerSettings {
         single_key: true,
         ..WorkerSettings::default()
     };
     let workers = single.accounts(&params, &SeedSource::Public, 0, 0..2);
-    assert_eq!(workers[0].key().scheme(), blake);
-    assert_eq!(workers[1].key().scheme(), sha);
+    assert_eq!(workers[0].key().scheme(), first);
+    assert_eq!(workers[1].key().scheme(), second);
     let mixed = WorkerSettings {
         single_key: false,
         scheme_probabilities: serde_json::from_str(r#"{"SLH-DSA-SHA2-128f":100}"#).unwrap(),

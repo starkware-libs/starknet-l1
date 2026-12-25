@@ -26,15 +26,15 @@ const guarded: ActiveAccount = {
   badge: "5",
   address: ME,
   keySlot: { schemeType: 2, publicKey: ME },
-  key: { kind: "funded", chainId: "SNL1_DEVNET", schemes: [scheme], index: 5 },
-  ownerKeys: [{ kind: "funded", chainId: "SNL1_DEVNET", schemes: [scheme], index: 5 }],
+  key: { kind: "funded", chainId: "SNL1_DEVNET", index: 5 },
+  ownerKeys: [{ kind: "funded", chainId: "SNL1_DEVNET", index: 5 }],
   guardian: { address: GUARDIAN, label: "Account 0", keys: [guardianKey] },
 };
 const OTHER_SCHEME = "SLH-BLAKE2s-128f";
 const PARAMS: FeeParams = { minPrice: "1", maxPrice: "10" };
 /** The network as the node writes it. */
 const networkJson = {
-  api_version: "1", chain_id: "SNL1_DEVNET", genesis_hash: ME, schemes: ["slh_blake2s_128s"], unsafe_schemes: [],
+  api_version: "1", chain_id: "SNL1_DEVNET", genesis_hash: ME, unsafe_schemes: [],
   tx_versions: [1], block_interval_seconds: "2", max_future_timestamp_seconds: "60", funded_accounts: "512",
   node_commit: null, fee_params: { min_price: PARAMS.minPrice, max_price: PARAMS.maxPrice },
 };
@@ -124,7 +124,7 @@ function node(account: unknown, error?: { code: number; message: string }, edgeR
 function renderSheet(
   recovery: boolean,
   options: {
-    checksOff?: boolean; error?: { code: number; message: string }; edgeRefusesSubmit?: boolean; schemes?: string[]; secondRule?: boolean; external?: boolean;
+    checksOff?: boolean; error?: { code: number; message: string }; edgeRefusesSubmit?: boolean; secondRule?: boolean; external?: boolean;
     /** Fields of the policy in force, as the node writes them, in place of `accountJson`'s. */
     inForce?: Record<string, unknown>;
   } = {},
@@ -166,7 +166,6 @@ function renderSheet(
       signer={signer}
       chainId="SNL1_DEVNET"
       scheme={scheme}
-      schemes={options.schemes ?? [scheme, OTHER_SCHEME]}
       feeParams={PARAMS}
       me={me}
       myAccount={parseAccount(ME, nodeAccount)}
@@ -238,15 +237,9 @@ describe("RecoverSheet", () => {
     expect(onSent.mock.calls[0]![0]).toMatchObject({ kind: "change", from: ME, nonce: 4, hash: signed.hash });
   });
 
-  it("shows the single primary and still offers a backup", () => {
-    renderSheet(true, { schemes: [scheme] });
-    expect(screen.getByLabelText("Primary signature scheme")).toHaveProperty("disabled", true);
-    expect(screen.getByLabelText("Backup scheme")).toHaveProperty("value", "");
-  });
-
   it("clears an incompatible backup when the primary family changes and stores both recovery slots", async () => {
     const sha = "SLH-DSA-SHA2-128f";
-    const { loadKey, onSent, onKeepReplacementKey, previewAction } = renderSheet(true, { schemes: [scheme, sha] });
+    const { loadKey, onSent, onKeepReplacementKey, previewAction } = renderSheet(true);
     const backup = screen.getByLabelText("Backup scheme");
     fireEvent.change(backup, { target: { value: sha } });
     fireEvent.change(screen.getByLabelText("Primary signature scheme"), { target: { value: sha } });
@@ -263,7 +256,7 @@ describe("RecoverSheet", () => {
     expect(onKeepReplacementKey.mock.calls.map(([key]) => key.scheme)).toEqual([sha, scheme]);
   });
 
-  it("makes the new key of another scheme the network accepts, when picked", async () => {
+  it("makes the new key of another scheme, when picked", async () => {
     const { seedLength, loadKey, onSent, onKeepReplacementKey } = renderSheet(true);
     const picker = screen.getByLabelText("Primary signature scheme") as HTMLSelectElement;
     expect(picker.value).toBe(scheme);

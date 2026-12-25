@@ -26,7 +26,6 @@ pub mod policy_authorization;
 pub mod policy_execution;
 pub mod quantities;
 pub mod role_lists;
-pub mod scheme_set;
 pub mod slh_blake2s;
 pub mod slh_dsa;
 pub mod transaction;
@@ -74,7 +73,6 @@ pub use policy_execution::{
 };
 pub use quantities::{GasAmount, GasPrice};
 pub use role_lists::{MAX_SIGNATURES, RoleListError, RoleLists, SignaturePosition};
-pub use scheme_set::{SchemeSet, SchemeSetError};
 pub use transaction::{
     Action, Amount, KeyHash, Nonce, Transaction, TransactionDecodeError, TransactionVersion,
     Transfer, Transfers, TxBody, TxBodyError, TxHash, UNIT_DECIMALS,

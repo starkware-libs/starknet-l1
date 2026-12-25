@@ -26,7 +26,7 @@ use starknet_pq_devnet::testnet_preset::NetworkChoice;
 use starknet_pq_ledger_core::domain_tags::{SIGNERS_TAG, TX_LIST_LEAF_TAG};
 use starknet_pq_ledger_core::{
     AccountPolicy, BLOCK_GAS_LIMIT, BoundedVec, Delay, Encode, GasPrice, LogicalKey, Metadata,
-    RoleLists, SigningKey, TransactionVersion, Triplet, TripletIndex, decode_exact, hash_encoded,
+    RoleLists, TransactionVersion, Triplet, TripletIndex, decode_exact, hash_encoded,
     to_prefixed_hex,
 };
 use starknet_pq_ledger_core::{LedgerHash, LedgerHasher};
@@ -35,7 +35,6 @@ use starknet_pq_p2p::hash::Address;
 use starknet_pq_p2p::pruning::PruneBatchTxs;
 use starknet_pq_p2p::release_outcome::release_commitment;
 use starknet_pq_p2p::retention::Retention;
-use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::{
     Action, Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers, TxBody,
 };
@@ -53,8 +52,6 @@ const PARAMS: ChainParams = ChainParams {
     fee_params: DEFAULT_FEE_PARAMS,
     // Tests run unoptimized but for the hash itself: a block every few hundred milliseconds.
     difficulty: 100_000,
-    // One scheme: the assertions below name it.
-    schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
     block_interval_secs: 10,
     difficulty_half_life_blocks: None,
     ..DEVNET_PARAMS
@@ -360,7 +357,6 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "api_version": "0.1.0",
             "chain_id": "DEV_45",
             "genesis_hash": genesis_hash,
-            "schemes": ["slh_blake2s_128s"],
             "tx_versions": [1],
             "block_interval_seconds": "10",
             "max_future_timestamp_seconds": "30",
@@ -588,32 +584,6 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             json!({"expected_nonce": "0"})
         )
     );
-    // A signature in a scheme the network does not accept is named, with its role and index,
-    // before any check reads the state.
-    let other_scheme = SignatureScheme::SlhDsaSha2_128s;
-    let other_key =
-        SigningKey::from_seed(other_scheme, &vec![7; other_scheme.seed_bytes()]).unwrap();
-    let wrong_scheme_body = transfer_body(&devnet_accounts, 0, recipient_address, AMOUNT);
-    let wrong_scheme = Transaction {
-        authorization: RoleLists::from_single_signers(
-            Some(other_key.authorize_tx(&wrong_scheme_body.tx_hash(PARAMS.chain_id))),
-            None,
-        ),
-        body: wrong_scheme_body,
-    };
-    assert_eq!(
-        error(
-            api,
-            "spq_submitTransaction",
-            json!({"transaction": to_prefixed_hex(&wrong_scheme.encode())})
-        )
-        .await,
-        (
-            7,
-            "WRONG_SIGNATURE_SCHEME".to_string(),
-            json!({"role":"owner","signature_index":0})
-        )
-    );
     let vectors: Value = serde_json::from_str(include_str!(
         "../../../docs/signed_transaction_vectors.json"
     ))
@@ -763,7 +733,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     assert_eq!(
         without_bodies["tx_entries"],
         json!([{
-            "tx_hash": paid_hash, "sender_signers": [{"scheme":"slh_blake2s_128s","public_key":to_prefixed_hex(payer_key.as_bytes())}],
+            "tx_hash": paid_hash, "sender_signers": [{"scheme":"slh_dsa_sha2_128s","public_key":to_prefixed_hex(payer_key.as_bytes())}],
             "guardian_signers": []
         }])
     );
@@ -1139,7 +1109,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         (SubmitAnswer::Pool, 2),
         (SubmitAnswer::Included, 1),
         (SubmitAnswer::Malformed, 5),
-        (SubmitAnswer::Authorization, 6),
+        (SubmitAnswer::Authorization, 5),
         (SubmitAnswer::Nonce, 3),
         (SubmitAnswer::InsufficientFunds, 1),
         (SubmitAnswer::Price, 2),
@@ -1243,11 +1213,11 @@ async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
         })
     );
     // The block holds this transaction alone.
-    // One BLAKE2s signer, the 141-byte body and both list counts, the sender update
+    // One SHA2-128s signer, the 141-byte body and both list counts, the sender update
     // and policy read (1,500), the recipient credit (1,000) and one new account.
     assert_eq!(
         block["gas_used"],
-        json!((56_240 + 143 * 16 + 1_500 + 1_000 + 1_000_000).to_string())
+        json!((66_240 + 143 * 16 + 1_500 + 1_000 + 1_000_000).to_string())
     );
 
     api_server.stop().await;

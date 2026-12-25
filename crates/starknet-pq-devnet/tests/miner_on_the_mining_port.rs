@@ -27,8 +27,6 @@ use starknet_pq_devnet::testnet_preset::NetworkChoice;
 use starknet_pq_json_rpc_client::json_rpc_endpoint::JsonRpcEndpoint;
 use starknet_pq_p2p::pruning::PruneBatchTxs;
 use starknet_pq_p2p::retention::Retention;
-use starknet_pq_p2p::scheme_set::SchemeSet;
-use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{ChainId, Height};
 use tempfile::TempDir;
 
@@ -52,7 +50,6 @@ fn config(peers: Vec<SocketAddr>, producer_dir: Option<PathBuf>) -> DevnetConfig
             chain_id: ChainId::from_static("DEV_49"),
             difficulty: TEST_DIFFICULTY,
             fee_params: DEFAULT_FEE_PARAMS,
-            schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
             block_interval_secs: 10,
             difficulty_half_life_blocks: None,
             ..DEVNET_PARAMS

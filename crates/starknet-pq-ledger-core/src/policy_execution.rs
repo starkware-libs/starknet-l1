@@ -9,8 +9,7 @@ use crate::transaction::{MAX_RECIPIENTS, total_amount};
 use crate::{
     AccountPolicyState, Action, Address, AlertTransitionError, Amount, CancelCount, Delay,
     DelayedTransfer, GasAmount, MAX_BLOCK_TIMESTAMP, MAX_WATCHERS, PolicyChangeError, PolicyRef,
-    PublicKey, RoleLists, SchemeSet, SignatureScheme, SignerError, TxBody, WatcherAlert,
-    WatcherState, due,
+    PublicKey, RoleLists, SignatureScheme, SignerError, TxBody, WatcherAlert, WatcherState, due,
 };
 
 /// What the action does at inclusion. The fee is separate for every action.
@@ -95,7 +94,6 @@ pub fn prepare_action<'a, 'w>(
     timestamp: u64,
     mut account: impl FnMut(Address) -> Option<&'a AccountPolicyState>,
     mut watcher: impl FnMut(Address) -> &'w WatcherState,
-    enabled: SchemeSet,
     unsafe_schemes: &[SignatureScheme],
 ) -> Result<(PreparedAction, Delay), PreparationError> {
     if timestamp > MAX_BLOCK_TIMESTAMP {
@@ -115,7 +113,6 @@ pub fn prepare_action<'a, 'w>(
                     PolicyRef::Stored(row.in_force(timestamp, |id| watcher(id).history()).active)
                 })
             },
-            enabled,
             unsafe_schemes,
         )
         .map_err(PreparationError::Signers)?;

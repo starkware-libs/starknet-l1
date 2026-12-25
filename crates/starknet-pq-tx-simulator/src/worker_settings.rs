@@ -1,7 +1,6 @@
 //! Worker identities are fixed at startup, independently of live pacing and payment seeds.
 
 use std::fmt;
-use std::io;
 use std::ops::Range;
 use std::thread;
 
@@ -10,9 +9,9 @@ use serde::{Deserialize, Deserializer};
 use starknet_pq_devnet::chain_params::{
     ChainParams, RECOVERED_ACCOUNT_INDEX, SeedSource, account_index, simulator_index,
 };
-use starknet_pq_devnet_accounts::funded_policy;
+use starknet_pq_devnet_accounts::{funded_account, funded_policy};
 use starknet_pq_ledger_core::{
-    AccountPolicy, DomainTag, LedgerHash, LedgerHasher, SchemeSet, SignatureScheme, SigningKey,
+    AccountPolicy, DomainTag, LedgerHash, LedgerHasher, SignatureScheme, SigningKey,
 };
 
 use crate::simulator::MAX_SIMULATOR_ACCOUNTS;
@@ -119,7 +118,7 @@ impl WorkerSettings {
         index: usize,
     ) -> SignatureScheme {
         let Some(weights) = self.scheme_probabilities.0 else {
-            return params.funded_account(account_index(index)).0;
+            return funded_account(account_index(index)).0;
         };
         let input = [
             params.chain_id.as_bytes().as_slice(),
@@ -142,24 +141,6 @@ impl WorkerSettings {
 /// Omission preserves round robin. An explicit map must cover exactly 100 percent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SchemeProbabilities(Option<[u8; SignatureScheme::ALL.len()]>);
-
-impl SchemeProbabilities {
-    pub(crate) fn validate(self, schemes: SchemeSet) -> io::Result<()> {
-        if let Some(weights) = self.0 {
-            for (scheme, percent) in SignatureScheme::ALL.into_iter().zip(weights) {
-                if percent > 0 && !schemes.contains(scheme) {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        format!(
-                            "scheme_probabilities includes {scheme}, which the network does not accept"
-                        ),
-                    ));
-                }
-            }
-        }
-        Ok(())
-    }
-}
 
 impl<'de> Deserialize<'de> for SchemeProbabilities {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {

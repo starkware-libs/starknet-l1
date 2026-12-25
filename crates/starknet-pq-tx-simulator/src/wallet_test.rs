@@ -3,7 +3,7 @@ use starknet_pq_devnet::chain_params::{
 };
 use starknet_pq_ledger_core::{
     AccountPolicyState, Amount, BLOCK_GAS_LIMIT, BoundedVec, DelayParams, Digest, FeeParams,
-    LogicalKey, METADATA_BYTES, PendingPolicyChange, PreparationError, PublicKey, SchemeSet,
+    LogicalKey, METADATA_BYTES, PendingPolicyChange, PreparationError, PublicKey,
     SignaturePosition, SignatureScheme, SignerError, Transfer, Triplet,
 };
 use starknet_pq_p2p::executor::Executor;
@@ -1148,10 +1148,7 @@ fn assert_roles(tx: &Transaction, owner: Option<u8>, guardian: Option<u8>) {
         RoleLists::from_single_signers(owner.map(public), guardian.map(public))
     );
     assert_eq!(
-        tx.authorization.verify_signatures(
-            &tx.tx_hash(NETWORK),
-            SchemeSet::single(SignatureScheme::SlhBlake2s128s)
-        ),
+        tx.authorization.verify_signatures(&tx.tx_hash(NETWORK)),
         Ok(())
     );
 }
@@ -1670,7 +1667,7 @@ fn test_only_a_recovery_is_sent_when_no_key_of_the_wallet_signs_alone_under_the_
 fn node_check(storage: &MemoryStorage, timestamp: u64, tx: &Transaction) -> Result<(), TxFailure> {
     let params = execution_params();
     tx.authorization
-        .verify_signatures(&tx.tx_hash(NETWORK), params.signature_schemes)
+        .verify_signatures(&tx.tx_hash(NETWORK))
         .unwrap();
     Executor::new(8)
         .check_action_at_head(
@@ -1688,7 +1685,6 @@ fn node_check(storage: &MemoryStorage, timestamp: u64, tx: &Transaction) -> Resu
 fn execution_params() -> ExecutionParams {
     ExecutionParams {
         chain_id: NETWORK,
-        signature_schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
         unsafe_schemes: &[],
         fee_params: FeeParams::new(GasPrice(1), GasPrice(1_000)).unwrap(),
         delay_params: DelayParams::new(BLOCK_GAS_LIMIT).unwrap(),
@@ -2020,7 +2016,6 @@ fn chain_params() -> ChainParams {
         chain_id: ChainId::from_static("DEV_7"),
         difficulty: 10,
         fee_params: DEFAULT_FEE_PARAMS,
-        schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
         block_interval_secs: 10,
         difficulty_half_life_blocks: None,
         ..DEVNET_PARAMS

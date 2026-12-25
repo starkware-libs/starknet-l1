@@ -47,7 +47,7 @@ pub enum ApiError {
     },
     /// The key does not belong to the account authorizing this role.
     UnauthorizedKey { role: Role, signature_index: usize },
-    /// The signature uses a scheme unavailable for this key on this network.
+    /// The key signs with its other slot in the next block.
     WrongSignatureScheme { role: Role, signature_index: usize },
     /// The policy does not permit this account to act in the requested role.
     RoleDisabled { role: Role },

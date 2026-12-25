@@ -1,14 +1,14 @@
 # The network's parameters. Every process must run with the same values, so they live in one
 # place. PRODUCERS must equal the `replicas` of the producer StatefulSet (producers.yaml).
 #
-# The network is a development network (DEVNET: "true") of the default values: SNL1_DEVNET, all
-# four signature schemes, a block every 20 seconds, a starting difficulty of 36,000,000 expected
-# hashes per block, and bids from 100,000,000,000 to 1,300,000,000,000,000 base units per gas (no
-# maximum for alerts). The difficulty only decides the pace of the first blocks, which the
-# adjustment corrects: on a GKE core a miner does about 564,000 hashes a second, so with the
-# three shipped the first blocks take about 21 seconds, and with one about 64.
+# The network is a development network (DEVNET: "true") of the default values: SNL1_DEVNET, a
+# block every 20 seconds, a starting difficulty of 36,000,000 expected hashes per block, and bids
+# from 100,000,000,000 to 1,300,000,000,000,000 base units per gas (no maximum for alerts). The
+# difficulty only decides the pace of the first blocks, which the adjustment corrects: on a GKE
+# core a miner does about 564,000 hashes a second, so with the three shipped the first blocks
+# take about 21 seconds, and with one about 64.
 # GENESIS_TIMESTAMP, when the network starts, is set by the scripts that start one; keep the
-# value they print here for every later apply. For a devnet of other values set CHAIN_ID, SCHEME,
+# value they print here for every later apply. For a devnet of other values set CHAIN_ID,
 # BLOCK_INTERVAL_SECS, DIFFICULTY, MIN_PRICE or MAX_PRICE here (entrypoint.sh); any of them,
 # changed on a running devnet, makes another chain and needs fresh volumes. With DEVNET "false"
 # the nodes join the testnet, and do not start if one of them is set. The nodes listen on port

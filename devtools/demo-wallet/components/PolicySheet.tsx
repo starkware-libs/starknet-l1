@@ -74,8 +74,6 @@ interface PolicySheetProps {
   chainId: string;
   /** The account's scheme, which a new key is of unless another is picked. */
   scheme: string;
-  /** The schemes the network accepts, which a new key may be of. */
-  schemes: string[];
   timestamp: number;
   guardianChoices?: string[];
   watcherChoices: string[];
@@ -183,7 +181,7 @@ function PolicyEditor(props: PolicySheetProps) {
   const [labels, setLabels] = useState<Record<string, string>>({});
   const labelOf = (address: string) => labels[address] ?? props.labelOf(address);
   async function resolveIndex(i: number) {
-    const { address } = await props.signer.loadKey(fundedKeyRef(props.chainId, props.schemes, i));
+    const { address } = await props.signer.loadKey(fundedKeyRef(props.chainId, i));
     setLabels((previous) => ({ ...previous, [address]: "Account " + i }));
     return address;
   }
@@ -706,7 +704,7 @@ function PolicyEditor(props: PolicySheetProps) {
                     </div>
                     {numProposedKeys > MAX_KEYS && <p className="hint">This exceeds the limit of {MAX_KEYS} owners.</p>}
                     {numNewKeys > 0 ? (
-                      <KeySchemes schemes={props.schemes} value={choice} onChange={setChoice} />
+                      <KeySchemes value={choice} onChange={setChoice} />
                     ) : (
                       <p className="hint">Add or replace keys to choose their primary and backup schemes.</p>
                     )}

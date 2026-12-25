@@ -167,9 +167,7 @@ fn test_names_an_alert_and_its_level() {
 
 #[test]
 fn test_displays_a_policy_change_in_full() {
-    let policy = WalletAccount::funded(NETWORK, 5, &[SCHEME])
-        .policy()
-        .clone();
+    let policy = WalletAccount::funded(NETWORK, 5).policy().clone();
     let (raw, _) = signed_body(
         TxBody {
             action: Action::ChangePolicy {

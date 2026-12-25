@@ -4,13 +4,13 @@
  * request and response formats and error codes. The devnet script shares the scheme
  * names in `networkSchemes.mjs`. Fields use snake_case. The node sends scheme names, logical
  * key pairs and numeric delay levels. The wallet uses tags for each key's scheme, triplet
- * delay and alert level, display names for network schemes and slots for logical keys.
+ * delay and alert level, display names for unsafe schemes and slots for logical keys.
  */
 
 import { STRK_DECIMALS } from "./amounts";
 import { CHAIN_WINDOW } from "./chain";
 import { DELAY_SECONDS } from "./duration";
-import { networkSchemes, schemeName, schemeTag } from "./networkSchemes.mjs";
+import { ALL_SCHEMES, schemeName, schemeTag } from "./networkSchemes.mjs";
 import type { PolicyView, KeySlot, Triplet } from "./signer/protocol";
 
 /** The node API's URL: dev-01's endpoint in a deployment, a local devnet's by default. */
@@ -37,8 +37,6 @@ export interface NetworkInfo {
   chainId: string;
   /** The genesis block's hash: a devnet that starts over has a new one. */
   genesisHash: string;
-  /** All enabled schemes, in the order used to derive funded accounts. */
-  schemes: [string, ...string[]];
   /** The schemes that are unsafe in the block after the head: a key signs with another of its slots, if it has one. */
   unsafeSchemes: string[];
   /** The transaction versions the node accepts, in strictly increasing order. */
@@ -909,11 +907,8 @@ function parseTxVersions(value: unknown): number[] {
   });
 }
 
-/** The ledger has four signature schemes. */
-const MAX_UNSAFE_SCHEMES = 4;
-
 function parseUnsafeSchemes(value: unknown): string[] {
-  return cappedList(value, "unsafe schemes", MAX_UNSAFE_SCHEMES, (each) => {
+  return cappedList(value, "unsafe schemes", ALL_SCHEMES.length, (each) => {
     const name = schemeName(schemeTag(each) ?? 0);
     if (name === undefined) throw new NodeApiError(-32603, "the node names an unknown unsafe scheme", each);
     return name;
@@ -927,10 +922,6 @@ export function parseNetwork(value: unknown): NetworkInfo {
   if (typeof chainId !== "string" || chainId.length === 0 || chainId.length > 32 || /[^A-Z0-9_]/.test(chainId)) {
     throw new NodeApiError(-32603, "Invalid chain ID.", value);
   }
-  const schemes = networkSchemes(record.schemes);
-  if (schemes === undefined) {
-    throw new NodeApiError(-32603, "expected supported signature scheme names in increasing wire order", record.schemes);
-  }
   const fundedAccounts = field(record, "fundedAccounts");
   const apiVersion = field(record, "apiVersion");
   if (typeof apiVersion !== "string") {
@@ -940,7 +931,6 @@ export function parseNetwork(value: unknown): NetworkInfo {
     apiVersion,
     chainId,
     genesisHash: asHex(field(record, "genesisHash"), "genesis hash"),
-    schemes,
     unsafeSchemes: parseUnsafeSchemes(field(record, "unsafeSchemes")),
     txVersions,
     blockIntervalSeconds: asDecimalNumber(field(record, "blockIntervalSeconds"), "block interval"),

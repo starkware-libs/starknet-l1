@@ -3,7 +3,7 @@ use std::fs;
 
 use starknet_pq_devnet::chain_params::DEVNET_PARAMS;
 use starknet_pq_devnet::testnet_preset::TESTNET_PARAMS;
-use starknet_pq_devnet_accounts::funded_seed;
+use starknet_pq_devnet_accounts::{funded_account, funded_seed};
 use starknet_pq_ledger_core::{ChainId, PolicyRef, SignatureScheme, to_prefixed_hex};
 use tempfile::tempdir;
 
@@ -14,7 +14,7 @@ use crate::worker_settings::WorkerSettings;
 
 /// The key of the account at `position` in the genesis of a devnet of `params`.
 fn funded_key(params: &ChainParams, position: u64) -> AccountKeyFile {
-    let (scheme, scheme_index) = params.funded_account(position);
+    let (scheme, scheme_index) = funded_account(position);
     let seed = funded_seed(params.chain_id, scheme_index, scheme);
     AccountKeyFile::from_seed(scheme, &seed).unwrap()
 }

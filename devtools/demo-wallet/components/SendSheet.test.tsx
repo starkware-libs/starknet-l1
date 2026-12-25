@@ -112,7 +112,6 @@ function renderSheet(
       signer={signer as SignerClient}
       chainId="SNL1_DEVNET"
       scheme={scheme}
-      schemes={[scheme]}
 
       me={account}
       myAccount={myAccount}
@@ -618,14 +617,14 @@ describe("SendSheet with the checks off", () => {
 
 describe("SendSheet on an account with a guardian", () => {
   const guardianAddress = "0x" + "00".repeat(32);
-  const guardianKey = { kind: "funded", chainId: "SNL1_DEVNET", schemes: [scheme], index: 0 } as const;
+  const guardianKey = { kind: "funded", chainId: "SNL1_DEVNET", index: 0 } as const;
   const guarded: ActiveAccount = {
     label: "Account 501",
     keySlot: { schemeType: 2, publicKey: "0x" + "ab".repeat(32) },
     badge: "501",
     address: "0x" + "01f5".repeat(16),
-    key: { kind: "funded", chainId: "SNL1_DEVNET", schemes: [scheme], index: 501 },
-    ownerKeys: [{ kind: "funded", chainId: "SNL1_DEVNET", schemes: [scheme], index: 501 }],
+    key: { kind: "funded", chainId: "SNL1_DEVNET", index: 501 },
+    ownerKeys: [{ kind: "funded", chainId: "SNL1_DEVNET", index: 501 }],
     guardian: { address: guardianAddress, label: "Account 0", keys: [guardianKey] },
   };
   const policy = (publicKey: string, delayLevel: number, guardian: string | null) => ({
@@ -885,7 +884,6 @@ describe("SendSheet on an account that follows a watchtower", () => {
         signer={{ previewAction } as SignerClient}
         chainId="SNL1_DEVNET"
         scheme={scheme}
-        schemes={[scheme]}
 
         me={me}
         myAccount={polled}

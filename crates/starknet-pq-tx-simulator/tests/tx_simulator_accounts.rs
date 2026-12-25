@@ -11,14 +11,15 @@ use starknet_pq_devnet::chain_params::{
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_devnet::testnet_preset::NetworkChoice;
-use starknet_pq_devnet_accounts::funded_seed;
+use starknet_pq_devnet_accounts::{funded_account, funded_seed};
 use starknet_pq_key_file::AccountKeyFile;
-use starknet_pq_ledger_core::{Amount, DomainTag, FeeParams, GasPrice, SigningKey, UNIT_DECIMALS};
+use starknet_pq_ledger_core::{
+    Amount, DomainTag, FeeParams, GasPrice, SignatureScheme, SigningKey, UNIT_DECIMALS,
+};
 use starknet_pq_p2p::pruning::PruneBatchTxs;
 use starknet_pq_p2p::retention::Retention;
-use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::AccountRecord;
-use starknet_pq_p2p::transaction::{Nonce, SignatureScheme};
+use starknet_pq_p2p::transaction::Nonce;
 use starknet_pq_p2p::units::ChainId;
 use starknet_pq_producer::runner::RunError;
 use starknet_pq_tx_simulator::simulator::SimulatorConfig;
@@ -27,7 +28,6 @@ use tempfile::tempdir;
 use zeroize::Zeroizing;
 
 const WAIT: Duration = Duration::from_secs(120);
-const SCHEME: SignatureScheme = SignatureScheme::SlhBlake2s128s;
 /// What the source gives each distributor: 1,000,000 STRK.
 const DISTRIBUTOR_BALANCE: Amount = Amount(1_000_000 * 10_u128.pow(UNIT_DECIMALS));
 const PARAMS: ChainParams = ChainParams {
@@ -35,8 +35,6 @@ const PARAMS: ChainParams = ChainParams {
     // Tests run unoptimized but for the hash itself: a block every few hundred milliseconds.
     difficulty: 100_000,
     fee_params: DEFAULT_FEE_PARAMS,
-    // One scheme: the test does not depend on it.
-    schemes: SchemeSet::single(SCHEME),
     block_interval_secs: 10,
     difficulty_half_life_blocks: None,
     ..DEVNET_PARAMS
@@ -87,7 +85,8 @@ fn tx_simulator_config(peers: Vec<SocketAddr>, id: u32) -> TxSimulatorConfig {
 
 /// The key of the devnet's genesis account `index`: 0 is the faucet, 1 the simulator's source.
 fn genesis_key(index: u64) -> AccountKeyFile {
-    AccountKeyFile::from_seed(SCHEME, &funded_seed(PARAMS.chain_id, index, SCHEME))
+    let (scheme, scheme_index) = funded_account(index);
+    AccountKeyFile::from_seed(scheme, &funded_seed(PARAMS.chain_id, scheme_index, scheme))
         .expect("funded_seed gives a seed of the scheme's length")
 }
 
@@ -240,15 +239,17 @@ async fn a_simulator_with_a_source_key_funds_no_account_anyone_can_derive() {
             "worker {index}"
         );
     }
-    // The money passed through the secret distributors, not those anyone can derive.
+    // The money passed through the secret distributors, not those anyone can derive. They are of
+    // the first scheme.
+    let [scheme, ..] = SignatureScheme::ALL;
     let distributor = |seeds: &SeedSource, index| {
         let seed = seeds.seed(
             DomainTag::new("SNPQ/DEVNET-DISTRIBUTOR/v0"),
             PARAMS.chain_id,
             simulator_index(1, index),
-            SCHEME,
+            scheme,
         );
-        SigningKey::from_seed(SCHEME, &seed).unwrap().address()
+        SigningKey::from_seed(scheme, &seed).unwrap().address()
     };
     for index in 0..16 {
         let record = producer

@@ -35,7 +35,7 @@ usage: spq-tx-simulator [--listen ADDR] [--peer ADDR]... [--txs-per-block N]
                         [--source-key-file FILE]
                         [--data-dir DIR] [--storage-engine redb|rocksdb]
                         [--devnet] [--block-interval-secs N] [--difficulty N]
-                        [--fixed-difficulty] [--min-price N] [--max-price N] [--scheme NAME[,NAME]]
+                        [--fixed-difficulty] [--min-price N] [--max-price N]
                         [--chain-id ID] [--genesis-timestamp N] [--metrics-listen ADDR]
                         [--api-listen ADDR] [--api-idle-timeout-secs N]
                         [--status-secs N] [--run-secs N] [--verbose]
@@ -66,8 +66,8 @@ one too. Give each instance a stable, unique --simulator-id on the network.
                         and simulator_count (1 to 60, default 1). Instances share target_tps.
                         At startup, single_key (default false) selects owner-only payments.
                         Optional scheme_probabilities assigns schemes per worker using integer
-                        percentages totaling 100, e.g. {\"SLH-BLAKE2s-128f\":100}. Only schemes
-                        enabled by --scheme may have positive weight. Defaults to round robin.
+                        percentages totaling 100, e.g. {\"SLH-BLAKE2s-128f\":100}. Defaults to
+                        round robin.
                         Changing either setting requires a restart and can change addresses.
                         Overrides --tx-simulator-accounts and --txs-per-block. Zero pauses load
   --seed N              seed of the fabricated payments (default 2026)

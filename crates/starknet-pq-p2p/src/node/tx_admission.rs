@@ -1,7 +1,7 @@
 //! Admission, replacement and expiry in the local transaction pool (design §4.4).
 
 use crate::pool_replacement::{PoolAction, ReplacementBid, ReplacementRefusal};
-use starknet_pq_ledger_core::{Action, Delay, FeeParams, GasAmount, SchemeSet};
+use starknet_pq_ledger_core::{Action, Delay, FeeParams, GasAmount};
 
 use crate::hash::TxHash;
 use crate::message::Message;
@@ -18,14 +18,13 @@ use crate::node::{CopySource, Node, NotAdmitted, Offer, Refusal, SubmitOutcome};
 /// Network-wide admission requirements.
 #[derive(Clone, Copy, Debug)]
 pub struct AdmissionRules {
-    pub signature_schemes: SchemeSet,
     fee_params: FeeParams,
 }
 
 impl AdmissionRules {
     /// Validate `body` against the network rules, including the price bounds.
     pub fn check_body(&self, body: &TxBody) -> Result<(), TxFailure> {
-        check_body(self.signature_schemes, self.fee_params, body)
+        check_body(self.fee_params, body)
     }
 }
 
@@ -70,7 +69,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     pub fn admission_rules(&self) -> AdmissionRules {
         AdmissionRules {
-            signature_schemes: self.config.signature_schemes,
             fee_params: self.config.fee_params,
         }
     }
@@ -128,19 +126,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         outcome
     }
 
-    /// Checks the body and signature schemes against the network rules (§4.4).
-    pub(super) fn check_includable(&self, transaction: &Transaction) -> Result<(), TxFailure> {
-        let rules = self.admission_rules();
-        rules.check_body(&transaction.body)?;
-        transaction
-            .authorization
-            .check_schemes(rules.signature_schemes)
-            .map_err(|_| TxFailure::DisabledScheme)
-    }
-
-    /// Fast sync can check a body without its authorization (design §8.7).
-    pub(super) fn is_body_includable(&self, body: &TxBody) -> bool {
-        self.admission_rules().check_body(body).is_ok()
+    /// Checks the body against the network rules (§4.4).
+    pub(super) fn check_includable(&self, body: &TxBody) -> Result<(), TxFailure> {
+        self.admission_rules().check_body(body)
     }
 
     /// The rules of the block after the head, which the pool and the template are made for.
@@ -193,7 +181,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// Checks the network rules for `transaction`. An exact match for a pending block
     /// entry is exempt from checks against the current head and pool (§4.4).
     fn check_before_signatures(&mut self, transaction: &Transaction) -> Result<(), NotAdmitted> {
-        self.check_includable(transaction)
+        self.check_includable(&transaction.body)
             .map_err(NotAdmitted::NeverIncludable)?;
         // A copy a pending block lists skips the state checks, since the block may hold its
         // sender's earlier transactions.
@@ -280,10 +268,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             return false;
         }
         self.metrics.signatures_verified += count_of(transaction.num_signatures());
-        let signatures_valid = transaction
-            .authorization
-            .verify_signatures(&id, self.config.signature_schemes)
-            .is_ok();
+        let signatures_valid = transaction.authorization.verify_signatures(&id).is_ok();
         if signatures_valid {
             self.valid_signatures.insert(key);
         } else {

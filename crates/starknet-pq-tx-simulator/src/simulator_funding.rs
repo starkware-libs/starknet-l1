@@ -6,8 +6,9 @@ use std::sync::Arc;
 use crate::simulator_keys::SimulatorKeys;
 use starknet_pq_ledger_core::transaction::MAX_RECIPIENTS;
 use starknet_pq_ledger_core::{
-    AccountRecord, Action, Amount, BlockHash, DomainTag, Nonce, RoleLists, SigningKey, Transaction,
-    TransactionVersion, Transfer, Transfers, TripletIndex, TxBody, UNIT_DECIMALS,
+    AccountRecord, Action, Amount, BlockHash, DomainTag, Nonce, RoleLists, SignatureScheme,
+    SigningKey, Transaction, TransactionVersion, Transfer, Transfers, TripletIndex, TxBody,
+    UNIT_DECIMALS,
 };
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_p2p::node::SubmitOutcome;
@@ -139,14 +140,14 @@ impl Funding {
     }
 }
 
-/// The keys of simulator `instance`'s distributors, of the network's first scheme, their seeds
-/// from `seeds`.
+/// The keys of simulator `instance`'s distributors, of the first scheme, their seeds from
+/// `seeds`.
 pub(crate) fn distributor_keys(
     params: &ChainParams,
     seeds: &SeedSource,
     instance: u32,
 ) -> Vec<Arc<SigningKey>> {
-    let scheme = params.schemes.first();
+    let [scheme, ..] = SignatureScheme::ALL;
     (0..MAX_RECIPIENTS)
         .map(|index| {
             let seed = seeds.seed(

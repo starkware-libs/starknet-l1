@@ -6,7 +6,6 @@ use core::fmt;
 
 use starknet_pq_ledger_core::{Amount, BLOCK_GAS_LIMIT, MAX_TXS_PER_BLOCK};
 use starknet_pq_p2p::hash::{Address, BlockHash, Digest};
-use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::units::ChainId;
 use starknet_pq_p2p::upgrades::Upgrades;
 
@@ -54,7 +53,6 @@ pub const TESTNET_PARAMS: ChainParams = ChainParams {
     block_gas_limit: BLOCK_GAS_LIMIT,
     delay_params: DEFAULT_DELAY_PARAMS,
     max_txs_per_block: MAX_TXS_PER_BLOCK,
-    schemes: SchemeSet::all(),
     block_interval_secs: DEFAULT_BLOCK_INTERVAL_SECS,
     difficulty_half_life_blocks: Some(DIFFICULTY_HALF_LIFE_BLOCKS),
 };
@@ -82,8 +80,8 @@ pub const TESTNET_GENESIS_ACCOUNTS: [(Address, Amount); 2] = [
 
 /// The hash of the testnet's genesis header.
 pub const TESTNET_GENESIS_HASH: BlockHash = BlockHash(Digest([
-    0x68, 0x11, 0x59, 0x64, 0x76, 0xb9, 0xa2, 0xbf, 0xac, 0xc7, 0xc2, 0x99, 0x2d, 0xe4, 0x2f, 0x08,
-    0x06, 0x3f, 0xe6, 0xf6, 0x16, 0x5d, 0x98, 0x68, 0x38, 0xca, 0xfa, 0x61, 0x61, 0xe2, 0x50, 0xc3,
+    0x82, 0xd3, 0x76, 0xf3, 0x73, 0xc7, 0x66, 0x28, 0x32, 0x6b, 0x30, 0x9d, 0xc7, 0xf7, 0x76, 0x4a,
+    0x8e, 0x28, 0xae, 0xc9, 0x9c, 0x52, 0xa0, 0x64, 0x00, 0x71, 0xf6, 0x3c, 0x86, 0x37, 0x76, 0x94,
 ]));
 
 /// Checks the genesis hash a node's settings give against the one it expects.

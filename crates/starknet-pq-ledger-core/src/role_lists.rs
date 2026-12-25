@@ -7,7 +7,7 @@ use core::fmt;
 use crate::{
     Address, Authorization, BoundedVec, Decode, DecodeError, Delay, Encode,
     MAX_GUARDIAN_SIGNATURES, MAX_LOGICAL_KEYS, PolicyAction, PolicyRef, PublicKey, Reader,
-    SchemeSet, SignatureScheme, SignerError, TxHash,
+    SignatureScheme, SignerError, TxHash,
 };
 
 /// Maximum combined number of signatures on one transaction.
@@ -95,24 +95,8 @@ impl<T: AsRef<PublicKey>> RoleLists<T> {
 }
 
 impl RoleLists<Authorization> {
-    /// Reports the position of the first signature using a scheme outside `enabled`.
-    pub fn check_schemes(&self, enabled: SchemeSet) -> Result<(), RoleListError> {
-        for (position, entry) in self.entries() {
-            if !enabled.contains(entry.scheme()) {
-                return Err(RoleListError::DisabledScheme(position));
-            }
-        }
-        Ok(())
-    }
-
     /// Verify both roles' signatures over `tx_hash`, senders first.
-    /// A disabled scheme takes precedence over an invalid signature.
-    pub fn verify_signatures(
-        &self,
-        tx_hash: &TxHash,
-        enabled: SchemeSet,
-    ) -> Result<(), RoleListError> {
-        self.check_schemes(enabled)?;
+    pub fn verify_signatures(&self, tx_hash: &TxHash) -> Result<(), RoleListError> {
         for (position, entry) in self.entries() {
             if !entry.is_valid_signature(tx_hash) {
                 return Err(RoleListError::InvalidSignature(position));
@@ -152,7 +136,6 @@ impl RoleLists<PublicKey> {
         action: PolicyAction,
         sender: (Address, PolicyRef<'_>),
         guardian: impl FnOnce() -> Option<(Address, PolicyRef<'a>)>,
-        enabled: SchemeSet,
         unsafe_schemes: &[SignatureScheme],
     ) -> Result<Delay, SignerError> {
         let policy = sender.1;
@@ -165,7 +148,6 @@ impl RoleLists<PublicKey> {
                 self.sender(),
                 SignaturePosition::Sender,
                 sender,
-                enabled,
                 unsafe_schemes,
             )?;
             return Ok(Delay::Zero);
@@ -184,7 +166,6 @@ impl RoleLists<PublicKey> {
                 self.guardian(),
                 SignaturePosition::Guardian,
                 account,
-                enabled,
                 unsafe_schemes,
             )?;
         } else {
@@ -194,7 +175,6 @@ impl RoleLists<PublicKey> {
             self.sender(),
             SignaturePosition::Sender,
             sender,
-            enabled,
             unsafe_schemes,
         )?;
         Ok(row.delay())
@@ -270,8 +250,6 @@ pub enum RoleListError {
     DuplicateSigner(SignaturePosition),
     /// The indicated entry sorts before the previous key.
     InvalidOrder(SignaturePosition),
-    /// The network does not accept the signature's scheme.
-    DisabledScheme(SignaturePosition),
     /// Verification failed at this position.
     InvalidSignature(SignaturePosition),
 }
@@ -281,7 +259,6 @@ impl fmt::Display for RoleListError {
         match self {
             Self::DuplicateSigner(at) => write!(formatter, "duplicate signer at {at}"),
             Self::InvalidOrder(at) => write!(formatter, "out-of-order key at {at}"),
-            Self::DisabledScheme(at) => write!(formatter, "disabled signature scheme at {at}"),
             Self::InvalidSignature(at) => write!(formatter, "invalid {at}"),
         }
     }
@@ -295,15 +272,11 @@ fn check_role(
     entries: &[PublicKey],
     position: fn(usize) -> SignaturePosition,
     (address, policy): (Address, PolicyRef<'_>),
-    enabled: SchemeSet,
     unsafe_schemes: &[SignatureScheme],
 ) -> Result<(), SignerError> {
     let mut counted = [false; MAX_LOGICAL_KEYS as usize];
     for (offset, key) in entries.iter().enumerate() {
         let at = position(offset);
-        if !enabled.contains(key.scheme()) {
-            return Err(SignerError::WrongScheme(at));
-        }
         let index = match policy {
             PolicyRef::Initial => {
                 if key.address() != address {
@@ -318,7 +291,7 @@ fn check_role(
                     .enumerate()
                     .find(|(_, logical)| logical.slots().any(|slot| slot == key))
                     .ok_or(SignerError::UnauthorizedKey(at))?;
-                if logical.select(enabled, unsafe_schemes) != Some(key) {
+                if logical.select(unsafe_schemes) != key {
                     return Err(SignerError::WrongScheme(at));
                 }
                 index

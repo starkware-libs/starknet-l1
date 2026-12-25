@@ -82,10 +82,7 @@ fn test_transfer_id_binds_the_network_and_triplet_but_the_body_omits_the_network
         triplet_index: index,
         transfers: transfers.clone(),
     });
-    assert_eq!(
-        payment.check(SchemeSet::single(SignatureScheme::SlhBlake2s128f)),
-        Ok(())
-    );
+    assert_eq!(payment.check(), Ok(()));
     assert_eq!(
         payment.action.policy_action(),
         PolicyAction::Transfer(index)
@@ -126,24 +123,14 @@ fn test_transfer_id_binds_the_network_and_triplet_but_the_body_omits_the_network
     assert_eq!(wire, [bytes, transaction.authorization.encode()].concat());
     let decoded_tx = decode_exact::<Transaction>(&wire).unwrap();
     assert_eq!(decoded_tx, transaction);
-    let enabled = SchemeSet::single(SignatureScheme::SlhBlake2s128f);
-    assert_eq!(
-        decoded_tx.authorization.verify_signatures(&id, enabled),
-        Ok(())
-    );
+    assert_eq!(decoded_tx.authorization.verify_signatures(&id), Ok(()));
     assert_eq!(
         decoded_tx
             .authorization
-            .verify_signatures(&decoded_tx.tx_hash(ChainId::from_static("DEV_43")), enabled),
+            .verify_signatures(&decoded_tx.tx_hash(ChainId::from_static("DEV_43"))),
         Err(RoleListError::InvalidSignature(SignaturePosition::Sender(
             0
         )))
-    );
-    assert_eq!(
-        decoded_tx
-            .authorization
-            .verify_signatures(&id, SchemeSet::single(SignatureScheme::SlhBlake2s128s)),
-        Err(RoleListError::DisabledScheme(SignaturePosition::Sender(0)))
     );
     assert_eq!(
         decode_exact::<Transaction>(&wire[..wire.len() - 1]),
@@ -206,7 +193,6 @@ fn test_alert_has_only_a_level_and_triplet_indices_are_bounded() {
 
 #[test]
 fn test_body_check_allows_empty_transfers_but_rejects_zero_amounts_and_non_alert_durations() {
-    let enabled = SchemeSet::single(SignatureScheme::SlhBlake2s128s);
     let index = TripletIndex::new(0).unwrap();
     let payment = |entries| {
         body(Action::Transfer {
@@ -214,19 +200,19 @@ fn test_body_check_allows_empty_transfers_but_rejects_zero_amounts_and_non_alert
             transfers: list(entries),
         })
     };
-    assert_eq!(payment(vec![]).check(enabled), Ok(()));
+    assert_eq!(payment(vec![]).check(), Ok(()));
     let transfer = Transfer {
         recipient: [3; 32].into(),
         amount: Amount(0),
     };
     assert_eq!(
-        payment(vec![transfer]).check(enabled),
+        payment(vec![transfer]).check(),
         Err(TxBodyError::ZeroTransferAmount)
     );
 
     for tag in 0..=11 {
         let alert = decode_exact::<Action>(&[2, tag]).unwrap();
-        let result = body(alert).check(enabled);
+        let result = body(alert).check();
         if matches!(tag, 0 | 3..=9) {
             assert_eq!(result, Ok(()), "delay tag {tag}");
         } else {
@@ -253,7 +239,7 @@ fn test_recipient_rules_check_the_sender_then_the_first_unordered_pair() {
             triplet_index: TripletIndex::new(0).unwrap(),
             transfers: list(entries),
         })
-        .check(SchemeSet::single(SignatureScheme::SlhBlake2s128s))
+        .check()
     };
     assert_eq!(check(&[1, 2, 3]), Ok(()));
     assert_eq!(check(&[0x11]), Err(TxBodyError::SelfTransfer));
@@ -297,11 +283,7 @@ fn test_largest_policy_change_with_two_full_signature_lists() {
         change.action.policy_action(),
         PolicyAction::ChangePolicy(index)
     );
-    assert_eq!(change.check(SchemeSet::single(scheme)), Ok(()));
-    assert_eq!(
-        change.check(SchemeSet::single(SignatureScheme::SlhBlake2s128s)),
-        Err(TxBodyError::InvalidPolicy(PolicyError::NoEnabledScheme))
-    );
+    assert_eq!(change.check(), Ok(()));
     let bytes = change.encode();
     assert_eq!(bytes.len(), 1181);
     assert_eq!(&bytes[57..59], &[1, 5]);
@@ -339,12 +321,11 @@ fn test_two_empty_lists_decode_but_cannot_authorize_an_initial_transfer() {
     });
     let wire = [payment.encode(), vec![0, 0]].concat();
     let transaction = decode_exact::<Transaction>(&wire).unwrap();
-    let enabled = SchemeSet::single(SignatureScheme::SlhBlake2s128f);
     assert_eq!(transaction.encode(), wire);
     assert_eq!(
         transaction
             .authorization
-            .verify_signatures(&payment.tx_hash(ChainId::from_static("DEV_42")), enabled),
+            .verify_signatures(&payment.tx_hash(ChainId::from_static("DEV_42"))),
         Ok(())
     );
     assert_eq!(
@@ -354,7 +335,6 @@ fn test_two_empty_lists_decode_but_cannot_authorize_an_initial_transfer() {
                 assert_eq!(address, payment.sender);
                 PolicyRef::Initial
             },
-            enabled,
             &[]
         ),
         Err(SignerError::SenderCount {
@@ -398,7 +378,6 @@ fn test_duplicate_watcher_keeps_the_action_and_the_list_position() {
 fn test_authorization_uses_the_active_guardian_and_rechecks_slot_safety() {
     let scheme = SignatureScheme::SlhBlake2s128f;
     let fallback = SignatureScheme::SlhDsaSha2_128f;
-    let enabled = SchemeSet::new(&[scheme, fallback]).unwrap();
     let key = PublicKey::new(scheme, &[3; 32]).unwrap();
     let other = PublicKey::new(fallback, &[4; 32]).unwrap();
     let guardian = key.address();
@@ -431,7 +410,6 @@ fn test_authorization_uses_the_active_guardian_and_rechecks_slot_safety() {
                 PolicyRef::Initial
             }
         },
-        enabled,
         &[],
     );
     assert_eq!(reads, [payment.sender, guardian]);
@@ -444,7 +422,6 @@ fn test_authorization_uses_the_active_guardian_and_rechecks_slot_safety() {
             } else {
                 PolicyRef::Initial
             },
-            enabled,
             &[scheme]
         ),
         Err(SignerError::WrongScheme(SignaturePosition::Sender(0)))
@@ -458,7 +435,6 @@ fn test_authorization_uses_the_active_guardian_and_rechecks_slot_safety() {
                 assert_eq!(address, alert.sender);
                 PolicyRef::Stored(&active)
             },
-            enabled,
             &[]
         ),
         Ok(Delay::Zero)
@@ -506,7 +482,6 @@ fn test_bodies_encode_and_hash_as_the_vectors_say() {
             "alert_of_two_weeks",
         ]
     );
-    let every_scheme = SchemeSet::new(&SignatureScheme::ALL).expect("the schemes, once each");
     for vector in vectors {
         let name = text(&vector["name"]);
         let chain_id = vector["chain_id"]
@@ -517,7 +492,7 @@ fn test_bodies_encode_and_hash_as_the_vectors_say() {
         let body = body_of_vector(&vector["body"]);
         let body_encoding = bytes_of_hex(&vector["body_encoding"]);
         let tx_hash = TxHash(digest_of_hex(&vector["tx_hash"]));
-        assert_eq!(body.check(every_scheme), Ok(()), "{name}");
+        assert_eq!(body.check(), Ok(()), "{name}");
         assert_eq!(body.encode(), body_encoding, "{name}");
         assert_eq!(body.encoded_len(), body_encoding.len(), "{name}");
         assert_eq!(body.tx_hash(chain_id), tx_hash, "{name}");
@@ -723,7 +698,6 @@ fn test_signed_transactions_encode_and_verify_as_the_vectors_say() {
         })
         .collect();
     assert_eq!(num_signatures, [(1, 0), (3, 1), (0, 1), (1, 0)]);
-    let every_scheme = SchemeSet::new(&SignatureScheme::ALL).expect("the schemes, once each");
     for vector in vectors {
         let name = text(&vector["name"]);
         let chain_id = vector["chain_id"]
@@ -750,11 +724,9 @@ fn test_signed_transactions_encode_and_verify_as_the_vectors_say() {
             Ok(transaction.clone()),
             "{name}"
         );
-        assert_eq!(transaction.body.check(every_scheme), Ok(()), "{name}");
+        assert_eq!(transaction.body.check(), Ok(()), "{name}");
         assert_eq!(
-            transaction
-                .authorization
-                .verify_signatures(&tx_hash, every_scheme),
+            transaction.authorization.verify_signatures(&tx_hash),
             Ok(()),
             "{name}"
         );
@@ -766,10 +738,9 @@ fn test_signed_transactions_encode_and_verify_as_the_vectors_say() {
             SignaturePosition::Sender(0)
         };
         assert_eq!(
-            transaction.authorization.verify_signatures(
-                &transaction.tx_hash(ChainId::from_static("OTHER")),
-                every_scheme
-            ),
+            transaction
+                .authorization
+                .verify_signatures(&transaction.tx_hash(ChainId::from_static("OTHER"))),
             Err(RoleListError::InvalidSignature(first_position)),
             "{name}"
         );
@@ -791,9 +762,7 @@ fn test_signed_transactions_encode_and_verify_as_the_vectors_say() {
         tampered_encoding[signature_end - 1] ^= 1;
         let tampered = decode_exact::<Transaction>(&tampered_encoding).expect("a transaction");
         assert_eq!(
-            tampered
-                .authorization
-                .verify_signatures(&tx_hash, every_scheme),
+            tampered.authorization.verify_signatures(&tx_hash),
             Err(RoleListError::InvalidSignature(last_position)),
             "{name}"
         );

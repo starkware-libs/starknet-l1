@@ -11,7 +11,6 @@ const scheme = "SLH-BLAKE2s-128s";
 const network: NetworkInfo = {
   chainId: "SNL1_DEVNET",
   genesisHash: hex("44"),
-  schemes: [scheme],
   unsafeSchemes: [],
   apiVersion: "1",
   txVersions: [1],
@@ -215,32 +214,15 @@ describe("guardian approval", () => {
     expect(signAction).toHaveBeenCalledWith(key, request, { owners: [key], guardians: [] }, "0x02");
   });
 
-  it("rejects a stored guardian policy with too few enabled keys instead of waiting for an approval", async () => {
-    const { plan, role } = fixture();
-    role.policyState.inForce = withOwnerKey(initialPolicy(), { schemeType: 1, publicKey: sig.publicKey });
-    await expect(plan()).rejects.toThrow("Too few keys are enabled");
-  });
-
   it("signs with the first safe slot of a key, and with its first while both are unsafe", () => {
     const firstKey = { scheme: "SLH-DSA-SHA2-128f", publicKey: hex("66"), keyHash: hex("01") };
     const secondKey = { scheme, publicKey: hex("55"), keyHash: hex("02") };
     const slots = [{ schemeType: 4, publicKey: firstKey.publicKey }, { schemeType: 2, publicKey: secondKey.publicKey }];
     const signs = (key: typeof firstKey, unsafeSchemes: string[]) =>
-      signsFor({ schemes: [scheme, firstKey.scheme], unsafeSchemes }, address, { ...storedPolicy(), keys: [{ slots }] }, key);
+      signsFor(unsafeSchemes, address, { ...storedPolicy(), keys: [{ slots }] }, key);
+    expect([signs(firstKey, []), signs(secondKey, [])]).toEqual([true, false]);
     expect(signs(secondKey, [firstKey.scheme])).toBe(true);
     expect(signs(firstKey, [firstKey.scheme, scheme])).toBe(true);
-  });
-
-  it("only accepts the first enabled slot of a logical key", async () => {
-    const { guardians, sender, signer, role } = fixture();
-    const first = "SLH-DSA-SHA2-128s";
-    const wallet = { ...guardians, network: { ...network, schemes: [first, scheme] as [string, string] } };
-    const review = await prepareSigning({ me, signer, guardians: wallet }, sender, request);
-    const slots = [{ schemeType: 1, publicKey: hex("66") }, { schemeType: 2, publicKey: sig.publicKey }];
-    role.policyState.inForce = { ...storedPolicy(), keys: [{ slots }] };
-    await expect(review.external!.verify(file())).rejects.toThrow("current guardian");
-    const enabledSecond = await prepareSigning({ me, signer, guardians }, sender, request);
-    await expect(enabledSecond.external!.verify(file())).resolves.toBe("0x02");
   });
 
   it("uses one local confirmation and stops if the guardian key changes", async () => {
@@ -307,7 +289,11 @@ describe("guardian approval", () => {
   it("prices the required owner slot as guardian and leaves an ambiguous subset pending", async () => {
     const { guardians, tx, sender, previewAction } = fixture();
     tx.guardianSigners = [];
-    const wallet = { ...guardians, resolve: () => guardians.resolve(address, 506) };
+    const wallet = {
+      ...guardians,
+      network: { ...network, unsafeSchemes: ["SLH-DSA-SHA2-128s"] },
+      resolve: () => guardians.resolve(address, 506),
+    };
     const policy = sender.policyState.inForce;
     policy.keys = [{ slots: [{ schemeType: 1, publicKey: hex("99") }, me.keySlot] }];
     await reviewRequest(wallet, file(), { ...me, address });
@@ -433,7 +419,7 @@ describe("guardianWallet", () => {
   });
 
   it.each([
-    ["loads the key on a devnet", 2, [{ kind: "funded", chainId: "SNL1_DEVNET", schemes: [scheme], index: 0 }]],
+    ["loads the key on a devnet", 2, [{ kind: "funded", chainId: "SNL1_DEVNET", index: 0 }]],
     ["loads no key on a network without demo accounts", undefined, []],
   ])("%s for a labelled, given or remembered account number", async (_where, fundedAccounts, tried) => {
     const stored = new Map<string, string>();

@@ -75,7 +75,6 @@ const network = {
   api_version: "0.2.0",
   chain_id: "SNL1_DEVNET",
   genesis_hash: hash,
-  schemes: ["slh_blake2s_128s"],
   unsafe_schemes: [],
   tx_versions: [1],
   block_interval_seconds: "60",
@@ -91,7 +90,6 @@ describe("response formats in docs/API.md", () => {
       apiVersion: "0.2.0",
       chainId: "SNL1_DEVNET",
       genesisHash: hash,
-      schemes: ["SLH-BLAKE2s-128s"],
       unsafeSchemes: [],
       txVersions: [1],
       blockIntervalSeconds: 60,
@@ -105,26 +103,7 @@ describe("response formats in docs/API.md", () => {
     expect(offDevnet.nodeCommit).toBeUndefined();
   });
 
-  it("requires enabled scheme names in wire order, even for one scheme", () => {
-    const allSchemes = ["slh_dsa_sha2_128s", "slh_blake2s_128s", "slh_blake2s_128f", "slh_dsa_sha2_128f"];
-    expect(parseNetwork({ ...network, schemes: allSchemes }).schemes).toEqual([
-      "SLH-DSA-SHA2-128s", "SLH-BLAKE2s-128s", "SLH-BLAKE2s-128f", "SLH-DSA-SHA2-128f",
-    ]);
-    expect(parseNetwork({ ...network, schemes: ["slh_blake2s_128f", "slh_dsa_sha2_128f"] }).schemes).toEqual([
-      "SLH-BLAKE2s-128f", "SLH-DSA-SHA2-128f",
-    ]);
-    for (const schemes of [
-      undefined, [], [2], [1, 2, 3, 4], ["SLH-BLAKE2s-128s"], ["slh_blake2s_256s"], [null],
-      ["slh_blake2s_128s", "slh_dsa_sha2_128s"], ["slh_blake2s_128s", "slh_blake2s_128s"],
-      [...allSchemes, "slh_blake2s_256s"],
-    ]) {
-      expect(() => parseNetwork({ ...network, schemes, scheme: "SLH-BLAKE2s-128s" })).toThrow(
-        "expected supported signature scheme names in increasing wire order",
-      );
-    }
-  });
-
-  it("requires a list of known unsafe schemes, which may be ones the network does not enable", () => {
+  it("requires a list of known unsafe schemes", () => {
     const unsafe_schemes = ["slh_dsa_sha2_128s", "slh_blake2s_128s", "slh_blake2s_128f", "slh_dsa_sha2_128f"];
     expect(parseNetwork({ ...network, unsafe_schemes }).unsafeSchemes).toEqual([
       "SLH-DSA-SHA2-128s", "SLH-BLAKE2s-128s", "SLH-BLAKE2s-128f", "SLH-DSA-SHA2-128f",

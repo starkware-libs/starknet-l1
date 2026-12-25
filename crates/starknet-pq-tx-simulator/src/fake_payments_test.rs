@@ -1,6 +1,5 @@
 use starknet_pq_ledger_core::{AccountRecord, Amount, RoleLists};
 use starknet_pq_p2p::node::PolicyStateAtHead;
-use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::ChainId;
 use std::ops::Range;
@@ -29,7 +28,6 @@ fn accounts() -> Arc<FundedAccounts> {
             chain_id: ChainId::from_static("DEV_7"),
             difficulty: 2,
             fee_params: DEFAULT_FEE_PARAMS,
-            schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
             block_interval_secs: 10,
             difficulty_half_life_blocks: None,
             ..DEVNET_PARAMS
@@ -139,10 +137,9 @@ fn initial_payments_to_one_funded_recipient_match_the_reference_gas() {
             metadata: None,
         }
     };
-    // Only even workers in the mixed workload pay immediately with one key.
-    for account in (0..accounts.len()).step_by(2) {
-        let signers =
-            RoleLists::from_single_signers(Some(accounts.key(account).public_key()), None);
+    // The reference is of a BLAKE2s-128s key, as account 1 has.
+    let signers = RoleLists::from_single_signers(Some(accounts.key(1).public_key()), None);
+    for account in 0..accounts.len() {
         for nonce in [0, 1, 2, 1_000_000] {
             assert_eq!(
                 calculate(&body_of(account, nonce), &signers, INITIAL_PAYMENT_CONTEXT),
@@ -286,7 +283,6 @@ fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_reco
     };
     let guardian = accounts.key(0).public_key();
     let recovery_key = accounts.recovery_key(5).unwrap().public_key();
-    let schemes = SchemeSet::single(SignatureScheme::SlhBlake2s128s);
     wallet.observe_account(0, record(0), 1_000, |_| true);
     wallet.observe_account(5, record(*RECOVERY_NONCE), 1_000, |_| true);
     let policy = accounts.policy(5).clone();
@@ -307,7 +303,7 @@ fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_reco
     );
     recovery
         .authorization
-        .verify_signatures(&recovery.tx_hash(ChainId::from_static("DEV_7")), schemes)
+        .verify_signatures(&recovery.tx_hash(ChainId::from_static("DEV_7")))
         .unwrap();
     assert_eq!(
         recovery.authorization.signers(),
@@ -327,7 +323,7 @@ fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_reco
     );
     payment
         .authorization
-        .verify_signatures(&payment.tx_hash(ChainId::from_static("DEV_7")), schemes)
+        .verify_signatures(&payment.tx_hash(ChainId::from_static("DEV_7")))
         .unwrap();
     assert_eq!(
         payment.authorization.signers(),

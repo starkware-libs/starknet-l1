@@ -5,12 +5,7 @@ import type { PolicyView, KeySlot } from "./signer/protocol";
 
 /** Which key signs: a devnet's funded account, or a seed this browser drew. */
 export type KeyRef =
-  | {
-      kind: "funded";
-      chainId: string;
-      schemes: readonly string[];
-      index: number;
-    }
+  | { kind: "funded"; chainId: string; index: number }
   | { kind: "seed"; scheme: string; seed: string };
 
 /**
@@ -162,16 +157,14 @@ export interface ResolvedGuardian extends Guardian {
   threshold: number;
 }
 
-/** The funded key depends only on the network, enabled schemes and account index. */
-export function fundedKeyRef(chainId: string, schemes: readonly string[], index: number): KeyRef {
-  return { kind: "funded", chainId, schemes, index };
+/** The key of funded account `index` of the network `chainId`. */
+export function fundedKeyRef(chainId: string, index: number): KeyRef {
+  return { kind: "funded", chainId, index };
 }
 
 /** The map key of a key in the signer worker. */
 export function keyName(ref: KeyRef): string {
-  return ref.kind === "funded"
-    ? `funded/${ref.chainId}/${ref.schemes.join(",")}/${ref.index}`
-    : `seed/${ref.scheme}/${ref.seed}`;
+  return ref.kind === "funded" ? `funded/${ref.chainId}/${ref.index}` : `seed/${ref.scheme}/${ref.seed}`;
 }
 
 /**

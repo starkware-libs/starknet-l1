@@ -2,8 +2,6 @@ use std::time::{Duration, Instant};
 
 use starknet_pq_p2p::pruning::PruneBatchTxs;
 use starknet_pq_p2p::retention::Retention;
-use starknet_pq_p2p::scheme_set::SchemeSet;
-use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{ChainId, Height};
 use tokio::net::TcpStream;
 
@@ -28,7 +26,6 @@ fn config(produce_blocks: bool) -> DevnetConfig {
             // A block in the miner's first batch of hashes, all but surely.
             difficulty: 16,
             fee_params: DEFAULT_FEE_PARAMS,
-            schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
             block_interval_secs: 10,
             difficulty_half_life_blocks: None,
             ..DEVNET_PARAMS

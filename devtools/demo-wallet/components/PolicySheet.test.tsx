@@ -115,7 +115,6 @@ function sheetProps(
     signer: signer as SignerClient,
     chainId: "SNL1_DEVNET",
     scheme,
-    schemes: [scheme, OTHER_SCHEME],
     timestamp: 1_050,
     watcherChoices: [TOWER],
 
@@ -336,7 +335,7 @@ describe("PolicySheet", () => {
     const guardians: GuardianWallet = {
       api: props.api, signer: props.signer,
       network: {
-        apiVersion: "1", chainId: "SNL1_DEVNET", genesisHash: ME, schemes: [scheme], unsafeSchemes: [], txVersions: [1],
+        apiVersion: "1", chainId: "SNL1_DEVNET", genesisHash: ME, unsafeSchemes: [], txVersions: [1],
         blockIntervalSeconds: 20, maxFutureTimestampSeconds: 60, fundedAccounts: 2,
         feeParams: PARAMS, nodeCommit: undefined,
       },
@@ -424,7 +423,6 @@ describe("PolicySheet", () => {
     const picker = screen.getByLabelText("Backup scheme") as HTMLSelectElement;
     expect([...picker.options].map(option => option.value)).toEqual(["", "SLH-DSA-SHA2-128s", backup]);
     select("Backup scheme", backup);
-    expect(screen.getByText(/only if the network enables it/)).toBeTruthy();
     expect((screen.getByLabelText("Watcher threshold") as HTMLSelectElement).options).toHaveLength(4);
     click("Review changes");
     await screen.findByRole("button", { name: "Confirm" });
@@ -647,16 +645,7 @@ describe("PolicySheet", () => {
     expect(screen.getByText(warning)).toBeTruthy();
   });
 
-  it("keeps the single primary visible and offers backup choices", () => {
-    const props = { ...sheetProps(rotatingSignerMock(), alone, accountJson(null, 0)), schemes: [scheme] };
-    render(<PolicySheet {...props} />);
-    click("Security");
-    fireEvent.click(screen.getByLabelText("Replace signing key"));
-    expect(screen.getByLabelText("Primary signature scheme")).toHaveProperty("disabled", true);
-    expect(screen.getByLabelText("Backup scheme")).toHaveProperty("value", "");
-  });
-
-  it("rotates the account's key to one of another scheme the network accepts, when picked", async () => {
+  it("rotates the account's key to one of another scheme, when picked", async () => {
     const signer = rotatingSignerMock(OTHER_SCHEME);
     const props = sheetProps(signer, alone, accountJson(null, 0));
     render(<PolicySheet {...props} />);
@@ -665,7 +654,7 @@ describe("PolicySheet", () => {
     fireEvent.click(screen.getByLabelText("Replace signing key"));
     const picker = screen.getByLabelText("Primary signature scheme") as HTMLSelectElement;
     expect(picker.value).toBe(scheme);
-    expect([...picker.options].map((option) => option.value)).toEqual([scheme, OTHER_SCHEME]);
+    expect(screen.getByLabelText("Backup scheme")).toHaveProperty("value", "");
     fireEvent.change(picker, { target: { value: OTHER_SCHEME } });
     fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
     await screen.findByRole("button", { name: "Copy proposed public key" });

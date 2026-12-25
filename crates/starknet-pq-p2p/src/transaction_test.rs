@@ -1,7 +1,6 @@
 use crate::transaction::test_support::TEST_NETWORK;
 use starknet_pq_ledger_core::{
-    Decode, DecodeError, Encode, LedgerHash, LedgerHasher, Reader, SchemeSet, action_max_cost,
-    decode_exact,
+    Decode, DecodeError, Encode, LedgerHash, LedgerHasher, Reader, action_max_cost, decode_exact,
 };
 
 use super::test_support::*;
@@ -37,7 +36,7 @@ fn the_hash_covers_the_body_and_the_digest_covers_the_authorization() {
     let tx = transaction(1, 0, 5, 2, 100);
     assert_eq!(
         tx.authorization
-            .verify_signatures(&tx.tx_hash(TEST_NETWORK), SchemeSet::single(TEST_SCHEME)),
+            .verify_signatures(&tx.tx_hash(TEST_NETWORK)),
         Ok(())
     );
     // The same body signed by another key: the same hash, another authorization.
@@ -62,7 +61,7 @@ fn the_hash_covers_the_body_and_the_digest_covers_the_authorization() {
     assert_eq!(
         other
             .authorization
-            .verify_signatures(&other.tx_hash(TEST_NETWORK), SchemeSet::single(TEST_SCHEME)),
+            .verify_signatures(&other.tx_hash(TEST_NETWORK)),
         Ok(())
     );
     assert_ne!(
@@ -112,7 +111,7 @@ fn the_pinned_key_hashes_are_the_keys() {
     );
     assert_eq!(
         tx.authorization
-            .verify_signatures(&tx.tx_hash(TEST_NETWORK), SchemeSet::single(TEST_SCHEME)),
+            .verify_signatures(&tx.tx_hash(TEST_NETWORK)),
         Ok(())
     );
 }

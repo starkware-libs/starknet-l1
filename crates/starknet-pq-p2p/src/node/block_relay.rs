@@ -305,8 +305,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     fn check_block_body(&self, body: &TxBody) -> Result<(), BlockRuleFailure> {
-        self.admission_rules()
-            .check_body(body)
+        self.check_includable(body)
             .map_err(|_| BlockRuleFailure::InvalidBody)
     }
 

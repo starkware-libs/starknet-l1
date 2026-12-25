@@ -62,9 +62,6 @@ impl Process {
                 "--difficulty",
                 DIFFICULTY,
                 "--fixed-difficulty",
-                // One scheme: the restart does not depend on it.
-                "--scheme",
-                "SLH-BLAKE2s-128s",
                 "--status-secs",
                 "1",
                 "--data-dir",

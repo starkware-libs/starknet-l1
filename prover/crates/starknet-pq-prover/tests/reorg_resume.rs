@@ -37,8 +37,6 @@ use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::node::ProvenEndProof;
 use starknet_pq_p2p::pruning::PruneBatchTxs;
 use starknet_pq_p2p::retention::Retention;
-use starknet_pq_p2p::scheme_set::SchemeSet;
-use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{ChainId, Height};
 use starknet_pq_proof_verifier::{AuthorizationVerifier, ProofFormat};
 use starknet_pq_prover::chain_prover::ChainProver;
@@ -61,7 +59,6 @@ const PARAMS: ChainParams = ChainParams {
     chain_id: ChainId::from_static("DEV_45"),
     difficulty: TEST_DIFFICULTY,
     fee_params: DEFAULT_FEE_PARAMS,
-    schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
     block_interval_secs: 10,
     difficulty_half_life_blocks: None,
     ..DEVNET_PARAMS
@@ -94,12 +91,13 @@ fn config(peers: Vec<SocketAddr>, produce_blocks: bool) -> DevnetConfig {
     }
 }
 
-/// The transaction simulator, which dials `peers` and pays every [`PAYMENT_INTERVAL`].
+/// The transaction simulator, which dials `peers` and pays every [`PAYMENT_INTERVAL`]. Its two
+/// accounts have keys of the two schemes the proofs cover, so every transaction is proven.
 fn tx_simulator_config(peers: Vec<SocketAddr>) -> TxSimulatorConfig {
     TxSimulatorConfig {
         node: config(peers, false),
         simulator: SimulatorConfig {
-            num_accounts: 4,
+            num_accounts: 2,
             payment_interval: PAYMENT_INTERVAL,
             seed: 5,
             ..SimulatorConfig::default()

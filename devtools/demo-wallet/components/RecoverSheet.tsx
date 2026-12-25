@@ -39,8 +39,6 @@ interface RecoverSheetProps {
   chainId: string;
   /** The recovered account's scheme, which the new keys are of unless another is picked. */
   scheme: string;
-  /** The schemes the network accepts, which the new keys may be of. */
-  schemes: string[];
   feeParams: FeeParams;
   /** The account recovered: its guardian signs. */
   me: ActiveAccount;
@@ -268,7 +266,7 @@ export function RecoverSheet(props: RecoverSheetProps) {
                 for this account with {theNewKeys(numKeys)}.
               </p>
             )}
-            <KeySchemes schemes={props.schemes} value={choice} onChange={setChoice} />
+            <KeySchemes value={choice} onChange={setChoice} />
             {step.error !== undefined && <p className="error">{step.error}</p>}
             <div className="sheet-actions">
               <button className="btn" onClick={props.onClose}>

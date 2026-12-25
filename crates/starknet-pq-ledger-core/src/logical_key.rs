@@ -3,7 +3,7 @@
 use core::fmt;
 use core::iter;
 
-use crate::{Decode, DecodeError, Encode, PublicKey, Reader, SchemeSet, SignatureScheme};
+use crate::{Decode, DecodeError, Encode, PublicKey, Reader, SignatureScheme};
 
 /// Both slots together can contribute only one signature to a threshold.
 /// The first slot is also the key's position in the policy's canonical order.
@@ -39,30 +39,18 @@ impl LogicalKey {
         first
     }
 
-    /// All configured slots, including those disabled on this network.
+    /// The one or two slots, in the configured order.
     pub fn slots(&self) -> impl Iterator<Item = &PublicKey> {
         let Self(first, second) = self;
         iter::once(first).chain(second.as_ref())
     }
 
-    /// Selects the first safe enabled slot at inclusion. If every enabled slot is unsafe,
-    /// the first enabled slot still signs. Returns `None` only if neither slot is enabled.
-    pub fn select(
-        &self,
-        enabled: SchemeSet,
-        unsafe_schemes: &[SignatureScheme],
-    ) -> Option<&PublicKey> {
-        let mut first_enabled = None;
-        for slot in self.slots() {
-            let scheme = slot.scheme();
-            if enabled.contains(scheme) {
-                if !unsafe_schemes.contains(&scheme) {
-                    return Some(slot);
-                }
-                first_enabled.get_or_insert(slot);
-            }
-        }
-        first_enabled
+    /// The slot that signs at inclusion: the first whose scheme is not one of `unsafe_schemes`.
+    /// If every slot's scheme is, the first slot still signs.
+    pub fn select(&self, unsafe_schemes: &[SignatureScheme]) -> &PublicKey {
+        self.slots()
+            .find(|slot| !unsafe_schemes.contains(&slot.scheme()))
+            .unwrap_or(self.first_slot())
     }
 }
 

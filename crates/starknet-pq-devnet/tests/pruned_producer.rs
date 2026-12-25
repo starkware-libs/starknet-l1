@@ -38,10 +38,9 @@ use starknet_pq_p2p::hash::{BlockHash, TxHash};
 use starknet_pq_p2p::node::{SubmitOutcome, TxInclusion};
 use starknet_pq_p2p::pruning::{PruneBatchTxs, PruneMetrics};
 use starknet_pq_p2p::retention::Retention;
-use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::ChainHead;
 use starknet_pq_p2p::transaction::{
-    Action, Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers, TxBody,
+    Action, Amount, Nonce, Transaction, Transfer, Transfers, TxBody,
 };
 use starknet_pq_p2p::units::{ChainId, Height};
 use starknet_pq_storage::storage_engine::StorageEngine;
@@ -66,8 +65,6 @@ const PARAMS: ChainParams = ChainParams {
     // 16 hashes a block, so the test finds a proof in one batch.
     difficulty: 16,
     fee_params: DEFAULT_FEE_PARAMS,
-    // One scheme, the one that signs fastest.
-    schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128f),
     block_interval_secs: 10,
     difficulty_half_life_blocks: None,
     ..DEVNET_PARAMS

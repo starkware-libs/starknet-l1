@@ -30,8 +30,6 @@ use starknet_pq_miner::hashing_thread::{AuxWork, ExtraNonceRun, HashingThread, S
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::pruning::PruneBatchTxs;
 use starknet_pq_p2p::retention::Retention;
-use starknet_pq_p2p::scheme_set::SchemeSet;
-use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{ChainId, Height};
 use starknet_pq_pow::aux_pow::{AUX_POW_CHAIN_ID, AuxPow};
 use starknet_pq_storage::storage_engine::StorageEngine;
@@ -52,7 +50,6 @@ fn config(peers: Vec<SocketAddr>, produce_blocks: bool, data_dir: &Path) -> Devn
             // 16 hashes a block, so the test finds a proof in one batch.
             difficulty: 16,
             fee_params: DEFAULT_FEE_PARAMS,
-            schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
             block_interval_secs: 10,
             difficulty_half_life_blocks: None,
             ..DEVNET_PARAMS

@@ -444,10 +444,9 @@ async fn launch_node<S: Storage + Send + 'static>(
 ///
 /// The directory holds a database of another engine; the directory or the database could not be
 /// created or opened, another process holds the database, or it belongs to another chain. The
-/// genesis hash covers `--chain-id`,
-/// `--genesis-timestamp`, the target from `--difficulty`, the price bounds, `--scheme`, delay
-/// parameters and block limits. Storage also records the difficulty adjustment
-/// (`--block-interval-secs` with an adjustment, `--fixed-difficulty` without).
+/// genesis hash covers `--chain-id`, `--genesis-timestamp`, the target from `--difficulty`, the
+/// price bounds, delay parameters and block limits. Storage also records the difficulty
+/// adjustment (`--block-interval-secs` with an adjustment, `--fixed-difficulty` without).
 fn open_storage<D: Database>(
     data_dir: &Path,
     node_config: &NodeConfig,
@@ -537,7 +536,6 @@ pub fn api_network_info(
         api_version: API_VERSION,
         chain_id: params.chain_id,
         genesis_hash: params.genesis_header(genesis_accounts.to_vec()).hash(),
-        schemes: params.schemes.iter().collect(),
         tx_versions: TX_VERSIONS,
         block_interval_seconds: DecimalU64(params.block_interval_secs),
         max_future_timestamp_seconds: DecimalU64(MAX_FUTURE_TIMESTAMP_SECS),
@@ -788,7 +786,6 @@ pub async fn run_with(
 fn process_info(config: &DevnetConfig) -> ProcessInfo {
     ProcessInfo {
         chain_id: config.params.chain_id,
-        schemes: config.params.schemes,
         role: Role::Node,
         difficulty: config.params.difficulty,
         block_interval_secs: config.params.block_interval_secs,

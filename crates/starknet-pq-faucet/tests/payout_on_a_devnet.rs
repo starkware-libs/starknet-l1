@@ -16,27 +16,24 @@ use starknet_pq_devnet::chain_params::{
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_devnet::testnet_preset::NetworkChoice;
-use starknet_pq_devnet_accounts::funded_seed;
+use starknet_pq_devnet_accounts::{funded_account, funded_seed};
 use starknet_pq_faucet::{Faucet, FaucetConfig, NodeClient};
 use starknet_pq_json_rpc_client::json_rpc_client::exchange;
 use starknet_pq_json_rpc_client::json_rpc_endpoint::JsonRpcEndpoint;
 use starknet_pq_key_file::AccountKeyFile;
-use starknet_pq_ledger_core::{ChainId, SignatureScheme, to_prefixed_hex};
+use starknet_pq_ledger_core::{ChainId, to_prefixed_hex};
 use starknet_pq_p2p::pruning::PruneBatchTxs;
 use starknet_pq_p2p::retention::Retention;
-use starknet_pq_p2p::scheme_set::SchemeSet;
 use tokio::net::TcpListener;
 
 /// How long the whole flow may take. It takes a few seconds on a development machine.
 const WAIT: Duration = Duration::from_secs(120);
-const SCHEME: SignatureScheme = SignatureScheme::SlhBlake2s128s;
 const PARAMS: ChainParams = ChainParams {
     chain_id: ChainId::from_static("DEV_46"),
     // The real prices and gas limits: a payout to sixteen new accounts must fit them.
     fee_params: DEFAULT_FEE_PARAMS,
     // Tests run unoptimized but for the hash itself: a block every few hundred milliseconds.
     difficulty: 100_000,
-    schemes: SchemeSet::single(SCHEME),
     block_interval_secs: 10,
     difficulty_half_life_blocks: None,
     ..DEVNET_PARAMS
@@ -108,7 +105,9 @@ async fn seventeen_addresses_get_one_payout_each() {
 
     let directory = tempfile::tempdir().unwrap();
     let key_file = directory.path().join("faucet-key");
-    let key = AccountKeyFile::from_seed(SCHEME, &funded_seed(PARAMS.chain_id, 0, SCHEME)).unwrap();
+    let (scheme, scheme_index) = funded_account(0);
+    let seed = funded_seed(PARAMS.chain_id, scheme_index, scheme);
+    let key = AccountKeyFile::from_seed(scheme, &seed).unwrap();
     std::fs::write(&key_file, key.to_line().as_bytes()).unwrap();
     let faucet = Faucet::start(FaucetConfig {
         key_file,

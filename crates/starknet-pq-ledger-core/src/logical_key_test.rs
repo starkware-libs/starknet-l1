@@ -73,22 +73,14 @@ fn test_slot_count_is_checked_before_reading_keys() {
 }
 
 #[test]
-fn test_selection_skips_disabled_slots_and_falls_back_in_configured_order() {
+fn test_selection_takes_the_first_safe_slot_and_the_first_if_none_is_safe() {
     let first = slot(SHA, 7);
     let second = slot(BLAKE, 9);
     let key = LogicalKey::new(first.clone(), Some(second.clone())).unwrap();
-    let both = SchemeSet::new(&[SHA, BLAKE]).unwrap();
-    assert_eq!(key.select(both, &[]), Some(&first));
-    assert_eq!(key.select(both, &[SHA]), Some(&second));
-    assert_eq!(key.select(both, &[SHA, BLAKE]), Some(&first));
-    assert_eq!(
-        key.select(SchemeSet::single(BLAKE), &[BLAKE]),
-        Some(&second)
-    );
-    assert_eq!(
-        key.select(SchemeSet::single(SignatureScheme::SlhDsaSha2_128s), &[]),
-        None
-    );
+    assert_eq!(key.select(&[]), &first);
+    assert_eq!(key.select(&[BLAKE]), &first);
+    assert_eq!(key.select(&[SHA]), &second);
+    assert_eq!(key.select(&[SHA, BLAKE]), &first);
 }
 
 fn slot(scheme: SignatureScheme, byte: u8) -> PublicKey {

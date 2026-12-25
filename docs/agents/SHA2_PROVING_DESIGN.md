@@ -14,14 +14,13 @@ proving repo's own tests; the rest are estimates, each with its formula.
 
 ## 1. The problem
 
-A network accepts a set of signature schemes, and the proof covers a transaction only when every
+A network accepts four signature schemes, and the proof covers a transaction only when every
 one of its signatures is of a scheme the format proves a leaf of; the others travel whole
 (8.4, 8.9). SLH-DSA-SHA2-128s is the FIPS 205 scheme with SHA-256; SLH-BLAKE2s-128s is the same
 construction on BLAKE2s, which the proof covered first because BLAKE2s is what the proving
-repo's circuits hash with. A devnet accepts all four schemes by default and funds accounts of
-each in turn, so a proof of SLH-BLAKE2s-128s alone leaves three quarters of its transactions
-unproven, and one of both 128s schemes half of them; a devnet of the two 128s schemes alone is
-proven whole.
+repo's circuits hash with. A devnet funds accounts of the four in turn, so a proof of
+SLH-BLAKE2s-128s alone leaves three quarters of its transactions unproven, and one of both 128s
+schemes half of them.
 
 A SHA-256 compression on the generic gates is prohibitive: one SLH-DSA-SHA2-128s verification
 on them takes 51,994,395 `qm31_ops`, 5,462,294 `eq`, 4,990,752 `triple_xor` and 1,972,120
@@ -236,16 +235,14 @@ rows (section 4), as the standard's.
 ## 8. The prover process and its ranges
 
 A transaction is covered when every signature is of SLH-DSA-SHA2-128s or SLH-BLAKE2s-128s
-(`PROVEN_SCHEMES`); the prover's command line requires the network to accept at least one of
-them. The worker protocol does not change: a signature carries its scheme, and a worker refuses
-one of another scheme as it refuses one that does not verify.
+(`PROVEN_SCHEMES`). The worker protocol does not change: a signature carries its scheme, and a
+worker refuses one of another scheme as it refuses one that does not verify.
 
 A range is proven in a subtree per scheme, each padding its last leaf, so a range with few
 signatures of a scheme pays a whole leaf of it. The range policy neither counts nor weights
 signatures per scheme: `RANGE_MAX_SIGNATURES` counts covered signatures of either scheme alike.
-A devnet's accounts take the accepted schemes in turn, so a range holds signatures of each
-proven scheme the network accepts, and a
-per-scheme threshold would only hold a range open longer (8.9).
+A devnet's accounts take the four schemes in turn, so a range holds signatures of each proven
+scheme, and a per-scheme threshold would only hold a range open longer (8.9).
 
 ## 9. Not measured yet
 

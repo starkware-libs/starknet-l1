@@ -6,8 +6,8 @@ use std::collections::BTreeSet;
 
 use crate::{
     Address, Amount, BoundedVec, DIGEST_BYTES, Decode, DecodeError, Delay, Encode, LogicalKey,
-    MAX_LOGICAL_KEYS, MAX_TRIPLETS, PublicKey, Reader, SchemeSet, Triplet, UNIT_DECIMALS,
-    WatcherAlert, decode_option, encode_option, transaction::AMOUNT_BYTES,
+    MAX_LOGICAL_KEYS, MAX_TRIPLETS, PublicKey, Reader, Triplet, UNIT_DECIMALS, WatcherAlert,
+    decode_option, encode_option, transaction::AMOUNT_BYTES,
 };
 
 /// Maximum number of distinct watchtower addresses in an account policy.
@@ -133,7 +133,7 @@ impl AccountPolicy {
 
     /// Checks the proposal's own fields. `None` disables the corresponding signing role. The fee
     /// cap is [`DEFAULT_DELAYED_FEE_CAP`]; [`Self::with_delayed_fee_cap`] sets another.
-    /// Call [`Self::check_for_account`] when installing a policy on a network.
+    /// Call [`Self::check_for_account`] when installing a policy on an account.
     ///
     /// # Errors
     ///
@@ -219,31 +219,19 @@ impl AccountPolicy {
         })
     }
 
-    /// Checks a proposal against its sender and the network at inclusion.
+    /// Checks a proposal against its sender.
     ///
     /// # Errors
     ///
-    /// Refuses a self-guardian or a logical key without an enabled scheme. The sender can list itself
-    /// as a watchtower. A scheme flagged unsafe is still enabled for this check.
-    pub fn check_for_account(
-        &self,
-        sender: Address,
-        enabled: SchemeSet,
-    ) -> Result<(), PolicyError> {
+    /// Refuses a self-guardian. The sender can list itself as a watchtower.
+    pub fn check_for_account(&self, sender: Address) -> Result<(), PolicyError> {
         if self.guardian == Some(sender) {
             return Err(PolicyError::SelfGuardian);
-        }
-        if self
-            .keys()
-            .iter()
-            .any(|key| !key.slots().any(|slot| enabled.contains(slot.scheme())))
-        {
-            return Err(PolicyError::NoEnabledScheme);
         }
         Ok(())
     }
 
-    /// All logical keys in the signed order, including their disabled slots.
+    /// All logical keys, in the signed order.
     pub fn keys(&self) -> &[LogicalKey] {
         self.keys.as_slice()
     }
@@ -401,8 +389,6 @@ pub enum PolicyError {
     ZeroDelayedFeeCap,
     /// The sender would be its own guardian.
     SelfGuardian,
-    /// A logical key has no slot enabled by the network.
-    NoEnabledScheme,
 }
 
 impl PolicyError {
@@ -426,7 +412,6 @@ impl PolicyError {
                 "the delayed fee cap is zero but a transfer rule or a watcher can delay a transfer"
             }
             Self::SelfGuardian => "an account cannot guard itself",
-            Self::NoEnabledScheme => "a logical key has no enabled scheme",
         }
     }
 }

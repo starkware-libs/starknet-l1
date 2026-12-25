@@ -133,9 +133,8 @@ Every count must fit the account's logical key count. A guardian can use any
 six of twelve logical keys. Owners and watchers can use all twelve. Reject identical
 triplets in one list. The same triplet can occur in both lists.
 
-Before installing the proposal, check the sender and network separately.
-A sender can watch itself but cannot be its own guardian. Each logical
-key needs an enabled slot, including keys beyond the signing threshold.
+Before installing the proposal, check it against the sender, which can
+watch itself but cannot be its own guardian.
 
 Only an account with no stored policy row uses the initial policy. It has one
 owner-only, zero-delay row for transfers and one for changes, no guardian
@@ -168,7 +167,7 @@ zero to 16 recipients. Each amount must be positive. The sender cannot
 be a recipient. Addresses must be strictly increasing by their 32 bytes, so
 each recipient appears once. Wallets combine amounts and sort before signing.
 For other actions, check the alert level or validate the proposed policy
-against the sender and enabled schemes. Checking whether the selected triplet exists needs the active policy.
+against the sender. Checking whether the selected triplet exists needs the active policy.
 
 The caller supplies the chain ID. Hash its ASCII bytes padded on the right with zeros to 32 bytes
 followed by the encoded body under `SNPQ/TX/v0`. Both roles sign the
@@ -197,7 +196,7 @@ its own chain ID and verifies each supplied signature against it
 (`RoleLists::verify_signatures`). The API does so before reading any account; a
 transaction from a peer has its state checked first unless a pending block lists
 it (`WORKING_DESIGN.md` gives the admission steps). Check the sender before the
-guardian and stop at the first disabled scheme or invalid signature. Positions start at zero in each list.
+guardian and stop at the first invalid signature. Positions start at zero in each list.
 The signer lists omit signature bytes and preserve both roles and order.
 
 `TxBody::authorize` reads the sender's active policy and looks up
@@ -287,11 +286,9 @@ each scheme tag and its full public key. With the four current schemes
 a slot takes 33 bytes. The two SHA2 variants share a hash function and
 cannot occur together. The same rule applies to the two BLAKE2s variants.
 
-Select the first enabled slot whose scheme is safe at inclusion. If every
-enabled slot is unsafe, select the first enabled slot. A disabled slot
-retains its position but cannot sign. A key with no enabled slot has no
-selection. For example, a key with slots 4 then 2 uses 4 when both are
-safe, 2 when only 4 is unsafe, and 4 when both are unsafe and enabled.
+Select the first slot whose scheme is safe at inclusion, or the first slot
+if every scheme is unsafe. For example, a key with slots 4 then 2 uses 4
+when both are safe, 2 when only 4 is unsafe, and 4 when both are unsafe.
 
 ---
 
@@ -452,7 +449,7 @@ can resolve this slot at any block position without walking the transfer queue.
 
 ### 3.3 A policy change, step by step
 
-1. Check the proposed policy, sender, enabled schemes, fee and nonce.
+1. Check the proposed policy, sender, fee and nonce.
 2. Authorize the signed index against the active change list. If the selected
    row needs a guardian, use the guardian's policy at this same block position.
 3. Apply the [replacement rule](#replacing-a-pending-policy) to a pending change.

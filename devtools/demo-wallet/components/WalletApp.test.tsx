@@ -11,8 +11,6 @@ let headHash = "0x" + "22".repeat(32);
 const watchedAddress = "0x" + "ab".repeat(32);
 /** The transaction versions the fake node accepts. */
 let txVersions = [1];
-/** The schemes the fake node accepts, as it names them. */
-let networkSchemes = ["slh_blake2s_128s"];
 /** The schemes the fake node answers are unsafe in its next block. */
 let unsafeSchemes: string[] = [];
 /** The scheme of each seed key `FundedKeysFailWorker` or `BytesKeysWorker` was asked to load, in order. */
@@ -321,7 +319,6 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
         api_version: "0.2.0",
         chain_id: "SNL1_DEVNET",
         genesis_hash: "0x" + "11".repeat(32),
-        schemes: networkSchemes,
         unsafe_schemes: unsafeSchemes,
         tx_versions: txVersions,
         block_interval_seconds: "60",
@@ -401,7 +398,6 @@ describe("WalletApp", () => {
     vi.stubEnv("NEXT_PUBLIC_SPQ_FAUCET_URL", "");
     window.localStorage.clear();
     txVersions = [1];
-    networkSchemes = ["slh_blake2s_128s"];
     unsafeSchemes = [];
     backupInForce = null;
     seedSchemesLoaded = [];
@@ -1295,7 +1291,6 @@ describe("WalletApp", () => {
     const backup = { address: mine, scheme: "SLH-DSA-SHA2-128s", seed: "0x" + "0b".repeat(48), createdAt: 2 };
     window.localStorage.setItem(`${network}:choice`, JSON.stringify({ kind: "own", address: mine }));
     window.localStorage.setItem(`${network}:replacement-keys`, JSON.stringify([backup]));
-    networkSchemes = ["slh_dsa_sha2_128s", "slh_blake2s_128s"];
     keysInForce = { [mine]: [mine] };
     backupInForce = { scheme: "slh_dsa_sha2_128s", public_key: "0x" + "0b".repeat(32) };
     const { node, fetchImpl } = fakeNode();
@@ -1337,8 +1332,6 @@ describe("WalletApp", () => {
 
   it("names the scheme of a replacement key of another scheme once the policy in force names it", async () => {
     vi.stubGlobal("Worker", BytesKeysWorker);
-    // A key signs only in a scheme the network accepts.
-    networkSchemes = ["slh_blake2s_128s", "slh_blake2s_128f"];
     const network = `spq-demo-wallet:SNL1_DEVNET:${"0x" + "11".repeat(32)}`;
     const mine = "0x" + "0a".repeat(32);
     window.localStorage.setItem(
@@ -1355,7 +1348,7 @@ describe("WalletApp", () => {
     vi.stubGlobal("fetch", fetchImpl);
     render(<WalletApp />);
     await waitFor(() => expect(node.accountReads).toBeGreaterThan(0));
-    // The network's schemes are offered for new accounts too: the scheme the wallet signs in is its fact's value.
+    // Every scheme is offered for new accounts too: the scheme the wallet signs in is its fact's value.
     const signingScheme = () => screen.getByText("Active key scheme").nextElementSibling?.textContent;
     await waitFor(() => expect(signingScheme()).toBe("SLH-BLAKE2s-128s"));
 
@@ -1916,9 +1909,8 @@ describe("WalletApp", () => {
     expect(screen.queryByText("Cannot read blocks: Failed to fetch")).toBeNull();
   });
 
-  it("makes a new account's key of the scheme picked among those the network accepts", async () => {
+  it("makes a new account's key of the scheme picked", async () => {
     vi.stubGlobal("Worker", FundedKeysFailWorker);
-    networkSchemes = ["slh_blake2s_128s", "slh_blake2s_128f"];
     const network = `spq-demo-wallet:SNL1_DEVNET:${"0x" + "11".repeat(32)}`;
     vi.stubGlobal("fetch", fakeNode().fetchImpl);
     render(<WalletApp />);
@@ -1926,7 +1918,9 @@ describe("WalletApp", () => {
     const picker = (await screen.findByLabelText("Signature scheme")) as HTMLSelectElement;
     // The Node section offers the same choice once an account is selected.
     expect(screen.queryByLabelText("Scheme of new accounts")).toBeNull();
-    expect([...picker.options].map((option) => option.value)).toEqual(["SLH-BLAKE2s-128s", "SLH-BLAKE2s-128f"]);
+    expect([...picker.options].map((option) => option.value)).toEqual([
+      "SLH-DSA-SHA2-128s", "SLH-BLAKE2s-128s", "SLH-BLAKE2s-128f", "SLH-DSA-SHA2-128f",
+    ]);
     expect(picker.value).toBe("SLH-BLAKE2s-128s");
     fireEvent.change(picker, { target: { value: "SLH-BLAKE2s-128f" } });
     const footer = screen.getByRole("contentinfo");

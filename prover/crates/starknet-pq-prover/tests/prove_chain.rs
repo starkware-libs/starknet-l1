@@ -2,15 +2,15 @@
 //! ranges, the records and one chain proof, which the stable verifier accepts for the entries
 //! of the chain's transactions.
 //!
-//! The network accepts the two schemes the proofs cover, SLH-DSA-SHA2-128s and SLH-BLAKE2s-128s,
-//! and SLH-DSA-SHA2-128f, which they do not: its accounts take the three in turn. A producer and
-//! a miner make blocks, and the transaction simulator sends a few payments from accounts of each
-//! and is then stopped, so the transactions are fixed while the chain goes on with empty blocks.
-//! The prover's node follows the chain, verifying signatures. A transaction with a signature of
-//! SLH-DSA-SHA2-128f is not covered: its record says so, and the proofs hold no entry of it. The
-//! prover proves under the insecure test format on one proving worker that connects to it over
-//! localhost: one range per block with a covered transaction (N = 1), each block taken once one
-//! block is above it (D = 1). Blocks without one close no range.
+//! The accounts take the four signature schemes in turn, of which the proofs cover two,
+//! SLH-DSA-SHA2-128s and SLH-BLAKE2s-128s. A producer and a miner make blocks, and the
+//! transaction simulator sends a few payments from accounts of each and is then stopped, so the
+//! transactions are fixed while the chain goes on with empty blocks. The prover's node follows
+//! the chain, verifying signatures. A transaction with a signature of another scheme is not
+//! covered: its record says so, and the proofs hold no entry of it. The prover proves under the
+//! insecure test format on one proving worker that connects to it over localhost: one range per
+//! block with a covered transaction (N = 1), each block taken once one block is above it (D = 1).
+//! Blocks without one close no range.
 //!
 //! A false worker connects first, says of the first range it is given that it cannot be
 //! proven, and leaves: the prover gives that range to the workers again and loses nothing
@@ -43,8 +43,7 @@ use starknet_pq_p2p::interval_size::IntervalSize;
 use starknet_pq_p2p::node::{ProvenEndProof, ProvenHead};
 use starknet_pq_p2p::pruning::PruneBatchTxs;
 use starknet_pq_p2p::retention::Retention;
-use starknet_pq_p2p::scheme_set::SchemeSet;
-use starknet_pq_p2p::transaction::{SignatureScheme, Transaction};
+use starknet_pq_p2p::transaction::Transaction;
 use starknet_pq_p2p::units::{ChainId, Height};
 use starknet_pq_proof_verifier::{AuthorizationVerifier, ProofFormat};
 use starknet_pq_prover::chain_prover::{ChainProver, PROVEN_SCHEMES, is_proven_scheme};
@@ -70,18 +69,12 @@ const PAYMENT_INTERVAL: Duration = Duration::from_secs(2);
 /// from each of which the transaction simulator pays in turn, so that a later transaction of an
 /// account is proven too, under the keys of its policy in force.
 const MIN_PAYMENTS: u64 = 5;
-/// The scheme the network accepts beside [`PROVEN_SCHEMES`], which the proofs do not cover.
-const UNPROVEN_SCHEME: SignatureScheme = SignatureScheme::SlhDsaSha2_128f;
 
 fn params() -> ChainParams {
     ChainParams {
         chain_id: ChainId::from_static("DEV_44"),
         difficulty: TEST_DIFFICULTY,
         fee_params: DEFAULT_FEE_PARAMS,
-        schemes: {
-            let [first, second] = PROVEN_SCHEMES;
-            SchemeSet::new(&[first, second, UNPROVEN_SCHEME]).expect("three distinct schemes")
-        },
         block_interval_secs: 10,
         difficulty_half_life_blocks: None,
         ..DEVNET_PARAMS

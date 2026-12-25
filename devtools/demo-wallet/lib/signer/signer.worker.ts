@@ -34,7 +34,7 @@ function loadKey(ref: KeyRef): { key: WalletKey; loadMs: number } {
   const started = performance.now();
   const key =
     ref.kind === "funded"
-      ? WalletKey.funded(ref.chainId, ref.index, [...ref.schemes])
+      ? WalletKey.funded(ref.chainId, ref.index)
       : WalletKey.fromSeed(ref.scheme, ref.seed);
   const loadMs = performance.now() - started;
   keys.set(name, key);

@@ -14,8 +14,6 @@ use starknet_pq_ledger_core::{FeeParams, GasPrice, MAX_BLOCK_TIMESTAMP, PriceBou
 use starknet_pq_p2p::checkpoint_cap::{CheckpointCap, MAX_CHECKPOINT_CAP, MIN_CHECKPOINT_CAP};
 use starknet_pq_p2p::pruning::{PruneBatchError, PruneBatchTxs};
 use starknet_pq_p2p::retention::{BlocksKept, FINALITY_DEPTH_BLOCKS, Retention, RetentionError};
-use starknet_pq_p2p::scheme_set::{SchemeSet, SchemeSetError};
-use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_proof_verifier::ProofFormat;
 use starknet_pq_storage::storage_engine::StorageEngine;
 
@@ -47,10 +45,9 @@ const KEEP_ALL_BLOCKS: &str = "all";
 /// The flags that set a rule of the network, which a command line takes only with `--devnet`.
 /// Every flag [`parse_flags`] writes to the devnet's parameters is here: one left out would be
 /// ignored without `--devnet`, not refused.
-const NETWORK_RULE_FLAGS: [&str; 8] = [
+const NETWORK_RULE_FLAGS: [&str; 7] = [
     "--chain-id",
     "--genesis-timestamp",
-    "--scheme",
     "--difficulty",
     "--fixed-difficulty",
     "--block-interval-secs",
@@ -81,10 +78,10 @@ macro_rules! node_flags {
                         on the next run; without it they are in memory and every run starts
                         from genesis. One directory per process
   --devnet              join a development network, whose rules --chain-id, --genesis-timestamp,
-                        --block-interval-secs, --min-price, --max-price, --difficulty,
-                        --fixed-difficulty and --scheme set; without one of them a rule keeps
-                        its default. Without --devnet the node joins the testnet, whose rules
-                        are fixed, and takes none of these flags
+                        --block-interval-secs, --min-price, --max-price, --difficulty and
+                        --fixed-difficulty set; without one of them a rule keeps its default.
+                        Without --devnet the node joins the testnet, whose rules are fixed,
+                        and takes none of these flags
   --block-interval-secs N
                         the block interval, 1 to 86400 (default 20). The difficulty holds the
                         chain to one block per interval since the genesis block: it halves for
@@ -99,11 +96,6 @@ macro_rules! node_flags {
   --fixed-difficulty    keep the difficulty at --difficulty: no adjustment. The block interval
                         is then what the hash rate gives, and --block-interval-secs should
                         be set to it
-  --scheme NAME[,NAME]  signature schemes the network accepts, of SLH-DSA-SHA2-128s,
-                        SLH-BLAKE2s-128s, SLH-BLAKE2s-128f and SLH-DSA-SHA2-128f (default
-                        all four), separated by commas with no space, as in
-                        --scheme SLH-DSA-SHA2-128s,SLH-BLAKE2s-128s. The simulator workers
-                        take them in turn
   --chain-id ID         devnet ID, 1 to 32 uppercase letters, digits or underscores
                         (default SNL1_DEVNET)
   --inbound-tx-wait-secs N
@@ -195,7 +187,7 @@ macro_rules! network_rule {
         "\
 A process joins the testnet unless it is given --devnet. Every process of a development
 network must be started with --devnet and the same --chain-id, --genesis-timestamp,
---block-interval-secs, --difficulty, --fixed-difficulty, --min-price, --max-price and --scheme.
+--block-interval-secs, --difficulty, --fixed-difficulty, --min-price and --max-price.
 Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
 "
     };
@@ -207,8 +199,7 @@ pub const USAGE: &str = concat!(
 usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--data-dir DIR]
                       [--storage-engine redb|rocksdb]
                       [--devnet] [--block-interval-secs N] [--difficulty N] [--fixed-difficulty]
-                      [--min-price N] [--max-price N] [--scheme NAME[,NAME]] [--chain-id ID]
-                      [--genesis-timestamp N]
+                      [--min-price N] [--max-price N] [--chain-id ID] [--genesis-timestamp N]
                       [--metrics-listen ADDR] [--api-listen ADDR] [--api-idle-timeout-secs N]
                       [--status-secs N]
                       [--mining-listen ADDR] [--mining-user USER --mining-password PW]
@@ -304,10 +295,6 @@ pub enum CliError {
     /// The flag's value is not an `ip:port` socket address, nor, for `--peer`, a `host:port`
     /// name.
     NotAnAddress { flag: String, value: String },
-    /// A name in the value of `--scheme` is not a signature scheme's.
-    UnknownScheme(String),
-    /// The value of `--scheme` names this scheme more than once.
-    RepeatedScheme(SignatureScheme),
     /// A flag that sets a rule of the network, on a command line without `--devnet`: a node
     /// without it joins the testnet, whose rules are fixed. `flag` is the first such flag.
     NeedsDevnet { flag: String },
@@ -379,15 +366,6 @@ impl fmt::Display for CliError {
                     formatter,
                     "`{flag}` needs an {forms} address, got `{value}`"
                 )
-            }
-            Self::UnknownScheme(name) => {
-                write!(formatter, "unknown signature scheme `{name}`; the schemes:")?;
-                SignatureScheme::ALL
-                    .iter()
-                    .try_for_each(|scheme| write!(formatter, " {scheme}"))
-            }
-            Self::RepeatedScheme(scheme) => {
-                write!(formatter, "`--scheme` names {scheme} more than once")
             }
             Self::NeedsDevnet { flag } => write!(
                 formatter,
@@ -609,7 +587,6 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
             "--difficulty" => RunFlag::Difficulty,
             "--min-price" => RunFlag::MinPrice,
             "--max-price" => RunFlag::MaxPrice,
-            "--scheme" => RunFlag::Scheme,
             "--api-listen" => RunFlag::ApiListen,
             "--api-idle-timeout-secs" => RunFlag::ApiIdleTimeoutSecs,
             "--chain-id" => RunFlag::ChainId,
@@ -670,7 +647,6 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
             RunFlag::Difficulty => {
                 devnet_params.difficulty = parse_in_range(flag, value, MIN_DIFFICULTY, u64::MAX)?;
             }
-            RunFlag::Scheme => devnet_params.schemes = parse_schemes(value)?,
             RunFlag::ApiListen => api_address = Some(parse_addr(flag, value)?),
             RunFlag::ApiIdleTimeoutSecs => {
                 let idle_secs = parse_in_range(flag, value, 1, MAX_API_IDLE_TIMEOUT_SECS)?;
@@ -944,7 +920,6 @@ enum RunFlag {
     Difficulty,
     MinPrice,
     MaxPrice,
-    Scheme,
     ApiListen,
     ApiIdleTimeoutSecs,
     ChainId,
@@ -966,21 +941,6 @@ enum RunFlag {
     PruneBatchTxs,
     StatusSecs,
     RunSecs,
-}
-
-/// The schemes `value` names, separated by commas, each as its standard writes it in any case.
-fn parse_schemes(value: &str) -> Result<SchemeSet, CliError> {
-    let schemes = value
-        .split(',')
-        .map(|name| {
-            SignatureScheme::from_name_ignoring_case(name)
-                .ok_or_else(|| CliError::UnknownScheme(name.to_string()))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    SchemeSet::new(&schemes).map_err(|error| match error {
-        SchemeSetError::Repeated(scheme) => CliError::RepeatedScheme(scheme),
-        SchemeSetError::Empty => unreachable!("splitting a string gives at least one name"),
-    })
 }
 
 /// The most checkpoints a node keeps that `value` of `flag` gives: a whole number within the

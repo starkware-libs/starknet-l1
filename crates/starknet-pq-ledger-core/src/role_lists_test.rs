@@ -1,7 +1,7 @@
 use super::INVALID_ROLE_LIST;
 use crate::{
-    Authorization, BoundedVec, DecodeError, Encode, PublicKey, RoleListError, RoleLists, SchemeSet,
-    Signature, SignaturePosition, SignatureScheme, SigningKey, TxHash, decode_exact,
+    Authorization, BoundedVec, DecodeError, Encode, PublicKey, RoleListError, RoleLists, Signature,
+    SignaturePosition, SignatureScheme, SigningKey, TxHash, decode_exact,
 };
 
 #[test]
@@ -10,13 +10,12 @@ fn test_every_entry_signs_the_same_hash_and_the_commitment_keeps_both_roles() {
     let sender = SigningKey::slh_blake2s_128f(&[1; 48]).authorize_tx(&hash);
     let guardian = SigningKey::slh_dsa_sha2_128f(&[2; 48]).authorize_tx(&hash);
     let signed = lists(vec![sender.clone()], vec![sender.clone(), guardian.clone()]).unwrap();
-    let enabled = SchemeSet::new(&SignatureScheme::ALL).unwrap();
-    assert_eq!(signed.verify_signatures(&hash, enabled), Ok(()));
-    // The disabled guardian scheme takes precedence over the invalid sender signature.
+    assert_eq!(signed.verify_signatures(&hash), Ok(()));
+    // No signature verifies on another hash. The sender's is named first.
     assert_eq!(
-        signed.verify_signatures(&TxHash::from([8; 32]), SchemeSet::single(sender.scheme())),
-        Err(RoleListError::DisabledScheme(SignaturePosition::Guardian(
-            1
+        signed.verify_signatures(&TxHash::from([8; 32])),
+        Err(RoleListError::InvalidSignature(SignaturePosition::Sender(
+            0
         )))
     );
     let bytes = [
@@ -59,7 +58,7 @@ fn test_every_entry_signs_the_same_hash_and_the_commitment_keeps_both_roles() {
     let wrong = SigningKey::slh_dsa_sha2_128f(&[2; 48]).authorize_tx(&TxHash::from([8; 32]));
     let invalid = lists(vec![sender.clone()], vec![sender, wrong]).unwrap();
     assert_eq!(
-        invalid.verify_signatures(&hash, enabled),
+        invalid.verify_signatures(&hash),
         Err(RoleListError::InvalidSignature(
             SignaturePosition::Guardian(1)
         ))

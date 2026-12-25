@@ -12,7 +12,7 @@ chain is from one block per `BLOCK_INTERVAL_SECS` since genesis.
 
 A node, the transaction simulator's and the prover's included, joins the testnet unless it is
 given `--devnet`. Only with `--devnet` does it take the flags that set the network's rules:
-`--chain-id`, `--genesis-timestamp`, `--scheme`, `--difficulty`, `--fixed-difficulty`,
+`--chain-id`, `--genesis-timestamp`, `--difficulty`, `--fixed-difficulty`,
 `--block-interval-secs`, `--min-price` and `--max-price`. Testnet uses `SNL1_TESTNET`. A devnet defaults
 to `SNL1_DEVNET`. Give each independent devnet a distinct `--chain-id` of 1–32 uppercase ASCII
 letters, digits or underscores so signatures are specific to that chain. `SNL1_MAINNET` and
@@ -72,7 +72,7 @@ docker run -d -v snl1:/data -p 9000:9000 <registry>/spq-devnet:<tag> --peer <hos
 
 Any flag of `spq-devnet run` goes after the image's name the same way; a `--data-dir` there
 replaces `/data`. The network's flags, which need `--devnet` (`--chain-id`, `--genesis-timestamp`,
-`--scheme`, `--difficulty`, ...) must match its peers'. `-p 9000:9000` reaches the node, which
+`--difficulty`, ...) must match its peers'. `-p 9000:9000` reaches the node, which
 listens on `0.0.0.0:9000` unless `--listen` says otherwise. The image runs as user
 10001, which owns `/data`: a new named volume takes that owner, and a host directory mounted
 there must be writable by it. The Kubernetes pods run the same image with
@@ -321,7 +321,7 @@ complete JSON object such as
 `{"active_accounts":500,"target_tps":2,"signing_workers":4}`.
 
 Set `single_key` to `true` for payment-only workers. The optional `scheme_probabilities`
-map assigns whole percentages to enabled signature schemes, totaling 100. Both settings
+map assigns whole percentages to signature schemes, totaling 100. Both settings
 require a simulator restart. See the [example settings](../crates/starknet-pq-tx-simulator/load.example.json).
 
 The optional `signing_workers` setting limits concurrent workload signatures
@@ -381,16 +381,14 @@ genesis faucet, pipe the output of
 `spq-keygen devnet --chain-id ID --scheme NAME --scheme-index I` into the secret store.
 Use the chain's actual ID, including `SNL1_TESTNET` for the current testnet.
 
-Read the enabled schemes in [wire order](API.md#spq_getnetwork). The CLI names in that order
-are `SLH-DSA-SHA2-128s`, `SLH-BLAKE2s-128s`, `SLH-BLAKE2s-128f` and `SLH-DSA-SHA2-128f`.
-Skip disabled schemes. The index counts accounts within a scheme.
-The command does not check whether genesis funds the account.
+The funded accounts take the schemes in turn, in the order `SLH-DSA-SHA2-128s`,
+`SLH-BLAKE2s-128s`, `SLH-BLAKE2s-128f` and `SLH-DSA-SHA2-128f`. The index counts accounts within
+a scheme. The command does not check whether genesis funds the account.
 
 | Account | Scheme | Index |
 | --- | --- | --- |
-| Faucet | First enabled | 0 |
-| Simulator source with one enabled scheme | Only enabled | 1 |
-| Simulator source with multiple enabled schemes | Second enabled | 0 |
+| Faucet | `SLH-DSA-SHA2-128s` | 0 |
+| Simulator source | `SLH-BLAKE2s-128s` | 0 |
 
 ## A faucet
 
@@ -510,7 +508,7 @@ The others are gauges.
 
 | Metric | Meaning |
 |---|---|
-| `spq_info{chain_id, scheme, role}` | always 1; `scheme` is the names of the network's schemes joined by commas; `role` is `node` (every `spq-devnet run` node), `tx-simulator`, `prover` or `miner`. A miner's has `role` alone: it runs no node and knows no signing chain ID or scheme |
+| `spq_info{chain_id, role}` | always 1; `role` is `node` (every `spq-devnet run` node), `tx-simulator`, `prover` or `miner`. A miner's has `role` alone: it runs no node and knows no chain ID |
 | `spq_process_start_time_seconds` | when the process started |
 | `spq_difficulty_hashes`, `spq_block_interval_target_seconds` | expected hashes per block at the head's target; the network's block interval, which the difficulty adjustment holds and the timeouts are multiples of |
 | `spq_chain_height`, `spq_chain_head_hash_prefix` | the head: its height, and the first six bytes of its hash as a number, equal on processes with the same head |

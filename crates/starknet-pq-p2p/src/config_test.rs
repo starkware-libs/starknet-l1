@@ -26,7 +26,6 @@ fn the_execution_params_match_the_config() {
         config.execution_params(SECOND_UPGRADE.height),
         ExecutionParams {
             chain_id: ChainId::from_static("DEV_7"),
-            signature_schemes: config.signature_schemes,
             unsafe_schemes: SECOND_UPGRADE.unsafe_schemes,
             fee_params: config.fee_params,
             delay_params,
@@ -166,15 +165,10 @@ fn invalid_configs_are_named() {
 }
 
 /// A config whose every field of the digest is set apart from the test default.
-fn config_with_two_accounts_and_two_schemes() -> NodeConfig {
+fn config_with_two_accounts() -> NodeConfig {
     let mut config = config();
     config.chain_id = ChainId::MAINNET;
     config.genesis_accounts = vec![(address(2), Amount(5)), (address(1), Amount(u128::MAX))];
-    config.signature_schemes = SchemeSet::new(&[
-        SignatureScheme::SlhBlake2s128f,
-        SignatureScheme::SlhDsaSha2_128s,
-    ])
-    .unwrap();
     config.block_gas_limit = GasAmount(MAX_TX_GAS.0 + 1);
     config.max_txs_per_block = 0x0a0b;
     config
@@ -182,7 +176,7 @@ fn config_with_two_accounts_and_two_schemes() -> NodeConfig {
 
 #[test]
 fn test_genesis_config_digest_hashes_the_documented_preimage() {
-    let config = config_with_two_accounts_and_two_schemes();
+    let config = config_with_two_accounts();
     let mut preimage = b"SNL1_MAINNET".to_vec();
     preimage.resize(32, 0);
     // The accounts in the list's order, not in address order.
@@ -191,9 +185,6 @@ fn test_genesis_config_digest_hashes_the_documented_preimage() {
     preimage.extend(5u128.to_le_bytes());
     preimage.extend(address(1).as_bytes());
     preimage.extend([0xff; 16]);
-    // The schemes in tag order, not in the order given: SLH-DSA-SHA2-128s is 1,
-    // SLH-BLAKE2s-128f is 3.
-    preimage.extend([2, 0, 0, 0, 1, 3]);
     preimage.extend((MAX_TX_GAS.0 + 1).to_le_bytes());
     preimage.extend(1_u128.to_le_bytes());
     preimage.extend(1_000_u128.to_le_bytes());
@@ -206,13 +197,13 @@ fn test_genesis_config_digest_hashes_the_documented_preimage() {
     assert_eq!(GENESIS_CONFIG_TAG.as_str(), "SNPQ/GENESIS-CONFIG/v0");
     assert_eq!(
         config.genesis_config_digest().to_string(),
-        "184da98d711141c40a1d5d2e35eaa7c21956159e9cfd850670217a7ce2d0a501"
+        "99cd492f64b9cdadad324667557d04bacff25f2d246460085823bdd38804b333"
     );
 }
 
 #[test]
 fn test_genesis_header_carries_the_config_digest_and_the_genesis_params() {
-    let config = config_with_two_accounts_and_two_schemes();
+    let config = config_with_two_accounts();
     assert_eq!(
         config.genesis_header(),
         BlockHeader {
@@ -237,8 +228,8 @@ const OTHER_LAUNCH: Upgrades = Upgrades::new(&[Upgrade {
 
 #[test]
 fn test_genesis_hash_differs_for_every_change_to_state_or_rules() {
-    let base = config_with_two_accounts_and_two_schemes();
-    let changes: [fn(&mut NodeConfig); 13] = [
+    let base = config_with_two_accounts();
+    let changes: [fn(&mut NodeConfig); 12] = [
         |_| {},
         |config| config.upgrades = OTHER_LAUNCH,
         |config| config.chain_id = ChainId::DEVNET,
@@ -248,7 +239,6 @@ fn test_genesis_hash_differs_for_every_change_to_state_or_rules() {
         |config| {
             config.genesis_accounts.pop();
         },
-        |config| config.signature_schemes = SchemeSet::single(SignatureScheme::SlhBlake2s128f),
         |config| config.block_gas_limit = GasAmount(MAX_TX_GAS.0 + 2),
         |config| config.fee_params = FeeParams::new(GasPrice(2), GasPrice(1_000)).unwrap(),
         |config| config.fee_params = FeeParams::new(GasPrice(1), GasPrice(1_001)).unwrap(),
@@ -275,7 +265,7 @@ fn a_later_upgrade_does_not_change_the_genesis_hash() {
 
 #[test]
 fn test_genesis_hash_ignores_what_a_node_picks_for_itself() {
-    let base = config_with_two_accounts_and_two_schemes();
+    let base = config_with_two_accounts();
     let mut own = base.clone();
     own.relay_txs = !base.relay_txs;
     own.max_headers_per_reply += 1;

@@ -1113,7 +1113,6 @@ fn test_no_result_writes_an_integer_wider_than_32_bits_as_a_json_number() {
             api_version: API_VERSION,
             chain_id: ChainId::from_static("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
             genesis_hash: BlockHash(Digest([1; 32])),
-            schemes: vec![SignatureScheme::SlhBlake2s128s],
             tx_versions: &[1],
             block_interval_seconds: DecimalU64(60),
             max_future_timestamp_seconds: DecimalU64(7_200),

@@ -47,8 +47,8 @@ function previewPayment(key: Key, request: TransferRequest, newRecipients: strin
   }));
 }
 
-/** Funded account 450 of SNL1_DEVNET under SLH-BLAKE2s-128s, as the Rust tests pin it too. */
-const FUNDED_450 = "0x0a40eb048967330c505c9b333f96b82fd4a7ca85ccd6211f684d47f96e3bf9ad";
+/** Funded account 450 of SNL1_DEVNET, of SLH-BLAKE2s-128f, as the Rust tests pin it too. */
+const FUNDED_450 = "0xbd938ee924d8838f312377cb7b7e9bac4baf52f8f9ca169a0f2a1bf500e250e3";
 
 describe("the signer in WebAssembly", () => {
   it("checks draft rules and role counts without loading a key or signing", () => {
@@ -82,34 +82,17 @@ describe("the signer in WebAssembly", () => {
 
   it("derives funded account 450 at its key hash", () => {
     // The Rust test funded_account_test checks the derivation against addresses the devnet's
-    // tests also pin; this pins the address the browser build derives (SNL1_DEVNET,
-    // SLH-BLAKE2s-128s), which the Rust test wallet_account_test pins too.
-    const key = signer.WalletKey.funded("SNL1_DEVNET", 450, ["SLH-BLAKE2s-128s"]);
+    // tests also pin; this pins the address the browser build derives, which the Rust test
+    // wallet_account_test pins too.
+    const key = signer.WalletKey.funded("SNL1_DEVNET", 450);
     expect(key.address).toBe(FUNDED_450);
-    expect(key.scheme).toBe("SLH-BLAKE2s-128s");
+    expect(key.scheme).toBe("SLH-BLAKE2s-128f");
     expect(key.publicKey).toMatch(/^0x[0-9a-f]{64}$/);
     key.free();
   });
 
-  it("derives within the scheme but assigns the policy by global funded index", () => {
-    const blake = "SLH-BLAKE2s-128f";
-    const sha = "SLH-DSA-SHA2-128f";
-    const key = signer.WalletKey.funded("SNL1_DEVNET", 1, [blake, sha]);
-    const first = signer.WalletKey.funded("SNL1_DEVNET", 0, [blake]);
-    const second = signer.WalletKey.funded("SNL1_DEVNET", 0, [sha]);
-    expect(key.scheme).toBe(sha);
-    expect(key.address).toBe(second.address);
-    expect(key.guardian).toBe(first.address);
-    for (const list of [[], [sha, blake], [sha, sha]]) {
-      expect(() => signer.WalletKey.funded("SNL1_DEVNET", 0, list)).toThrow(/increasing tag order/);
-    }
-    key.free();
-    first.free();
-    second.free();
-  });
-
   it("signs a payment that decodes back as an action of transfers with a valid signature", () => {
-    const key = signer.WalletKey.funded("SNL1_DEVNET", 450, ["SLH-BLAKE2s-128s"]);
+    const key = signer.WalletKey.funded("SNL1_DEVNET", 450);
     const recipient = "0x" + "5a".repeat(32);
     const request = {
       chainId: "SNL1_DEVNET",
@@ -137,10 +120,10 @@ describe("the signer in WebAssembly", () => {
       alertLevel: null,
       metadata: null,
       senderSigners: [{
-        scheme: "SLH-BLAKE2s-128s",
+        scheme: "SLH-BLAKE2s-128f",
         publicKey: key.publicKey,
         keyHash: expect.stringMatching(/^0x[0-9a-f]{64}$/),
-        signatureBytes: 7856,
+        signatureBytes: 17088,
       }],
       guardianSigners: [],
       signaturesVerify: true,
@@ -152,7 +135,7 @@ describe("the signer in WebAssembly", () => {
   });
 
   it("signs a payment with the metadata its request names, which decodes back with it", () => {
-    const key = signer.WalletKey.funded("SNL1_DEVNET", 450, ["SLH-BLAKE2s-128s"]);
+    const key = signer.WalletKey.funded("SNL1_DEVNET", 450);
     const metadata = "0x404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f";
     const request = {
       chainId: "SNL1_DEVNET",
@@ -169,14 +152,14 @@ describe("the signer in WebAssembly", () => {
     expect(view).toMatchObject({ hash: signed.hash, metadata, signaturesVerify: true, bodyBytes: 141 });
     // It costs the gas of its 32 bytes, 16 each, and nothing else.
     const preview = JSON.parse(previewPayment(key, { ...request, metadata }, [], "1000000"));
-    expect(preview).toMatchObject({ bodyBytes: 141, gas: 60_516 + 32 * 16 });
+    expect(preview).toMatchObject({ bodyBytes: 141, gas: 148_980 + 32 * 16 });
     // What is not 32 bytes of hex is refused before anything is signed.
     expect(() => signPayment(key, { ...request, metadata: metadata.slice(0, -2) })).toThrow(/metadata/);
     key.free();
   });
 
   it("signs an account's first payment with the original key", () => {
-    const key = signer.WalletKey.funded("SNL1_DEVNET", 450, ["SLH-BLAKE2s-128s"]);
+    const key = signer.WalletKey.funded("SNL1_DEVNET", 450);
     const request = {
       chainId: "SNL1_DEVNET",
       nonce: 0,
@@ -192,7 +175,7 @@ describe("the signer in WebAssembly", () => {
   });
 
   it("signs for the network the request names", () => {
-    const key = signer.WalletKey.funded("SNL1_DEVNET", 450, ["SLH-BLAKE2s-128s"]);
+    const key = signer.WalletKey.funded("SNL1_DEVNET", 450);
     const request = { chainId: "SNL1_DEVNET", nonce: 3, price: "2", transfers: [{ recipient: "0x" + "5a".repeat(32), amount: "1" }] };
     const onNetwork1 = JSON.parse(signPayment(key, request));
     const onNetwork7 = JSON.parse(signPayment(key, { ...request, chainId: "DEV_7" }));
@@ -205,7 +188,7 @@ describe("the signer in WebAssembly", () => {
   });
 
   it("signs a transaction to several recipients that decodes back in order", () => {
-    const key = signer.WalletKey.funded("SNL1_DEVNET", 450, ["SLH-BLAKE2s-128s"]);
+    const key = signer.WalletKey.funded("SNL1_DEVNET", 450);
     const first = "0x" + "5a".repeat(32);
     const second = "0x" + "6b".repeat(32);
     const transfers = [
@@ -221,40 +204,40 @@ describe("the signer in WebAssembly", () => {
     expect(view).toMatchObject({ hash: signed.hash, sender: key.address, nonce: 4, transfers, signaturesVerify: true });
     // Two more credits and one new recipient account.
     const preview = JSON.parse(previewPayment(key, request, [first], "1000000"));
-    expect(preview.gas).toBe(60_516 + 2 * 1_000 + 96 * 16 + 1_000_000);
+    expect(preview.gas).toBe(148_980 + 2 * 1_000 + 96 * 16 + 1_000_000);
     expect(preview.totalAmount).toBe("1023");
     key.free();
   });
 
   it("prices first and later payments at the same gas", () => {
-    const key = signer.WalletKey.funded("SNL1_DEVNET", 450, ["SLH-BLAKE2s-128s"]);
+    const key = signer.WalletKey.funded("SNL1_DEVNET", 450);
     const recipient = "0x" + "22".repeat(32);
     const request = { chainId: "SNL1_DEVNET", nonce: 5, price: "2", transfers: [{ recipient, amount: "1000" }] };
     expect(JSON.parse(previewPayment(key, request, [], "1000000"))).toEqual({
       // Account 450 starts with no transfer delay.
       waits: false,
       bodyBytes: 109,
-      gas: 60_516,
+      gas: 148_980,
       newAccountGas: 0,
-      maxGas: 60_516 + 1_000_000 + 85_000 + 48_000,
+      maxGas: 148_980 + 1_000_000 + 85_000 + 48_000,
       totalAmount: "1000",
-      maxFee: "2387032",
-      estimatedFee: "121032",
-      balanceAfter: "877968",
+      maxFee: "2563960",
+      estimatedFee: "297960",
+      balanceAfter: "701040",
     });
     const creating = JSON.parse(previewPayment(key, request, [recipient], "1000000"));
-    expect(creating.gas).toBe(1_060_516);
-    expect(creating.estimatedFee).toBe("2121032");
+    expect(creating.gas).toBe(1_148_980);
+    expect(creating.estimatedFee).toBe("2297960");
     expect(creating.balanceAfter).toBeNull();
     const first = JSON.parse(previewPayment(key, { ...request, nonce: 0 }, [], "1000000"));
-    expect(first).toMatchObject({ bodyBytes: 109, gas: 60_516, maxGas: 1_193_516 });
+    expect(first).toMatchObject({ bodyBytes: 109, gas: 148_980, maxGas: 1_281_980 });
     key.free();
   });
 
   it("adds the signatures of a funded account of odd index and of its guardian, account 0, in either order", () => {
-    const even = signer.WalletKey.funded("SNL1_DEVNET", 450, ["SLH-BLAKE2s-128s"]);
-    const odd = signer.WalletKey.funded("SNL1_DEVNET", 451, ["SLH-BLAKE2s-128s"]);
-    const account0 = signer.WalletKey.funded("SNL1_DEVNET", 0, ["SLH-BLAKE2s-128s"]);
+    const even = signer.WalletKey.funded("SNL1_DEVNET", 450);
+    const odd = signer.WalletKey.funded("SNL1_DEVNET", 451);
+    const account0 = signer.WalletKey.funded("SNL1_DEVNET", 0);
     expect(even.guardian).toBeUndefined();
     expect(odd.guardian).toBe(account0.address);
     const request = {
@@ -290,8 +273,8 @@ describe("the signer in WebAssembly", () => {
   });
 
   it("signs a policy change, a recovery and an alert that decode back as such", () => {
-    const owner = signer.WalletKey.funded("SNL1_DEVNET", 5, ["SLH-BLAKE2s-128s"]);
-    const account0 = signer.WalletKey.funded("SNL1_DEVNET", 0, ["SLH-BLAKE2s-128s"]);
+    const owner = signer.WalletKey.funded("SNL1_DEVNET", 5);
+    const account0 = signer.WalletKey.funded("SNL1_DEVNET", 0);
     const base = { chainId: "SNL1_DEVNET", nonce: 2, price: "2", signingMode: "owner" };
     const read = (key: Key, fields: { signingMode?: string; [field: string]: unknown }) => {
       const role = fields.signingMode === "guardian" ? "guardian" : "owner";
@@ -316,7 +299,7 @@ describe("the signer in WebAssembly", () => {
   });
 
   it("prices a co-signed transfer with the guardian's signature, and one that waits with its row", () => {
-    const odd = signer.WalletKey.funded("SNL1_DEVNET", 451, ["SLH-BLAKE2s-128s"]);
+    const odd = signer.WalletKey.funded("SNL1_DEVNET", 451);
     const request = {
       chainId: "SNL1_DEVNET",
       nonce: 5,
@@ -333,15 +316,15 @@ describe("the signer in WebAssembly", () => {
       }))).gas;
     const paysNow = gas({ waits: false, balance: "1000000" });
     // One owner and one guardian signature, including a guardian policy read.
-    expect(paysNow).toBe(117_256);
+    expect(paysNow).toBe(344_184);
     const waits = gas({ waits: true, balance: "1000000" });
     // Its queue entry and one existing recipient.
     expect(waits).toBe(paysNow + 85_000);
     expect(gas({ balance: "1000000" })).toBe(paysNow);
     // Three owner keys and two guardian keys: three signatures more than one of each.
     const counted = { waits: false, balance: "1000000", numOwnerSignatures: 3, numGuardianSignatures: 2 };
-    expect(gas(counted)).toBe(paysNow + 3 * 56_240);
-    expect(gas({ ...counted, numOwnerSignatures: 12, numGuardianSignatures: 6 })).toBe(paysNow + 16 * 56_240);
+    expect(gas(counted)).toBe(paysNow + 3 * 169_704);
+    expect(gas({ ...counted, numOwnerSignatures: 12, numGuardianSignatures: 6 })).toBe(paysNow + 16 * 169_704);
     expect(() => gas({ ...counted, numOwnerSignatures: 13 })).toThrow("13 owner signatures: a list that signs holds 1 to 12");
     expect(() => gas({ ...counted, numGuardianSignatures: 7 })).toThrow("7 guardian signatures: a list that signs holds 1 to 6");
     const policy = JSON.parse(odd.setupChange());
@@ -351,16 +334,16 @@ describe("the signer in WebAssembly", () => {
   });
 
   it("uses the devnet delay tags for short and long guarded accounts", () => {
-    const short = signer.WalletKey.funded("SNL1_DEVNET", 1, ["SLH-BLAKE2s-128s"]);
-    const long = signer.WalletKey.funded("SNL1_DEVNET", 3, ["SLH-BLAKE2s-128s"]);
-    expect(short.address).toBe("0x0b4466afd2ec8e9246bb5971a19d45ab046501a734d1b43b6ba212ecb35674b1");
+    const short = signer.WalletKey.funded("SNL1_DEVNET", 1);
+    const long = signer.WalletKey.funded("SNL1_DEVNET", 3);
+    expect(short.address).toBe("0x2a10601f03a0bc715ce1a050d1d9d19f8f06ede5de71bab42b03a9e81ce86288");
     expect(JSON.parse(short.setupChange()).transferTriplets[0].delayLevel).toBe(1);
     expect(JSON.parse(long.setupChange()).transferTriplets[0].delayLevel).toBe(2);
     for (const key of [short, long]) key.free();
   });
 
   it("refuses a malformed request with the reason", () => {
-    const key = signer.WalletKey.funded("SNL1_DEVNET", 450, ["SLH-BLAKE2s-128s"]);
+    const key = signer.WalletKey.funded("SNL1_DEVNET", 450);
     const request = { chainId: "SNL1_DEVNET", nonce: 0, price: "2", transfers: [{ recipient: "0x12", amount: "5" }] };
     expect(() => signPayment(key, request)).toThrow(
       "recipient of transfer 0: the hex is 1 bytes long, not 32",
@@ -376,7 +359,7 @@ describe("the signer in WebAssembly", () => {
     expect(() => previewPayment(key, valid, seventeen, "10")).toThrow(
       "17 new recipients, above the 16 a transaction pays",
     );
-    expect(() => signer.WalletKey.funded("SNL1_DEVNET", 450, ["RSA-2048"])).toThrow("no signature scheme is named RSA-2048");
+    expect(() => signer.WalletKey.fromSeed("RSA-2048", "0x" + "09".repeat(48))).toThrow("no signature scheme is named RSA-2048");
     key.free();
   });
 

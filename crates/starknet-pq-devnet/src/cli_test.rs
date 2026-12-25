@@ -38,7 +38,6 @@ fn run_without_flags_is_a_node_that_produces_blocks() {
     assert_eq!(config.params.fee_params, TESTNET_PARAMS.fee_params);
     assert_eq!(config.params.chain_id, ChainId::TESTNET);
     assert_eq!(config.params.genesis_timestamp, 1_762_000_000);
-    assert_eq!(config.params.schemes, SchemeSet::all());
     assert_eq!(config.params.block_interval_secs, 20);
     // The difficulty is adjusted unless the command line says otherwise.
     assert_eq!(config.params.difficulty_half_life_blocks, Some(60));
@@ -102,7 +101,7 @@ fn every_network_rule_needs_devnet() {
         FeeParams::new(GasPrice(min_price), GasPrice(max_price)).unwrap()
     };
     // Each rule, and what a devnet given it alone starts from.
-    let rules: [(&[&str], ChainParams); 8] = [
+    let rules: [(&[&str], ChainParams); 7] = [
         (
             &["--chain-id", "DEV_7"],
             ChainParams {
@@ -114,13 +113,6 @@ fn every_network_rule_needs_devnet() {
             &["--genesis-timestamp", "1800000000"],
             ChainParams {
                 genesis_timestamp: 1_800_000_000,
-                ..DEVNET_PARAMS
-            },
-        ),
-        (
-            &["--scheme", "SLH-DSA-SHA2-128s"],
-            ChainParams {
-                schemes: SchemeSet::single(SignatureScheme::SlhDsaSha2_128s),
                 ..DEVNET_PARAMS
             },
         ),
@@ -312,8 +304,6 @@ fn every_flag_applies() {
         "7",
         "--max-price",
         "99",
-        "--scheme",
-        "slh-dsa-sha2-128s",
         "--chain-id",
         "DEV_42",
         "--genesis-timestamp",
@@ -352,7 +342,6 @@ fn every_flag_applies() {
                 genesis_timestamp: 1_800_000_000,
                 difficulty: 1000,
                 fee_params: FeeParams::new(GasPrice(7), GasPrice(99)).unwrap(),
-                schemes: SchemeSet::single(SignatureScheme::SlhDsaSha2_128s),
                 block_interval_secs: 60,
                 difficulty_half_life_blocks: None,
                 ..DEVNET_PARAMS
@@ -628,25 +617,6 @@ fn usage_names_the_default_difficulty() {
 }
 
 #[test]
-fn the_scheme_is_named_as_the_ledger_names_it() {
-    for scheme in SignatureScheme::ALL {
-        let Ok(Command::Run(config)) = parse(&["run", "--devnet", "--scheme", scheme.name()])
-        else {
-            panic!("{scheme} is a scheme");
-        };
-        assert_eq!(config.params.schemes, SchemeSet::single(scheme));
-        assert!(USAGE.contains(scheme.name()));
-    }
-    let error = parse(&["run", "--scheme", "rsa"]).unwrap_err();
-    assert_eq!(error, CliError::UnknownScheme("rsa".to_string()));
-    assert_eq!(
-        error.to_string(),
-        "unknown signature scheme `rsa`; the schemes: SLH-DSA-SHA2-128s SLH-BLAKE2s-128s \
-         SLH-BLAKE2s-128f SLH-DSA-SHA2-128f"
-    );
-}
-
-#[test]
 fn the_storage_engine_is_rocksdb_unless_named_and_needs_a_data_directory() {
     for process in ["run", "non-producer"] {
         let engine = |args: &[&str]| match parse(&[&[process], args].concat()) {
@@ -681,64 +651,6 @@ fn the_storage_engine_is_rocksdb_unless_named_and_needs_a_data_directory() {
     assert_eq!(
         CliError::UnknownStorageEngine("sqlite".to_string()).to_string(),
         "unknown storage engine `sqlite`; the engines: redb rocksdb"
-    );
-}
-
-#[test]
-fn the_scheme_flag_takes_several_schemes_separated_by_commas() {
-    let Ok(Command::Run(config)) = parse(&[
-        "run",
-        "--devnet",
-        "--scheme",
-        "SLH-BLAKE2s-128s,slh-dsa-sha2-128s",
-    ]) else {
-        panic!("two schemes parse");
-    };
-    assert_eq!(
-        config.params.schemes,
-        SchemeSet::new(&[
-            SignatureScheme::SlhBlake2s128s,
-            SignatureScheme::SlhDsaSha2_128s
-        ])
-        .unwrap()
-    );
-
-    for (value, error) in [
-        (
-            "SLH-DSA-SHA2-128s,SLH-BLAKE2s-128s,SLH-DSA-SHA2-128s",
-            CliError::RepeatedScheme(SignatureScheme::SlhDsaSha2_128s),
-        ),
-        (
-            "SLH-DSA-SHA2-128s,,SLH-BLAKE2s-128s",
-            CliError::UnknownScheme(String::new()),
-        ),
-        ("", CliError::UnknownScheme(String::new())),
-        (
-            "SLH-DSA-SHA2-128s, SLH-BLAKE2s-128s",
-            CliError::UnknownScheme(" SLH-BLAKE2s-128s".to_string()),
-        ),
-    ] {
-        assert_eq!(parse(&["run", "--scheme", value]), Err(error), "{value:?}");
-    }
-
-    // The usage names the flag's list form, and its example parses.
-    let example = "SLH-DSA-SHA2-128s,SLH-BLAKE2s-128s";
-    assert_eq!(USAGE.matches("[--scheme NAME[,NAME]]").count(), 1);
-    assert!(USAGE.contains(&format!("--scheme {example}")));
-    let Ok(Command::Run(config)) = parse(&["run", "--devnet", "--scheme", example]) else {
-        panic!("the usage's example parses");
-    };
-    assert_eq!(
-        config.params.schemes,
-        SchemeSet::new(&[
-            SignatureScheme::SlhDsaSha2_128s,
-            SignatureScheme::SlhBlake2s128s
-        ])
-        .unwrap()
-    );
-    assert_eq!(
-        CliError::RepeatedScheme(SignatureScheme::SlhDsaSha2_128s).to_string(),
-        "`--scheme` names SLH-DSA-SHA2-128s more than once"
     );
 }
 
@@ -1120,7 +1032,6 @@ fn a_mining_password_misplaced_on_the_command_line_is_never_shown() {
         &["miner", "--mining-password=hunter2"],
         &["run", "--mining-listen", "--mining-password=hunter2"],
         &["run", "--difficulty", "--mining-password=hunter2"],
-        &["run", "--scheme", "--mining-password=hunter2"],
         &["run", "--data-dir", "--mining-password=hunter2"],
         &["--mining-password=hunter2", "run"],
     ] {

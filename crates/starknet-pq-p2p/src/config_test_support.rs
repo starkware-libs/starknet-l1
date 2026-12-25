@@ -3,7 +3,6 @@ use starknet_pq_ledger_core::{BLOCK_GAS_LIMIT, GasPrice};
 use super::*;
 use crate::pruning::PruneBatchTxs;
 use crate::retention::Retention;
-use crate::transaction::test_support::TEST_SCHEME;
 
 pub(crate) const MAX_PRICE: u128 = 1_000;
 
@@ -29,7 +28,6 @@ pub(crate) fn config() -> NodeConfig {
             difficulty_target: CompactTarget::EASIEST,
         },
         genesis_accounts: Vec::new(),
-        signature_schemes: SchemeSet::single(TEST_SCHEME),
         block_gas_limit: MAX_TX_GAS,
         fee_params: fee_params(),
         delay_params: delay_params(),

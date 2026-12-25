@@ -58,7 +58,6 @@ interface SendSheetProps {
   signer: SignerClient;
   chainId: string;
   scheme: string;
-  schemes: readonly string[];
 
   /** The sending account. */
   me: ActiveAccount;
@@ -190,9 +189,7 @@ export function SendSheet(props: SendSheetProps) {
         let recipient: string;
         let label: string;
         if (input.kind === "index") {
-          const key = await props.signer.loadKey(
-            fundedKeyRef(props.chainId, props.schemes, input.index),
-          );
+          const key = await props.signer.loadKey(fundedKeyRef(props.chainId, input.index));
           recipient = key.address;
           label = `Account ${input.index}`;
         } else if (input.kind === "address") {

@@ -20,8 +20,6 @@ use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_devnet::testnet_preset::NetworkChoice;
 use starknet_pq_p2p::pruning::PruneBatchTxs;
 use starknet_pq_p2p::retention::Retention;
-use starknet_pq_p2p::scheme_set::SchemeSet;
-use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{ChainId, Height};
 use starknet_pq_tx_simulator::simulator::SimulatorConfig;
 use starknet_pq_tx_simulator::tx_simulator::{self, TxSimulatorConfig};
@@ -39,8 +37,6 @@ const PARAMS: ChainParams = ChainParams {
     chain_id: ChainId::from_static("DEV_48"),
     difficulty: TEST_DIFFICULTY,
     fee_params: DEFAULT_FEE_PARAMS,
-    // One scheme: the test does not depend on it.
-    schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
     block_interval_secs: 10,
     difficulty_half_life_blocks: None,
     ..DEVNET_PARAMS

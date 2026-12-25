@@ -73,6 +73,15 @@ fn test_rule_failures_report_the_matching_rpc_error() {
             },
         ),
         (
+            TxFailure::Preparation(PreparationError::Signers(SignerError::WrongScheme(
+                SignaturePosition::Guardian(1),
+            ))),
+            ApiError::WrongSignatureScheme {
+                role: Role::Guardian,
+                signature_index: 1,
+            },
+        ),
+        (
             TxFailure::Body(TxBodyError::InvalidAlertLevel),
             ApiError::InvalidAlertLevel,
         ),

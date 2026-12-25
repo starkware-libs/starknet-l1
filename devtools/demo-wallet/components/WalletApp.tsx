@@ -89,7 +89,7 @@ import { useFaucetPayout } from "./useFaucetPayout";
 const MAX_BLOCK_READ_ROUNDS = 3;
 /** The devnet's name, which the API does not report. */
 const NETWORK_LABEL = process.env.NEXT_PUBLIC_NETWORK_LABEL ?? "devnet";
-/** Wallet preference for a new seed, when enabled by the network. */
+/** The scheme of a new seed until another is picked. */
 const DEFAULT_SCHEME = process.env.NEXT_PUBLIC_SCHEME ?? "SLH-BLAKE2s-128s";
 
 /** What the wallet knows of one account: its last read and the changes it saw. */
@@ -188,13 +188,8 @@ export function WalletApp() {
   const [pickedBlock, setPickedBlock] = useState<number | BlockInfo>();
   const selectedHeight = typeof pickedBlock === "number" ? pickedBlock : pickedBlock?.height;
 
-  const scheme = network === undefined || network.schemes.includes(DEFAULT_SCHEME)
-    ? DEFAULT_SCHEME
-    : network.schemes[0];
-  const activeScheme = active?.scheme ?? scheme;
-  // The scheme a new account's key is of: the one picked, while the network accepts it.
-  const [pickedScheme, setPickedScheme] = useState<string>();
-  const newKeyScheme = pickedScheme !== undefined && network?.schemes.includes(pickedScheme) ? pickedScheme : scheme;
+  const activeScheme = active?.scheme ?? DEFAULT_SCHEME;
+  const [newKeyScheme, setNewKeyScheme] = useState(DEFAULT_SCHEME);
 
   const people = network !== undefined && hasDemoAccounts(network) ? DEMO_ACCOUNTS : undefined;
   // Without a faucet service, account 0 pays a mint. Until the network is read, it may have one.
@@ -206,9 +201,7 @@ export function WalletApp() {
       const labels = new Map<string, number>();
       for (const index of [...people.pickable, people.faucet]) {
         try {
-          const info = await signer.loadKey(
-            fundedKeyRef(network.chainId, network.schemes, index),
-          );
+          const info = await signer.loadKey(fundedKeyRef(network.chainId, index));
           labels.set(info.address, index);
         } catch {
           // A key that does not load leaves its address unnamed.
@@ -342,9 +335,7 @@ export function WalletApp() {
             if (!cancelled) setChoice(undefined);
             return;
           }
-          const keyOf = (index: number) =>
-            fundedKeyRef(network.chainId, network.schemes, index);
-          const key = keyOf(choice.index);
+          const key = fundedKeyRef(network.chainId, choice.index);
           const info = await signer.loadKey(key);
           next = { label: `Account ${choice.index}`, badge: String(choice.index), address: info.address, scheme: info.scheme, key, ownerKeys: [key], keySlot: info.keySlot };
           if (info.setup) next.setup = info.setup;
@@ -362,7 +353,7 @@ export function WalletApp() {
             loadedKeys.push({ key: seedKey, info: await signer.loadKey(seedKey) });
           }
           const signingKeys = loadedKeys.filter(({ info }) =>
-            signsFor(network, next.address, policy, { ...info, keyHash: info.address }));
+            signsFor(network.unsafeSchemes, next.address, policy, { ...info, keyHash: info.address }));
           const [first] = signingKeys;
           if (first !== undefined) {
             // The account's own key signs first; a replacement may be of another scheme than it.
@@ -1003,7 +994,7 @@ export function WalletApp() {
     if (parsed.kind === "address") return { address: parsed.address, index: undefined };
     if (signer === undefined || network === undefined) throw new Error("The signer is not ready yet.");
     try {
-      const key = await signer.loadKey(fundedKeyRef(network.chainId, network.schemes, parsed.index));
+      const key = await signer.loadKey(fundedKeyRef(network.chainId, parsed.index));
       return { address: key.address, index: parsed.index };
     } catch (error) {
       throw new Error(`Could not derive account ${parsed.index}: ${errorText(error)}`);
@@ -1150,9 +1141,8 @@ export function WalletApp() {
               canCreate={loaded && signer !== undefined && network !== undefined}
               canMint={canMint}
               creatingAccount={creatingAccount}
-              schemes={network?.schemes ?? []}
               newKeyScheme={newKeyScheme}
-              onNewKeyScheme={setPickedScheme}
+              onNewKeyScheme={setNewKeyScheme}
               onCreate={() => void createAccount()}
               onChoose={setChoice}
             />
@@ -1327,7 +1317,7 @@ export function WalletApp() {
             <Fact label="Endpoint" value={NODE_API_URL.replace(/^https?:\/\//, "")} />
             <Fact label="Network" value={network === undefined ? "…" : `${network.chainId} · ${NETWORK_LABEL}`} />
             {active === undefined
-              ? <Fact label="New account scheme" value={network === undefined ? "…" : newKeyScheme} />
+              ? <Fact label="New account scheme" value={newKeyScheme} />
               : <Fact label="Active key scheme" value={active.scheme} />}
             {active?.sender !== undefined && <Fact label="Signing key" value="A replacement, made in this browser" />}
             {active !== undefined && active.ownerKeys.length > 1 && (
@@ -1355,9 +1345,9 @@ export function WalletApp() {
             </div>
           </div>
           {/* Before an account is chosen, the picker beside Create an account sets the same scheme. */}
-          {choice !== undefined && network !== undefined && network.schemes.length > 1 && (
-            <SchemeSelect id="node-new-scheme" label="Scheme of new accounts" schemes={network.schemes}
-              value={newKeyScheme} onChange={setPickedScheme} />
+          {choice !== undefined && (
+            <SchemeSelect id="node-new-scheme" label="Scheme of new accounts"
+              value={newKeyScheme} onChange={setNewKeyScheme} />
           )}
         </details>
       </footer>
@@ -1376,7 +1366,6 @@ export function WalletApp() {
           signer={signer}
           chainId={network.chainId}
           feeParams={network.feeParams}
-          schemes={network.schemes}
 
           me={current}
           myAccount={myAccount}
@@ -1402,7 +1391,6 @@ export function WalletApp() {
           signer={signer}
           chainId={network.chainId}
           feeParams={network.feeParams}
-          schemes={network.schemes}
           faucetIndex={people.faucet}
           blockIntervalSeconds={network.blockIntervalSeconds}
           me={active}
@@ -1434,7 +1422,6 @@ export function WalletApp() {
           feeParams={network.feeParams}
             maxTxGas={maxTxGas}
             scheme={activeScheme}
-            schemes={network.schemes}
             me={current}
             myAccount={myAccount}
             submission={submitted}
@@ -1463,7 +1450,6 @@ export function WalletApp() {
             chainId={network.chainId}
           feeParams={network.feeParams}
             scheme={activeScheme}
-            schemes={network.schemes}
             me={current}
             myAccount={myAccount}
             submission={submitted}
@@ -1562,8 +1548,6 @@ function AccountChooser(props: {
    */
   canMint: boolean;
   creatingAccount: boolean;
-  /** The schemes the network accepts; empty until the node says. */
-  schemes: string[];
   /** The scheme a new account's key is of. */
   newKeyScheme: string;
   onNewKeyScheme: (scheme: string) => void;
@@ -1612,10 +1596,8 @@ function AccountChooser(props: {
           <h2>Start with an account</h2>
         </div>
         <p>Your key stays in this browser.{props.canMint && " Use Mint to add tokens."}</p>
-        {props.schemes.length > 1 && (
-          <SchemeSelect id="new-scheme" label="Signature scheme" schemes={props.schemes}
-            value={props.newKeyScheme} onChange={props.onNewKeyScheme} />
-        )}
+        <SchemeSelect id="new-scheme" label="Signature scheme"
+          value={props.newKeyScheme} onChange={props.onNewKeyScheme} />
         {createButton}
         {picker}
       </div>

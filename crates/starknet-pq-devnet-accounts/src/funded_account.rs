@@ -1,8 +1,8 @@
-//! The key seeds and policies of the funded accounts.
+//! The keys and policies of the funded accounts.
 
 use starknet_pq_ledger_core::{
     AccountPolicy, Address, BoundedVec, ChainId, DIGEST_BYTES, Delay, Digest, DomainTag,
-    LedgerHash, LedgerHasher, LogicalKey, PublicKey, SignatureScheme, Triplet,
+    LedgerHash, LedgerHasher, LogicalKey, PublicKey, SignatureScheme, SigningKey, Triplet,
 };
 use zeroize::Zeroizing;
 
@@ -55,9 +55,25 @@ pub fn funded_policy(
     .expect("the funded policy has one owner and one guardian")
 }
 
-/// The key seed of funded account `index` of the devnet with chain ID `chain_id`, of
-/// `scheme`'s seed length. Account `index` is the same account whatever the number of funded
-/// accounts.
+/// The scheme of funded account `index`, and the account's index among those of that scheme.
+/// The schemes take the accounts in turn, in the order of [`SignatureScheme::ALL`].
+pub fn funded_account(index: u64) -> (SignatureScheme, u64) {
+    let num_schemes = u64::try_from(SignatureScheme::ALL.len()).expect("four schemes");
+    let position = usize::try_from(index % num_schemes).expect("below the number of schemes");
+    (SignatureScheme::ALL[position], index / num_schemes)
+}
+
+/// The key of funded account `index` of the devnet with chain ID `chain_id`.
+pub fn funded_key(chain_id: ChainId, index: u64) -> SigningKey {
+    let (scheme, scheme_index) = funded_account(index);
+    // The seed is public, but `from_seed` leaves wiping it to its caller all the same.
+    let seed = Zeroizing::new(funded_seed(chain_id, scheme_index, scheme));
+    SigningKey::from_seed(scheme, &seed).expect("funded_seed gives a seed of the scheme's length")
+}
+
+/// The key seed of the funded account at `index` among those of `scheme`, on the devnet with
+/// chain ID `chain_id`, of the scheme's seed length. It is the same whatever the number of
+/// funded accounts.
 pub fn funded_seed(chain_id: ChainId, index: u64, scheme: SignatureScheme) -> Vec<u8> {
     devnet_seed(FUNDED_KEY_TAG, chain_id, index, scheme)
 }

@@ -67,7 +67,7 @@ pub enum SignerError {
     GuardianCount { expected: u8, actual: usize },
     /// The public key is absent or fails to derive the initial address.
     UnauthorizedKey(SignaturePosition),
-    /// The scheme is disabled or another slot is selected for this logical key.
+    /// The logical key signs with its other slot.
     WrongScheme(SignaturePosition),
     /// A preceding signature already counted for the same logical key.
     RepeatedKey(SignaturePosition),

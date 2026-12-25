@@ -35,8 +35,7 @@ app.kubernetes.io/instance: {{ .root.Release.Name }}
 
 {{/* Fails unless simulator.schemeProbabilities is unset, empty, or a map of schemes to whole
 percentages totaling 100: the simulator does not start on anything else. The schemes are
-SignatureScheme::ALL in starknet-pq-ledger-core. Whether the network accepts them is not
-checked. */}}
+SignatureScheme::ALL in starknet-pq-ledger-core. */}}
 {{- define "spq.checkSchemeProbabilities" -}}
 {{- $probabilities := .Values.simulator.schemeProbabilities -}}
 {{- if not (or (kindIs "map" $probabilities) (kindIs "invalid" $probabilities)) -}}

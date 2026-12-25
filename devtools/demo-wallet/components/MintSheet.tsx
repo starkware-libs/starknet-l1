@@ -17,7 +17,6 @@ interface MintSheetProps {
   signer: SignerClient;
   chainId: string;
   feeParams: FeeParams;
-  schemes: readonly string[];
   /** The funded index of the faucet that pays the mint. */
   faucetIndex: number;
   /** The network's block interval in seconds: how long to wait for a block. */
@@ -39,7 +38,7 @@ type Step =
  * derives, to the person's own account. The faucet pays the fee.
  */
 export function MintSheet(props: MintSheetProps) {
-  const faucetKey = fundedKeyRef(props.chainId, props.schemes, props.faucetIndex);
+  const faucetKey = fundedKeyRef(props.chainId, props.faucetIndex);
   const [amountText, setAmountText] = useState(formatStrkValue(DEFAULT_MINT_AMOUNT));
   const [faucet, setFaucet] = useState<{ address: string; state: AccountState | undefined }>();
   const [step, setStep] = useState<Step>({ kind: "form", error: undefined });

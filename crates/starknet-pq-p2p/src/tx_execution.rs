@@ -9,8 +9,8 @@ use starknet_pq_ledger_core::transaction::total_amount;
 use starknet_pq_ledger_core::{
     AccountPolicyState, Action, Address, Amount, BalanceError, ChainId, Delay, DelayParams,
     DelayedTransfer, FeeParams, GasAmount, MAX_BLOCK_TIMESTAMP, Nonce, PolicyRef, PreparationError,
-    PreparedAction, PublicKey, RoleLists, SchemeSet, SignatureScheme, Transfers, TxBody,
-    TxBodyError, WatcherState, balance_after, inclusion_gas, num_new_recipients, prepare_action,
+    PreparedAction, PublicKey, RoleLists, SignatureScheme, Transfers, TxBody, TxBodyError,
+    WatcherState, balance_after, inclusion_gas, num_new_recipients, prepare_action,
 };
 
 use crate::authorization_record::SignerKeys;
@@ -34,9 +34,7 @@ pub struct ResolvedSigners {
 pub struct ExecutionParams {
     /// Chain ID included in the signing hash. It is absent from the encoded body.
     pub chain_id: ChainId,
-    /// Signature schemes enabled for key selection and policy validation.
-    pub signature_schemes: SchemeSet,
-    /// The schemes that a key signs with only if each of its enabled slots has one of them
+    /// The schemes that a key signs with only if each of its slots has one of them
     /// ([`Upgrade::unsafe_schemes`](crate::upgrades::Upgrade::unsafe_schemes)).
     pub unsafe_schemes: &'static [SignatureScheme],
     /// Network bounds on the price per gas.
@@ -47,7 +45,6 @@ pub struct ExecutionParams {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TxFailure {
-    DisabledScheme,
     Body(TxBodyError),
     Nonce { expected: Nonce, found: Nonce },
     BrokenInvariant(BrokenInvariant),
@@ -127,12 +124,8 @@ pub(crate) const fn check_block_timestamp(now: u64) -> Result<(), TxFailure> {
     Ok(())
 }
 
-pub(crate) fn check_body(
-    enabled: SchemeSet,
-    fee_params: FeeParams,
-    body: &TxBody,
-) -> Result<(), TxFailure> {
-    body.check(enabled)?;
+pub(crate) fn check_body(fee_params: FeeParams, body: &TxBody) -> Result<(), TxFailure> {
+    body.check()?;
     if body.price < fee_params.min_price() {
         return Err(TxFailure::PriceBelowMinimum);
     }
@@ -166,7 +159,7 @@ pub(crate) fn execute_signed_tx(
     signers: &Signers,
 ) -> Result<(TxOutcome, ResolvedSigners), TxFailure> {
     // Nothing is written before the checks of the body on its own.
-    check_body(params.signature_schemes, params.fee_params, body)?;
+    check_body(params.fee_params, body)?;
     state.checkpoint();
     let outcome = execute_action(state, params, now, body, signers);
     if outcome.is_err() {
@@ -266,7 +259,6 @@ fn execute_action(
             }
         },
         |id| &watchers[&id],
-        params.signature_schemes,
         params.unsafe_schemes,
     )
     .map_err(TxFailure::Preparation)?;

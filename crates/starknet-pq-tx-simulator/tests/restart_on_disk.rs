@@ -23,9 +23,7 @@ use starknet_pq_devnet::testnet_preset::NetworkChoice;
 use starknet_pq_ledger_core::Address;
 use starknet_pq_p2p::pruning::PruneBatchTxs;
 use starknet_pq_p2p::retention::Retention;
-use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::{AccountRecord, ChainHead};
-use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{ChainId, Height};
 use starknet_pq_storage::storage_engine::StorageEngine;
 use starknet_pq_tx_simulator::simulator::SimulatorConfig;
@@ -45,8 +43,6 @@ const PARAMS: ChainParams = ChainParams {
         4_000_000
     },
     fee_params: DEFAULT_FEE_PARAMS,
-    // One scheme: the refusal below needs one other than SLH-DSA-SHA2-128s.
-    schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
     block_interval_secs: 10,
     difficulty_half_life_blocks: None,
     ..DEVNET_PARAMS
@@ -278,18 +274,6 @@ async fn check_a_restarted_producer(engine: StorageEngine) {
     };
     let Err(error) = launch(&other_network).await else {
         panic!("a data directory of another network was accepted");
-    };
-    assert!(error.to_string().contains("another network"), "{error}");
-    // And to this signature scheme, which the genesis block covers.
-    let other_scheme = DevnetConfig {
-        params: ChainParams {
-            schemes: SchemeSet::single(SignatureScheme::SlhDsaSha2_128s),
-            ..PARAMS
-        },
-        ..config(vec![], Some(producer_dir))
-    };
-    let Err(error) = launch(&other_scheme).await else {
-        panic!("a data directory of another signature scheme was accepted");
     };
     assert!(error.to_string().contains("another network"), "{error}");
     // And to the rule its targets follow: this chain's difficulty is fixed, and a run that

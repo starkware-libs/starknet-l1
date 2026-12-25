@@ -436,7 +436,7 @@ What they say of accounts is from `ACCOUNT_TX_DESIGN.md`.
 
    | | Testnet (proposed) | Mainnet (the design review's proposal) |
    |---|---|---|
-   | Logical keys | One per signer, the key the registry holds for it (D2, item 1), in one slot: n = 3, SLH-BLAKE2s-128s | One per signer, n = 5, of schemes the network accepts (Q-b) |
+   | Logical keys | One per signer, the key the registry holds for it (D2, item 1), in one slot: n = 3, SLH-BLAKE2s-128s | One per signer, n = 5, of any scheme (Q-b) |
    | Transfer row 0, the releases' | No guardian, 2 owners, 10 minutes | No guardian, k = 3 owners, about 6 to 12 hours |
    | Change row 0, the key holders' | No guardian, 2 owners, 30 minutes | No guardian, 3 owners, about 2 days |
    | Change row 1, the quick one | The guardian alone, no delay | No guardian, 4 owners, about 6 to 12 hours |

@@ -1,9 +1,8 @@
 use proptest::prelude::*;
 use starknet_pq_ledger_core::{
     AccountPolicy, AccountPolicyState, Action, BLOCK_GAS_LIMIT, BoundedVec, CancelCount, ChainId,
-    Delay, Digest, FeeParams, GasPrice, Height, LogicalKey, PreparationError, SchemeSet,
-    SignaturePosition, SignerError, TransactionVersion, Triplet, TxBody, TxBodyError,
-    num_new_recipients,
+    Delay, Digest, FeeParams, GasPrice, Height, LogicalKey, PreparationError, SignaturePosition,
+    SignerError, TransactionVersion, Triplet, TxBody, TxBodyError, num_new_recipients,
 };
 use std::collections::HashMap;
 
@@ -16,7 +15,7 @@ use crate::release_outcome::{FinalRelease, ReleaseEffect, ReleaseOutcome};
 use crate::rules::test_support::rules;
 use crate::storage::{DelayedTransfer, DelayedTransferKey, MemoryStorage, Storage, WatcherState};
 use crate::test_world::key;
-use crate::transaction::test_support::{TEST_SCHEME, configured, first_row, gas_of, policy};
+use crate::transaction::test_support::{configured, first_row, gas_of, policy};
 use crate::transaction::{Amount, Nonce, Transfer, Transfers};
 use crate::transfer_status::TransferStatusEntry;
 use crate::tx_execution::{ExecutionParams, Signers, TxFailure, TxOutcome};
@@ -30,7 +29,6 @@ const NOW: u64 = 1_700_000_000;
 fn params() -> ExecutionParams {
     ExecutionParams {
         chain_id: NETWORK,
-        signature_schemes: SchemeSet::single(TEST_SCHEME),
         unsafe_schemes: &[],
         fee_params: FeeParams::new(GasPrice(1), GasPrice(u128::MAX)).unwrap(),
         delay_params: delay_params(),

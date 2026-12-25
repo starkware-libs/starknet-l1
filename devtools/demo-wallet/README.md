@@ -82,8 +82,8 @@ signing keys. Otherwise fees stay pending. It recalculates after verifying the a
   `spq_getNetwork.funded_accounts` is null, the wallet refuses every number, loads none of those
   keys and does not offer the **Use Account 0 preset** of a guardian.
 - **Accounts made in the browser.** The wallet draws the seed with `crypto.getRandomValues`
-  and stores it in this browser, with the address the seed gives. When the network accepts
-  several signature schemes, pick one beside **Create an account** for the first account.
+  and stores it in this browser, with the address the seed gives. Pick the signature
+  scheme of the first account beside **Create an account**.
   Choose **+ New account** beside the current account to create another and switch to it.
   To change the scheme first, expand **Node**. The switcher lists accounts created or
   imported in this browser.
@@ -137,13 +137,11 @@ signing keys. Otherwise fees stay pending. It recalculates after verifying the a
   alert signing, guardian recovery and the account's keys. Rotation replaces the account's keys by
   one made in this browser. **Add keys made in this browser** (**More new keys, beside the new
   key** while rotating), under **Signing keys**, adds more beside the keys in force or the
-  rotated one, up to the twelve a policy holds. Choose one enabled **Primary signature scheme**
+  rotated one, up to the twelve a policy holds. Choose one **Primary signature scheme**
   and an optional **Backup scheme** for all new keys. Recovery offers the same choices. Each
   new owner gets a fresh primary and, if selected, a fresh backup from a different hash family.
-  A backup counts toward the same owner. When the network enables both schemes, the backup signs
-  only if the primary's is listed as unsafe in the next block and its own is not. When it enables
-  one of them, that one signs.
-  Inactive schemes can be stored for later use. Existing keys keep their schemes. With
+  A backup counts toward the same owner. It signs only if the primary's scheme is listed as unsafe
+  in the next block and its own is not. Existing keys keep their schemes. With
   more than one key the rules and the watcher threshold offer values up to the number of keys, and
   the guardian threshold up to six of them. Once the change takes effect the wallet signs with the
   keys this browser holds and keeps the same address.
@@ -162,7 +160,7 @@ signing keys. Otherwise fees stay pending. It recalculates after verifying the a
   can replace it immediately and an equal one after five minutes.
 - **Recovery.** Turning recovery on adds a change rule that the guardian signs
   alone. It starts with the first change rule’s delay and can be edited independently. **Recover** makes in this
-  browser a new key for each of the account's keys, of any scheme the network accepts, and has
+  browser a new key for each of the account's keys, of any scheme, and has
   the guardian sign a change alone that makes them the account's keys, so that its rules and
   thresholds still hold. The account pays the fee. The wallet keeps the new keys'
   seeds before sharing or submitting a recovery. For a locally signed recovery,
@@ -282,7 +280,7 @@ fund your new account.
 | `NEXT_PUBLIC_SPQ_RPC_URL` | The node API's URL, which the browser calls | `http://127.0.0.1:9545/v0` |
 | `NEXT_PUBLIC_SPQ_FAUCET_URL` | The RPC URL of a faucet service (`…/v0`), which the browser calls for Mint | none: Mint signs with the devnet's faucet key, and is hidden on a network without demo accounts |
 | `NEXT_PUBLIC_NETWORK_LABEL` | The devnet's name in the top bar | `devnet` |
-| `NEXT_PUBLIC_SCHEME` | The scheme a new account's key is of until another is picked, when the network accepts it; otherwise its first. A rotation or recovery starts from the account's own scheme | `SLH-BLAKE2s-128s` |
+| `NEXT_PUBLIC_SCHEME` | The scheme a new account's key is of until another is picked. A rotation or recovery starts from the account's own scheme | `SLH-BLAKE2s-128s` |
 
 ## Test it
 

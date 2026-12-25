@@ -46,25 +46,17 @@ function guardianThreshold(policy: ActivePolicy): number {
   return policy.thresholdAsGuardian;
 }
 
-/** Which slot of a key signs depends on these: the schemes the network enables, and the unsafe ones. */
-type SchemeRules = Pick<NetworkInfo, "schemes" | "unsafeSchemes">;
-
 /** The slot of a key that signs in the next block, by the rule of `LogicalKey::select`. */
-function selectedSlot({ schemes, unsafeSchemes }: SchemeRules, slots: KeySlot[]): KeySlot | undefined {
-  const isOneOf = (names: readonly string[], slot: KeySlot) => names.includes(schemeName(slot.schemeType) ?? "");
-  const enabledSlots = slots.filter((slot) => isOneOf(schemes, slot));
-  return enabledSlots.find((slot) => !isOneOf(unsafeSchemes, slot)) ?? enabledSlots[0];
+function selectedSlot(unsafeSchemes: readonly string[], slots: KeySlot[]): KeySlot {
+  // A key has one or two slots.
+  return slots.find((slot) => !unsafeSchemes.includes(schemeName(slot.schemeType) ?? "")) ?? slots[0]!;
 }
 
-// A threshold smaller than the eligible set leaves the signing subset unknown.
-function requiredSlots(rules: SchemeRules, policy: ActivePolicy, threshold: number): KeySlot[] {
+// A threshold smaller than the number of keys leaves the signing subset unknown.
+function requiredSlots(unsafeSchemes: readonly string[], policy: ActivePolicy, threshold: number): KeySlot[] {
   // The initial policy identifies its key only by the account address.
-  if (policy.keys === null) return [];
-  const eligible = policy.keys
-    .map(({ slots }) => selectedSlot(rules, slots))
-    .filter((slot) => slot !== undefined);
-  if (eligible.length < threshold) throw new Error("Too few keys are enabled on this network to meet the signing threshold.");
-  return eligible.length === threshold ? eligible : [];
+  if (policy.keys?.length !== threshold) return [];
+  return policy.keys.map(({ slots }) => selectedSlot(unsafeSchemes, slots));
 }
 
 /**
@@ -73,16 +65,15 @@ function requiredSlots(rules: SchemeRules, policy: ActivePolicy, threshold: numb
  * the policy's keys.
  */
 export function signsFor(
-  rules: SchemeRules,
+  unsafeSchemes: readonly string[],
   address: string,
   policy: ActivePolicy,
   key: Pick<SignerView, "scheme" | "publicKey" | "keyHash">,
 ): boolean {
-  if (!rules.schemes.includes(key.scheme)) return false;
   if (policy.keys === null) return key.keyHash === address;
   return policy.keys.some(({ slots }) => {
-    const selected = selectedSlot(rules, slots);
-    return selected !== undefined && schemeName(selected.schemeType) === key.scheme && selected.publicKey === key.publicKey;
+    const selected = selectedSlot(unsafeSchemes, slots);
+    return schemeName(selected.schemeType) === key.scheme && selected.publicKey === key.publicKey;
   });
 }
 
@@ -108,7 +99,7 @@ export function guardianWallet(
       .map(({ scheme, seed }) => ({ kind: "seed", scheme, seed }));
     if (account) keys.push({ kind: "seed", scheme: account.scheme, seed: account.seed });
     if (hasDemoAccounts(network) && Number.isSafeInteger(guess) && guess >= 0 && guess <= DEMO_ACCOUNTS.last) {
-      const key = fundedKeyRef(network.chainId, network.schemes, guess);
+      const key = fundedKeyRef(network.chainId, guess);
       if ((await signer.loadKey(key)).address === address) {
         label = "Account " + guess;
         keys.push(key);
@@ -119,11 +110,11 @@ export function guardianWallet(
     for (const key of keys) {
       if (signingKeys.length === threshold) break;
       const info = await signer.loadKey(key);
-      if (signsFor(network, address, policy, { ...info, keyHash: info.address })) signingKeys.push(key);
+      if (signsFor(network.unsafeSchemes, address, policy, { ...info, keyHash: info.address })) signingKeys.push(key);
     }
     const guardian = { address, label, threshold, historyWatchers };
     if (signingKeys.length === threshold) return { ...guardian, keys: signingKeys };
-    return { ...guardian, keys: [], expectedKeys: requiredSlots(network, policy, threshold) };
+    return { ...guardian, keys: [], expectedKeys: requiredSlots(network.unsafeSchemes, policy, threshold) };
   }
   return { network, api, signer, resolve };
 }
@@ -321,7 +312,7 @@ export async function prepareSigning(
     if (guardianThreshold(current) !== guardian.threshold) {
       throw new Error("The guardian’s policy changed. Start a new review.");
     }
-    if (!tx.guardianSigners.every((signature) => signsFor(guardians.network, address, current, signature)))
+    if (!tx.guardianSigners.every((signature) => signsFor(guardians.network.unsafeSchemes, address, current, signature)))
       throw new Error("The signing key does not belong to the current guardian.");
   };
   return {
@@ -405,7 +396,7 @@ export async function reviewRequest(wallet: GuardianWallet, file: File, me: Acti
   const states = recipients.length ? await api.accounts(recipients, account.headHash) : new Map();
   const newRecipients = recipients.filter((address) => !accountIn(states, address).exists);
   const waits = account.watcherDelayLevel ? true : undefined;
-  const owners = requiredSlots(network, current, row.ownerThreshold);
+  const owners = requiredSlots(network.unsafeSchemes, current, row.ownerThreshold);
   const preview: ReviewPreview = owners.length === row.ownerThreshold
     ? await signer.previewAction(key, request, {
         policy: before,

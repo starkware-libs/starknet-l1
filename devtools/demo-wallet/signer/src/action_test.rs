@@ -2,7 +2,7 @@ use starknet_pq_ledger_core::transaction::Transaction;
 use starknet_pq_ledger_core::{
     AccountPolicy, Action, Address, Amount, BoundedVec, ChainId, Delay, Digest, Encode, GasPrice,
     LogicalKey, MAX_GUARDIAN_SIGNATURES, MAX_LOGICAL_KEYS, Metadata, Nonce, OverCapError,
-    PolicyAction, PolicyRef, PublicKey, RoleListError, RoleLists, SchemeSet, SignaturePosition,
+    PolicyAction, PolicyRef, PublicKey, RoleListError, RoleLists, SignaturePosition,
     SignatureScheme, SigningKey, TransactionVersion, Transfer, Transfers, Triplet, TripletIndex,
     TxBody, TxBodyError, decode_exact,
 };
@@ -28,10 +28,6 @@ fn address_hex(byte: u8) -> String {
     to_hex(&[byte; 32])
 }
 
-fn schemes() -> SchemeSet {
-    SchemeSet::new(&SignatureScheme::ALL).unwrap()
-}
-
 fn check_signatures(
     transaction: &Transaction,
     owner: Option<&SigningKey>,
@@ -40,7 +36,7 @@ fn check_signatures(
     assert_eq!(
         transaction
             .authorization
-            .verify_signatures(&transaction.tx_hash(NETWORK), schemes()),
+            .verify_signatures(&transaction.tx_hash(NETWORK)),
         Ok(())
     );
     let public_key = |key: &SigningKey| key.public_key().clone();
@@ -192,11 +188,11 @@ fn test_builds_the_action_the_request_names() {
 fn test_uses_the_same_sender_at_every_nonce() {
     let first = body(0, &[(2, "1")]);
     assert_eq!(first.sender, sender());
-    assert_eq!(first.check(schemes()), Ok(()));
+    assert_eq!(first.check(), Ok(()));
     for nonce in [1, LATER_NONCE, u64::MAX] {
         let later = body(nonce, &[(2, "1")]);
         assert_eq!(later.sender, sender());
-        assert_eq!(later.check(schemes()), Ok(()), "nonce {nonce}");
+        assert_eq!(later.check(), Ok(()), "nonce {nonce}");
     }
 }
 
@@ -597,7 +593,7 @@ fn test_builds_a_zero_amount_only_when_the_request_allows_it() {
     };
     assert_eq!(transfers.as_slice()[1].amount, Amount(0));
     // The node's Amount rule: such a body is never includable.
-    assert_eq!(body.check(schemes()), Err(TxBodyError::ZeroTransferAmount));
+    assert_eq!(body.check(), Err(TxBodyError::ZeroTransferAmount));
 }
 
 #[test]
@@ -634,7 +630,7 @@ fn test_owner_signature_precedes_the_guardian_count() {
     assert_eq!(
         transaction
             .authorization
-            .verify_signatures(&transaction.tx_hash(NETWORK), schemes()),
+            .verify_signatures(&transaction.tx_hash(NETWORK)),
         Err(RoleListError::InvalidSignature(SignaturePosition::Sender(
             0
         )))
@@ -822,7 +818,7 @@ fn test_adds_each_signature_where_the_ledger_orders_its_key_whatever_order_keys_
         assert_eq!(
             transaction
                 .authorization
-                .verify_signatures(&transaction.tx_hash(NETWORK), schemes()),
+                .verify_signatures(&transaction.tx_hash(NETWORK)),
             Ok(())
         );
         assert_eq!(transaction.body, unsigned.body);
@@ -874,10 +870,7 @@ fn test_takes_every_signature_a_policy_can_ask_and_no_more() {
     assert_eq!(signed.num_signatures(), 18);
     let chain_id = NETWORK;
     let hash = signed.tx_hash(chain_id);
-    assert_eq!(
-        signed.authorization.verify_signatures(&hash, schemes()),
-        Ok(())
-    );
+    assert_eq!(signed.authorization.verify_signatures(&hash), Ok(()));
 
     // A node takes it under a rule that asks for all twelve keys of the account and for a
     // guardian whose six keys all sign.
@@ -911,7 +904,6 @@ fn test_takes_every_signature_a_policy_can_ask_and_no_more() {
             PolicyAction::Transfer(TripletIndex::new(0).unwrap()),
             (body.sender, PolicyRef::Stored(&account)),
             || Some((guardian_address, PolicyRef::Stored(&guardian))),
-            schemes(),
             &[],
         ),
         Ok(Delay::Zero)
@@ -997,7 +989,7 @@ fn test_a_recovery_is_the_guardian_s_alone_for_the_account_it_names() {
         &recovery(Some(to_hex(guarded.as_bytes())), LATER_NONCE),
     )
     .unwrap();
-    assert_eq!(body.check(schemes()), Ok(()));
+    assert_eq!(body.check(), Ok(()));
     let mut recovery_context = context(&[], 1_000_000);
     let preview = |ctx: &PreviewContext| {
         preview_action(guardian.address(), &body, SigningMode::Guardian, ctx)

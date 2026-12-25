@@ -8,22 +8,24 @@ const SLH_SHA2_128F: SignatureScheme = SignatureScheme::SlhDsaSha2_128f;
 const SLH_BLAKE2S: SignatureScheme = SignatureScheme::SlhBlake2s128s;
 const SLH_BLAKE2S_128F: SignatureScheme = SignatureScheme::SlhBlake2s128f;
 
-/// Shared with the devnet genesis tests to catch drift in either implementation.
-const PINNED_FUNDED_ADDRESSES: &[(ChainId, SignatureScheme, u64, &str)] =
+/// Shared with the devnet's genesis tests, so that the wallet derives the accounts it funds.
+const PINNED_FUNDED_ADDRESSES: &[(ChainId, u64, SignatureScheme, &str)] =
     include!("../../../../crates/starknet-pq-devnet/src/funded_addresses.in");
 
 #[test]
 fn test_gives_the_devnet_s_pinned_addresses() {
-    for &(chain_id, scheme, index, address_hex) in PINNED_FUNDED_ADDRESSES {
-        // `Display`: 64 lowercase hex digits, no `0x`.
-        let hex = WalletAccount::funded(chain_id, index, &[scheme])
-            .address()
-            .to_string();
+    for &(chain_id, index, scheme, address_hex) in PINNED_FUNDED_ADDRESSES {
+        let account = WalletAccount::funded(chain_id, index);
         assert_eq!(
-            hex,
+            account.signing_key().scheme(),
+            scheme,
+            "network {chain_id}, account {index}"
+        );
+        // `Display`: 64 lowercase hex digits, no `0x`.
+        assert_eq!(
+            account.address().to_string(),
             address_hex,
-            "network {chain_id}, {}, account {index}",
-            scheme.name()
+            "network {chain_id}, account {index}"
         );
     }
 }
@@ -35,26 +37,13 @@ fn test_funded_accounts_use_the_devnet_rows() {
         (3, Delay::ThirtyMinutes),
         (5, Delay::TenMinutes),
     ] {
-        let account = WalletAccount::funded(ChainId::DEVNET, index, &[SLH_BLAKE2S]);
+        let account = WalletAccount::funded(ChainId::DEVNET, index);
         let policy = PolicyRef::Stored(account.policy());
         assert_eq!(policy.transfer_triplets()[0].delay(), delay);
         assert_eq!(policy.change_policy_triplets()[0].delay(), delay);
         assert_eq!(
             policy.change_policy_triplets().len(),
             if index == 5 { 2 } else { 1 }
-        );
-    }
-}
-
-#[test]
-fn test_pins_every_scheme() {
-    for scheme in SignatureScheme::ALL {
-        assert!(
-            PINNED_FUNDED_ADDRESSES
-                .iter()
-                .any(|&(_, pinned, _, _)| pinned == scheme),
-            "no pinned address for {}",
-            scheme.name()
         );
     }
 }

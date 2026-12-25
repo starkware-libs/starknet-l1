@@ -1,7 +1,6 @@
-use starknet_pq_devnet_accounts::funded_seed;
+use starknet_pq_devnet_accounts::funded_key;
 use starknet_pq_ledger_core::{
-    AccountPolicy, ChainId, Delay, PolicyRef, RoleLists, SchemeSet, SignatureScheme, SigningKey,
-    Triplet,
+    AccountPolicy, ChainId, Delay, PolicyRef, RoleLists, SignatureScheme, SigningKey, Triplet,
 };
 
 use super::WalletAccount;
@@ -31,28 +30,21 @@ fn test_an_account_is_its_key_alone() {
 
 #[test]
 fn test_a_funded_account_of_even_index_is_the_devnet_s_key_alone() {
-    for scheme in SignatureScheme::ALL {
-        let account = WalletAccount::funded(ChainId::from_static("DEV_7"), 4, &[scheme]);
-        let key = SigningKey::from_seed(
-            scheme,
-            &funded_seed(ChainId::from_static("DEV_7"), 4, scheme),
-        )
-        .unwrap();
-        assert_eq!(account.address(), key.address());
-        assert_eq!(
-            account.policy(),
-            &AccountPolicy::single_key(key.public_key().clone())
-        );
-        assert_eq!(account.guardian(), None);
-    }
+    let account = WalletAccount::funded(ChainId::from_static("DEV_7"), 4);
+    let key = funded_key(ChainId::from_static("DEV_7"), 4);
+    assert_eq!(account.address(), key.address());
+    assert_eq!(
+        account.policy(),
+        &AccountPolicy::single_key(key.public_key().clone())
+    );
+    assert_eq!(account.guardian(), None);
 }
 
 #[test]
 fn test_a_funded_account_of_odd_index_has_account_0_as_guardian_and_waits() {
-    let guardian =
-        WalletAccount::funded(ChainId::from_static("DEV_7"), 0, &[SLH_BLAKE2S]).address();
+    let guardian = WalletAccount::funded(ChainId::from_static("DEV_7"), 0).address();
     for (index, delay) in [(1, Delay::TenMinutes), (3, Delay::ThirtyMinutes)] {
-        let account = WalletAccount::funded(ChainId::from_static("DEV_7"), index, &[SLH_BLAKE2S]);
+        let account = WalletAccount::funded(ChainId::from_static("DEV_7"), index);
         let policy = PolicyRef::Stored(account.policy());
         assert_eq!(account.guardian(), Some(guardian));
         assert_eq!(
@@ -85,12 +77,11 @@ fn test_signs_a_transfer_of_an_odd_account_with_account_0_as_its_guardian() {
             allow_self_transfer: false,
         },
     };
-    let odd = WalletAccount::funded(ChainId::from_static("DEV_7"), 1, &[SLH_BLAKE2S]);
-    let account_0 = WalletAccount::funded(ChainId::from_static("DEV_7"), 0, &[SLH_BLAKE2S]);
+    let odd = WalletAccount::funded(ChainId::from_static("DEV_7"), 1);
+    let account_0 = WalletAccount::funded(ChainId::from_static("DEV_7"), 0);
     assert_eq!(odd.guardian(), Some(account_0.address()));
     let body = tx_body(odd.address(), &request).unwrap();
-    let enabled = SchemeSet::single(SLH_BLAKE2S);
-    assert_eq!(body.check(enabled), Ok(()));
+    assert_eq!(body.check(), Ok(()));
     let chain_id = ChainId::from_static("DEV_7");
     let owner_signed = add_signature(
         unsigned_transaction(body),
@@ -109,7 +100,7 @@ fn test_signs_a_transfer_of_an_odd_account_with_account_0_as_its_guardian() {
     assert_eq!(
         co_signed
             .authorization
-            .verify_signatures(&co_signed.tx_hash(chain_id), enabled),
+            .verify_signatures(&co_signed.tx_hash(chain_id)),
         Ok(())
     );
     assert_eq!(
@@ -128,15 +119,15 @@ fn test_signs_a_transfer_of_an_odd_account_with_account_0_as_its_guardian() {
 
 #[test]
 fn test_gives_the_address_the_browser_build_gives_for_a_funded_account() {
-    // Funded account 450 of SNL1_DEVNET under SLH-BLAKE2s-128s. The wallet's TypeScript test
-    // pins the same address for the WebAssembly build.
+    // Funded account 450 of SNL1_DEVNET, of SLH-BLAKE2s-128f. The wallet's TypeScript test pins
+    // the same address for the WebAssembly build.
     assert_eq!(
         to_hex(
-            WalletAccount::funded(ChainId::DEVNET, 450, &[SLH_BLAKE2S])
+            WalletAccount::funded(ChainId::DEVNET, 450)
                 .address()
                 .as_bytes()
         ),
-        "0x0a40eb048967330c505c9b333f96b82fd4a7ca85ccd6211f684d47f96e3bf9ad"
+        "0xbd938ee924d8838f312377cb7b7e9bac4baf52f8f9ca169a0f2a1bf500e250e3"
     );
 }
 

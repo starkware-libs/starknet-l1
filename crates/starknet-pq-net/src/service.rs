@@ -400,7 +400,7 @@ pub struct NodeHandle {
 }
 
 impl NodeHandle {
-    /// The bid bounds and enabled signature schemes at service startup.
+    /// The rules a transaction's body is held to on its own, those of the node's network.
     pub const fn admission_rules(&self) -> AdmissionRules {
         self.admission_rules
     }

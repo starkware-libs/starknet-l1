@@ -50,9 +50,9 @@ pub struct Upgrade {
     pub height: Height,
     /// The lowest protocol version that knows the upgrade: that of the release that added it.
     pub min_version: ProtocolVersion,
-    /// The signature schemes that may be broken: a key signs with one only if each of its enabled
-    /// slots has one of them (`LogicalKey::select`). None carries over from the upgrade before:
-    /// list them again, except those to clear.
+    /// The signature schemes that may be broken: a key signs with one only if each of its slots
+    /// has one of them (`LogicalKey::select`). None carries over from the upgrade before: list
+    /// them again, except those to clear.
     pub unsafe_schemes: &'static [SignatureScheme],
 }
 

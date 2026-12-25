@@ -18,7 +18,7 @@ use crate::{
     AccountPolicy, Address, Authorization, ChainId, DIGEST_BYTES, Decode, DecodeError, Delay,
     Encode, GasPrice, LedgerHash, LedgerHasher, MAX_AUTHORIZATION_BYTES, MAX_SIGNATURES,
     METADATA_BYTES, Metadata, PolicyAction, PolicyError, PolicyRef, PublicKey, Reader,
-    RoleListError, RoleLists, SchemeSet, SignatureScheme, SignerError, TripletIndex, decode_option,
+    RoleListError, RoleLists, SignatureScheme, SignerError, TripletIndex, decode_option,
     encode_option,
 };
 
@@ -229,12 +229,12 @@ impl TxBody {
             + self.metadata.map_or(0, |_| METADATA_BYTES)
     }
 
-    /// Validates the action under the network's enabled signature schemes.
+    /// Validates the action without reading any state.
     ///
     /// # Errors
     ///
     /// Returns the first invalid recipient or policy constraint.
-    pub fn check(&self, enabled: SchemeSet) -> Result<(), TxBodyError> {
+    pub fn check(&self) -> Result<(), TxBodyError> {
         match &self.action {
             Action::Transfer { transfers, .. } => {
                 if !have_positive_amounts(transfers.as_slice()) {
@@ -249,7 +249,7 @@ impl TxBody {
                 proposed_policy: policy,
                 ..
             } => policy
-                .check_for_account(self.sender, enabled)
+                .check_for_account(self.sender)
                 .map_err(TxBodyError::InvalidPolicy),
             Action::Alert { .. } => Ok(()),
         }
@@ -266,7 +266,6 @@ impl TxBody {
         &self,
         signers: &RoleLists<PublicKey>,
         mut policy_at: impl FnMut(Address) -> PolicyRef<'a>,
-        enabled: SchemeSet,
         unsafe_schemes: &[SignatureScheme],
     ) -> Result<Delay, SignerError> {
         let sender = policy_at(self.sender);
@@ -278,7 +277,6 @@ impl TxBody {
                     .guardian()
                     .map(|address| (address, policy_at(address)))
             },
-            enabled,
             unsafe_schemes,
         )
     }

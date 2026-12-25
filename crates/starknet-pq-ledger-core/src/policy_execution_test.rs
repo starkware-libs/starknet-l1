@@ -2,8 +2,8 @@ use crate::{
     AccountPolicy, AccountPolicyState, Action, Address, AlertTransitionError, Amount, BalanceError,
     BoundedVec, CancelCount, ChainId, Delay, DelayedTransfer, GasAmount, GasPrice, LogicalKey,
     MAX_BLOCK_TIMESTAMP, Nonce, PreparationError, PreparedAction, PublicKey, ReleaseDecision,
-    RoleLists, SchemeSet, SignatureScheme, SignerError, TransactionVersion, Transfer, Transfers,
-    Triplet, TripletIndex, TxBody, WatcherState, balance_after, prepare_action, release_decision,
+    RoleLists, SignatureScheme, SignerError, TransactionVersion, Transfer, Transfers, Triplet,
+    TripletIndex, TxBody, WatcherState, balance_after, prepare_action, release_decision,
 };
 
 #[test]
@@ -226,8 +226,7 @@ fn prepare(
     timestamp: u64,
     watcher: &WatcherState,
 ) -> Result<PreparedAction, PreparationError> {
-    let enabled = SchemeSet::single(SignatureScheme::SlhBlake2s128f);
-    body.check(enabled).unwrap();
+    body.check().unwrap();
     let signers = RoleLists::new(
         BoundedVec::new(vec![key()]).unwrap(),
         BoundedVec::new(vec![]).unwrap(),
@@ -242,7 +241,6 @@ fn prepare(
             sender
         },
         |_| watcher,
-        enabled,
         &[],
     )
     .map(|(action, _)| action)

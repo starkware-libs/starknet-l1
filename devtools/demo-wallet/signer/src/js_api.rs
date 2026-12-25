@@ -27,32 +27,11 @@ pub struct WalletKey {
 
 #[wasm_bindgen]
 impl WalletKey {
-    /// Funded account `index` of the devnet with chain ID `chain_id` and signature
-    /// schemes in the order reported by the node.
-    ///
-    /// # Errors
-    ///
-    /// Reject an empty, unordered or unknown scheme list.
-    pub fn funded(
-        chain_id: &str,
-        index: u32,
-        scheme_names: Vec<String>,
-    ) -> Result<WalletKey, JsError> {
-        let schemes = scheme_names
-            .iter()
-            .map(|name| scheme_named(name))
-            .collect::<Result<Vec<_>, _>>()?;
-        if schemes.is_empty() || !schemes.is_sorted_by(|left, right| left.tag() < right.tag()) {
-            return Err(JsError::new(
-                "expected signature schemes in increasing tag order",
-            ));
-        }
+    /// Funded account `index` of the devnet with chain ID `chain_id`.
+    pub fn funded(chain_id: &str, index: u32) -> Result<WalletKey, JsError> {
+        let chain_id = chain_id.parse().map_err(to_js_error)?;
         Ok(Self {
-            account: WalletAccount::funded(
-                chain_id.parse().map_err(to_js_error)?,
-                u64::from(index),
-                &schemes,
-            ),
+            account: WalletAccount::funded(chain_id, u64::from(index)),
         })
     }
 

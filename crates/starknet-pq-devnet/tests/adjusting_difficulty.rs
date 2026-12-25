@@ -22,9 +22,7 @@ use starknet_pq_net::service::NodeEvent;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::pruning::PruneBatchTxs;
 use starknet_pq_p2p::retention::Retention;
-use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::StoredHeader;
-use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{ChainId, Height};
 
 const WAIT: Duration = Duration::from_secs(120);
@@ -52,8 +50,6 @@ fn params_of_a_network_started_before_now() -> ChainParams {
         // a thread hashes a few hundred thousand headers per second.
         difficulty: 500,
         fee_params: DEFAULT_FEE_PARAMS,
-        // One scheme: the test does not depend on it.
-        schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
         block_interval_secs: BLOCK_INTERVAL_SECS,
         difficulty_half_life_blocks: Some(HALF_LIFE_BLOCKS),
         ..DEVNET_PARAMS

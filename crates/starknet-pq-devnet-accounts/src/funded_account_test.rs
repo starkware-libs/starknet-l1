@@ -39,6 +39,22 @@ fn public_seeds_bind_the_chain_and_index() {
 }
 
 #[test]
+fn the_schemes_take_the_funded_accounts_in_turn() {
+    let [first, second, third, fourth] = SignatureScheme::ALL;
+    assert_eq!(
+        [0, 1, 2, 3, 4, 7].map(funded_account),
+        [
+            (first, 0),
+            (second, 0),
+            (third, 0),
+            (fourth, 0),
+            (first, 1),
+            (fourth, 1)
+        ]
+    );
+}
+
+#[test]
 fn secret_seeds_differ_by_secret_tag_network_index_and_scheme() {
     let mut seeds =
         vec![SeedSource::Public.seed(FUNDED_KEY_TAG, ChainId::DEVNET, 3, SignatureScheme::ALL[0])];

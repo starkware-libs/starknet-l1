@@ -1010,7 +1010,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }) {
             return false;
         }
-        if self.check_includable(transaction).is_err() {
+        if self.check_includable(&transaction.body).is_err() {
             // An honest node never sends such a transaction (design §4.8).
             self.end_interval_sync(
                 peer,
@@ -1238,7 +1238,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                             .body
                     }
                 };
-                if !self.is_body_includable(body) {
+                if self.check_includable(body).is_err() {
                     return Err(IntervalEnd::NotTaken);
                 }
                 signed_bodies.push(SignedBody::from_entry(body, entry));

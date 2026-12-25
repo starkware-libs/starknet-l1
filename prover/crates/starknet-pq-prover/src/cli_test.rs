@@ -4,8 +4,6 @@ use starknet_pq_devnet::chain_params::{ChainParams, DEVNET_PARAMS};
 use starknet_pq_devnet::cli::{CliError, default_config};
 use starknet_pq_devnet::testnet_preset::NetworkChoice;
 use starknet_pq_p2p::checkpoint_cap::CheckpointCap;
-use starknet_pq_p2p::scheme_set::SchemeSet;
-use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::ChainId;
 use starknet_pq_proof_verifier::ProofFormat;
 
@@ -207,7 +205,7 @@ fn test_a_prover_s_flags_are_held_to_their_ranges() {
 }
 
 #[test]
-fn test_a_prover_does_not_mine_and_needs_a_scheme_the_proofs_cover() {
+fn test_a_prover_does_not_mine_and_keeps_its_node_s_verifier() {
     let listen = ["--workers-listen", "127.0.0.1:9100"];
     assert_eq!(
         parse(&[&["prove"][..], &listen, &["--producer", "1"]].concat()),
@@ -215,51 +213,6 @@ fn test_a_prover_does_not_mine_and_needs_a_scheme_the_proofs_cover() {
             "--producer".to_string()
         )))
     );
-    // A network that accepts no scheme the proofs cover: nothing would be proven.
-    for schemes in [
-        "slh-blake2s-128f",
-        "SLH-DSA-SHA2-128f",
-        "SLH-BLAKE2s-128f,SLH-DSA-SHA2-128f",
-    ] {
-        assert_eq!(
-            parse(&[&["prove"][..], &listen, &["--devnet", "--scheme", schemes]].concat()),
-            Err(ProverCliError::ProvenSchemeNotAccepted),
-            "{schemes}"
-        );
-    }
-    // A network that accepts one proven scheme, both, or one beside an unproven one: the
-    // transactions signed only under the proven ones are proven, and the others are not
-    // covered.
-    for (schemes, accepted) in [
-        ("SLH-DSA-SHA2-128s", &[SignatureScheme::SlhDsaSha2_128s][..]),
-        ("slh-blake2s-128s", &[SignatureScheme::SlhBlake2s128s]),
-        (
-            "SLH-BLAKE2s-128s,SLH-DSA-SHA2-128s",
-            &[
-                SignatureScheme::SlhDsaSha2_128s,
-                SignatureScheme::SlhBlake2s128s,
-            ],
-        ),
-        (
-            "SLH-BLAKE2s-128s,SLH-DSA-SHA2-128f",
-            &[
-                SignatureScheme::SlhBlake2s128s,
-                SignatureScheme::SlhDsaSha2_128f,
-            ],
-        ),
-    ] {
-        let mut expected = default_prove_config();
-        expected.devnet.params = ChainParams {
-            schemes: SchemeSet::new(accepted).unwrap(),
-            ..DEVNET_PARAMS
-        };
-        expected.devnet.network = NetworkChoice::Devnet;
-        assert_eq!(
-            parse(&[&["prove"][..], &listen, &["--devnet", "--scheme", schemes]].concat()),
-            Ok(ProverCommand::Prove(Box::new(expected))),
-            "{schemes}"
-        );
-    }
     // The node's flag for no verifier is not a prover's: its node verifies its listings.
     assert_eq!(
         parse(&[&["prove"][..], &listen, &["--no-proofs"]].concat()),

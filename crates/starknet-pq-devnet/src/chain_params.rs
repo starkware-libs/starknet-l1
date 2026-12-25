@@ -8,7 +8,7 @@ use std::sync::Arc;
 pub use starknet_pq_devnet_accounts::{
     FUNDED_KEY_TAG, RECOVERED_ACCOUNT_INDEX, SeedSource, has_long_delay,
 };
-use starknet_pq_devnet_accounts::{funded_policy, funded_seed};
+use starknet_pq_devnet_accounts::{funded_account, funded_key, funded_policy};
 use starknet_pq_ledger_core::{
     AccountPolicy, Amount, BLOCK_GAS_LIMIT, DelayParams, FeeParams, GasAmount, GasPrice,
     MAX_TXS_PER_BLOCK, SigningKey, UNIT_DECIMALS,
@@ -20,8 +20,6 @@ use starknet_pq_p2p::hash::{Address, DomainTag};
 use starknet_pq_p2p::pool::PoolLimits;
 use starknet_pq_p2p::pruning::PruneBatchTxs;
 use starknet_pq_p2p::retention::Retention;
-use starknet_pq_p2p::scheme_set::SchemeSet;
-use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{ChainId, ProtocolVersion};
 use starknet_pq_p2p::upgrades::Upgrades;
 use starknet_pq_pow::compact_target::{CompactTarget, FULL_TARGET_BYTES, FullTarget};
@@ -121,7 +119,7 @@ const MATURITY_SECS: u64 = 0;
 const REBUILDS_PER_BLOCK_INTERVAL: u64 = 4;
 
 /// A development network's chain ID, genesis timestamp, initial difficulty, gas price bounds,
-/// signature schemes, block interval and difficulty adjustment.
+/// block interval and difficulty adjustment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChainParams {
     pub chain_id: ChainId,
@@ -145,9 +143,6 @@ pub struct ChainParams {
     pub delay_params: DelayParams,
     /// Transaction slots, excluding releases.
     pub max_txs_per_block: usize,
-    /// The signature schemes the network accepts. The funded accounts take them in turn
-    /// ([`Self::funded_account`]).
-    pub schemes: SchemeSet,
     /// The block interval, in seconds, at least 1. The timeouts are multiples of it: how long a
     /// transaction waits aside, when a pending block is forgotten, when the transaction simulator
     /// announces again. With a difficulty adjustment the network holds it; without one the
@@ -196,38 +191,17 @@ impl ChainParams {
     /// The genesis header of this network when its genesis funds `genesis_accounts`: no
     /// parent, no transactions, no reward, and the digest of the network's config in place of a
     /// reward address ([`NodeConfig::genesis_header`]), so that networks that differ in their
-    /// id, schemes, funded accounts, fee or delay parameters have different genesis hashes.
+    /// id, funded accounts, fee or delay parameters have different genesis hashes.
     /// The header also binds the timestamp and the starting target directly.
     pub fn genesis_header(&self, genesis_accounts: Vec<(Address, Amount)>) -> BlockHeader {
         self.node_config(genesis_accounts, false, None)
             .genesis_header()
     }
 
-    /// The scheme of funded account `index`, and its index among the accounts of that scheme:
-    /// the schemes take the indexes in turn, in tag order, so with `k` schemes account `index`
-    /// is index `index / k` of the scheme at `index % k`. A network of one scheme has account
-    /// `index` at index `index` of its scheme.
-    pub fn funded_account(&self, index: u64) -> (SignatureScheme, u64) {
-        let num_schemes = u64::try_from(self.schemes.num_schemes())
-            .expect("the scheme set fits in a 16-bit mask");
-        let scheme_position = usize::try_from(index % num_schemes)
-            .expect("below the number of schemes, which fits a usize");
-        let scheme = self
-            .schemes
-            .iter()
-            .nth(scheme_position)
-            .expect("below the number of schemes");
-        (scheme, index / num_schemes)
-    }
-
-    /// The key seed of funded account `scheme_index` of `scheme`, of the scheme's seed length.
-    fn funded_seed(&self, scheme: SignatureScheme, scheme_index: u64) -> Vec<u8> {
-        funded_seed(self.chain_id, scheme_index, scheme)
-    }
-
-    /// The worker key for this network, stable instance and index, its seed from `seeds`.
+    /// The worker key for this network, stable instance and index, its seed from `seeds`. Its
+    /// scheme is that of the funded account at `index`.
     pub fn worker_key(&self, seeds: &SeedSource, id: u32, index: usize) -> SigningKey {
-        let (scheme, _) = self.funded_account(account_index(index));
+        let (scheme, _) = funded_account(account_index(index));
         let seed = seeds.seed(
             WORKER_KEY_TAG,
             self.chain_id,
@@ -280,7 +254,6 @@ impl ChainParams {
             protocol_version: PROTOCOL_VERSION,
             genesis: self.genesis_params(),
             genesis_accounts,
-            signature_schemes: self.schemes,
             block_gas_limit: self.block_gas_limit,
             fee_params: self.fee_params,
             delay_params: self.delay_params,
@@ -342,7 +315,6 @@ pub const DEVNET_PARAMS: ChainParams = ChainParams {
     block_gas_limit: BLOCK_GAS_LIMIT,
     delay_params: DEFAULT_DELAY_PARAMS,
     max_txs_per_block: MAX_TXS_PER_BLOCK,
-    schemes: SchemeSet::all(),
     block_interval_secs: DEFAULT_BLOCK_INTERVAL_SECS,
     difficulty_half_life_blocks: Some(DIFFICULTY_HALF_LIFE_BLOCKS),
 };
@@ -395,14 +367,10 @@ impl FundedAccounts {
             let index = start
                 .checked_add(offset)
                 .expect("below the requested count");
-            if let Some((seeds, id)) = workers {
-                return Arc::new(params.worker_key(seeds, id, index));
-            }
-            let (scheme, scheme_index) = params.funded_account(account_index(index));
-            let seed = params.funded_seed(scheme, scheme_index);
-            Arc::new(
-                SigningKey::from_seed(scheme, &seed).expect("the seed has the scheme's length"),
-            )
+            Arc::new(match workers {
+                Some((seeds, id)) => params.worker_key(seeds, id, index),
+                None => funded_key(params.chain_id, account_index(index)),
+            })
         };
         let num_threads = std::thread::available_parallelism()
             .map_or(1, |parallelism| parallelism.get())
@@ -438,7 +406,7 @@ impl FundedAccounts {
             self.policies.push(policy);
         }
         if (account_index(start)..account_index(count)).contains(&RECOVERED_ACCOUNT_INDEX) {
-            let (scheme, _) = params.funded_account(RECOVERED_ACCOUNT_INDEX);
+            let (scheme, _) = funded_account(RECOVERED_ACCOUNT_INDEX);
             let (seeds, index) = workers.map_or(
                 (&SeedSource::Public, RECOVERED_ACCOUNT_INDEX),
                 |(seeds, id)| {
@@ -525,8 +493,8 @@ pub fn reward_address(producer_id: u64) -> Address {
 }
 
 /// What a stored chain of `config`'s network depends on, as one line: the genesis hash, which
-/// covers the chain ID, the signature schemes, the accounts the genesis state funds, the
-/// price bounds, the delay parameters and the block limits ([`NodeConfig::genesis_header`]), and
+/// covers the chain ID, the accounts the genesis state funds, the price bounds, the delay
+/// parameters and the block limits ([`NodeConfig::genesis_header`]), and
 /// `difficulty_adjustment`, the rule the targets of its blocks follow, if it has one, which the
 /// genesis hash does not cover. A data directory is bound to it, so a later run with other
 /// parameters is refused instead of continuing a chain it cannot extend. The upgrades after the

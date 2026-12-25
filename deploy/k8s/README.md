@@ -161,8 +161,6 @@ changing one starts a different chain:
   sets it to `date +%s`. Default 1762000000, which is long past: a network that starts on it
   makes a block a second at almost no difficulty for weeks, until it has made up the blocks due
   since then. The testnet's is compiled into the node.
-- `SCHEME`: the signature schemes, names separated by commas. Default all four:
-  `SLH-DSA-SHA2-128s`, `SLH-BLAKE2s-128s`, `SLH-BLAKE2s-128f` and `SLH-DSA-SHA2-128f`.
 - `BLOCK_INTERVAL_SECS`: see "Tune" below. Default 20.
 - `MIN_PRICE` and `MAX_PRICE` bound bids in base units per gas. Defaults are
   `100000000000` and `1300000000000000`. The maximum excludes alerts.
@@ -313,7 +311,7 @@ manifest. Once Kubernetes projects the file, the simulator picks it up on its
 next settings check without restarting. Set either value to zero to pause.
 Add `"scheme_probabilities":{"SLH-BLAKE2s-128s":80,"SLH-BLAKE2s-128f":20}` to choose the
 percentage of accounts per signature scheme, then restart the simulator. Without it the
-accounts take the network's schemes in turn.
+accounts take the four schemes in turn.
 See [simulator settings](../../docs/DEVNET.md#configure-a-simulator) for bounds
 and restart behavior. The simulator uses the cluster number and pod ordinal for
 its stable ID. Keep each pair unique on the network.
@@ -583,9 +581,9 @@ kubectl apply -n <namespace> -f ../pod-monitoring.yaml   # scrapes the prover an
 The syncer runs the devnet's image, which must have this entrypoint: an image built before
 it refuses `ROLE=sync`, and the syncer restarts in a loop. The prover dials every producer,
 like the transaction simulator, and its workers dial the prover. Both of their pods keep off N1
-machines, some of which lack AVX2. The network's `SCHEME` must include `SLH-DSA-SHA2-128s` or
-`SLH-BLAKE2s-128s`, the schemes the proofs cover, and the prover refuses to start otherwise; a
-transaction signed under another scheme is not proven, and nodes keep and fetch it whole.
+machines, some of which lack AVX2. The proofs cover signatures of `SLH-DSA-SHA2-128s` and
+`SLH-BLAKE2s-128s`; a transaction signed under another scheme is not proven, and nodes keep and
+fetch it whole.
 `PROOFS` in
 `config.yaml` is the format every node verifies and the prover makes: `standard`, or
 `insecure-test`, which has no security and lets a worker prove in a few GB. With `none`
@@ -790,7 +788,7 @@ kubectl delete -n <namespace> statefulset rpc-miner --ignore-not-found
   back. Set the engine it has as `STORAGE_ENGINE` in the `env` of `prover/prover.yaml`, which
   overrides `config.yaml`.
 - **Start over** with fresh volumes when changing `GENESIS_TIMESTAMP`, `BLOCK_INTERVAL_SECS`,
-  `DIFFICULTY`, `MIN_PRICE`, `MAX_PRICE`, `SCHEME`, `CHAIN_ID`, genesis accounts, delay parameters, block limits or
+  `DIFFICULTY`, `MIN_PRICE`, `MAX_PRICE`, `CHAIN_ID`, genesis accounts, delay parameters, block limits or
   storage format. Also start over if a build changes circuit keys under the same proof
   format tag. No pod detects that change (see "Deploy the prover").
   An incompatible volume puts a pod in a restart loop. A different genesis hash, including
@@ -835,7 +833,7 @@ kubectl delete -n <namespace> statefulset rpc-miner --ignore-not-found
   pool is involved.
 - Processes started with different block intervals, or one of them with a fixed difficulty,
   can still connect. The genesis block binds the chain ID, its timestamp, starting target, both price bounds,
-  signature schemes, funded accounts, delay parameters and block limits. The difficulty
+  funded accounts, delay parameters and block limits. The difficulty
   adjustment is separate. These processes agree on block 1, then each drops the other for a
   wrong target, again at every redial. Every pod takes its parameters from the one ConfigMap, which is what keeps this from happening.
 - The miner has no probe: its log and its metrics are the only view of it.

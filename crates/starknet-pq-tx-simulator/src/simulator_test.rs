@@ -6,7 +6,7 @@ use starknet_pq_devnet::cli::default_config;
 use starknet_pq_ledger_core::FeeParams;
 use starknet_pq_ledger_core::GasPrice;
 use starknet_pq_ledger_core::{
-    AccountRecord, Action, Amount, ChainId, Nonce, RoleLists, SchemeSet, SignatureScheme,
+    AccountRecord, Action, Amount, ChainId, Nonce, RoleLists, SignatureScheme,
 };
 use std::fs;
 use tempfile::tempdir;
@@ -238,66 +238,43 @@ fn invalid_worker_settings_are_rejected_before_launch() {
         settings: Some(path.clone()),
         ..SimulatorConfig::default()
     };
-    // A network without SLH-BLAKE2s-128f, for the entry it refuses.
-    let params = ChainParams {
-        schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
-        ..default_config().params
-    };
-    for (entry, kind, message) in [
-        (
-            r#""single_key":1"#,
-            io::ErrorKind::InvalidData,
-            "expected a boolean",
-        ),
+    for (entry, message) in [
+        (r#""single_key":1"#, "expected a boolean"),
         (
             r#""scheme_probabilities":null"#,
-            io::ErrorKind::InvalidData,
             "expected a map of signature schemes",
         ),
         (
             r#""scheme_probabilities":[100,0,0,0]"#,
-            io::ErrorKind::InvalidData,
             "expected a map of signature schemes",
         ),
         (
             r#""scheme_probabilities":{}"#,
-            io::ErrorKind::InvalidData,
             "scheme_probabilities must sum to 100",
         ),
         (
             r#""scheme_probabilities":{"unknown":100}"#,
-            io::ErrorKind::InvalidData,
             "unknown signature scheme unknown",
         ),
         (
             r#""scheme_probabilities":{"SLH-BLAKE2s-128s":99}"#,
-            io::ErrorKind::InvalidData,
             "scheme_probabilities must sum to 100",
         ),
         (
             r#""scheme_probabilities":{"SLH-BLAKE2s-128s":101}"#,
-            io::ErrorKind::InvalidData,
             "scheme_probabilities must sum to 100",
         ),
         (
             r#""scheme_probabilities":{"SLH-BLAKE2s-128s":-1}"#,
-            io::ErrorKind::InvalidData,
             "expected u8",
         ),
         (
             r#""scheme_probabilities":{"SLH-BLAKE2s-128s":0.5}"#,
-            io::ErrorKind::InvalidData,
             "expected u8",
         ),
         (
             r#""scheme_probabilities":{"SLH-BLAKE2s-128s":0,"SLH-BLAKE2s-128s":100}"#,
-            io::ErrorKind::InvalidData,
             "duplicate signature scheme SLH-BLAKE2s-128s",
-        ),
-        (
-            r#""scheme_probabilities":{"SLH-BLAKE2s-128f":100}"#,
-            io::ErrorKind::InvalidInput,
-            "SLH-BLAKE2s-128f, which the network does not accept",
         ),
     ] {
         fs::write(
@@ -305,10 +282,11 @@ fn invalid_worker_settings_are_rejected_before_launch() {
             format!(r#"{{"active_accounts":2,"target_tps":1,{entry}}}"#),
         )
         .unwrap();
-        let Err(error) = Workload::new(&config, NetworkChoice::Devnet, params) else {
+        let Err(error) = Workload::new(&config, NetworkChoice::Devnet, default_config().params)
+        else {
             panic!("accepted invalid setting {entry}");
         };
-        assert_eq!(error.kind(), kind, "{entry}");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{entry}");
         assert!(error.to_string().contains(message), "{entry}: {error}");
     }
 }
@@ -316,7 +294,6 @@ fn invalid_worker_settings_are_rejected_before_launch() {
 #[test]
 fn growing_the_worker_set_checks_the_first_long_delay_cycle() {
     let mut params = default_config().params;
-    params.schemes = SchemeSet::single(SignatureScheme::SlhBlake2s128s);
     // At 0.0002 STRK per gas the first three workers can pay their fees.
     // Worker 3 also needs a cancellation, a second payment and an overdraft.
     let price = GasPrice(200_000_000_000_000);
@@ -371,7 +348,6 @@ fn weighted_workers_keep_their_scheme_on_growth_and_restart_and_sign_alone() {
     let sha = SignatureScheme::SlhDsaSha2_128f;
     let params = ChainParams {
         chain_id: ChainId::DEVNET,
-        schemes: SchemeSet::new(&[blake, sha]).unwrap(),
         ..default_config().params
     };
     let mut workload = Workload::new(&config, NetworkChoice::Devnet, params).unwrap();
@@ -419,6 +395,6 @@ fn weighted_workers_keep_their_scheme_on_growth_and_restart_and_sign_alone() {
     );
     payment
         .authorization
-        .verify_signatures(&payment.tx_hash(params.chain_id), params.schemes)
+        .verify_signatures(&payment.tx_hash(params.chain_id))
         .unwrap();
 }

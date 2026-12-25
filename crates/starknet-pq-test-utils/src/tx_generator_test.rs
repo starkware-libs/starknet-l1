@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use crate::{FAKE_NETWORK, FakeTxGenerator, MAX_FAKE_PRICE, MIN_FAKE_PRICE, funded_action_record};
 use starknet_pq_ledger_core::{
-    AccountPolicy, Action, Address, BoundedVec, Delay, GasPrice, Nonce, SchemeSet, SignatureScheme,
+    AccountPolicy, Action, Address, BoundedVec, Delay, GasPrice, Nonce, SignatureScheme,
     TransactionVersion, Triplet, TripletIndex, action_max_cost,
     inclusion_gas::upper_bound_with_signers,
 };
@@ -14,7 +14,7 @@ fn test_generated_transactions_are_authorized_and_funded_exactly() {
     for _ in 0..5 {
         let fake = generator.action_transaction();
         let body = &fake.transaction.body;
-        assert_eq!(body.check(SchemeSet::single(generator.scheme())), Ok(()));
+        assert_eq!(body.check(), Ok(()));
         assert_eq!(
             fake.transaction.authorization.sender()[0]
                 .public_key()
@@ -22,10 +22,9 @@ fn test_generated_transactions_are_authorized_and_funded_exactly() {
             body.sender
         );
         assert_eq!(
-            fake.transaction.authorization.verify_signatures(
-                &fake.transaction.tx_hash(FAKE_NETWORK),
-                SchemeSet::single(generator.scheme())
-            ),
+            fake.transaction
+                .authorization
+                .verify_signatures(&fake.transaction.tx_hash(FAKE_NETWORK)),
             Ok(())
         );
         assert_eq!(fake.sender_record.nonce, body.nonce);
@@ -59,7 +58,7 @@ fn test_accounts_sign_with_the_generators_scheme() {
         assert_eq!(tx.authorization.sender()[0].public_key().scheme(), scheme);
         assert_eq!(
             tx.authorization
-                .verify_signatures(&tx.tx_hash(FAKE_NETWORK), SchemeSet::single(scheme)),
+                .verify_signatures(&tx.tx_hash(FAKE_NETWORK)),
             Ok(())
         );
     }
@@ -83,7 +82,7 @@ fn test_generated_bodies_cover_the_documented_ranges() {
         prices.insert(body.price.0);
         assert_eq!(body.version, TransactionVersion::V1);
         assert_eq!(body.sender, account.address());
-        assert_eq!(body.check(SchemeSet::single(generator.scheme())), Ok(()));
+        assert_eq!(body.check(), Ok(()));
         assert!(
             (MIN_FAKE_PRICE..=MAX_FAKE_PRICE).contains(&body.price),
             "price {}",
@@ -180,10 +179,8 @@ fn test_a_guarded_account_with_watchtowers_sends_a_co_signed_transfer_funded_exa
     let body = generator.tx_body_with(&owner, Nonce(0), action);
     let both = owner.co_sign_action(body.clone(), &guardian);
     assert_eq!(
-        both.authorization.verify_signatures(
-            &both.tx_hash(FAKE_NETWORK),
-            SchemeSet::single(generator.scheme())
-        ),
+        both.authorization
+            .verify_signatures(&both.tx_hash(FAKE_NETWORK)),
         Ok(())
     );
     let co_signed = funded_action_record(&both).unwrap();
@@ -219,7 +216,7 @@ fn test_a_tx_body_with_a_chosen_action_keeps_it_and_draws_the_rest_in_range() {
             assert_eq!(body.sender, account.address());
             assert_eq!(body.nonce, Nonce(nonce));
             assert_eq!(&body.action, action);
-            assert_eq!(body.check(SchemeSet::single(generator.scheme())), Ok(()));
+            assert_eq!(body.check(), Ok(()));
             prices.insert(body.price.0);
         }
     }
@@ -238,10 +235,9 @@ fn test_a_tx_body_with_a_chosen_action_keeps_it_and_draws_the_rest_in_range() {
         watchtower.address()
     );
     assert_eq!(
-        signed.authorization.verify_signatures(
-            &signed.tx_hash(FAKE_NETWORK),
-            SchemeSet::single(generator.scheme())
-        ),
+        signed
+            .authorization
+            .verify_signatures(&signed.tx_hash(FAKE_NETWORK)),
         Ok(())
     );
 }
