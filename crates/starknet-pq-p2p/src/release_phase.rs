@@ -17,7 +17,7 @@ use crate::tx_execution::{
 };
 
 /// The least key: the head of the queue is the first row at or after it.
-const LEAST_KEY: DelayedTransferKey = DelayedTransferKey {
+pub(crate) const LEAST_KEY: DelayedTransferKey = DelayedTransferKey {
     release_time: 0,
     sequence_number: 0,
 };

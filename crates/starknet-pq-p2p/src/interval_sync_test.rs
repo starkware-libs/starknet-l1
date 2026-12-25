@@ -2,9 +2,11 @@
 //! chain with transactions and a proven chain over it, and the other, new, syncs from it.
 //! Every message one sends is handed to the other until neither has any left.
 
+use std::cell::Cell;
 use std::collections::HashMap;
-use std::iter::once;
+use std::iter::{once, successors};
 
+use proptest::prelude::*;
 use starknet_pq_ledger_core::{Amount, CancelCount, Delay, RoleLists};
 
 use crate::authorization_record::{AuthorizationRecord, KeyBits, SignerKeys};
@@ -42,7 +44,8 @@ use crate::release_outcome::{
     FinalRelease, ReleaseEffect, ReleaseListEntry, ReleaseOutcome, release_commitment,
 };
 use crate::storage::{
-    DelayedTransfer, DelayedTransferKey, MemoryStorage, StateRow, StateStorage, Storage, WriteOp,
+    AccountPolicyState, AccountRecord, DelayedTransfer, DelayedTransferKey, MemoryStorage,
+    StateRow, StateStorage, Storage, WatcherState, WriteOp,
 };
 use crate::transaction::Transaction;
 use crate::transaction::test_support::{
@@ -1374,10 +1377,7 @@ fn test_the_interval_state_reads_the_queue_through_the_rows_its_blocks_wrote() {
             .collect(),
     );
     // With no row written, the interval's state reads the node's.
-    let mut state = IntervalState {
-        base: &storage,
-        rows: std::collections::BTreeMap::new(),
-    };
+    let mut state = IntervalState::new(&storage);
     assert_eq!(
         state.first_delayed_transfer(queue_key(0, 0)),
         Some((queue_key(10, 0), queued_transfer(1)))
@@ -1386,17 +1386,18 @@ fn test_the_interval_state_reads_the_queue_through_the_rows_its_blocks_wrote() {
 
     // The interval's blocks delete the first two rows, write over the third, and add one
     // before it, one between the node's last two and one after them.
-    for row in [
-        StateRow::DelayedTransfer(queue_key(10, 0), None),
-        StateRow::DelayedTransfer(queue_key(10, 1), None),
-        StateRow::DelayedTransfer(queue_key(20, 2), Some(queued_transfer(13))),
-        StateRow::DelayedTransfer(queue_key(15, 4), Some(queued_transfer(5))),
-        StateRow::DelayedTransfer(queue_key(25, 5), Some(queued_transfer(6))),
-        StateRow::DelayedTransfer(queue_key(40, 6), Some(queued_transfer(7))),
-        StateRow::DelayedSequence(7),
-    ] {
-        state.rows.insert(row.key(), row);
-    }
+    state.add_block(
+        &[
+            StateRow::DelayedTransfer(queue_key(10, 0), None),
+            StateRow::DelayedTransfer(queue_key(10, 1), None),
+            StateRow::DelayedTransfer(queue_key(20, 2), Some(queued_transfer(13))),
+            StateRow::DelayedTransfer(queue_key(15, 4), Some(queued_transfer(5))),
+            StateRow::DelayedTransfer(queue_key(25, 5), Some(queued_transfer(6))),
+            StateRow::DelayedTransfer(queue_key(40, 6), Some(queued_transfer(7))),
+            StateRow::DelayedSequence(7),
+        ]
+        .map(WriteOp::PutStateRow),
+    );
     assert_eq!(state.next_delayed_sequence_number(), 7);
     let queue = [
         (queue_key(15, 4), queued_transfer(5)),
@@ -1420,6 +1421,123 @@ fn test_the_interval_state_reads_the_queue_through_the_rows_its_blocks_wrote() {
         state.first_delayed_transfer(queue_key(u64::MAX, u64::MAX)),
         None
     );
+}
+
+/// A node's state that counts the searches of its queue.
+struct CountingState {
+    storage: MemoryStorage,
+    num_queue_searches: Cell<usize>,
+}
+
+impl StateStorage for CountingState {
+    fn account(&self, address: Address) -> AccountRecord {
+        self.storage.account(address)
+    }
+
+    fn account_policy_state(&self, address: Address) -> Option<AccountPolicyState> {
+        self.storage.account_policy_state(address)
+    }
+
+    fn watcher(&self, address: Address) -> WatcherState {
+        self.storage.watcher(address)
+    }
+
+    fn first_delayed_transfer(
+        &self,
+        from: DelayedTransferKey,
+    ) -> Option<(DelayedTransferKey, DelayedTransfer)> {
+        self.num_queue_searches
+            .set(self.num_queue_searches.get() + 1);
+        self.storage.first_delayed_transfer(from)
+    }
+
+    fn next_delayed_sequence_number(&self) -> u64 {
+        self.storage.next_delayed_sequence_number()
+    }
+}
+
+/// The node's state holds the released rows until the interval is written, so without the start
+/// of the queue each block would read all of them.
+#[test]
+fn a_block_of_an_interval_reads_no_row_that_an_earlier_block_released() {
+    const NUM_BLOCKS: u64 = 10;
+    let mut storage = MemoryStorage::new();
+    storage.write(
+        (0..=NUM_BLOCKS)
+            .map(|index| {
+                StateRow::DelayedTransfer(queue_key(index, index), Some(queued_transfer(1)))
+            })
+            .map(WriteOp::PutStateRow)
+            .collect(),
+    );
+    let base = CountingState {
+        storage,
+        num_queue_searches: Cell::new(0),
+    };
+    let mut state = IntervalState::new(&base);
+    for released in 0..NUM_BLOCKS {
+        let key = queue_key(released, released);
+        state.add_block(&[WriteOp::PutStateRow(StateRow::DelayedTransfer(key, None))]);
+        assert_eq!(base.num_queue_searches.get(), 0, "block {released}");
+        assert_eq!(
+            state.first_delayed_transfer(queue_key(0, 0)),
+            Some((queue_key(released + 1, released + 1), queued_transfer(1)))
+        );
+        assert_eq!(base.num_queue_searches.replace(0), 1, "block {released}");
+    }
+}
+
+proptest! {
+    /// Differential: an interval's state reads the queue as a storage that took the same writes.
+    /// Each block releases rows from the front of the queue, then queues others.
+    #[test]
+    fn the_queue_of_an_interval_is_that_of_a_storage_with_its_blocks(
+        node_release_times in proptest::collection::vec(0..4_u64, 0..12),
+        blocks in proptest::collection::vec(
+            (0..5_usize, proptest::collection::vec(0..4_u64, 0..4)),
+            1..8,
+        ),
+    ) {
+        let mut sequence_numbers = 0..;
+        let mut queue_rows = |release_times: Vec<u64>| -> Vec<WriteOp> {
+            release_times
+                .into_iter()
+                .zip(&mut sequence_numbers)
+                .map(|(release_time, sequence_number)| {
+                    let key = queue_key(release_time, sequence_number);
+                    let tx_byte = u8::try_from(sequence_number).unwrap();
+                    StateRow::DelayedTransfer(key, Some(queued_transfer(tx_byte)))
+                })
+                .map(WriteOp::PutStateRow)
+                .collect()
+        };
+        let node_writes = queue_rows(node_release_times);
+        let [mut node, mut expected] = [MemoryStorage::new(), MemoryStorage::new()];
+        node.write(node_writes.clone());
+        expected.write(node_writes);
+        let mut state = IntervalState::new(&node);
+        for (num_released, release_times) in blocks {
+            let first_key = |from| expected.first_delayed_transfer(from).map(|(key, _)| key);
+            let released = successors(first_key(queue_key(0, 0)), |key| first_key(key.successor()?));
+            let writes: Vec<WriteOp> = released
+                .take(num_released)
+                .map(|key| WriteOp::PutStateRow(StateRow::DelayedTransfer(key, None)))
+                .chain(queue_rows(release_times))
+                .collect();
+            state.add_block(&writes);
+            expected.write(writes);
+            for release_time in 0..=4 {
+                for sequence_number in 0..=40 {
+                    let from = queue_key(release_time, sequence_number);
+                    prop_assert_eq!(
+                        state.first_delayed_transfer(from),
+                        expected.first_delayed_transfer(from),
+                        "from {:?}", from
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// The lister with a proven chain of two ranges, which end at its blocks 1 and 3.

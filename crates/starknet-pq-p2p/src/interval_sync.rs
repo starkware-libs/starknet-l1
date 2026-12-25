@@ -45,6 +45,7 @@ use crate::proof_check::ProofCheckId;
 use crate::proven_ranges_reply::{ListedRange, ProvenRangesReply};
 use crate::range_digests_reply::RangeDigestsReply;
 use crate::release_outcome::ReleaseListEntry;
+use crate::release_phase::LEAST_KEY;
 use crate::rules::ConsensusRules;
 use crate::signature_type::SignatureTypeTotals;
 use crate::storage::{
@@ -260,9 +261,52 @@ enum IntervalEnd {
 /// over the node's state.
 struct IntervalState<'a, S> {
     base: &'a S,
-    /// In key order, so that the rows of the queue of delayed transfers are read in the
-    /// queue's order.
-    rows: BTreeMap<StateRowKey, StateRow>,
+    /// The rows the blocks wrote, without those of the queue of delayed transfers.
+    rows: HashMap<StateRowKey, StateRow>,
+    /// The delayed transfers that the blocks queued and that still wait.
+    queued: BTreeMap<DelayedTransferKey, DelayedTransfer>,
+    /// The blocks released every row of the node's queue before this key, and none from it on: a
+    /// block releases transfers from the front of the queue and leaves none between them.
+    base_queue_start: DelayedTransferKey,
+}
+
+impl<'a, S: StateStorage> IntervalState<'a, S> {
+    /// The state before the interval's first block: the node's.
+    fn new(base: &'a S) -> Self {
+        Self {
+            base,
+            rows: HashMap::new(),
+            queued: BTreeMap::new(),
+            base_queue_start: LEAST_KEY,
+        }
+    }
+
+    /// Adds the state rows among `writes`, those of the interval's next block.
+    fn add_block(&mut self, writes: &[WriteOp]) {
+        for write in writes {
+            let WriteOp::PutStateRow(row) = write else {
+                continue;
+            };
+            match row {
+                StateRow::DelayedTransfer(key, Some(delayed_transfer)) => {
+                    self.queued.insert(*key, delayed_transfer.clone());
+                }
+                StateRow::DelayedTransfer(key, None) => {
+                    self.queued.remove(key);
+                    let next_key = key
+                        .successor()
+                        .expect("the sequence number of a row is below u64::MAX");
+                    self.base_queue_start = self.base_queue_start.max(next_key);
+                }
+                StateRow::Account(..)
+                | StateRow::AccountPolicyState(..)
+                | StateRow::DelayedSequence(_)
+                | StateRow::Watcher(..) => {
+                    self.rows.insert(row.key(), row.clone());
+                }
+            }
+        }
+    }
 }
 
 impl<S: StateStorage> StateStorage for IntervalState<'_, S> {
@@ -291,38 +335,17 @@ impl<S: StateStorage> StateStorage for IntervalState<'_, S> {
         &self,
         from: DelayedTransferKey,
     ) -> Option<(DelayedTransferKey, DelayedTransfer)> {
-        // The first row the interval's blocks wrote at or after `from` and left in the queue.
-        let first_written = self
-            .rows
-            .range(StateRowKey::DelayedTransfer(from)..)
-            .map_while(|(_, row)| match row {
-                StateRow::DelayedTransfer(key, delayed_transfer) => Some((key, delayed_transfer)),
-                _ => None,
-            })
-            .find_map(|(key, delayed_transfer)| Some((*key, delayed_transfer.clone()?)));
-        // The first row of the node's state at or after `from` that the interval's blocks
-        // neither deleted nor wrote over: a row they wrote is read above.
-        let mut base_from = Some(from);
-        let mut first_at_base = None;
-        while let Some(next_from) = base_from {
-            let Some((key, delayed_transfer)) = self.base.first_delayed_transfer(next_from) else {
-                break;
-            };
-            if self.rows.contains_key(&StateRowKey::DelayedTransfer(key)) {
-                base_from = key.successor();
-            } else {
-                first_at_base = Some((key, delayed_transfer));
-                break;
-            }
+        let first_at_base = self
+            .base
+            .first_delayed_transfer(from.max(self.base_queue_start));
+        if let Some((key, delayed_transfer)) = self.queued.range(from..).next()
+            && first_at_base
+                .as_ref()
+                .is_none_or(|(base_key, _)| key <= base_key)
+        {
+            return Some((*key, delayed_transfer.clone()));
         }
-        match (first_written, first_at_base) {
-            (Some(written), Some(at_base)) => Some(if written.0 < at_base.0 {
-                written
-            } else {
-                at_base
-            }),
-            (written, at_base) => written.or(at_base),
-        }
+        first_at_base
     }
 
     fn next_delayed_sequence_number(&self) -> u64 {
@@ -1184,10 +1207,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         // the state before it. So the blocks are executed before the ranges are derived, and
         // the state they reach is kept until the interval is written. Borrow the bodies so
         // the interval holds each only once while it waits for the verdict.
-        let mut state = IntervalState {
-            base: &self.storage,
-            rows: BTreeMap::new(),
-        };
+        let mut state = IntervalState::new(&self.storage);
         let mut executor = Executor::new(self.config.account_cache_size);
         let mut block_writes: Vec<Vec<WriteOp>> = Vec::with_capacity(sync.blocks.len());
         let mut block_releases: Vec<Vec<ReleaseListEntry>> = Vec::with_capacity(sync.blocks.len());
@@ -1252,11 +1272,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     },
                 )?;
             }
-            for write in &applied.writes {
-                if let WriteOp::PutStateRow(row) = write {
-                    state.rows.insert(row.key(), row.clone());
-                }
-            }
+            state.add_block(&applied.writes);
             block_writes.push(applied.writes);
             block_releases.push(applied.releases);
             signature_type_totals.add(&applied.signature_type_totals);

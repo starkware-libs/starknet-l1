@@ -3396,7 +3396,9 @@ what its peers list, over blocks it already holds and verified by their signatur
    each range.
 3. Fetch covered transactions as bodies, each of which must hash to the transaction hash its block's list names, and the rest whole.
 4. Execute the interval's blocks in memory, running the authorization check (8.3) and collecting the entries.
-   Nothing is written, relayed or served.
+   Nothing is written, relayed or served. The node's state still holds the delayed transfers that the
+   interval's blocks released, always from the front of the queue, so the node remembers up to where, and a
+   block does not step over them again.
 5. Fold the entries into range digests onto the output the node holds, and verify the reply's proof.
 6. It verifies: write the interval's state, its records and the proof in one write. It fails: discard the
    interval, disconnect the peer that sent the reply, and ask another. With no peer left, fetch the signatures.

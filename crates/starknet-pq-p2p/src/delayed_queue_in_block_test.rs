@@ -5,6 +5,7 @@ use starknet_pq_ledger_core::{Amount, CancelCount, Transfer, Transfers};
 
 use crate::delayed_queue_in_block::{DelayedQueueError, DelayedQueueInBlock};
 use crate::hash::{Address, Digest, TxHash};
+use crate::release_phase::LEAST_KEY;
 use crate::storage::{
     DelayedTransfer, DelayedTransferKey, MemoryStorage, StateRow, StateStorage, Storage, WriteOp,
 };
@@ -15,9 +16,6 @@ const fn key(release_time: u64, sequence_number: u64) -> DelayedTransferKey {
         sequence_number,
     }
 }
-
-/// The least key: a read from it gives the head of the queue.
-const LEAST_KEY: DelayedTransferKey = key(0, 0);
 
 /// A transfer of 500 that the account of `sender_byte` requested, which waits.
 fn transfer(sender_byte: u8) -> DelayedTransfer {

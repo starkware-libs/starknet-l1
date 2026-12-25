@@ -158,6 +158,9 @@ impl DelayedQueueInBlock {
     }
 
     /// Deletes the row under `key`. On an error nothing is written.
+    ///
+    /// Only the release phase deletes rows, from the front of the queue and none between two that
+    /// stay: the state of an interval synced from proofs relies on it.
     pub(crate) fn delete(
         &mut self,
         key: DelayedTransferKey,
