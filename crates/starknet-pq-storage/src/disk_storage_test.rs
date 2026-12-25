@@ -2,6 +2,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use proptest::prelude::*;
 use starknet_pq_p2p::storage::{BlockStatus, BlockTx, MemoryStorage, WriteOp};
+use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use tempfile::TempDir;
 
 use super::*;
@@ -10,8 +11,9 @@ use crate::disk_storage::disk_storage_test_support::{
 };
 use crate::redb_storage::RedbStorage;
 use crate::redb_storage::redb_storage_test::{
-    NUM_PROPERTY_CASES, block, contents, copy_of, listed_entry, proven_chain_writes,
-    proven_contents, signed_tx, store_block, transaction, writes,
+    NUM_PROPERTY_CASES, block, contents, copy_of, generated_prune_op, listed_entry,
+    proven_chain_writes, proven_contents, prunable_reads, prunable_store, signed_tx, store_block,
+    transaction, writes,
 };
 use crate::rocks_storage::RocksStorage;
 
@@ -70,6 +72,16 @@ impl EveryStorage {
             (contents(&self.rocks), proven_contents(&self.rocks)),
             expected
         );
+        assert_eq!(every_row(&self.rocks), every_row(&self.redb));
+    }
+
+    /// Checks that every storage reads the same of `entries` and of the blocks `block_hashes`,
+    /// what a pruning pass deletes and what it must leave, and that the engines hold the same
+    /// rows.
+    fn assert_same_prunable(&self, entries: &[TxListEntry], block_hashes: &[BlockHash]) {
+        let expected = prunable_reads(&self.in_memory, entries, block_hashes);
+        assert_eq!(prunable_reads(&self.redb, entries, block_hashes), expected);
+        assert_eq!(prunable_reads(&self.rocks, entries, block_hashes), expected);
         assert_eq!(every_row(&self.rocks), every_row(&self.redb));
     }
 }
@@ -215,6 +227,36 @@ fn any_writes_leave_every_storage_the_same() {
         let EveryStorage { in_memory, redb, rocks } = storages;
         drop((redb, rocks));
         EveryStorage::open(&directory, in_memory).assert_same();
+    });
+}
+
+/// Differential: any pruning ops over a few stored blocks and transactions, the rows of a block
+/// or not, there or not, leave the same rows in every engine's database, which reads as the
+/// memory storage does, also once reopened.
+#[test]
+fn any_pruning_ops_leave_every_storage_the_same() {
+    let (block_hashes, entries, stored_ops) = prunable_store();
+    let ops_of_a_write = proptest::collection::vec(generated_prune_op(), 1..4);
+    proptest!(ProptestConfig::with_cases(NUM_PROPERTY_CASES), |(
+        generated_writes in proptest::collection::vec(ops_of_a_write, 1..6),
+    )| {
+        let directory = TempDir::new().unwrap();
+        let mut storages = EveryStorage::open(&directory, MemoryStorage::new());
+        storages.write(stored_ops.clone());
+        // Every entry of the store is held but the last, which no block lists.
+        let held: Vec<bool> = entries
+            .iter()
+            .map(|entry| storages.in_memory.has_entry(entry))
+            .collect();
+        prop_assert_eq!(held, vec![true, true, true, true, true, false]);
+        storages.assert_same_prunable(&entries, &block_hashes);
+        for ops in generated_writes {
+            storages.write(ops);
+            storages.assert_same_prunable(&entries, &block_hashes);
+        }
+        let EveryStorage { in_memory, redb, rocks } = storages;
+        drop((redb, rocks));
+        EveryStorage::open(&directory, in_memory).assert_same_prunable(&entries, &block_hashes);
     });
 }
 

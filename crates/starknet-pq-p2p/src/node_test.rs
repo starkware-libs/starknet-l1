@@ -35,8 +35,8 @@ use crate::rules::test_support::rules;
 use crate::scheme_set::SchemeSet;
 use crate::signature_type::{SignatureTypeTotals, TypeTotals};
 use crate::storage::{
-    BlockTx, BlockUndo, DelayedTransfer, DelayedTransferKey, MemoryStorage, StateStorage,
-    WatcherState,
+    BlockTx, BlockUndo, DelayedTransfer, DelayedTransferKey, MemoryStorage, PruneFloors,
+    PruneLeftover, StateStorage, WatcherState,
 };
 use crate::transaction::size_bytes;
 use crate::transaction::test_support::{
@@ -3755,6 +3755,13 @@ impl Storage for CountingStorage {
     }
     fn chain_proof(&self) -> Option<ChainProof> {
         self.inner.chain_proof()
+    }
+    fn prune_floors(&self) -> PruneFloors {
+        self.inner.prune_floors()
+    }
+
+    fn prune_leftover(&self) -> Option<PruneLeftover> {
+        self.inner.prune_leftover()
     }
 }
 

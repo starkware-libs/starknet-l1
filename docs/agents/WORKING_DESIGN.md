@@ -1969,7 +1969,8 @@ Principles:
 A key-value store with one table (column family) per row below. Writes of one event go in a single atomic write:
 after a crash it is there whole or not at all, and no write is there without those before it. The write is one
 transaction in redb and one batch in RocksDB, synced before the node goes on, except that on redb a write of peer
-scores alone is left unsynced.
+scores alone, or one that only deletes pruned rows and stores how far pruning got, is left unsynced: a crash
+loses such a write whole, and the next batch deletes the same rows again.
 
 Pool membership and pending blocks stay in memory. Every list entry in a stored
 block has both a body and an entry for its signer keys, even after a crash.
@@ -1987,7 +1988,7 @@ the format marker alone tells one layout from another.
 | `block_txs` | `block_hash` → `List[tx_entry]` | Ordered hashes and public keys for the block's copies (item 35). The node can recompute and serve the commitment after replacing signatures. | E3 |
 | `tx_blocks` | `tx_hash` → set of `(block_hash, position)` | Reverse index of `block_txs` with the zero-based `u32` position on each fork. | E3 |
 | `main_chain` | `height` → `block_hash` | The current chain. | E4, E5 |
-| `chain_meta` | key → value | `head` (hash, height, total work). `latest_chain_proof`: the node's latest chain proof (8.4). | E4, E5; the chain proof when the proven chain changes (8.4 to 8.6) |
+| `chain_meta` | key → value | `head` (hash, height, total work). `latest_chain_proof`: the node's latest chain proof (8.4). `prune_floors`: the heights below which the undo records and the lists of transactions of the current chain's blocks were deleted, two little-endian `u64`s, the undo records' then the lists'; no row reads as height 1 for both. `prune_leftover`: what is still to delete of the last block whose list went, when its transactions go in more than one write: the block's hash, the position of the first entry left (a little-endian `u32`), then a `u32` count and each entry left, its hash with its keys as in `block_txs`; no row when nothing is left. The storage takes the writes that delete them and set both rows; no node writes them yet. | E4, E5; the chain proof when the proven chain changes (8.4 to 8.6) |
 | `accounts` | address → (balance, nonce, waiting fees) | A 16-byte balance, an eight-byte nonce and 16 bytes of waiting fees (item 29). A missing row reads as zero for all three. | E4, E5 |
 | `account_policy_states` | address → `AccountPolicyState` | Full policy, cancellation count and optional pending change. Missing selects the initial policy (item 31). | E4, E5 |
 | `delayed_transfers` | `(release time, sequence number)` → `(tx hash, sender, requested at, cancel count, fee, records paid for, List[transfer])` | The queue of delayed transfers (4.2), written when a transfer comes to wait and read, deleted and rewritten by the release phase of a block (item 30), both when the node connects a block (`Executor::apply_block`). The key is 16 bytes, the release time then the sequence number, each a big-endian `u64`, so the order of the table is the order of the queue: by release time, then by the order the transfers were queued in. The row: the hash of the transaction that requested the transfer, its sender, the timestamp of the block that included the request and the sender's cancel count at the request as `u64`s, the fee the request paid in 16 bytes, the number of recipient records it paid to create in one byte, then the transfers as a transaction carries them (146 bytes for one recipient). More records paid for than transfers does not decode. Read in key order: the first row at or after a key. State after `chain_meta.head`, changed only together with the head. | E4, E5 |

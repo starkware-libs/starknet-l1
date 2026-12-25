@@ -326,12 +326,80 @@ pub enum WriteOp {
     PutChainProof { chain_proof: ChainProof },
     /// Deletes the node's latest chain proof, if it holds one.
     DeleteChainProof,
+    /// Deletes what a node no longer keeps of a block of the current chain that is past a
+    /// cut-off of its retention. A row that is not there is skipped. Losing a write of the
+    /// pruning pass to a crash loses nothing: where the pass got is written with it, so the
+    /// pass runs again.
+    PruneBlock {
+        block_hash: BlockHash,
+        /// Whether `block_undo[block_hash]` goes.
+        undo: bool,
+        /// Whether `block_txs[block_hash]`, the block's list of transactions, goes. The
+        /// transactions go by [`WriteOp::PruneTxs`], in this write or in later ones.
+        list: bool,
+    },
+    /// Deletes some transactions of a block whose list of transactions went: a piece of the
+    /// block. A row that is not there is skipped.
+    PruneTxs {
+        block_hash: BlockHash,
+        /// The position in the block's list of the first of `listed`.
+        first_position: u32,
+        /// Entries of the block's list, in block order from `first_position`: the entry of
+        /// `tx_blocks` that says each is in this block at its position goes.
+        listed: Vec<TxHash>,
+        /// The entries whose row of `txs` goes, the signatures or the mark of a proof: those
+        /// of this piece that no other stored block lists with the same keys.
+        entries: Vec<TxListEntry>,
+        /// The transactions whose body goes: those of `listed` that no other stored block
+        /// lists, with any keys.
+        bodies: Vec<TxHash>,
+    },
+    /// Stores the heights below which the pruning pass has been over the current chain.
+    SetPruneFloors { floors: PruneFloors },
+    /// Stores what the pruning pass left of the last block it took the list of, in place of
+    /// what it left before; `None` when it left nothing.
+    SetPruneLeftover { leftover: Option<PruneLeftover> },
+}
+
+/// How far the pruning pass got: every block of the current chain below a height, but genesis,
+/// was pruned of that kind of data. Both start at height 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PruneFloors {
+    /// Undo records are gone below this height.
+    pub undo: Height,
+    /// Transaction lists are gone below this height, and so are the transactions' rows, but
+    /// those of [`PruneLeftover`] and those another stored block still lists
+    /// ([`WriteOp::PruneTxs`]).
+    pub bodies: Height,
+}
+
+impl Default for PruneFloors {
+    fn default() -> Self {
+        Self {
+            undo: Height(1),
+            bodies: Height(1),
+        }
+    }
+}
+
+/// What the pruning pass left of a block it deleted in part: the block's list of transactions
+/// is gone, and these entries of it are still to go, with the transactions' rows. The block
+/// is the last one below the bodies' floor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PruneLeftover {
+    pub block_hash: BlockHash,
+    /// The position in the block's list of the first of `listed`.
+    pub first_position: u32,
+    /// The entries of the block's list from `first_position` to its end, in block order, with
+    /// their keys: the list that named the rows of `txs` is gone.
+    pub listed: Vec<TxListEntry>,
 }
 
 impl WriteOp {
     /// Whether this operation requires a persistent store to sync the whole batch.
-    /// Only peer scores can wait for a later sync. A disconnect drops the affected ranges,
-    /// records, checkpoints and chain proof, but proven marks stay with their entries (§8.6).
+    /// Only peer scores and the pruning pass can wait for a later sync. A disconnect drops the
+    /// affected ranges, records, checkpoints and chain proof, but proven marks stay with their
+    /// entries (§8.6).
     /// `PutTx` syncs restored signatures because the node has no recovery pass to fetch them
     /// again after a crash.
     pub const fn must_survive_a_crash(&self) -> bool {
@@ -360,6 +428,11 @@ impl WriteOp {
             | Self::DeleteCheckpoint { .. }
             | Self::PutChainProof { .. }
             | Self::DeleteChainProof => true,
+            // Losing a pruning write loses nothing: the floors are in it, so the pass runs again.
+            Self::PruneBlock { .. }
+            | Self::PruneTxs { .. }
+            | Self::SetPruneFloors { .. }
+            | Self::SetPruneLeftover { .. } => false,
         }
     }
 }
@@ -552,10 +625,18 @@ pub trait Storage: StateStorage {
 
     /// The node's latest chain proof, if it holds one (design §8.4).
     fn chain_proof(&self) -> Option<ChainProof>;
+
+    /// How far the pruning pass got; the start for a node that never pruned.
+    fn prune_floors(&self) -> PruneFloors;
+
+    /// What the pruning pass left of the last block it took the list of; `None` when it left
+    /// nothing.
+    fn prune_leftover(&self) -> Option<PruneLeftover>;
 }
 
-/// The tables in process memory. Lost on exit.
-#[derive(Debug, Default)]
+/// The tables in process memory. Lost on exit. Two are equal when every table holds the same
+/// rows.
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct MemoryStorage {
     tx_bodies: HashMap<TxHash, TxBody>,
     txs: BTreeMap<[u8; 2 * DIGEST_BYTES], StoredAuthorization>,
@@ -580,6 +661,8 @@ pub struct MemoryStorage {
     block_releases: HashMap<BlockHash, Vec<ReleaseListEntry>>,
     transfer_status: BTreeMap<(TxHash, BlockHash), TransferStatusEntry>,
     peer_scores: HashMap<IpAddr, u8>,
+    prune_floors: PruneFloors,
+    prune_leftover: Option<PruneLeftover>,
 }
 
 impl MemoryStorage {
@@ -856,6 +939,46 @@ impl Storage for MemoryStorage {
                 WriteOp::DeleteChainProof => {
                     self.chain_proof = None;
                 }
+                WriteOp::PruneBlock {
+                    block_hash,
+                    undo,
+                    list,
+                } => {
+                    if undo {
+                        self.block_undo.remove(&block_hash);
+                    }
+                    if list {
+                        self.block_txs.remove(&block_hash);
+                    }
+                }
+                WriteOp::PruneTxs {
+                    block_hash,
+                    first_position,
+                    listed,
+                    entries,
+                    bodies,
+                } => {
+                    for (position, tx_hash) in (first_position..).zip(listed) {
+                        if let Some(blocks) = self.tx_blocks.get_mut(&tx_hash) {
+                            blocks.remove(&(block_hash, position));
+                            if blocks.is_empty() {
+                                self.tx_blocks.remove(&tx_hash);
+                            }
+                        }
+                    }
+                    for entry in entries {
+                        self.txs.remove(&entry.storage_key());
+                    }
+                    for tx_hash in bodies {
+                        self.tx_bodies.remove(&tx_hash);
+                    }
+                }
+                WriteOp::SetPruneFloors { floors } => {
+                    self.prune_floors = floors;
+                }
+                WriteOp::SetPruneLeftover { leftover } => {
+                    self.prune_leftover = leftover;
+                }
             }
         }
     }
@@ -973,6 +1096,14 @@ impl Storage for MemoryStorage {
 
     fn chain_proof(&self) -> Option<ChainProof> {
         self.chain_proof.clone()
+    }
+
+    fn prune_floors(&self) -> PruneFloors {
+        self.prune_floors
+    }
+
+    fn prune_leftover(&self) -> Option<PruneLeftover> {
+        self.prune_leftover.clone()
     }
 }
 

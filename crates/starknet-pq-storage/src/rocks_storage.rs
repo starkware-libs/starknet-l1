@@ -48,8 +48,8 @@ use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::proven_range::ProvenRange;
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::storage::{
-    BlockBody, BlockUndo, ChainHead, StateRow, StateStorage, Storage, StoredAuthorization,
-    StoredHeader, WriteOp,
+    BlockBody, BlockUndo, ChainHead, PruneFloors, PruneLeftover, StateRow, StateStorage, Storage,
+    StoredAuthorization, StoredHeader, WriteOp,
 };
 use starknet_pq_p2p::transfer_status::TransferStatusEntry;
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
@@ -65,14 +65,16 @@ use crate::table_names::{
     ACCOUNT_POLICY_STATES, ACCOUNTS, AUX_POWS, BLOCK_RECORDS, BLOCK_RELEASES, BLOCK_SIGNER_KEYS,
     BLOCK_TXS, BLOCK_UNDO, CHAIN_META, CHECKPOINTS, DELAYED_META, DELAYED_TRANSFERS,
     FORMAT_VERSION_KEY, HEAD_KEY, HEADERS, LATEST_CHAIN_PROOF_KEY, MAIN_CHAIN, NETWORK_PARAMS_KEY,
-    NEXT_SEQUENCE_NUMBER_KEY, PEER_SCORES, PROVEN_RANGES, TABLES, TRANSFER_STATUS, TX_BLOCKS,
-    TX_BODIES, TXS, WATCHER_HISTORY,
+    NEXT_SEQUENCE_NUMBER_KEY, PEER_SCORES, PROVEN_RANGES, PRUNE_FLOORS_KEY, PRUNE_LEFTOVER_KEY,
+    TABLES, TRANSFER_STATUS, TX_BLOCKS, TX_BODIES, TXS, WATCHER_HISTORY,
 };
 use crate::table_rows::{
     decode_account, decode_block_records, decode_block_releases, decode_block_signer_keys,
-    decode_block_undo, decode_chain_head, decode_stored_header, decode_tx_list, encode_account,
-    encode_authorization, encode_block_records, encode_block_releases, encode_block_signer_keys,
-    encode_block_undo, encode_chain_head, encode_stored_header, encode_tx_list, score_key,
+    decode_block_undo, decode_chain_head, decode_prune_floors, decode_prune_leftover,
+    decode_stored_header, decode_tx_list, encode_account, encode_authorization,
+    encode_block_records, encode_block_releases, encode_block_signer_keys, encode_block_undo,
+    encode_chain_head, encode_prune_floors, encode_prune_leftover, encode_stored_header,
+    encode_tx_list, score_key,
 };
 
 /// The file that says which of its files a RocksDB database is made of. It is there from the
@@ -473,6 +475,21 @@ impl Storage for RocksStorage {
         heights
     }
 
+    fn prune_floors(&self) -> PruneFloors {
+        // No row is the start, where a node that never pruned is: that is the rule, and no
+        // substitute for a missing value.
+        self.row(CHAIN_META, PRUNE_FLOORS_KEY.as_bytes(), decode_prune_floors)
+            .unwrap_or_default()
+    }
+
+    fn prune_leftover(&self) -> Option<PruneLeftover> {
+        self.row(
+            CHAIN_META,
+            PRUNE_LEFTOVER_KEY.as_bytes(),
+            decode_prune_leftover,
+        )
+    }
+
     fn chain_proof(&self) -> Option<ChainProof> {
         self.row(
             CHAIN_META,
@@ -695,6 +712,52 @@ impl<'a> PendingWrite<'a> {
             WriteOp::DeleteChainProof => {
                 self.remove(CHAIN_META, LATEST_CHAIN_PROOF_KEY.as_bytes());
             }
+            WriteOp::PruneBlock {
+                block_hash,
+                undo,
+                list,
+            } => {
+                // A row that is not there is no change: an earlier pass, or a reorg, took it.
+                if undo {
+                    self.remove(BLOCK_UNDO, block_hash.as_bytes());
+                }
+                if list {
+                    self.remove(BLOCK_TXS, block_hash.as_bytes());
+                }
+            }
+            WriteOp::PruneTxs {
+                block_hash,
+                first_position,
+                listed,
+                entries,
+                bodies,
+            } => {
+                // A row that is not there is no change, as above.
+                for (position, tx_hash) in (first_position..).zip(listed) {
+                    self.remove(TX_BLOCKS, &tx_block_key(tx_hash, block_hash, position));
+                }
+                for entry in entries {
+                    self.remove(TXS, &entry.storage_key());
+                }
+                for tx_hash in bodies {
+                    self.remove(TX_BODIES, tx_hash.as_bytes());
+                }
+            }
+            WriteOp::SetPruneFloors { floors } => {
+                self.insert(
+                    CHAIN_META,
+                    PRUNE_FLOORS_KEY.as_bytes(),
+                    encode_prune_floors(floors),
+                );
+            }
+            WriteOp::SetPruneLeftover { leftover } => match leftover {
+                Some(leftover) => self.insert(
+                    CHAIN_META,
+                    PRUNE_LEFTOVER_KEY.as_bytes(),
+                    encode_prune_leftover(&leftover),
+                ),
+                None => self.remove(CHAIN_META, PRUNE_LEFTOVER_KEY.as_bytes()),
+            },
         }
         Ok(())
     }
@@ -771,8 +834,9 @@ impl<'a> PendingWrite<'a> {
     }
 
     /// Applies every change at once and syncs them to disk. The only place that writes to the
-    /// database. A write of peer scores alone is synced too: the sync is what keeps the writes in
-    /// order, as the pages of an unsynced log may reach the disk in any order.
+    /// database. A write of peer scores alone, or of the pruning pass alone, is synced too: the
+    /// sync is what keeps the writes in order, as the pages of an unsynced log may reach the disk
+    /// in any order.
     fn commit(self) -> Result<(), rocksdb::Error> {
         let Self { storage, changes } = self;
         let mut batch = WriteBatch::default();

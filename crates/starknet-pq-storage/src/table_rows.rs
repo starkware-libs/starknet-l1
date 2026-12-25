@@ -16,7 +16,8 @@ use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::hash::{Address, BlockHash};
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::storage::{
-    BlockStatus, BlockUndo, ChainHead, StateRow, StoredAuthorization, StoredHeader,
+    BlockStatus, BlockUndo, ChainHead, PruneFloors, PruneLeftover, StateRow, StoredAuthorization,
+    StoredHeader,
 };
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_p2p::units::Height;
@@ -119,6 +120,47 @@ pub(crate) fn decode_proven_mark(bytes: &[u8]) -> Result<Option<BlockHash>, Deco
             remaining: 0,
         }),
     }
+}
+
+/// The `chain_meta` row of the pruning pass's floors: the height below which undo records are
+/// gone, then the one below which bodies are, each as a height encodes.
+pub fn encode_prune_floors(floors: PruneFloors) -> Vec<u8> {
+    let PruneFloors { undo, bodies } = floors;
+    let mut out = undo.encode();
+    bodies.encode_to(&mut out);
+    out
+}
+
+pub fn decode_prune_floors(reader: &mut Reader<'_>) -> Result<PruneFloors, DecodeError> {
+    Ok(PruneFloors {
+        undo: Height::decode_from(reader)?,
+        bodies: Height::decode_from(reader)?,
+    })
+}
+
+/// The `chain_meta` row of what the pruning pass left of a block: the block's hash, the
+/// position of the first entry left as a little-endian `u32`, then a `u32` count and each
+/// entry left as a `block_txs` row holds one, in block order.
+pub fn encode_prune_leftover(leftover: &PruneLeftover) -> Vec<u8> {
+    let PruneLeftover {
+        block_hash,
+        first_position,
+        listed,
+    } = leftover;
+    let mut out = block_hash.encode();
+    out.extend_from_slice(&first_position.to_le_bytes());
+    encode_list(listed, &mut out);
+    out
+}
+
+pub fn decode_prune_leftover(reader: &mut Reader<'_>) -> Result<PruneLeftover, DecodeError> {
+    Ok(PruneLeftover {
+        block_hash: BlockHash::decode_from(reader)?,
+        first_position: reader.read_u32()?,
+        // The row was written by this process from a stored block's list: the input bounds
+        // the count.
+        listed: decode_list(reader, "pruning leftover", usize::MAX)?,
+    })
 }
 
 /// A `block_txs` row: a `u32` count, then each entry of the block's transaction list, in block

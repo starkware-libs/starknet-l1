@@ -13,7 +13,8 @@ use tempfile::TempDir;
 use super::*;
 use crate::disk_storage::disk_storage_test_support::{TableRows, TestStorage, every_row, open};
 use crate::redb_storage::redb_storage_test::{
-    block, proven_chain_writes, signed_tx, store_block, transaction, writes,
+    block, floors, leftover_from, pieces_of, proven_chain_writes, prunable_reads,
+    prune_whole_block, signed_tx, store_block, stored_chain, transaction, writes,
 };
 
 impl TestStorage for RocksStorage {
@@ -129,6 +130,47 @@ fn a_damaged_log_opens_at_the_last_whole_write_after_one_table_left_the_log() {
     storage.database.flush_cf(storage.table(TXS)).unwrap();
     assert_eq!(log_files(&directory).len(), 2);
     check_damaged_logs(&directory, &mut storage, last_writes);
+}
+
+/// A piece of a block the pruning pass takes is a write like any other, in every table or in
+/// none: a crash that cuts the log inside one leaves the piece before it whole, with what it
+/// left to do.
+#[test]
+fn a_damaged_log_opens_at_the_last_whole_piece_of_a_pruned_block() {
+    let (directory, mut storage, blocks) = stored_chain::<RocksStorage>(1, 3);
+    check_damaged_logs(&directory, &mut storage, pieces_of(&blocks[1]).into());
+}
+
+/// A pruning write is synced like every write, so a process killed between the pieces of a block
+/// leaves the first piece, and the storage opened on its files takes the rest: it then holds
+/// the same rows as one the block was pruned from in a single write.
+#[test]
+fn a_kill_between_the_pieces_of_a_pruned_block_keeps_the_first_piece_and_what_it_left() {
+    let (directory, mut killed, blocks) = stored_chain::<RocksStorage>(1, 3);
+    let (_whole_directory, mut whole, _) = stored_chain::<RocksStorage>(1, 3);
+    let first = &blocks[1];
+    let block_hashes = [blocks[0].block_hash, first.block_hash];
+    let [first_piece, second_piece] = pieces_of(first);
+
+    killed.write(first_piece);
+    let files_left = copy_of_files(&directory);
+    let mut reopened = open::<RocksStorage>(&files_left);
+    assert_eq!(
+        prunable_reads(&reopened, &first.entries, &block_hashes),
+        prunable_reads(&killed, &first.entries, &block_hashes)
+    );
+    assert_eq!(reopened.prune_leftover(), Some(leftover_from(first, 1)));
+    assert_eq!(reopened.block_txs(first.block_hash), None);
+    assert!(!reopened.has_entry(&first.entries[0]));
+    assert!(reopened.has_entry(&first.entries[1]));
+
+    reopened.write(second_piece);
+    let moved_floors = WriteOp::SetPruneFloors {
+        floors: floors(2, 2),
+    };
+    whole.write([prune_whole_block(first), vec![moved_floors]].concat());
+    assert_eq!(reopened.prune_leftover(), None);
+    assert_eq!(every_row(&reopened), every_row(&whole));
 }
 
 /// Gives `writes` to `storage`, in `directory`, then opens copies of its files with the newest

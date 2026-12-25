@@ -2,7 +2,8 @@
 //!
 //! One [`Storage::write`] call is one redb write transaction, so it is applied whole or not at
 //! all, also across a crash. A write that changes the chain or the execution state is synced to
-//! disk before the call returns. Peer scores can wait until the next synced write.
+//! disk before the call returns. Peer scores can wait until the next synced write, and so can a
+//! write of the pruning pass alone: its floors are in it, so a pass that a crash loses runs again.
 //! Unconfirmed pool transactions never need a disk write.
 //!
 //! The trait's reads and writes are infallible. A failure of the file or a row that does not
@@ -28,8 +29,8 @@ use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::proven_range::ProvenRange;
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::storage::{
-    BlockBody, BlockUndo, ChainHead, StateRow, StateStorage, Storage, StoredAuthorization,
-    StoredHeader, WriteOp,
+    BlockBody, BlockUndo, ChainHead, PruneFloors, PruneLeftover, StateRow, StateStorage, Storage,
+    StoredAuthorization, StoredHeader, WriteOp,
 };
 use starknet_pq_p2p::transfer_status::TransferStatusEntry;
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
@@ -43,13 +44,15 @@ use crate::disk_storage::{
 use crate::storage_engine::StorageEngine;
 use crate::table_names::{
     self, FORMAT_VERSION_KEY, HEAD_KEY, LATEST_CHAIN_PROOF_KEY, NETWORK_PARAMS_KEY,
-    NEXT_SEQUENCE_NUMBER_KEY,
+    NEXT_SEQUENCE_NUMBER_KEY, PRUNE_FLOORS_KEY, PRUNE_LEFTOVER_KEY,
 };
 use crate::table_rows::{
     decode_account, decode_block_records, decode_block_releases, decode_block_signer_keys,
-    decode_block_undo, decode_chain_head, decode_stored_header, decode_tx_list, encode_account,
-    encode_authorization, encode_block_records, encode_block_releases, encode_block_signer_keys,
-    encode_block_undo, encode_chain_head, encode_stored_header, encode_tx_list, score_key,
+    decode_block_undo, decode_chain_head, decode_prune_floors, decode_prune_leftover,
+    decode_stored_header, decode_tx_list, encode_account, encode_authorization,
+    encode_block_records, encode_block_releases, encode_block_signer_keys, encode_block_undo,
+    encode_chain_head, encode_prune_floors, encode_prune_leftover, encode_stored_header,
+    encode_tx_list, score_key,
 };
 
 type HashKey = &'static [u8; 32];
@@ -483,6 +486,53 @@ impl RedbStorage {
                     WriteOp::DeleteChainProof => {
                         chain_meta.remove(LATEST_CHAIN_PROOF_KEY)?;
                     }
+                    WriteOp::PruneBlock {
+                        block_hash,
+                        undo,
+                        list,
+                    } => {
+                        // A row that is not there is skipped: `remove` of one changes nothing.
+                        if undo {
+                            block_undo.remove(block_hash.as_bytes())?;
+                        }
+                        if list {
+                            block_txs.remove(block_hash.as_bytes())?;
+                        }
+                    }
+                    WriteOp::PruneTxs {
+                        block_hash,
+                        first_position,
+                        listed,
+                        entries,
+                        bodies,
+                    } => {
+                        // A row that is not there is skipped, as above.
+                        for (position, tx_hash) in (first_position..).zip(listed) {
+                            tx_blocks
+                                .remove(tx_hash.as_bytes(), (block_hash.as_bytes(), position))?;
+                        }
+                        for entry in entries {
+                            txs.remove(&entry.storage_key())?;
+                        }
+                        for tx_hash in bodies {
+                            tx_bodies.remove(tx_hash.as_bytes())?;
+                        }
+                    }
+                    WriteOp::SetPruneFloors { floors } => {
+                        chain_meta
+                            .insert(PRUNE_FLOORS_KEY, encode_prune_floors(floors).as_slice())?;
+                    }
+                    WriteOp::SetPruneLeftover { leftover } => match leftover {
+                        Some(leftover) => {
+                            chain_meta.insert(
+                                PRUNE_LEFTOVER_KEY,
+                                encode_prune_leftover(&leftover).as_slice(),
+                            )?;
+                        }
+                        None => {
+                            chain_meta.remove(PRUNE_LEFTOVER_KEY)?;
+                        }
+                    },
                 }
             }
         }
@@ -635,6 +685,12 @@ impl RedbStorage {
             heights.push(Height(row?.0.value()));
         }
         Ok(heights)
+    }
+
+    /// The `chain_meta` row at `key`.
+    fn try_chain_meta_row(&self, key: &str) -> Result<Option<Vec<u8>>, redb::Error> {
+        let table = self.database.begin_read()?.open_table(CHAIN_META)?;
+        Ok(table.get(key)?.map(|row| row.value().to_vec()))
     }
 
     fn try_latest_chain_proof(&self) -> Result<Option<Vec<u8>>, redb::Error> {
@@ -945,6 +1001,19 @@ impl Storage for RedbStorage {
 
     fn checkpoint_heights(&self) -> Vec<Height> {
         or_abort("checkpoints", self.try_checkpoint_heights())
+    }
+
+    fn prune_floors(&self) -> PruneFloors {
+        // No row is the start, where a node that never pruned is: that is the rule, and no
+        // substitute for a missing value.
+        or_abort("chain_meta", self.try_chain_meta_row(PRUNE_FLOORS_KEY))
+            .map(|bytes| decoded("chain_meta", &bytes, decode_prune_floors))
+            .unwrap_or_default()
+    }
+
+    fn prune_leftover(&self) -> Option<PruneLeftover> {
+        or_abort("chain_meta", self.try_chain_meta_row(PRUNE_LEFTOVER_KEY))
+            .map(|bytes| decoded("chain_meta", &bytes, decode_prune_leftover))
     }
 
     fn chain_proof(&self) -> Option<ChainProof> {

@@ -1004,3 +1004,126 @@ fn test_watcher_undo_keeps_a_cleared_history_and_distinguishes_an_absent_row() {
         Err(BlockUndoDecodeError::AbsentValueMarkedPresent { index: 0 })
     );
 }
+
+#[test]
+fn prune_floors_are_two_heights_the_undo_records_first() {
+    let floors = PruneFloors {
+        undo: Height(0x0102),
+        bodies: Height(u64::MAX),
+    };
+    let row = encode_prune_floors(floors);
+    assert_eq!(row, [[0x02, 0x01, 0, 0, 0, 0, 0, 0], [0xff; 8]].concat());
+    assert_eq!(decode_prune_floors(&mut Reader::new(&row)), Ok(floors));
+}
+
+#[test]
+fn rejects_truncated_prune_floors() {
+    let row = encode_prune_floors(PruneFloors::default());
+    for num_bytes in 0..row.len() {
+        assert!(
+            matches!(
+                decode_prune_floors(&mut Reader::new(&row[..num_bytes])),
+                Err(DecodeError::UnexpectedEnd { .. })
+            ),
+            "{num_bytes} bytes"
+        );
+    }
+}
+
+proptest! {
+    /// Round trip: any floors decode from their row, which the decoding reads whole.
+    #[test]
+    fn any_prune_floors_round_trip(undo in any::<u64>(), bodies in any::<u64>()) {
+        let floors = PruneFloors {
+            undo: Height(undo),
+            bodies: Height(bodies),
+        };
+        let row = encode_prune_floors(floors);
+        let mut reader = Reader::new(&row);
+        prop_assert_eq!(decode_prune_floors(&mut reader), Ok(floors));
+        prop_assert_eq!(reader.remaining_len(), 0);
+    }
+}
+
+/// The list entry of the transaction whose hash is `hash_byte` in every byte, signed by the
+/// owner key that is `owner_key` in every byte and, with `guardian_key`, by that guardian key.
+fn list_entry(hash_byte: u8, owner_key: u8, guardian_key: Option<u8>) -> TxListEntry {
+    let key = |byte| PublicKey::new(SignatureScheme::SlhBlake2s128s, &[byte; 32]).unwrap();
+    TxListEntry {
+        tx_hash: TxHash::from([hash_byte; 32]),
+        keys: RoleLists::from_single_signers(Some(key(owner_key)), guardian_key.map(key)),
+    }
+}
+
+#[test]
+fn a_prune_leftover_is_the_block_the_first_position_and_the_entries_left() {
+    let entries = [list_entry(0xa1, 6, None), list_entry(0xa2, 7, Some(8))];
+    let leftover = PruneLeftover {
+        block_hash: BlockHash::from([0xb1; 32]),
+        first_position: 0x0102,
+        listed: entries.to_vec(),
+    };
+    let row = encode_prune_leftover(&leftover);
+    // Each entry as a block's list holds one: its hash, then its keys.
+    let [owner_only, co_signed] = entries.each_ref().map(Encode::encode);
+    assert_eq!(owner_only[..32], [0xa1; 32]);
+    assert_eq!(co_signed[..32], [0xa2; 32]);
+    assert_eq!(
+        row,
+        [
+            [0xb1; 32].as_slice(),
+            [0x02, 0x01, 0, 0].as_slice(),
+            [2, 0, 0, 0].as_slice(),
+            owner_only.as_slice(),
+            co_signed.as_slice(),
+        ]
+        .concat()
+    );
+    assert_eq!(decode_prune_leftover(&mut Reader::new(&row)), Ok(leftover));
+}
+
+#[test]
+fn rejects_a_truncated_prune_leftover() {
+    let row = encode_prune_leftover(&PruneLeftover {
+        block_hash: BlockHash::from([0xb1; 32]),
+        first_position: 7,
+        listed: vec![list_entry(0xa1, 6, Some(8))],
+    });
+    for num_bytes in 0..row.len() {
+        assert!(
+            matches!(
+                decode_prune_leftover(&mut Reader::new(&row[..num_bytes])),
+                Err(DecodeError::UnexpectedEnd { .. })
+            ),
+            "{num_bytes} bytes"
+        );
+    }
+}
+
+proptest! {
+    /// Round trip: any leftover decodes from its row, which the decoding reads whole.
+    #[test]
+    fn any_prune_leftover_round_trips(
+        block_hash in any::<[u8; 32]>(),
+        first_position in any::<u32>(),
+        listed in proptest::collection::vec(
+            (any::<u8>(), any::<u8>(), proptest::option::of(any::<u8>())),
+            0..8,
+        ),
+    ) {
+        let leftover = PruneLeftover {
+            block_hash: BlockHash::from(block_hash),
+            first_position,
+            listed: listed
+                .into_iter()
+                .map(|(hash_byte, owner_key, guardian_key)| {
+                    list_entry(hash_byte, owner_key, guardian_key)
+                })
+                .collect(),
+        };
+        let row = encode_prune_leftover(&leftover);
+        let mut reader = Reader::new(&row);
+        prop_assert_eq!(decode_prune_leftover(&mut reader), Ok(leftover));
+        prop_assert_eq!(reader.remaining_len(), 0);
+    }
+}

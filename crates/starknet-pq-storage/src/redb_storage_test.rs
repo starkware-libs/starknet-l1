@@ -34,7 +34,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::disk_storage::disk_storage_test_support::{
-    TableRows, TestStorage, on_every_engine, open,
+    TableRows, TestStorage, every_row, on_every_engine, open,
 };
 use crate::generated_state_rows::{
     GENERATED_KEY_PARTS, account_policy_state, configured, generated_account_policy_state,
@@ -64,6 +64,11 @@ on_every_engine! {
     any_writes_of_state_rows_and_undo_records_read_back_as_from_the_memory_storage,
     blocks_applied_then_reverted_leave_the_accounts_table_byte_for_byte_as_it_was,
     test_watcher_undo_restores_a_full_history_after_pruning_and_reopen,
+    prune_floors_start_at_height_one_and_the_last_written_outlive_a_reopen,
+    the_prune_leftover_is_absent_until_written_and_the_last_written_outlives_a_reopen,
+    a_pruned_block_reads_as_absent_and_what_another_block_lists_stays,
+    pruning_rows_that_are_not_there_changes_nothing,
+    a_block_pruned_in_two_pieces_reads_as_one_pruned_whole,
 }
 
 impl TestStorage for RedbStorage {
@@ -535,6 +540,23 @@ struct BlockRows {
     tx_list: Option<Vec<TxListEntry>>,
 }
 
+/// What the trait reads of the transaction `entry` names and of the copy its keys signed,
+/// stored or not.
+fn tx_contents(storage: &impl Storage, entry: &TxListEntry) -> TxContents {
+    let tx_hash = entry.tx_hash;
+    let mut blocks_including = storage.blocks_including(tx_hash);
+    blocks_including.sort();
+    TxContents {
+        tx_hash,
+        row: storage.tx(tx_hash),
+        body: storage.tx_body(tx_hash),
+        held: storage.has_tx(tx_hash),
+        blocks_including,
+        proven_by: storage.proven_by(entry),
+        listed_copy: storage.listed_tx(entry),
+    }
+}
+
 fn release(tx_hash: TxHash, effect: ReleaseEffect) -> ReleaseListEntry {
     ReleaseListEntry { tx_hash, effect }
 }
@@ -619,22 +641,12 @@ pub(crate) fn contents(storage: &impl Storage) -> Contents {
     let known_tx_hashes = entries.each_ref().map(|entry| entry.tx_hash);
     let bodies_read_together = storage.tx_bodies(&known_tx_hashes);
     let listed_bodies = storage.listed_bodies(&entries.each_ref());
+    // Asked by entry, so a transaction that is no longer stored is looked up too.
     let txs: Vec<TxContents> = entries
-        .into_iter()
+        .iter()
         .map(|entry| {
-            let tx_hash = entry.tx_hash;
-            assert_eq!(storage.has_tx(tx_hash), storage.has_entry(&entry));
-            let mut blocks = storage.blocks_including(tx_hash);
-            blocks.sort();
-            TxContents {
-                tx_hash,
-                row: storage.tx(tx_hash),
-                body: storage.tx_body(tx_hash),
-                held: storage.has_tx(tx_hash),
-                blocks_including: blocks,
-                proven_by: storage.proven_by(&entry),
-                listed_copy: storage.listed_tx(&entry),
-            }
+            assert_eq!(storage.has_tx(entry.tx_hash), storage.has_entry(entry));
+            tx_contents(storage, entry)
         })
         .collect();
     let mut blocks: Vec<_> = storage
@@ -2181,4 +2193,798 @@ fn test_watcher_undo_restores_a_full_history_after_pruning_and_reopen<S: TestSto
     full.transition(Delay::Zero, 2 * window + 1).unwrap();
     disk.write(vec![WriteOp::PutStateRow(StateRow::Watcher(address, full))]);
     assert_eq!(disk.table_rows(WATCHER_HISTORY.name()), vec![]);
+}
+
+/// A block of a stored test chain.
+#[derive(Clone, Debug)]
+pub(crate) struct ChainBlock {
+    pub(crate) block_hash: BlockHash,
+    pub(crate) height: Height,
+    /// The block's list of transactions, in block order.
+    pub(crate) entries: Vec<TxListEntry>,
+}
+
+impl ChainBlock {
+    /// The block's transactions, in block order.
+    fn tx_hashes(&self) -> Vec<TxHash> {
+        self.entries.iter().map(|entry| entry.tx_hash).collect()
+    }
+}
+
+/// The block a test chain has after `parent`, genesis after `None`, with `num_txs`
+/// transactions that no other block of the chain lists, and the write that connects it as a
+/// node's does: the block with its list and its signed transactions, its undo record above
+/// genesis, and the head.
+fn next_block_ops(parent: Option<&ChainBlock>, num_txs: u8) -> (ChainBlock, Vec<WriteOp>) {
+    let (parent_hash, height) = parent.map_or((BlockHash::default(), 0), |parent| {
+        (parent.block_hash, parent.height.0 + 1)
+    });
+    let (block_hash, stored) = block(parent_hash, height, 0);
+    // The height is the nonce: every transaction of the chain differs.
+    let transactions: Vec<Transaction> = (0..num_txs)
+        .map(|sender| transaction(sender, height))
+        .collect();
+    let chain_block = ChainBlock {
+        block_hash,
+        height: Height(height),
+        entries: transactions.iter().map(listed_entry).collect(),
+    };
+    let mut ops = vec![WriteOp::PutBlock {
+        block_hash,
+        stored,
+        aux_pow: None,
+        transactions: transactions.into_iter().map(signed_tx).collect(),
+    }];
+    if height > 0 {
+        ops.push(WriteOp::PutBlockUndo {
+            block_hash,
+            undo: block_undo(height),
+        });
+    }
+    ops.push(WriteOp::ConnectHead {
+        head: head_of(block_hash, &stored),
+    });
+    (chain_block, ops)
+}
+
+/// The undo record of the test chain's block at `height`: one account row, which differs from
+/// block to block.
+fn block_undo(height: u64) -> BlockUndo {
+    BlockUndo {
+        rows_before: vec![StateRow::Account(
+            sender_address(0),
+            account(u128::from(height), height),
+        )],
+    }
+}
+
+/// Connects `num_blocks` more blocks to the test chain `blocks` in `storage`, one write each,
+/// starting with genesis on an empty chain. Each has `num_txs` transactions.
+fn extend_chain(
+    storage: &mut impl Storage,
+    blocks: &mut Vec<ChainBlock>,
+    num_blocks: u64,
+    num_txs: u8,
+) {
+    for _ in 0..num_blocks {
+        let (chain_block, ops) = next_block_ops(blocks.last(), num_txs);
+        storage.write(ops);
+        blocks.push(chain_block);
+    }
+}
+
+/// What the trait reads of the rows a pruning pass deletes, of what it must leave, and of
+/// where it got.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct PrunableReads {
+    txs: Vec<TxContents>,
+    /// The bodies of the entries as a block executes them, read in one go.
+    listed_bodies: Vec<Option<TxBody>>,
+    /// The list of transactions of each block, `None` for a block that has none.
+    block_tx_lists: Vec<Option<Vec<TxListEntry>>>,
+    /// The undo record of each block, `None` for a block that has none.
+    block_undos: Vec<Option<BlockUndo>>,
+    /// The header of each block, which pruning leaves.
+    headers: Vec<Option<StoredHeader>>,
+    head: Option<ChainHead>,
+    prune_floors: PruneFloors,
+    prune_leftover: Option<PruneLeftover>,
+}
+
+pub(crate) fn prunable_reads(
+    storage: &impl Storage,
+    entries: &[TxListEntry],
+    block_hashes: &[BlockHash],
+) -> PrunableReads {
+    PrunableReads {
+        txs: entries
+            .iter()
+            .map(|entry| tx_contents(storage, entry))
+            .collect(),
+        listed_bodies: storage.listed_bodies(&entries.iter().collect::<Vec<_>>()),
+        block_tx_lists: block_hashes
+            .iter()
+            .map(|block_hash| storage.block_txs(*block_hash))
+            .collect(),
+        block_undos: block_hashes
+            .iter()
+            .map(|block_hash| storage.block_undo(*block_hash))
+            .collect(),
+        headers: block_hashes
+            .iter()
+            .map(|block_hash| storage.header(*block_hash))
+            .collect(),
+        head: storage.head(),
+        prune_floors: storage.prune_floors(),
+        prune_leftover: storage.prune_leftover(),
+    }
+}
+
+/// What the trait reads of a transaction no row is left of, asked by `entry`.
+fn no_rows(entry: &TxListEntry) -> TxContents {
+    TxContents {
+        tx_hash: entry.tx_hash,
+        row: None,
+        body: None,
+        held: false,
+        blocks_including: vec![],
+        proven_by: None,
+        listed_copy: None,
+    }
+}
+
+pub(crate) fn floors(undo: u64, bodies: u64) -> PruneFloors {
+    PruneFloors {
+        undo: Height(undo),
+        bodies: Height(bodies),
+    }
+}
+
+/// A database with a test chain of genesis and `num_blocks` blocks above it, each of `num_txs`
+/// transactions.
+pub(crate) fn stored_chain<S: TestStorage>(
+    num_blocks: u64,
+    num_txs: u8,
+) -> (TempDir, S, Vec<ChainBlock>) {
+    let directory = TempDir::new().unwrap();
+    let mut on_disk = open::<S>(&directory);
+    let mut blocks = Vec::new();
+    extend_chain(&mut on_disk, &mut blocks, num_blocks + 1, num_txs);
+    (directory, on_disk, blocks)
+}
+
+/// The ops that prune `chain_block` of everything, as the pass does in one batch when no
+/// other block lists one of its transactions.
+pub(crate) fn prune_whole_block(chain_block: &ChainBlock) -> Vec<WriteOp> {
+    vec![
+        WriteOp::PruneBlock {
+            block_hash: chain_block.block_hash,
+            undo: true,
+            list: true,
+        },
+        prune_txs_from(chain_block, 0),
+    ]
+}
+
+/// The op that prunes `chain_block` of its transactions from `first_position` on, as the pass
+/// does when no other block lists one of them.
+pub(crate) fn prune_txs_from(chain_block: &ChainBlock, first_position: usize) -> WriteOp {
+    prune_txs_between(chain_block, first_position, chain_block.entries.len())
+}
+
+/// As [`prune_txs_from`], of the transactions from `first_position` to before `end_position`.
+pub(crate) fn prune_txs_between(
+    chain_block: &ChainBlock,
+    first_position: usize,
+    end_position: usize,
+) -> WriteOp {
+    let entries = chain_block.entries[first_position..end_position].to_vec();
+    let listed: Vec<TxHash> = entries.iter().map(|entry| entry.tx_hash).collect();
+    WriteOp::PruneTxs {
+        block_hash: chain_block.block_hash,
+        first_position: u32::try_from(first_position).unwrap(),
+        listed: listed.clone(),
+        entries,
+        bodies: listed,
+    }
+}
+
+/// What the pass leaves of `chain_block` when it stops before `first_position`.
+pub(crate) fn leftover_from(chain_block: &ChainBlock, first_position: usize) -> PruneLeftover {
+    PruneLeftover {
+        block_hash: chain_block.block_hash,
+        first_position: u32::try_from(first_position).unwrap(),
+        listed: chain_block.entries[first_position..].to_vec(),
+    }
+}
+
+/// The two writes that prune `chain_block`, the block at height 1, in pieces: the first takes
+/// its list, its undo record and its first transaction, stores what is left and moves both
+/// floors to height 2, and the second takes the rest.
+pub(crate) fn pieces_of(chain_block: &ChainBlock) -> [Vec<WriteOp>; 2] {
+    [
+        vec![
+            WriteOp::PruneBlock {
+                block_hash: chain_block.block_hash,
+                undo: true,
+                list: true,
+            },
+            prune_txs_between(chain_block, 0, 1),
+            WriteOp::SetPruneLeftover {
+                leftover: Some(leftover_from(chain_block, 1)),
+            },
+            WriteOp::SetPruneFloors {
+                floors: floors(2, 2),
+            },
+        ],
+        vec![
+            prune_txs_from(chain_block, 1),
+            WriteOp::SetPruneLeftover { leftover: None },
+        ],
+    ]
+}
+
+/// A copy of the file of the database `directory` holds open: the file a killed process
+/// leaves.
+fn killed_copy(directory: &TempDir) -> TempDir {
+    let database_name = RedbStorage::ENGINE.database_name();
+    let copy = TempDir::new().unwrap();
+    std::fs::copy(
+        directory.path().join(database_name),
+        copy.path().join(database_name),
+    )
+    .unwrap();
+    copy
+}
+
+/// The `chain_meta` row of `key`, as the database holds it.
+fn chain_meta_row(storage: &impl TestStorage, key: &str) -> Option<Vec<u8>> {
+    storage
+        .table_rows(CHAIN_META.name())
+        .into_iter()
+        .find_map(|(row_key, row)| (row_key == key.as_bytes()).then_some(row))
+}
+
+fn prune_floors_start_at_height_one_and_the_last_written_outlive_a_reopen<S: TestStorage>() {
+    let directory = TempDir::new().unwrap();
+    let mut on_disk = open::<S>(&directory);
+    assert_eq!(on_disk.prune_floors(), floors(1, 1));
+    assert_eq!(on_disk.prune_floors(), MemoryStorage::new().prune_floors());
+
+    on_disk.write(vec![WriteOp::SetPruneFloors {
+        floors: floors(7, 3),
+    }]);
+    assert_eq!(on_disk.prune_floors(), floors(7, 3));
+    on_disk.write(vec![WriteOp::SetPruneFloors {
+        floors: floors(u64::MAX, 0x0102),
+    }]);
+    drop(on_disk);
+
+    let reopened = open::<S>(&directory);
+    assert_eq!(reopened.prune_floors(), floors(u64::MAX, 0x0102));
+    // The row: the two heights as heights encode, the undo records' first.
+    assert_eq!(
+        chain_meta_row(&reopened, PRUNE_FLOORS_KEY),
+        Some(
+            [
+                [0xff; 8].as_slice(),
+                [0x02, 0x01, 0, 0, 0, 0, 0, 0].as_slice()
+            ]
+            .concat()
+        )
+    );
+}
+
+fn the_prune_leftover_is_absent_until_written_and_the_last_written_outlives_a_reopen<
+    S: TestStorage,
+>() {
+    let directory = TempDir::new().unwrap();
+    let mut on_disk = open::<S>(&directory);
+    assert_eq!(on_disk.prune_leftover(), None);
+    assert_eq!(MemoryStorage::new().prune_leftover(), None);
+
+    let entries = [transaction(1, 0), transaction(2, 0)]
+        .each_ref()
+        .map(listed_entry);
+    let leftover = PruneLeftover {
+        block_hash: BlockHash::from([0xb1; 32]),
+        first_position: 0x0102,
+        listed: entries.to_vec(),
+    };
+    on_disk.write(vec![WriteOp::SetPruneLeftover {
+        leftover: Some(PruneLeftover {
+            first_position: 1,
+            ..leftover.clone()
+        }),
+    }]);
+    on_disk.write(vec![WriteOp::SetPruneLeftover {
+        leftover: Some(leftover.clone()),
+    }]);
+    assert_eq!(on_disk.prune_leftover(), Some(leftover.clone()));
+    drop(on_disk);
+
+    let mut reopened = open::<S>(&directory);
+    assert_eq!(reopened.prune_leftover(), Some(leftover));
+    // The row: the block, the first position, the count, and each entry as a block's list
+    // holds one, its hash and then its keys.
+    let [first, second] = entries.each_ref().map(Encode::encode);
+    assert_eq!(first[..32], *entries[0].tx_hash.as_bytes());
+    assert_eq!(
+        chain_meta_row(&reopened, PRUNE_LEFTOVER_KEY),
+        Some(
+            [
+                [0xb1; 32].as_slice(),
+                [0x02, 0x01, 0, 0].as_slice(),
+                [2, 0, 0, 0].as_slice(),
+                first.as_slice(),
+                second.as_slice(),
+            ]
+            .concat()
+        )
+    );
+    // Writing none deletes the row.
+    reopened.write(vec![WriteOp::SetPruneLeftover { leftover: None }]);
+    assert_eq!(reopened.prune_leftover(), None);
+    assert_eq!(chain_meta_row(&reopened, PRUNE_LEFTOVER_KEY), None);
+}
+
+/// A pruned block loses its list, its undo record and its index entries. Of its transactions,
+/// one no other block lists loses its body and its entry, a proven one too; one another stored
+/// block lists with the same keys keeps both; and one another block lists with other keys
+/// loses its entry and keeps its body, which the other copy reads.
+fn a_pruned_block_reads_as_absent_and_what_another_block_lists_stays<S: TestStorage>() {
+    let (_directory, mut on_disk, blocks) = stored_chain::<S>(2, 3);
+    let [genesis, first, second] = blocks.as_slice() else {
+        panic!("genesis and two blocks");
+    };
+    let [proven_entry, shared_entry, copied_entry] = first.entries.as_slice() else {
+        panic!("three transactions");
+    };
+    let (shared, copied) = (transaction(1, 1), transaction(2, 1));
+    // The first block's first transaction is held with the mark of a proof. A stored sibling
+    // of the block lists its second with the same keys, and its third signed by other keys.
+    let other_copy = copy_of(&copied, 9, 9);
+    let other_entry = listed_entry(&other_copy);
+    let (sibling_hash, sibling) = block(genesis.block_hash, 1, 1);
+    on_disk.write(vec![
+        WriteOp::MarkProven {
+            entry: proven_entry.clone(),
+            after: genesis.block_hash,
+        },
+        WriteOp::PutBlock {
+            block_hash: sibling_hash,
+            stored: sibling,
+            aux_pow: None,
+            transactions: vec![
+                BlockTx::Stored(shared_entry.clone()),
+                signed_tx(other_copy.clone()),
+            ],
+        },
+    ]);
+    assert_eq!(on_disk.proven_by(proven_entry), Some(genesis.block_hash));
+    assert_eq!(other_entry.tx_hash, copied_entry.tx_hash);
+
+    on_disk.write(vec![
+        WriteOp::PruneBlock {
+            block_hash: first.block_hash,
+            undo: true,
+            list: true,
+        },
+        WriteOp::PruneTxs {
+            block_hash: first.block_hash,
+            first_position: 0,
+            listed: first.tx_hashes(),
+            entries: vec![proven_entry.clone(), copied_entry.clone()],
+            bodies: vec![proven_entry.tx_hash],
+        },
+        WriteOp::SetPruneFloors {
+            floors: floors(2, 2),
+        },
+    ]);
+
+    assert_eq!(on_disk.prune_floors(), floors(2, 2));
+    // Every row of the proven transaction is gone, the mark too.
+    assert_eq!(tx_contents(&on_disk, proven_entry), no_rows(proven_entry));
+    // The shared one keeps its rows and the index entry of the block that still lists it.
+    assert_eq!(
+        tx_contents(&on_disk, shared_entry),
+        TxContents {
+            tx_hash: shared_entry.tx_hash,
+            row: Some(shared.clone()),
+            body: Some(shared.body.clone()),
+            held: true,
+            blocks_including: vec![(sibling_hash, 0)],
+            proven_by: None,
+            listed_copy: Some(shared.clone()),
+        }
+    );
+    // The copy of the pruned block is gone, and the body stays for the sibling's copy.
+    assert_eq!(
+        tx_contents(&on_disk, copied_entry),
+        TxContents {
+            tx_hash: copied_entry.tx_hash,
+            row: Some(other_copy.clone()),
+            body: Some(copied.body.clone()),
+            held: true,
+            blocks_including: vec![(sibling_hash, 1)],
+            proven_by: None,
+            listed_copy: None,
+        }
+    );
+    assert!(!on_disk.has_entry(copied_entry));
+    assert_eq!(on_disk.listed_tx(&other_entry), Some(other_copy.clone()));
+    assert_eq!(
+        on_disk.listed_bodies(&[proven_entry, shared_entry, copied_entry, &other_entry]),
+        vec![None, Some(shared.body.clone()), None, Some(copied.body)]
+    );
+    // The block keeps its header and its place in the chain, and loses its list and undo
+    // record.
+    assert_eq!(on_disk.block_txs(first.block_hash), None);
+    assert_eq!(on_disk.block_undo(first.block_hash), None);
+    assert_eq!(on_disk.header(first.block_hash).unwrap().height, Height(1));
+    assert_eq!(on_disk.main_chain_at(Height(1)), Some(first.block_hash));
+    assert_eq!(
+        on_disk.block_copies(sibling_hash),
+        Some(vec![shared, other_copy])
+    );
+    // The block above the cut-off keeps everything.
+    assert_eq!(
+        on_disk.block_txs(second.block_hash),
+        Some(second.entries.clone())
+    );
+    assert_eq!(on_disk.block_undo(second.block_hash), Some(block_undo(2)));
+    assert_eq!(
+        on_disk.block_copies(second.block_hash),
+        Some(vec![
+            transaction(0, 2),
+            transaction(1, 2),
+            transaction(2, 2)
+        ])
+    );
+}
+
+fn pruning_rows_that_are_not_there_changes_nothing<S: TestStorage>() {
+    let (_directory, mut on_disk, blocks) = stored_chain::<S>(1, 2);
+    let first = &blocks[1];
+    let never_held = listed_entry(&transaction(0xee, 9));
+    let entries = [first.entries.clone(), vec![never_held.clone()]].concat();
+    let block_hashes = [blocks[0].block_hash, first.block_hash];
+    let before = prunable_reads(&on_disk, &entries, &block_hashes);
+    assert_eq!(
+        before.txs.iter().map(|tx| tx.held).collect::<Vec<_>>(),
+        vec![true, true, false]
+    );
+
+    // A block the database never held, listing a transaction it never held and, at a position
+    // it does not have there, one it holds.
+    on_disk.write(vec![
+        WriteOp::PruneBlock {
+            block_hash: BlockHash::from([0xdd; 32]),
+            undo: true,
+            list: true,
+        },
+        WriteOp::PruneTxs {
+            block_hash: BlockHash::from([0xdd; 32]),
+            first_position: 0,
+            listed: vec![never_held.tx_hash, entries[0].tx_hash],
+            entries: vec![never_held.clone()],
+            bodies: vec![never_held.tx_hash],
+        },
+    ]);
+    // A block it holds, of which the ops ask for nothing, and whose first transaction they
+    // list at the position of its second.
+    on_disk.write(vec![
+        WriteOp::PruneBlock {
+            block_hash: first.block_hash,
+            undo: false,
+            list: false,
+        },
+        WriteOp::PruneTxs {
+            block_hash: first.block_hash,
+            first_position: 1,
+            listed: vec![entries[0].tx_hash],
+            entries: vec![],
+            bodies: vec![],
+        },
+    ]);
+    assert_eq!(prunable_reads(&on_disk, &entries, &block_hashes), before);
+
+    // Pruning a block twice is pruning it once.
+    on_disk.write(prune_whole_block(first));
+    let pruned = prunable_reads(&on_disk, &entries, &block_hashes);
+    // Genesis keeps its list, and never had an undo record.
+    assert_eq!(pruned.block_tx_lists[1], None);
+    assert_eq!(pruned.block_tx_lists[0], before.block_tx_lists[0]);
+    assert_eq!(before.block_undos, vec![None, Some(block_undo(1))]);
+    assert_eq!(pruned.block_undos, vec![None, None]);
+    assert_eq!(pruned.txs, entries.iter().map(no_rows).collect::<Vec<_>>());
+    on_disk.write(prune_whole_block(first));
+    assert_eq!(prunable_reads(&on_disk, &entries, &block_hashes), pruned);
+    assert_eq!(pruned.prune_floors, floors(1, 1));
+    assert_eq!(pruned.prune_leftover, None);
+}
+
+/// A block goes in pieces: the first write takes its list, its undo record and its first
+/// transaction and stores what is left, and the second, of a later open, takes the rest. The
+/// database then holds the same rows as one the block was pruned from in a single write, and
+/// reads as the memory storage does after each piece.
+fn a_block_pruned_in_two_pieces_reads_as_one_pruned_whole<S: TestStorage>() {
+    let (directory, mut in_pieces, blocks) = stored_chain::<S>(1, 3);
+    let (_whole_directory, mut whole, _) = stored_chain::<S>(1, 3);
+    let mut in_memory = MemoryStorage::new();
+    extend_chain(&mut in_memory, &mut Vec::new(), 2, 3);
+    let first = &blocks[1];
+    let block_hashes = [blocks[0].block_hash, first.block_hash];
+    let moved_floors = WriteOp::SetPruneFloors {
+        floors: floors(2, 2),
+    };
+
+    let [first_piece, second_piece] = pieces_of(first);
+    in_pieces.write(first_piece.clone());
+    in_memory.write(first_piece);
+    drop(in_pieces);
+    let mut in_pieces = open::<S>(&directory);
+    let half = prunable_reads(&in_pieces, &first.entries, &block_hashes);
+    assert_eq!(
+        half,
+        prunable_reads(&in_memory, &first.entries, &block_hashes)
+    );
+    // The block reads as pruned, and the transactions left are whole, each still in the
+    // block at its position.
+    assert_eq!(half.block_tx_lists[1], None);
+    assert_eq!(half.block_undos[1], None);
+    assert_eq!(half.prune_floors, floors(2, 2));
+    assert_eq!(half.prune_leftover, Some(leftover_from(first, 1)));
+    assert_eq!(
+        half.txs
+            .iter()
+            .map(|tx| (tx.listed_copy.clone(), tx.blocks_including.clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            (None, vec![]),
+            (Some(transaction(1, 1)), vec![(first.block_hash, 1)]),
+            (Some(transaction(2, 1)), vec![(first.block_hash, 2)]),
+        ]
+    );
+    assert_eq!(half.txs[0], no_rows(&first.entries[0]));
+
+    in_pieces.write(second_piece.clone());
+    in_memory.write(second_piece);
+    whole.write([prune_whole_block(first), vec![moved_floors]].concat());
+    let pruned = prunable_reads(&in_pieces, &first.entries, &block_hashes);
+    assert_eq!(
+        pruned.txs,
+        first.entries.iter().map(no_rows).collect::<Vec<_>>()
+    );
+    assert_eq!(pruned.prune_leftover, None);
+    assert_eq!(
+        pruned,
+        prunable_reads(&in_memory, &first.entries, &block_hashes)
+    );
+    assert_eq!(every_row(&in_pieces), every_row(&whole));
+}
+
+#[test]
+fn a_pruning_write_is_synced_only_with_a_block_it_is_written_with() {
+    let (_directory, _on_disk, blocks) = stored_chain::<RedbStorage>(1, 1);
+    let prune_ops = [
+        prune_whole_block(&blocks[1]),
+        vec![
+            WriteOp::SetPruneFloors {
+                floors: floors(2, 2),
+            },
+            WriteOp::SetPruneLeftover {
+                leftover: Some(leftover_from(&blocks[1], 0)),
+            },
+            WriteOp::SetPruneLeftover { leftover: None },
+        ],
+    ]
+    .concat();
+    assert!(!prune_ops.iter().any(WriteOp::must_survive_a_crash));
+    let (_, connect_ops) = next_block_ops(blocks.last(), 1);
+    assert!(
+        [connect_ops, prune_ops]
+            .concat()
+            .iter()
+            .any(WriteOp::must_survive_a_crash)
+    );
+}
+
+/// A pruning write alone is not synced, so a kill before the next synced write loses it, and
+/// loses it whole: no row of it is in the file. One written with a block that connects is
+/// synced with the block, and so is every write before it.
+#[test]
+fn a_kill_loses_a_pruning_write_whole_and_keeps_one_written_with_a_connected_block() {
+    let (directory, mut on_disk, mut blocks) = stored_chain::<RedbStorage>(2, 2);
+    let entries: Vec<TxListEntry> = blocks
+        .iter()
+        .flat_map(|chain_block| chain_block.entries.clone())
+        .collect();
+    let block_hashes: Vec<BlockHash> = blocks
+        .iter()
+        .map(|chain_block| chain_block.block_hash)
+        .collect();
+    let unpruned = prunable_reads(&on_disk, &entries, &block_hashes);
+
+    // The first block goes but for its second transaction, which is left for a later write.
+    let [first_piece, second_piece] = pieces_of(&blocks[1]);
+    on_disk.write(first_piece);
+    let pruned = prunable_reads(&on_disk, &entries, &block_hashes);
+    assert_eq!(pruned.prune_floors, floors(2, 2));
+    assert_eq!(pruned.prune_leftover, Some(leftover_from(&blocks[1], 1)));
+    assert_eq!(pruned.block_undos[1], None);
+    let killed = killed_copy(&directory);
+    assert_eq!(
+        prunable_reads(&open::<RedbStorage>(&killed), &entries, &block_hashes),
+        unpruned
+    );
+
+    // The next block connects, which is synced, and with it the piece before: a kill now
+    // leaves the leftover with exactly the rows it names.
+    let (third, ops) = next_block_ops(blocks.last(), 2);
+    on_disk.write(ops);
+    blocks.push(third);
+    let killed = killed_copy(&directory);
+    let half = prunable_reads(&open::<RedbStorage>(&killed), &entries, &block_hashes);
+    assert_eq!(half, prunable_reads(&on_disk, &entries, &block_hashes));
+    assert_eq!(half.prune_leftover, Some(leftover_from(&blocks[1], 1)));
+    // The transactions of genesis, then those of the first block.
+    assert_eq!(
+        half.txs[2..4].iter().map(|tx| tx.held).collect::<Vec<_>>(),
+        vec![false, true]
+    );
+
+    // The next block connects in one write with the rest of the first and the pruning of
+    // the second.
+    let (fourth, mut ops) = next_block_ops(blocks.last(), 2);
+    ops.extend(second_piece);
+    ops.extend(prune_whole_block(&blocks[2]));
+    ops.push(WriteOp::SetPruneFloors {
+        floors: floors(3, 3),
+    });
+    on_disk.write(ops);
+    blocks.push(fourth);
+    let expected = prunable_reads(&on_disk, &entries, &block_hashes);
+    assert_eq!(expected.prune_floors, floors(3, 3));
+    assert_eq!(expected.prune_leftover, None);
+    assert_eq!(expected.head.unwrap().height, Height(4));
+    assert_eq!(expected.block_tx_lists[1..3], [None, None]);
+    assert_eq!(
+        expected.txs[2..6],
+        entries[2..6].iter().map(no_rows).collect::<Vec<_>>()
+    );
+    let killed = killed_copy(&directory);
+    assert_eq!(
+        prunable_reads(&open::<RedbStorage>(&killed), &entries, &block_hashes),
+        expected
+    );
+}
+
+/// The blocks and the entries of the store the generated pruning ops are over, and the write
+/// that stores them. Two blocks at one height: each has a transaction of its own, both list
+/// one with the same keys, which is held with the mark of a proof, and each lists its own copy
+/// of one more, signed by other keys than the other's. Then an empty block, and a block and an
+/// entry that are not stored.
+pub(crate) fn prunable_store() -> ([BlockHash; 4], [TxListEntry; 6], Vec<WriteOp>) {
+    let (genesis_hash, _) = block(BlockHash::default(), 0, 0);
+    let (first_hash, first) = block(genesis_hash, 1, 0);
+    let (sibling_hash, sibling) = block(genesis_hash, 1, 1);
+    let (second_hash, second) = block(first_hash, 2, 0);
+    let own = transaction(0, 1);
+    let shared = transaction(1, 1);
+    let of_sibling = transaction(2, 1);
+    let first_copy = transaction(3, 1);
+    let sibling_copy = copy_of(&first_copy, 9, 9);
+    let never_held = transaction(0xee, 9);
+    let entries = [
+        &own,
+        &shared,
+        &of_sibling,
+        &first_copy,
+        &sibling_copy,
+        &never_held,
+    ]
+    .map(listed_entry);
+    let shared_entry = entries[1].clone();
+    let ops = vec![
+        WriteOp::PutBlock {
+            block_hash: first_hash,
+            stored: first,
+            aux_pow: None,
+            transactions: vec![signed_tx(own), signed_tx(shared), signed_tx(first_copy)],
+        },
+        WriteOp::PutBlock {
+            block_hash: sibling_hash,
+            stored: sibling,
+            aux_pow: None,
+            transactions: vec![
+                BlockTx::Stored(shared_entry.clone()),
+                signed_tx(of_sibling),
+                signed_tx(sibling_copy),
+            ],
+        },
+        WriteOp::MarkProven {
+            entry: shared_entry,
+            after: genesis_hash,
+        },
+        WriteOp::PutBlock {
+            block_hash: second_hash,
+            stored: second,
+            aux_pow: None,
+            transactions: vec![],
+        },
+        WriteOp::PutBlockUndo {
+            block_hash: first_hash,
+            undo: block_undo(1),
+        },
+        WriteOp::PutBlockUndo {
+            block_hash: second_hash,
+            undo: block_undo(2),
+        },
+    ];
+    (
+        [
+            first_hash,
+            sibling_hash,
+            second_hash,
+            BlockHash::from([0xdd; 32]),
+        ],
+        entries,
+        ops,
+    )
+}
+
+/// A pruning op over the blocks and entries of [`prunable_store`]: any block, with or without
+/// its list and its undo record, and any transactions at any position, whether or not they
+/// are the block's. As in every write of the pass, a body goes only in an op that takes every
+/// entry of its transaction: an entry without its body cannot be read.
+pub(crate) fn generated_prune_op() -> impl proptest::strategy::Strategy<Value = WriteOp> {
+    let (block_hashes, stored_entries, _) = prunable_store();
+    let any_block = move || proptest::sample::select(block_hashes.to_vec());
+    let selectable = stored_entries.clone();
+    let some_entries =
+        move || proptest::collection::vec(proptest::sample::select(selectable.to_vec()), 0..4);
+    prop_oneof![
+        2 => (any_block(), any::<bool>(), any::<bool>()).prop_map(|(block_hash, undo, list)| {
+            WriteOp::PruneBlock {
+                block_hash,
+                undo,
+                list,
+            }
+        }),
+        4 => (any_block(), 0..3u32, some_entries(), some_entries(), any::<bool>()).prop_map(
+            move |(block_hash, first_position, listed, entries, with_bodies)| {
+                let bodies: HashSet<TxHash> = entries
+                    .iter()
+                    .map(|entry| entry.tx_hash)
+                    .filter(|tx_hash| {
+                        with_bodies
+                            && stored_entries
+                                .iter()
+                                .filter(|stored| stored.tx_hash == *tx_hash)
+                                .all(|stored| entries.contains(stored))
+                    })
+                    .collect();
+                WriteOp::PruneTxs {
+                    block_hash,
+                    first_position,
+                    listed: listed.iter().map(|entry| entry.tx_hash).collect(),
+                    entries,
+                    bodies: bodies.into_iter().collect(),
+                }
+            }
+        ),
+        1 => (any::<u64>(), any::<u64>()).prop_map(|(undo, bodies)| WriteOp::SetPruneFloors {
+            floors: floors(undo, bodies),
+        }),
+        1 => proptest::option::of((any_block(), any::<u32>(), some_entries())).prop_map(
+            |leftover| WriteOp::SetPruneLeftover {
+                leftover: leftover.map(|(block_hash, first_position, listed)| PruneLeftover {
+                    block_hash,
+                    first_position,
+                    listed,
+                }),
+            }
+        ),
+    ]
 }

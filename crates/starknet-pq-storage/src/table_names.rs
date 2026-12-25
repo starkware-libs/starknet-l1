@@ -33,8 +33,8 @@ pub(crate) const DELAYED_META: &str = "delayed_meta";
 pub(crate) const BLOCK_UNDO: &str = "block_undo";
 /// IP address, as text → its bad points, one byte.
 pub(crate) const PEER_SCORES: &str = "peer_scores";
-/// The rows under [`HEAD_KEY`], [`LATEST_CHAIN_PROOF_KEY`], [`NETWORK_PARAMS_KEY`] and
-/// [`FORMAT_VERSION_KEY`].
+/// The rows under [`HEAD_KEY`], [`LATEST_CHAIN_PROOF_KEY`], [`NETWORK_PARAMS_KEY`],
+/// [`PRUNE_FLOORS_KEY`], [`PRUNE_LEFTOVER_KEY`] and [`FORMAT_VERSION_KEY`].
 pub(crate) const CHAIN_META: &str = "chain_meta";
 /// `after` → the encoded range of the proven chain that starts after that block (design §8.4).
 pub(crate) const PROVEN_RANGES: &str = "proven_ranges";
@@ -87,5 +87,11 @@ pub(crate) const HEAD_KEY: &str = "head";
 /// none.
 pub(crate) const LATEST_CHAIN_PROOF_KEY: &str = "latest_chain_proof";
 pub(crate) const NETWORK_PARAMS_KEY: &str = "network_params";
+/// The `chain_meta` row of how far the pruning pass got (`table_rows::encode_prune_floors`);
+/// absent until a pass writes it, which reads as the start.
+pub(crate) const PRUNE_FLOORS_KEY: &str = "prune_floors";
+/// The `chain_meta` row of what the pruning pass left of the last block it took the list of
+/// (`table_rows::encode_prune_leftover`); absent when it left nothing.
+pub(crate) const PRUNE_LEFTOVER_KEY: &str = "prune_leftover";
 /// File signature and version of the tables and row encodings.
 pub(crate) const FORMAT_VERSION_KEY: &str = "storage_format";
