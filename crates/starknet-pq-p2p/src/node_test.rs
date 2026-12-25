@@ -9,6 +9,9 @@ use starknet_pq_ledger_core::{
 use starknet_pq_test_utils::{FAKE_NETWORK, FakeTxGenerator};
 use std::collections::{HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tracing::subscriber::with_default;
+use tracing::{Event, Level, Subscriber, span};
 
 use super::*;
 use crate::authorization_record::{AuthorizationRecord, KeyBits, SignerKeys};
@@ -134,7 +137,7 @@ pub(super) fn handshake<S: Storage>(
     work: Work,
 ) -> Message {
     Message::Handshake(Handshake {
-        version: ProtocolVersion::V1,
+        version: node.config().protocol_version,
         chain_id: node.config().chain_id,
         relay_txs,
         head: node.head().hash,
@@ -340,6 +343,17 @@ fn handshake_with_nonce(node: &TestNode, nonce: ConnectionNonce) -> Message {
     Message::Handshake(Handshake { nonce, ..handshake })
 }
 
+/// The handshake of a peer of `version` whose chain has more work than `node`'s.
+fn handshake_with_version(node: &TestNode, version: ProtocolVersion) -> Message {
+    let Message::Handshake(handshake) = handshake(node, true, Work::from(100)) else {
+        unreachable!("a handshake");
+    };
+    Message::Handshake(Handshake {
+        version,
+        ..handshake
+    })
+}
+
 #[test]
 fn handshake_with_a_number_sent_on_an_outbound_connection_is_a_self_connection() {
     let mut node = new_node();
@@ -526,37 +540,26 @@ fn handshake_is_sent_first_and_mismatches_disconnect() {
 }
 
 #[test]
-fn a_peer_of_an_earlier_version_is_refused_and_a_later_one_speaks_this_one() {
+fn a_peer_older_than_the_launch_rules_is_refused_and_one_of_a_later_version_accepted() {
     let mut node = new_node();
-    let says = |node: &TestNode, version: u16| {
-        Message::Handshake(Handshake {
-            version: ProtocolVersion(version),
-            chain_id: node.config().chain_id,
-            relay_txs: true,
-            head: node.head().hash,
-            work: Work::from(2),
-            nonce: PEER_NONCE,
-        })
-    };
     let earlier = PeerId(1);
     node.peer_connected(earlier, ip(1), Direction::Inbound, OUR_NONCE, NOW);
     node.drain_actions();
-    node.handle_message(earlier, says(&node, 0), NOW);
+    let theirs = ProtocolVersion(ProtocolVersion::V1.0 - 1);
+    let message = handshake_with_version(&node, theirs);
+    node.handle_message(earlier, message, NOW);
     assert_eq!(
         disconnects(&node.drain_actions()),
-        vec![(
-            earlier,
-            DisconnectReason::NoCommonVersion {
-                theirs: ProtocolVersion(0)
-            }
-        )]
+        vec![(earlier, DisconnectReason::OutdatedPeer { theirs })]
     );
     assert_eq!(node.num_peers(), 0);
 
     let later = PeerId(2);
     node.peer_connected(later, ip(2), Direction::Inbound, OUR_NONCE, NOW);
     node.drain_actions();
-    node.handle_message(later, says(&node, ProtocolVersion::V1.0 + 1), NOW);
+    let later_version = ProtocolVersion(ProtocolVersion::V1.0 + 1);
+    let message = handshake_with_version(&node, later_version);
+    node.handle_message(later, message, NOW);
     assert_eq!(disconnects(&node.drain_actions()), vec![]);
     assert_eq!(node.num_peers(), 1);
     // Peers are counted by who opened the connection, one whose handshake is not done too.
@@ -578,8 +581,7 @@ fn a_peer_of_an_earlier_version_is_refused_and_a_later_one_speaks_this_one() {
         }
     );
     assert_eq!(node.num_peers(), 3);
-    // The two speak the highest version both support.
-    assert_eq!(node.peer(later).unwrap().version, Some(ProtocolVersion::V1));
+    assert_eq!(node.peer(later).unwrap().version, Some(later_version));
 }
 
 // Transactions (design §2.2, §4.3, §4.4).
@@ -5627,9 +5629,10 @@ fn header_violations_disconnect_the_relayer() {
     }
 }
 
-/// A config of [`TWO_UPGRADES`].
+/// A config of [`TWO_UPGRADES`], for a node of the release that added the second.
 pub(super) fn upgraded(mut config: NodeConfig) -> NodeConfig {
     config.upgrades = TWO_UPGRADES;
+    config.protocol_version = SECOND_UPGRADE.min_version;
     config
 }
 
@@ -5717,6 +5720,100 @@ fn the_template_on_the_last_old_block_carries_the_new_id() {
             .unwrap()
             .header(address(PRODUCER));
         assert_eq!(header.upgrade_id, expected_id, "on {head_height}");
+    }
+}
+
+#[test]
+fn an_older_peer_is_synced_from_at_head_h_minus_2_and_refused_at_h_minus_1() {
+    let mut node = node_with(upgraded(config()));
+    let source = pool_peer(&mut node, 1);
+    let older_version = ProtocolVersion(SECOND_UPGRADE.min_version.0 - 1);
+    let refusal = DisconnectReason::OutdatedPeer {
+        theirs: older_version,
+    };
+    let last_old_height = SECOND_UPGRADE.height.minus(1).unwrap();
+    for (id, head_height, is_refused) in [
+        (2, last_old_height.minus(1).unwrap(), false),
+        (3, last_old_height, true),
+    ] {
+        extend_to(&mut node, source, head_height);
+        let peer = PeerId(id);
+        node.peer_connected(peer, ip(id), Direction::Outbound, OUR_NONCE, NOW);
+        let [Message::Handshake(own_handshake)] = &messages_to(&node.drain_actions(), peer)[..]
+        else {
+            panic!("the node sends its handshake alone");
+        };
+        assert_eq!(own_handshake.version, SECOND_UPGRADE.min_version);
+
+        let message = handshake_with_version(&node, older_version);
+        let get_headers = Message::GetHeaders(GetHeaders {
+            locator: node.chain.locator(),
+            stop_hash: None,
+        });
+        node.handle_message(peer, message, NOW);
+        let actions = node.drain_actions();
+        let (expected_messages, expected_disconnects) = if is_refused {
+            (vec![], vec![(peer, refusal)])
+        } else {
+            (vec![get_headers], vec![])
+        };
+        assert_eq!(messages_to(&actions, peer), expected_messages);
+        assert_eq!(disconnects(&actions), expected_disconnects);
+        assert_eq!(node.score(ip(id), NOW), 0);
+    }
+}
+
+/// Counts the warnings logged about the node's peers.
+#[derive(Clone, Default)]
+struct PeerWarnings(Arc<AtomicUsize>);
+
+impl Subscriber for PeerWarnings {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() == Level::WARN && metadata.target() == "producer::peers"
+    }
+    fn event(&self, _event: &Event<'_>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+    fn new_span(&self, _span: &span::Attributes<'_>) -> span::Id {
+        unreachable!("the node opens no span at this target")
+    }
+    fn record(&self, _span: &span::Id, _values: &span::Record<'_>) {}
+    fn record_follows_from(&self, _span: &span::Id, _follows: &span::Id) {}
+    fn enter(&self, _span: &span::Id) {}
+    fn exit(&self, _span: &span::Id) {}
+}
+
+#[test]
+fn one_warning_is_logged_once_more_than_half_of_the_dialed_peers_are_newer() {
+    let mut node = new_node();
+    let own_version = node.config().protocol_version;
+    let newer_version = ProtocolVersion(own_version.0 + 1);
+    // Six dialed peers, so the fourth newer one is more than half, and the fifth logs no second
+    // warning. The two peers that dialed the node do not count.
+    let peers = [
+        (Direction::Inbound, newer_version, 0),
+        (Direction::Inbound, newer_version, 0),
+        (Direction::Outbound, own_version, 0),
+        (Direction::Outbound, newer_version, 0),
+        (Direction::Outbound, newer_version, 0),
+        (Direction::Outbound, newer_version, 0),
+        (Direction::Outbound, newer_version, 1),
+        (Direction::Outbound, newer_version, 1),
+    ];
+    for (id, (direction, ..)) in (1..).zip(peers) {
+        node.peer_connected(PeerId(id), ip(id), direction, OUR_NONCE, NOW);
+    }
+    let warnings = PeerWarnings::default();
+    for (id, (_, version, num_warnings)) in (1..).zip(peers) {
+        let message = handshake_with_version(&node, version);
+        with_default(warnings.clone(), || {
+            node.handle_message(PeerId(id), message, NOW);
+        });
+        assert_eq!(
+            warnings.0.load(Ordering::Relaxed),
+            num_warnings,
+            "after peer {id}"
+        );
     }
 }
 
@@ -8281,7 +8378,7 @@ fn node_resuming_a_sync_past_forgotten_headers() -> (
     node.handle_message(
         peer,
         Message::Handshake(Handshake {
-            version: config.max_version,
+            version: config.protocol_version,
             chain_id: config.chain_id,
             relay_txs: true,
             head: genesis,

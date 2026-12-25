@@ -53,7 +53,7 @@ pub enum Channel {
 /// The first message on a connection, from each side (design §2.0, §2.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Handshake {
-    /// The highest protocol version the sender supports.
+    /// The protocol version the sender speaks, which tells the upgrades it knows (design item 38).
     pub version: ProtocolVersion,
     pub chain_id: ChainId,
     /// Whether the sender wants transaction announcements: it keeps a transaction pool (a pool

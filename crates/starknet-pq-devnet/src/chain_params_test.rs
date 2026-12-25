@@ -39,10 +39,11 @@ fn the_default_pruning_batch_keeps_up_with_full_blocks_at_the_default_interval()
 
 #[test]
 fn each_network_has_exactly_these_upgrades() {
-    // An ID and a height that a network has passed never change: both are written out here.
+    // An upgrade that a network has passed never changes: its values are written out here.
     const LAUNCH_ALONE: Upgrades = Upgrades::new(&[Upgrade {
         id: UpgradeId([0xc4, 0x27, 0xae, 0xf6]),
         height: Height(0),
+        min_version: ProtocolVersion(1),
     }]);
     assert_eq!(DEVNET_PARAMS.upgrades, LAUNCH_ALONE);
     assert_eq!(TESTNET_PARAMS.upgrades, LAUNCH_ALONE);

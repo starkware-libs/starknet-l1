@@ -134,9 +134,7 @@ impl SharedTemplate {
         tx_list: Vec<TxListEntry>,
         content: BlockContent,
     ) -> Self {
-        let child_height = parent.height.0.checked_add(1).map(Height);
-        let height = child_height
-            .expect("a head's height is at most its timestamp, which is under `u64::MAX`");
+        let height = parent.next_height();
         Self {
             height,
             upgrade_id: upgrades.at(height).id,

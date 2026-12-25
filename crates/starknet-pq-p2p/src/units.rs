@@ -14,7 +14,7 @@ pub use starknet_pq_ledger_core::{GasAmount, GasPrice};
 /// The chain ID used for transaction signing and peer connections.
 pub use starknet_pq_ledger_core::ChainId;
 
-/// A version of the peer protocol. Two peers speak the highest version both support.
+/// A version of the peer protocol, which tells the upgrades a node knows (design item 38).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ProtocolVersion(pub u16);
 

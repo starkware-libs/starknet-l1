@@ -23,7 +23,7 @@ use crate::retention::Retention;
 use crate::scheme_set::SchemeSet;
 use crate::tx_execution::ExecutionParams;
 use crate::units::{ChainId, ProtocolVersion};
-use crate::upgrades::Upgrades;
+use crate::upgrades::{UpgradeId, Upgrades};
 
 /// Block-production settings; `None` for a node that produces no blocks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,9 +57,9 @@ pub struct NodeConfig {
     pub relay_txs: bool,
     /// The rules of each height (design item 38).
     pub upgrades: Upgrades,
-    /// The lowest and highest protocol versions this node speaks.
-    pub min_version: ProtocolVersion,
-    pub max_version: ProtocolVersion,
+    /// The protocol version this node speaks and announces, at least the `min_version` of every
+    /// upgrade in `upgrades`.
+    pub protocol_version: ProtocolVersion,
     /// What the network picks for its genesis header (design §6.6); the header itself is
     /// [`Self::genesis_header`].
     pub genesis: GenesisParams,
@@ -232,8 +232,15 @@ impl NodeConfig {
                 value: self.max_headers_per_reply,
             });
         }
-        if self.min_version > self.max_version {
-            return Err(ConfigError::VersionRange);
+        if let Some(upgrade) = self
+            .upgrades
+            .as_slice()
+            .iter()
+            .find(|upgrade| upgrade.min_version > self.protocol_version)
+        {
+            return Err(ConfigError::UpgradeNeedsNewerVersion {
+                upgrade_id: upgrade.id,
+            });
         }
         if self.block_gas_limit < MAX_TX_GAS {
             return Err(ConfigError::BlockGasLimit {
@@ -325,8 +332,9 @@ pub enum ConfigError {
     TxsPerBlock { value: usize },
     /// `max_headers_per_reply` is above [`MAX_HEADERS_PER_MESSAGE`] or zero.
     HeadersPerReply { value: usize },
-    /// `min_version` is above `max_version`.
-    VersionRange,
+    /// The `min_version` of this upgrade is above `protocol_version`: the node would refuse
+    /// peers of its own version.
+    UpgradeNeedsNewerVersion { upgrade_id: UpgradeId },
     /// `block_gas_limit` is below [`MAX_TX_GAS`], the most gas one transaction can have:
     /// a transaction could fit no block.
     BlockGasLimit { value: GasAmount },
@@ -354,7 +362,10 @@ impl fmt::Display for ConfigError {
                     "max_headers_per_reply {value} must be 1..={MAX_HEADERS_PER_MESSAGE}"
                 )
             }
-            Self::VersionRange => write!(formatter, "min_version is above max_version"),
+            Self::UpgradeNeedsNewerVersion { upgrade_id } => write!(
+                formatter,
+                "upgrade {upgrade_id} needs a higher protocol version than this node's"
+            ),
             Self::BlockGasLimit { value } => write!(
                 formatter,
                 "block_gas_limit {value} must be at least {MAX_TX_GAS}, the most gas of one \

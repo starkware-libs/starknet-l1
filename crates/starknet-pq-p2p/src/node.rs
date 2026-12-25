@@ -18,6 +18,7 @@ use std::time::Instant;
 use starknet_pq_ledger_core::{
     AccountPolicy, Delay, MAX_BLOCK_TIMESTAMP, PendingPolicyChange, PolicyRef, WatcherState,
 };
+use tracing::warn;
 
 use crate::block::BlockHeader;
 use crate::candidate_book::{Candidate, CandidateBook};
@@ -119,7 +120,8 @@ pub enum DisconnectReason {
     WrongNetwork {
         theirs: ChainId,
     },
-    NoCommonVersion {
+    /// The peer's version is older than the upgrade in force at the next block needs.
+    OutdatedPeer {
         theirs: ProtocolVersion,
     },
     /// A header without the ID of the upgrade in force at its height: the peer follows other
@@ -192,11 +194,12 @@ impl DisconnectReason {
             Self::Banned | Self::RepeatedMinorFaults => 0,
             // The node reached itself: the address is its own, and no peer is at fault.
             Self::SelfConnection => 0,
+            // Points would also refuse the up-to-date nodes of its address.
+            Self::OutdatedPeer { .. } => 0,
             Self::SyncRequestTimedOut
             | Self::HandshakeTimedOut
             | Self::SendQueueStalled
             | Self::WrongNetwork { .. }
-            | Self::NoCommonVersion { .. }
             | Self::WrongUpgradeId { .. }
             | Self::UnknownLocator => DISCONNECT_POINTS,
             Self::MalformedMessage
@@ -734,6 +737,8 @@ pub struct Node<S, R> {
     /// The range end up to which the node has replaced the signatures its proven chain covers
     /// since it started, and its height (design §8.7); genesis at a start.
     replaced_signatures_to: (BlockHash, Height),
+    /// Whether [`Self::warn_if_outdated`] has logged its warning.
+    outdated_warning_logged: bool,
 }
 
 impl<S: Storage, R: ConsensusRules> Node<S, R> {
@@ -840,6 +845,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             interval_sync: None,
             interval_attempts: IntervalAttempts::at(genesis.0),
             replaced_signatures_to: genesis,
+            outdated_warning_logged: false,
         };
         node.activate_best_chain(None, now);
         Ok(node)
@@ -1075,7 +1081,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.send(
             peer,
             Message::Handshake(Handshake {
-                version: self.config.max_version,
+                version: self.config.protocol_version,
                 chain_id: self.config.chain_id,
                 relay_txs: self.config.relay_txs,
                 head: head.hash,
@@ -1281,11 +1287,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             );
             return;
         }
-        let agreed = handshake.version.min(self.config.max_version);
-        if agreed < self.config.min_version {
+        // The next block's upgrade, not the head's: the peer cannot give or take that block.
+        let next_upgrade = self.config.upgrades.at(self.chain.head().next_height());
+        if handshake.version < next_upgrade.min_version {
             self.disconnect(
                 peer,
-                DisconnectReason::NoCommonVersion {
+                DisconnectReason::OutdatedPeer {
                     theirs: handshake.version,
                 },
                 now,
@@ -1294,11 +1301,41 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
         let state = self.peers.get_mut(&peer).expect("checked above");
         state.relay_txs = Some(handshake.relay_txs);
-        state.version = Some(agreed);
+        state.version = Some(handshake.version);
         state.claimed_head = Some(handshake.head);
         state.claimed_work = handshake.work;
+        self.warn_if_outdated();
         if handshake.work > self.chain.head().total_work {
             self.start_sync_with(peer, now);
+        }
+    }
+
+    /// Called at each handshake. Logs a warning, once per run, when more than half of the
+    /// connected peers this node dialed announced a newer version than its own. Peers that
+    /// dialed the node do not count: anyone can open many such connections (design item 38).
+    fn warn_if_outdated(&mut self) {
+        if self.outdated_warning_logged {
+            return;
+        }
+        let own_version = self.config.protocol_version;
+        let mut num_newer_peers: usize = 0;
+        let mut num_other_peers: usize = 0;
+        for state in self.peers.values() {
+            if state.direction != Direction::Outbound {
+                continue;
+            }
+            // A peer that has not announced its version yet counts among the others.
+            let is_newer = state.version.is_some_and(|version| version > own_version);
+            let num_peers = if is_newer {
+                &mut num_newer_peers
+            } else {
+                &mut num_other_peers
+            };
+            *num_peers = num_peers.checked_add(1).expect("the peers are in memory");
+        }
+        if num_newer_peers > num_other_peers {
+            warn!(target: "producer::peers", "most peers this node dials run a newer version: update your node");
+            self.outdated_warning_logged = true;
         }
     }
 

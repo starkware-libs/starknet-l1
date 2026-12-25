@@ -88,7 +88,7 @@ pub struct Peer {
     /// Whether the peer wants transaction announcements (a pool peer). Set by its `Handshake`;
     /// `None` until then.
     pub relay_txs: Option<bool>,
-    /// The protocol version agreed with the peer.
+    /// The protocol version the peer announced in its `Handshake`; `None` until then.
     pub version: Option<ProtocolVersion>,
     pub claimed_head: Option<BlockHash>,
     /// The total work the peer claimed in its `Handshake`.

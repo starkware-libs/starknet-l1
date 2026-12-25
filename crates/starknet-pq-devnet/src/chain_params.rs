@@ -32,7 +32,8 @@ use crate::difficulty_adjustment::DifficultyAdjustment;
 // The rules of a devnet and the bounds of its parameters, which every node of a network holds
 // the same: in the order of the fields of `NodeConfig`, then of `DevnetRules`.
 
-/// The one version of the peer protocol a devnet node speaks.
+/// The version of the peer protocol a devnet node speaks. A release that adds an upgrade raises
+/// it, and the upgrade's `min_version` is the new one (design item 38).
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::V1;
 /// Default bid bounds in STRK base units per gas.
 pub const DEFAULT_FEE_PARAMS: FeeParams =
@@ -276,8 +277,7 @@ impl ChainParams {
             chain_id: self.chain_id,
             relay_txs,
             upgrades: self.upgrades,
-            min_version: PROTOCOL_VERSION,
-            max_version: PROTOCOL_VERSION,
+            protocol_version: PROTOCOL_VERSION,
             genesis: self.genesis_params(),
             genesis_accounts,
             signature_schemes: self.schemes,

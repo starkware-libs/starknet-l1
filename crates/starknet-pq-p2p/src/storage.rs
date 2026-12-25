@@ -89,6 +89,18 @@ pub struct ChainHead {
     pub total_work: Work,
 }
 
+impl ChainHead {
+    /// The height of the head's child.
+    ///
+    /// # Panics
+    ///
+    /// The head is at height `u64::MAX`, which no chain reaches.
+    pub(crate) fn next_height(&self) -> Height {
+        let next_height = self.height.0.checked_add(1).map(Height);
+        next_height.expect("a head's height is at most its timestamp, which is under `u64::MAX`")
+    }
+}
+
 /// One row of the execution state, key and value together, so that a write can never pair
 /// the key of one table with a value of another (design §4.2).
 #[derive(Clone, Debug, PartialEq, Eq)]

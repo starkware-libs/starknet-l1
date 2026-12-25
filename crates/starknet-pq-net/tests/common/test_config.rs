@@ -16,8 +16,7 @@ pub(super) fn default_node_config() -> NodeConfig {
         chain_id: NETWORK,
         relay_txs: true,
         upgrades: Upgrades::LAUNCH_ALONE,
-        min_version: ProtocolVersion::V1,
-        max_version: ProtocolVersion::V1,
+        protocol_version: ProtocolVersion::V1,
         genesis: GenesisParams {
             timestamp: 1_700_000_000,
             difficulty_target: CompactTarget::EASIEST,

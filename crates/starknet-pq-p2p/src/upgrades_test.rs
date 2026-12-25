@@ -5,6 +5,7 @@ const fn upgrade(id: u8, height: u64) -> Upgrade {
     Upgrade {
         id: UpgradeId([0, 0, 0, id]),
         height: Height(height),
+        min_version: ProtocolVersion::V1,
     }
 }
 

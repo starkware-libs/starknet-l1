@@ -415,13 +415,14 @@ through them (`Executor::apply_block`, item 34):
     genesis header from its config at height 0 (6.6), so no config gives it another.
 38. **An upgrade changes the rules at a height, and every header names the upgrade it follows** (decided
     2026-12-22). A network's upgrades are a list in its code (`starknet_pq_p2p::upgrades::Upgrades`): each has
-    an ID of four random bytes and the first height under its rules, and the first is in force from genesis. A
-    block at height `h` follows the last upgrade whose height is at most `h`. `upgrade_id` is the first field of
-    the header, and a header with another ID than its height's is refused before any other rule is applied to it
-    (4.5 step 3). So nodes that disagree on an upgrade part at its height, and each side tells the other's blocks
-    from invalid data, as long as it can decode the message and has the header's parent. A message in an encoding
-    it cannot read is malformed to it (4.8). The devnet and the testnet have the launch rules alone. No
-    command-line flag sets a height, because a node with a height of its own leaves the network there.
+    an ID of four random bytes, the first height under its rules and `min_version`, the lowest protocol version
+    whose software knows it. The first is in force from genesis. A block at height `h` follows the last upgrade
+    whose height is at most `h`. `upgrade_id` is the first field of the header, and a header with another ID
+    than its height's is refused before any other rule is applied to it (4.5 step 3). So nodes that disagree on
+    an upgrade part at its height, and each side tells the other's blocks from invalid data, as long as it can
+    decode the message and has the header's parent. A message in an encoding it cannot read is malformed to it
+    (4.8). The devnet and the testnet have the launch rules alone. No command-line flag sets a height, because a
+    node with a height of its own leaves the network there.
 
     The genesis header carries the first ID. Neither it nor the genesis config digest names a later upgrade
     (6.6), so a release that adds one keeps the network and its data directories. A rule that an upgrade changes
@@ -429,10 +430,18 @@ through them (`Executor::apply_block`, item 34):
     `ConsensusRules`, whose methods read a header and its height. The proof format cannot follow the list, since
     one chain proof spans many heights (8.11).
 
-    Rules for whoever adds an upgrade. The code checks only that the first is in
-    force from genesis, that the heights increase and that no ID repeats:
+    A node refuses a peer whose version is below the `min_version` of the next block's upgrade (2.1), since the
+    peer cannot give or take that block. A node further behind still accepts older peers and syncs from them.
+    Peers that were connected before need no rule: each side sends the other its new head, and closes the
+    connection on a header with another ID. A node logs a warning, once per run, if at a handshake more than half
+    of the connected peers it dialed announced a newer version than its own. Peers that dialed it do not count,
+    since anyone can open many such connections.
+
+    Rules for whoever adds an upgrade. The code checks only that the first is in force from genesis,
+    that the heights increase, that no ID repeats and that the node's own version is at least every `min_version`:
     - It gets a new random ID. Until a block carries that ID, a release may remove the upgrade, or replace it by
-      one with a later height and a new ID. After that it is never changed or removed.
+      one with a later height, a new ID and a higher protocol version. After that it is never changed or removed.
+    - Its release raises the protocol version, and `min_version` is the new one.
     - If a signed transaction would mean or cost something else under it, or the chain of the old rules may live
       on with coins of value, it also raises the transaction version. The version is then checked by height both
       ways: the new one is refused below the upgrade's height, and the old one from it on.
@@ -789,8 +798,8 @@ validation, execution) is section 4.
 **Connection side**, ours, on our transport (one TCP connection, 1.4), once per peer:
 
 - `Handshake(version, chain_id, relay_txs, head, work, nonce)`. Session authentication (1.2) is to follow it, once it is built.
-  - `version`: protocol version. Both sides use the highest version both support (versioned flow registry).
-    The node speaks protocol 1. It disconnects a peer that offers no common version.
+  - `version`: the version of the peer protocol the node speaks, 1 today. It tells which upgrades the node knows
+    (item 38). A peer older than the next block's upgrade needs is disconnected (2.1); a newer one is accepted.
   - `chain_id`: the same 32-byte chain ID as the preamble. A mismatch → disconnect.
   - `relay_txs`: whether the node wants transaction announcements, as the `relay` flag of Bitcoin's `version`
     message. It is not a permission: **any peer may send transactions to any node**, whatever its own flag.
@@ -881,9 +890,10 @@ number the node draws for that connection.
 
 1. The `nonce` is one we sent on a connection we opened → disconnect: we dialed ourselves (as Bitcoin does). The
    connection we opened ends with it.
-2. Wrong `chain_id`, or no common `version` → disconnect.
-3. Otherwise remember the peer's `relay_txs`.
-4. Peer's `work` > ours → `GetHeaders(locator)` to it (sync, section 3).
+2. Wrong `chain_id` → disconnect.
+3. A `version` below the `min_version` of the next block's upgrade → disconnect, no points (item 38).
+4. Otherwise remember the peer's `relay_txs` and `version`, and log the warning of item 38 if it is due.
+5. Peer's `work` > ours → `GetHeaders(locator)` to it (sync, section 3).
 
 A peer whose `Handshake` has not arrived `request_timeout_secs` after its connection came up is disconnected, so
 that a connection that says nothing does not hold a place.
@@ -1029,7 +1039,7 @@ Who sends what to whom in common situations. Notation:
 P1 ── Handshake(version, chain_id, relay_txs, head, work, nonce) ──▶ P2
 P2 ── Handshake(version, chain_id, relay_txs, head, work, nonce) ──▶ P1
 P1 ⇄ P2  session authentication (hybrid PQ signature, 1.2; not built yet)
-[both: agree version → register that version's flows]
+[both: a version older than the next block's upgrade needs → disconnect (item 38)]
 [if P2's total work > ours → start sync, section 3]
 ```
 
@@ -1211,7 +1221,7 @@ Copied from Bitcoin's **headers-first sync** (Bitcoin Core since 0.10, 2015). On
 | Situation | Trigger |
 |---|---|
 | A block arrives whose parent we lack (gap of 1 block or of thousands) | `BlockAnnounce` with an unknown parent (2.5 step 2) |
-| A peer has a better chain | Its `work` in the `Handshake` is higher than ours (2.1 step 3) |
+| A peer has a better chain | Its `work` in the `Handshake` is higher than ours (2.1 step 5) |
 | A new node joins | It knows only genesis (testnet: no snapshots, replay from genesis) |
 
 ### 3.1 Messages
@@ -1909,7 +1919,7 @@ The actions:
 | Malformed or oversized message; a message before the `Handshake`, or a second one | 16 | *policy* |
 | `ProvenRanges` or `RangeDigests` asked for that does not hold | 16 | *policy* |
 | Transaction failing a stateless admission check (4.4 step 2) | 16 | *policy* |
-| Wrong network, no common version, a header with the ID of another upgrade, or no locator entry on our chain | 3 | *policy* |
+| Wrong network, a header with the ID of another upgrade, or no locator entry on our chain | 3 | *policy* |
 | No `Headers` or `BlockTxHashes` reply within `request_timeout` of the request | 3 | *policy* (3.7) |
 | No `Handshake` within `request_timeout` of the connection | 3 | *policy* (2.1) |
 | A send queue the peer does not read | 3 | *policy* |
@@ -1926,6 +1936,7 @@ The events that add no points:
 | Timestamp more than `F` ahead of the local clock | Ignore, never penalize | 6.3 |
 | A body not asked for, in a `Bodies` that was | Ignore | 8.7 |
 | A `Handshake` with a `nonce` the node sent on a connection it opened | Disconnect, no points: the address is the node's own | 2.1 |
+| A `Handshake` with a `version` older than the next block's upgrade needs | Disconnect, no points: they would refuse every node of an address where one is outdated | 2.1 |
 
 ### 4.9 Open questions from this section
 
@@ -3380,7 +3391,7 @@ the one the peer gave, and step 6 follows at once.)
 
 In the code:
 
-- **When.** A peer's `Handshake` claims more work than the node holds (2.1 step 3). If the node has a verifier
+- **When.** A peer's `Handshake` claims more work than the node holds (2.1 step 5). If the node has a verifier
   and its proven chain ends at its head, as for a new node at genesis or one that has synced every block so far
   from proofs, it asks that peer for the ranges after its head, in place of headers. Otherwise it syncs by
   signatures (section 3), and asks for ranges once it is synced, over the blocks it then holds (above).

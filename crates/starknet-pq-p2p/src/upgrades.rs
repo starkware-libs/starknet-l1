@@ -4,6 +4,8 @@ use core::fmt;
 
 use starknet_pq_ledger_core::{Decode, DecodeError, Encode, Height, Reader};
 
+use crate::units::ProtocolVersion;
+
 /// Names one upgrade: random bytes drawn once for it, in the order a header carries them. Two
 /// releases that disagree on a height never share an ID, so they refuse each other's blocks.
 /// Any four bytes decode: a header with an unknown ID reaches the check that names it.
@@ -46,6 +48,8 @@ pub struct Upgrade {
     pub id: UpgradeId,
     /// The first height under these rules.
     pub height: Height,
+    /// The lowest protocol version that knows the upgrade: that of the release that added it.
+    pub min_version: ProtocolVersion,
 }
 
 impl Upgrade {
@@ -54,6 +58,7 @@ impl Upgrade {
     pub const LAUNCH: Self = Self {
         id: UpgradeId([0xc4, 0x27, 0xae, 0xf6]),
         height: Height::GENESIS,
+        min_version: ProtocolVersion::V1,
     };
 }
 
@@ -101,6 +106,11 @@ impl Upgrades {
             .iter()
             .rfind(|upgrade| upgrade.height <= height)
             .expect("`Self::new` checked that the first upgrade is in force from genesis")
+    }
+
+    /// Every upgrade, in the order of their heights.
+    pub(crate) const fn as_slice(self) -> &'static [Upgrade] {
+        self.0
     }
 }
 

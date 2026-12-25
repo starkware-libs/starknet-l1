@@ -800,8 +800,7 @@ kubectl delete -n <namespace> statefulset rpc-miner --ignore-not-found
   difficulty adjustment gives "holds the chain of a network with other parameters".
   An invalid or missing storage marker gives "the storage has an incompatible format
   marker ..., this build reads version ...". Another engine gives "the data directory holds a
-  chain in a ... database". Pods that share no protocol version
-  refuse each other. The same goes for a `DATA_DIR` of `scripts/devnet.sh`
+  chain in a ... database". The same goes for a `DATA_DIR` of `scripts/devnet.sh`
   written with other parameters: the processes exit at once, with the error in
   `devnet-logs/`. To start over, run `start-devnet-over.sh` ("Deploy"), which also
   builds and pushes the image of the current commit, or delete the volumes by hand:

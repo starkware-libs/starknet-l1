@@ -491,6 +491,7 @@ mining RPC" above:
 | `block production paused: no template` / `block production resumed` | the producer has no template to serve (for example, during its first sync), then has one again |
 | `block production started: a mining call came` / `block production stopped: no mining call` | a pool called a node that was not producing, which builds templates from then on; no call came for 10 block intervals, and the node builds none until the next |
 | `peer connected` / `peer disconnected … peers=N` | a connection opened or closed, with the count after it |
+| `most peers this node dials run a newer version: update your node` (warning, once per run) | at a handshake, more than half of the connected peers this node dialed announced a newer protocol version than its own |
 | `configured peer unreachable … attempts=N` (warning) | a `--peer` address refuses connections; it is dialed again every 5 s |
 | `no peer: payments paused` (warning) / `connected: payments running` | the transaction simulator lost or regained its producers |
 | `discarding signing result: …` | The simulator paused, the node was not ready, too few accounts were ready, the sender became inactive, or the refreshed wallet no longer accepted the order or its signing keys. |

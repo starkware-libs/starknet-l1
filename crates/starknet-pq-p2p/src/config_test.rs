@@ -6,7 +6,7 @@ use super::test_support::config;
 use super::*;
 use crate::candidate_book::CandidateCap;
 use crate::transaction::test_support::address;
-use crate::upgrades::test_support::TWO_UPGRADES;
+use crate::upgrades::test_support::{SECOND_UPGRADE, TWO_UPGRADES};
 use crate::upgrades::{Upgrade, UpgradeId};
 
 #[test]
@@ -80,9 +80,13 @@ fn invalid_configs_are_named() {
         Err(ConfigError::HeadersPerReply { value: 0 })
     );
     let mut versions = config();
-    // A lowest version above the highest.
-    versions.min_version = ProtocolVersion(versions.max_version.0 + 1);
-    assert_eq!(versions.validate(), Err(ConfigError::VersionRange));
+    versions.upgrades = TWO_UPGRADES;
+    assert_eq!(
+        versions.validate(),
+        Err(ConfigError::UpgradeNeedsNewerVersion {
+            upgrade_id: SECOND_UPGRADE.id
+        })
+    );
     // A block holds the transaction with the most gas; a limit one below that holds no
     // such transaction, so no node runs with it.
     let mut block_gas = config();
@@ -156,10 +160,6 @@ fn invalid_configs_are_named() {
         Err(ConfigError::Zero {
             what: "producer.rebuild_interval_secs"
         })
-    );
-    assert_eq!(
-        ConfigError::VersionRange.to_string(),
-        "min_version is above max_version"
     );
 }
 
