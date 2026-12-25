@@ -220,9 +220,18 @@ impl BlockContents {
         let Some(&stored) = chain.get(hash) else {
             return Ok(None);
         };
-        let tx_list = storage
-            .block_txs(hash)
-            .ok_or(BlockReadError::MissingTxList(hash))?;
+        let Some(tx_list) = storage.block_txs(hash) else {
+            // The pruning pass deletes the lists of the current chain's blocks below its
+            // floor, but genesis: there the list is gone by the node's own choice.
+            let pruned = chain.is_on_main_chain(hash)
+                && Height::GENESIS < stored.height
+                && stored.height < storage.prune_floors().bodies;
+            return Err(if pruned {
+                BlockReadError::PrunedTxList(hash)
+            } else {
+                BlockReadError::MissingTxList(hash)
+            });
+        };
         let read_chain_state = (parts.bodies || parts.releases) && chain.is_on_main_chain(hash);
         let releases = if !parts.releases || !read_chain_state {
             None
@@ -260,8 +269,12 @@ impl BlockContents {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockReadError {
     ServiceStopped,
-    /// Every stored header has a transaction list, even on a side chain.
+    /// Every stored header has a transaction list, even on a side chain, but those the node
+    /// pruned.
     MissingTxList(BlockHash),
+    /// The node deleted the block's transaction list with the transactions' bodies: the block
+    /// is past what the node keeps (its retention). Its header is still stored.
+    PrunedTxList(BlockHash),
     /// Connecting a block above genesis stores its release list. Disconnecting it deletes the list.
     MissingReleaseList(BlockHash),
 }
@@ -273,6 +286,10 @@ impl fmt::Display for BlockReadError {
             Self::MissingTxList(hash) => {
                 write!(formatter, "block 0x{hash} has no stored transaction list")
             }
+            Self::PrunedTxList(hash) => write!(
+                formatter,
+                "the node pruned the transaction list of block 0x{hash}"
+            ),
             Self::MissingReleaseList(hash) => write!(
                 formatter,
                 "block 0x{hash} of the current chain has no stored list of releases"

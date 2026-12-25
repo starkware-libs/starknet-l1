@@ -3,7 +3,7 @@ use starknet_pq_p2p::merkle::tx_list_root;
 use starknet_pq_p2p::message::{BlockTxHashes, BlockTxHashesReply, TxsReply};
 use starknet_pq_p2p::release_outcome::release_commitment;
 use starknet_pq_p2p::rules::FixedTargetRules;
-use starknet_pq_p2p::storage::MemoryStorage;
+use starknet_pq_p2p::storage::{BlockStatus, MemoryStorage, PruneFloors, PruneLeftover, WriteOp};
 use starknet_pq_pow::compact_target::CompactTarget;
 use tokio::io::AsyncWriteExt;
 
@@ -19,18 +19,146 @@ const WAIT: Duration = Duration::from_secs(5);
 /// Long enough for a task that could run to have run.
 const SETTLE: Duration = Duration::from_millis(100);
 
-#[test]
-fn a_known_header_without_its_transaction_list_fails_even_for_an_empty_block() {
-    let chain = ChainIndex::new(BlockHeader {
-        parent_hash: BlockHash::default(),
-        height: Height::GENESIS,
+/// An empty block at `height` on `parent_hash`, stamped `timestamp`.
+fn empty_block(parent_hash: BlockHash, height: Height, timestamp: u64) -> BlockHeader {
+    BlockHeader {
+        parent_hash,
+        height,
         tx_list_commitment: tx_list_root(&[]),
         release_commitment: release_commitment(&[]),
         gas_used: GasAmount(0),
         reward_address: Address::default(),
-        timestamp: 1,
+        timestamp,
         difficulty_target: CompactTarget::EASIEST,
-    });
+    }
+}
+
+/// Stores an empty block at `height` on `parent_hash` in `chain`, off the current chain, and
+/// returns its hash.
+fn insert_empty_block(
+    chain: &mut ChainIndex,
+    parent_hash: BlockHash,
+    height: Height,
+    timestamp: u64,
+) -> BlockHash {
+    let header = empty_block(parent_hash, height, timestamp);
+    let block_hash = header.hash();
+    let parent = *chain.get(parent_hash).unwrap();
+    chain.insert(
+        block_hash,
+        StoredHeader {
+            header,
+            height,
+            total_work: parent.total_work.plus(header.difficulty_target.work()),
+            status: BlockStatus::Stored,
+        },
+    );
+    block_hash
+}
+
+#[test]
+fn a_list_the_node_pruned_is_told_apart_from_one_that_is_missing() {
+    let mut chain = ChainIndex::new(empty_block(BlockHash::default(), Height::GENESIS, 1));
+    let genesis_hash = chain.head().hash;
+    let first_hash = insert_empty_block(&mut chain, genesis_hash, Height(1), 2);
+    chain.connect(first_hash);
+    let second_hash = insert_empty_block(&mut chain, first_hash, Height(2), 3);
+    chain.connect(second_hash);
+    // A block at the first block's height that is not on the current chain.
+    let side_hash = insert_empty_block(&mut chain, genesis_hash, Height(1), 4);
+    let read = |storage: &MemoryStorage, block_hash| {
+        BlockContents::read(
+            &chain,
+            storage,
+            BlockSelector::Hash(block_hash),
+            BlockParts::default(),
+        )
+    };
+
+    // The storage holds no list at all. With the pass at its start, none was pruned.
+    let mut storage = MemoryStorage::new();
+    for block_hash in [genesis_hash, first_hash, second_hash, side_hash] {
+        assert_eq!(
+            read(&storage, block_hash),
+            Err(BlockReadError::MissingTxList(block_hash))
+        );
+    }
+
+    // The first piece of the pass over the first block, which leaves one of its transactions
+    // for the next batch: the list is pruned from that write on, and no other is.
+    storage.write(vec![
+        WriteOp::PruneBlock {
+            block_hash: first_hash,
+            undo: true,
+            list: true,
+        },
+        WriteOp::PruneTxs {
+            block_hash: first_hash,
+            first_position: 0,
+            listed: vec![tx_hash(1)],
+            entries: vec![list_entry(1)],
+            bodies: vec![tx_hash(1)],
+        },
+        WriteOp::SetPruneFloors {
+            floors: PruneFloors {
+                undo: Height(2),
+                bodies: Height(2),
+            },
+        },
+        WriteOp::SetPruneLeftover {
+            leftover: Some(PruneLeftover {
+                block_hash: first_hash,
+                first_position: 1,
+                listed: vec![list_entry(2)],
+            }),
+        },
+    ]);
+    assert_eq!(
+        storage.prune_leftover().map(|leftover| leftover.listed),
+        Some(vec![list_entry(2)])
+    );
+    assert_eq!(
+        read(&storage, first_hash),
+        Err(BlockReadError::PrunedTxList(first_hash))
+    );
+    // And once the pass is done with the block.
+    storage.write(vec![
+        WriteOp::PruneTxs {
+            block_hash: first_hash,
+            first_position: 1,
+            listed: vec![tx_hash(2)],
+            entries: vec![list_entry(2)],
+            bodies: vec![tx_hash(2)],
+        },
+        WriteOp::SetPruneLeftover { leftover: None },
+    ]);
+    assert_eq!(storage.prune_leftover(), None);
+    assert_eq!(
+        read(&storage, first_hash),
+        Err(BlockReadError::PrunedTxList(first_hash))
+    );
+    assert_eq!(
+        BlockContents::read(
+            &chain,
+            &storage,
+            BlockSelector::Height(Height(1)),
+            BlockParts::default()
+        ),
+        Err(BlockReadError::PrunedTxList(first_hash))
+    );
+    // Genesis is never pruned, the pass has not reached the second block, and it never
+    // touches a block off the current chain: a list missing there is a broken invariant.
+    for block_hash in [genesis_hash, second_hash, side_hash] {
+        assert_eq!(
+            read(&storage, block_hash),
+            Err(BlockReadError::MissingTxList(block_hash))
+        );
+    }
+}
+
+#[test]
+fn a_known_header_without_its_transaction_list_fails_even_for_an_empty_block() {
+    let chain = ChainIndex::new(empty_block(BlockHash::default(), Height::GENESIS, 1));
     let hash = chain.head().hash;
     let storage = MemoryStorage::new();
     for selector in [
@@ -48,6 +176,17 @@ fn a_known_header_without_its_transaction_list_fails_even_for_an_empty_block() {
 
 fn tx_hash(byte: u8) -> TxHash {
     TxHash::from([byte; 32])
+}
+
+/// The entry of a block's list for the transaction `tx_hash(byte)`, signed by one owner key.
+fn list_entry(byte: u8) -> TxListEntry {
+    TxListEntry {
+        tx_hash: tx_hash(byte),
+        keys: RoleLists::from_single_signers(
+            Some(PublicKey::new(SignatureScheme::SlhBlake2s128s, &[0; 32]).unwrap()),
+            None,
+        ),
+    }
 }
 
 /// A control message, which a node may answer with a bulk one.
@@ -68,17 +207,7 @@ fn big_reply() -> Message {
     Message::BlockTxHashes(BlockTxHashesReply {
         blocks: vec![BlockTxHashes {
             block_hash: BlockHash::from([1; 32]),
-            tx_list: (0..=u8::MAX)
-                .cycle()
-                .take(8_192)
-                .map(|i| TxListEntry {
-                    tx_hash: tx_hash(i),
-                    keys: RoleLists::from_single_signers(
-                        Some(PublicKey::new(SignatureScheme::SlhBlake2s128s, &[0; 32]).unwrap()),
-                        None,
-                    ),
-                })
-                .collect(),
+            tx_list: (0..=u8::MAX).cycle().take(8_192).map(list_entry).collect(),
         }],
         not_found: vec![],
     })

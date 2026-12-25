@@ -210,6 +210,12 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
             None,
         ),
         (
+            ApiError::from(BlockReadError::PrunedTxList(head_ref().hash)),
+            37,
+            "BLOCK_PRUNED",
+            None,
+        ),
+        (
             ApiError::from(BlockReadError::MissingTxList(head_ref().hash)),
             -32603,
             "Internal error",

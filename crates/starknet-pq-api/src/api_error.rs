@@ -101,6 +101,9 @@ pub enum ApiError {
     WrongPath { path: &'static str },
     /// A batch on the submission path, which takes one call per request.
     SubmissionBatch,
+    /// The node no longer holds the block's transactions: the block is past what the node
+    /// keeps. A node that keeps every block has them.
+    BlockPruned,
     /// An internal failure. Its reason is logged locally and omitted from the response.
     Internal { reason: String },
 }
@@ -143,6 +146,7 @@ impl ApiError {
             Self::WrongPath { .. } => 34,
             Self::SubmissionBatch => 35,
             Self::DelayedFeeCapExceeded => 36,
+            Self::BlockPruned => 37,
             Self::Internal { .. } => INTERNAL_ERROR_CODE,
         }
     }
@@ -183,6 +187,7 @@ impl ApiError {
             Self::WrongPath { .. } => "WRONG_PATH",
             Self::SubmissionBatch => "SUBMISSION_BATCH",
             Self::DelayedFeeCapExceeded => "DELAYED_FEE_CAP_EXCEEDED",
+            Self::BlockPruned => "BLOCK_PRUNED",
             Self::Internal { .. } => INTERNAL_ERROR_MSG,
         }
     }
@@ -249,6 +254,7 @@ impl ApiError {
             | Self::AlertLevelUnchanged
             | Self::PoolFull
             | Self::SubmissionBatch
+            | Self::BlockPruned
             | Self::Internal { .. } => None,
         }
     }
@@ -256,8 +262,14 @@ impl ApiError {
 
 impl From<BlockReadError> for ApiError {
     fn from(error: BlockReadError) -> Self {
-        Self::Internal {
-            reason: error.to_string(),
+        match error {
+            // The node's own choice, not a failure: a caller asks a node that keeps the block.
+            BlockReadError::PrunedTxList(_) => Self::BlockPruned,
+            BlockReadError::ServiceStopped
+            | BlockReadError::MissingTxList(_)
+            | BlockReadError::MissingReleaseList(_) => Self::Internal {
+                reason: error.to_string(),
+            },
         }
     }
 }

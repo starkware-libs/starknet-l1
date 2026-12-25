@@ -164,12 +164,13 @@ impl From<&ApiError> for SubmitAnswer {
             | ApiError::InvalidAlertLevel
             | ApiError::AlertLevelUnchanged
             | ApiError::AlertLoweringTooEarly { .. } => Self::RuleNotMet,
-            // The last three are answers to a read or to a call no method ran for: a
+            // The last four are answers to a read or to a call no method ran for: a
             // submission answered with one is a fault of the node.
             ApiError::Internal { .. }
             | ApiError::HeadMoved { .. }
             | ApiError::WrongPath { .. }
-            | ApiError::SubmissionBatch => Self::Internal,
+            | ApiError::SubmissionBatch
+            | ApiError::BlockPruned => Self::Internal,
         }
     }
 }

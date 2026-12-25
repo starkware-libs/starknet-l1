@@ -168,7 +168,9 @@ Pass a block hash, decimal height string or `"latest"` as `block_id`. An unknown
 returns null. The result contains `hash`, `height`, `parent_hash`, `timestamp`, `gas_used`,
 `reward_address`, `difficulty_target` (`0x` and eight hex digits), `tx_list_commitment`,
 `release_commitment` and `tx_entries`. `gas_used` excludes releases.
-A known block with a missing transaction list returns `-32603`.
+A block whose transactions the node pruned returns `BLOCK_PRUNED` (37): its header is still
+stored, and a node that kept the block serves it.
+Any other known block with a missing transaction list returns `-32603`.
 
 Each entry has `tx_hash` and `signer_keys_hash`. Either `bodies` or `raw` replaces
 `signer_keys_hash` with ordered `sender_signers` and `guardian_signers` arrays of public keys.
@@ -247,6 +249,7 @@ base delays. Codes 26 and 27 identify the competing transaction in the local poo
 | 34 | `WRONG_PATH` | `path` |
 | 35 | `SUBMISSION_BATCH` |  |
 | 36 | `DELAYED_FEE_CAP_EXCEEDED` |  |
+| 37 | `BLOCK_PRUNED` |  |
 
 ## Health
 

@@ -362,8 +362,9 @@ through them (`Executor::apply_block`, item 34):
       network parameters, a full block with decoded bodies, raw encodings and
       final releases fits the default 32 MiB response limit. More transaction
       slots or a larger release budget may require a higher limit. A batch
-      shares the limit. An unknown block returns `null`. A known block
-      missing its transaction list returns
+      shares the limit. An unknown block returns `null`. A block of the
+      current chain whose transaction list the node pruned (5.6) returns `BLOCK_PRUNED` (37).
+      Any other known block missing its transaction list returns
       `-32603` (internal error). Decoded bodies
       carry their version and action, with a triplet index for a transfer or
       change and a level for an alert. A change carries the complete proposal.
@@ -2344,11 +2345,10 @@ whose last block is past the number of blocks it keeps proven signatures for: no
 that does not wait for the proof, the signatures' number for one that does.
 
 **What a pruned node serves.** It keeps every header. Of a block whose bodies are gone it answers a
-peer's `GetBlockTxHashes` and `GetTxs` as for a block and transactions it does not hold, and
-reports the transactions as not included. Its API has no answer of its own for such a block
-yet: `spq_getBlock` answers with an internal error. A block the pass is inside is such a block; of its
-transactions, those no batch got to yet are still served by hash and reported as included, until
-their batch.
+peer's `GetBlockTxHashes` and `GetTxs` as for a block and transactions it does not hold, reports
+the transactions as not included, and its API answers `spq_getBlock` with `BLOCK_PRUNED`. A block
+the pass is inside is such a block; of its transactions, those no batch got to yet are still served
+by hash and reported as included, until their batch.
 
 **Known limits.**
 
