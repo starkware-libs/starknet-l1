@@ -3628,10 +3628,10 @@ In the code (`starknet-pq-proof-verifier`):
   fold circuit, in the config's order of leaves, the fold circuit's hash and its preprocessed root. Only building the circuits gives them.
   `test_the_pinned_insecure_test_keys_are_those_of_its_circuits` and
   `test_the_pinned_standard_keys_are_those_of_its_circuits`, in the prover workspace, build each format's
-  circuits and compare. The standard one takes about 19 GB, more than a CI runner has, so it is ignored, and
-  whoever changes a circuit, a config or the proving revision runs it (`--run-ignored all`). A change to a circuit or to a config changes the keys, and a change to the proving
-  revision can; the pinned-key tests tell. Changed keys are a new format, unless no network runs
-  the old one.
+  circuits and compare. The standard one takes about 17 GB, more than a CI runner has, so it is ignored
+  by default. The optional full prover run in `README.md` includes it. Changing a circuit or config
+  changes the keys. Changing the proving revision can also change them. The pinned-key tests detect
+  these changes. Changed keys are a new format, unless no network runs the old one.
 - **One revision.** The stable workspace and the prover workspace name the proving repo at the same revision,
   each in its `Cargo.toml`.
 - **A list with an entry of a scheme the format proves no leaf of** has no output and no proof

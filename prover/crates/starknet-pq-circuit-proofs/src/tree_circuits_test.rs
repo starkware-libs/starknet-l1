@@ -4,8 +4,8 @@
 //! with the circuit and the component at fault.
 //!
 //! Building the standard circuits takes about 12 GB and committing to them about
-//! 17 GB, over a CI runner's 7 GB, so only ignored tests build them, which whoever
-//! changes a circuit or a config runs (`--run-ignored all`).
+//! 17 GB, over a CI runner's 7 GB, so only ignored tests build them. The optional
+//! full prover run includes these tests (`--run-ignored all`).
 
 use circuit_common::finalize::{ComponentSizes, raw_component_sizes};
 use circuit_verifier::multiverifier::shared_config;

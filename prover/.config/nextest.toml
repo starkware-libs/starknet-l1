@@ -1,8 +1,8 @@
 # SHA2 signature constraints share the heavy group with proof and leaf tests.
 # Tests that prove, or build the standard leaf's shape, each take 2 to 5 GB. They run one at a
 # time, beside the light tests, so a CI runner with 7 GB holds them. The tests that prove are also
-# #[ignore]d, and so are those that build the standard circuits whole (10 to 19 GB), which no CI
-# runner holds: they run only with `--run-ignored all`, which their author passes. CI skips them
+# #[ignore]d, and so are those that build the standard circuits whole (12 to 17 GB), which no CI
+# runner holds. The optional full run in README.md includes ignored tests. CI skips them
 # until it has a larger runner (`.github/workflows/ci.yml`).
 [test-groups]
 heavy = { max-threads = 1 }

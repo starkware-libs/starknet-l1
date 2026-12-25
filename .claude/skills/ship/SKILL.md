@@ -22,8 +22,9 @@ memory. The steps run in order, and a step that changes code sends you back to s
    and results in the PR. Commit, then run `scripts/pre-push.sh`. The hook runs workspace
    formatting and Clippy when any root package is selected. CI runs the selected tests and
    doctests. Run the remaining checks where they apply.
-   - For changes in `prover/` or crates it uses by path, run the verification commands from
-     `prover/`, with `--run-ignored all` on nextest (AGENTS.md, "Verification").
+   - Run heavy tests locally only on explicit request (`AGENTS.md`, "Verification").
+     For changes in `prover/` or crates it uses by path, still run formatting, Clippy and,
+     if installed, `cargo deny check` from `prover/`.
    - For changes to a crate used by a running node or to `scripts/`, follow the `verify` skill
      and run `scripts/verify-devnet.sh`.
    - Run `cargo deny check` if installed.

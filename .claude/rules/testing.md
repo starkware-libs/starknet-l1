@@ -1,13 +1,12 @@
 # Testing
 
 - Every code change adds or updates tests, unless clearly not applicable (docs, CI config).
-- Never skip tests: no commented-out tests, and no `#[ignore]` but on a test of the prover
-  workspace that proves, since each takes minutes on a CI runner, or that needs more memory than
-  a CI runner's 7 GB, such as one that builds or commits to circuits on a 2^25-row trace. It
-  carries `#[ignore = "<why>"]`, with the memory it takes if that is the reason. For now CI
-  skips every one, the merge queue included, until a larger runner is ready, so its author runs
-  every one before pushing (`--run-ignored all`); no CI runner holds one that needs more memory.
-  Fix the root cause of a failure.
+- Run focused tests locally. Run the heavy tests defined in `AGENTS.md` under Verification
+  locally only on explicit request.
+- Keep tests enabled. Do not comment them out. Reserve `#[ignore = "<why>"]` for prover
+  tests that generate proofs or need more memory than a CI runner's 7 GB. Include the
+  memory requirement when it is the reason. CI and the merge queue skip these ignored
+  tests. Fix the root cause of a failure.
 - There are no "pre-existing" failures. A failing test blocks done until it is fixed or proven
   unrelated with evidence.
 - Crypto primitives implemented in this repo (KEMs, signatures, hashes, encodings) need

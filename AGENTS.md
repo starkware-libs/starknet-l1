@@ -122,11 +122,16 @@ When the change selects any root packages, the hook runs workspace formatting an
 It skips both when none are selected. A failed check or dirty worktree blocks the push.
 Linked worktrees share successful lint checks for the same tree, toolchain and build settings.
 
-Run tests relevant to the change during development and list the commands and results in
-the PR. The hook does not run tests. CI runs the selected root tests and doctests, including
-dependent packages. The additional checks below still apply.
+Run focused tests during development. Run heavy tests locally only on explicit request.
+For this rule, all tests in the `prover/` workspace are heavy. Outside `prover/`, only
+tests named in this section as heavy qualify. There are currently none. Pushing never
+requires a local run of heavy tests. List the commands, results and any relevant tests
+omitted in the PR, with the reason.
 
-Run `cargo deny check` if installed. CI always runs it. To run the full suite locally, use
+The hook runs no tests. CI runs the selected root tests and doctests, including dependent
+packages. The additional checks below still apply.
+
+Run `cargo deny check` if installed. CI always runs it. The root workspace commands are
 
 ```bash
 cargo fmt --all --check
@@ -150,13 +155,11 @@ The hook checks Bash tool calls and cannot see arbitrary pushes inside other pro
 checks what reaches the PR.
 
 The prover workspace in `prover/` has its own toolchain, lockfile and `deny.toml`. When a change
-touches it or a crate it uses by path, run the full suite from inside `prover/` and add
-`--run-ignored all` to nextest. Run `cargo deny check` there too if installed.
-The proof tests are ignored by default because each takes
-minutes on a CI runner, and so are those that build the standard format's circuits whole, which
-take more memory than a CI runner has. CI skips them all until it has a larger runner
-(`.github/workflows/ci.yml`), so they run only when the author of a change runs them. On a
-laptop the whole suite takes a few minutes.
+touches it or a crate it uses by path, run formatting, Clippy and, if installed, `cargo deny check`
+from inside `prover/`. CI runs the selected prover tests except those marked `#[ignore]`.
+Some tests take minutes to generate proofs or exceed the CI runner's memory. When changing
+a circuit, its config or the proving revision, report whether the ignored standard key
+test ran. See `README.md` for the optional full run, including ignored tests.
 
 When a change touches a crate a running node is made of, or `scripts/`, also run the node:
 `scripts/verify-devnet.sh` (the `verify` skill, `.claude/skills/verify/SKILL.md`). It takes under a

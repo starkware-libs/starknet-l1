@@ -8,8 +8,7 @@
 # a failed check. Run without arguments to check the current tree before pushing.
 # Linked worktrees reuse lint checks of the same tree, toolchain and build settings.
 #
-# Authors also run applicable checks for the prover workspace,
-# `scripts/verify-devnet.sh` and `cargo deny` (the `ship` skill, `.claude/skills/ship/SKILL.md`).
+# This hook runs no tests. See AGENTS.md for prover checks and devnet verification.
 set -euo pipefail
 # Both clients expect exit 2 even for unexpected errors (including a failed detector).
 trap 'status=$?; if (( status != 0 )); then exit 2; fi' EXIT
@@ -115,5 +114,8 @@ if [ "$scope" != none ]; then
   touch "$cache_dir/$cache_key"
 fi
 if [ "$prover" = true ]; then
-  echo "pre-push checks: passed. The change reaches the prover workspace: run its checks from prover/ as AGENTS.md says." >&2
+  printf '%s\n' \
+    'pre-push checks: passed. CI selects the prover workspace.' \
+    'In prover/, run cargo fmt --all --check, cargo clippy and cargo deny check (if installed).' \
+    'Local prover tests are opt-in.' >&2
 fi

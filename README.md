@@ -81,8 +81,8 @@ Run an end-to-end check on a small network (under a minute after the build):
 scripts/verify-devnet.sh
 ```
 
-Test the prover, which lives in its own workspace. The proving tests are skipped by default and
-take several minutes on a laptop:
+The full local prover suite is optional. The command below includes ignored tests that
+can take several minutes or use about 17 GB of memory.
 
 ```bash
 cd prover && cargo nextest run --workspace --all-targets --locked --run-ignored all

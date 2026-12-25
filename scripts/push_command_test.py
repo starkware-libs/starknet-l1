@@ -441,7 +441,7 @@ class PrePushTest(unittest.TestCase):
             "packages = os.environ['TEST_PACKAGES'] if base == 'origin/main' else ''\n"
             "print('tests=some' if packages else 'tests=none')\n"
             "print('packages=' + packages)\n"
-            "print('prover=false')\n"
+            "print('prover=' + os.environ['TEST_PROVER'])\n"
         )
         for name in ("cargo", "rustc"):
             tool = self.directory / name
@@ -496,10 +496,12 @@ class PrePushTest(unittest.TestCase):
                 "TMPDIR": str(self.directory), "CHECKS": str(checks), "FAIL_CHECK": "",
                 "TEST_PACKAGES": "-p core -p net", "TEST_COMPILER": "rustc 1", "RUSTC": "rustc", "DURING_CLIPPY": "",
                 "CARGO_HOME": str(self.directory / "cargo-home"),
+                "TEST_PROVER": "false",
                 **overrides,
             },
         )
         self.assertEqual(result.returncode, status, result.stderr)
+        self.hook_stderr = result.stderr
         return checks.read_text().splitlines()
 
     def prepare_stack(self):
@@ -552,7 +554,18 @@ class PrePushTest(unittest.TestCase):
 
     def test_empty_selection_needs_no_tools_log_or_cache(self):
         self.assertEqual(self.check(TEST_PACKAGES="", TMPDIR=str(self.directory / "absent")), [])
+        self.assertNotIn("Local prover tests", self.hook_stderr)
         self.assertFalse(self.cache.exists())
+
+    def test_prover_selection_leaves_local_tests_opt_in_and_keeps_root_lints(self):
+        for packages, expected in [("", []), ("-p core", LINT_CHECKS)]:
+            with self.subTest(packages=packages):
+                self.assertEqual(self.check(TEST_PACKAGES=packages, TEST_PROVER="true"), expected)
+                self.assertIn(
+                    "In prover/, run cargo fmt --all --check, cargo clippy and cargo deny check (if installed).",
+                    self.hook_stderr,
+                )
+                self.assertIn("Local prover tests are opt-in", self.hook_stderr)
 
     def test_clean_worktrees_share_success_for_the_same_tree(self):
         linked = self.directory / "linked"
