@@ -38,6 +38,7 @@ use crate::proven_ranges_reply::{
     ListedRange, ListedRanges, MAX_RECORDS_PER_REPLY, ProvenRangesReply, RangeListing,
 };
 use crate::range_digests_reply::{DigestListing, RangeDigestsReply};
+use crate::retention::Retention;
 use crate::rules::test_support::rules;
 use crate::storage::{Storage, WriteOp};
 use crate::transaction::test_support::{
@@ -1285,6 +1286,58 @@ fn a_node_set_to_replace_signatures_at_a_start_does_so_for_the_ranges_it_proved_
         node.storage.tx(txs[4].tx_hash(TEST_NETWORK)),
         Some(txs[4].clone())
     );
+}
+
+#[test]
+fn a_node_keeps_the_proven_signatures_of_the_blocks_its_retention_keeps_them_for() {
+    // Under a head at 6, with ranges that end at blocks 1, 3 and 4: for each retention, the
+    // range end the node replaces signatures up to.
+    for (retention, replaced_to) in [
+        // Proven signatures stay for blocks 4 to 6, so the range that ends at 4 waits.
+        (Retention::archive(3), 3),
+        // They stay for blocks 3 to 6, so the range that ends at 3 waits too.
+        (Retention::archive(4), 1),
+        (Retention::full_archive(), 0),
+        (Retention::unpruned(), 4),
+    ] {
+        let (mut node, hashes, txs) = node_on_blocks_with_transactions();
+        node.config.replace_proven_signatures = true;
+        node.config.retention = retention;
+        let [digest_1, digest_2, digest_3, _] = four_digests(&txs);
+        let at_3 = fold(digest_1, digest_2);
+        extend_by_one_range(&mut node, &hashes, 0, 1, 1, digest_1);
+        extend_by_one_range(&mut node, &hashes, 1, 3, 2, at_3);
+        extend_by_one_range(&mut node, &hashes, 3, 4, 1, fold(at_3, digest_3));
+
+        node.tick(NOW);
+
+        assert_eq!(
+            node.replaced_signatures_to,
+            (
+                hashes[replaced_to],
+                Height(u64::try_from(replaced_to).unwrap())
+            ),
+            "{retention:?}"
+        );
+        // The transactions of blocks 1, 3 (two of them) and 4, each with the block its range
+        // starts after and the height of its block.
+        for (tx, after, height) in [
+            (&txs[0], hashes[0], 1),
+            (&txs[1], hashes[1], 3),
+            (&txs[2], hashes[1], 3),
+            (&txs[3], hashes[3], 4),
+        ] {
+            if height <= replaced_to {
+                assert!(held_as_body_alone(&node, tx, after), "{retention:?}");
+            } else {
+                assert_eq!(
+                    node.storage.tx(tx.tx_hash(TEST_NETWORK)),
+                    Some(tx.clone()),
+                    "{retention:?}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

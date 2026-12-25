@@ -144,8 +144,9 @@ pub struct NodeConfig {
     pub known_inventory_size: usize,
     pub producer: Option<ProducerConfig>,
     /// Whether the node replaces the signatures of the transactions its proven chain covers
-    /// with their records (design §8.7), after which it cannot serve them. Off on a prover's
-    /// node, which proves from them.
+    /// with their records (design §8.7), after which it cannot serve them, in the blocks past
+    /// those `retention` keeps proven signatures for. Off on a prover's node, which proves from
+    /// them.
     pub replace_proven_signatures: bool,
     /// The most checkpoints the node keeps (design §8.7): each time it makes one past this
     /// many, its oldest go. It then serves the ranges before the oldest it kept under that

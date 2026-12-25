@@ -1315,8 +1315,20 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// Replaces the signatures of each covered entry with the block its range starts after
     /// (design §8.7). One write covers all the ranges after the last one visited (genesis
     /// after a start) through the range in which the node read the records of `max_txs`
-    /// transactions, or the proven chain's end.
+    /// transactions, the proven chain's end, or the last range before the first with a block
+    /// whose proven signatures the node's retention still keeps
+    /// ([`Retention::proven_signatures`]): a range goes whole.
+    ///
+    /// [`Retention::proven_signatures`]: crate::retention::Retention::proven_signatures
     pub(crate) fn replace_signatures(&mut self, max_txs: usize) {
+        let Some(first_kept) = self
+            .config
+            .retention
+            .proven_signatures()
+            .first_kept(self.chain.head().height)
+        else {
+            return;
+        };
         let (mut range_start, mut range_start_height) = self.replaced_signatures_to;
         let mut ops = Vec::new();
         let mut num_txs = 0;
@@ -1324,6 +1336,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             && let Some(range) = self.storage.proven_range(range_start)
             // A row that does not go forward is not a chain of ranges.
             && range.last_height > range_start_height
+            && range.last_height < first_kept
         {
             for height in range_start_height.0 + 1..=range.last_height.0 {
                 let block_hash = self

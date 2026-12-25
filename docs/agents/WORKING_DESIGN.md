@@ -2296,10 +2296,12 @@ unproven signature only with its body. Three presets:
 | archive | finality depth | finality depth | all | yes |
 | full archive | all | all | all | yes |
 
-A node given none keeps every undo record and every body. A node that deletes bodies must have
-no proof verifier, since its proven chain reads the lists of old blocks (8.4), and must not
-replace proven signatures (`NodeConfig::replace_proven_signatures`, 8.7), which reads the lists
-of the blocks a stored range covers; the node checks neither. No process sets a retention yet: the devnet node keeps everything.
+A node given none keeps every undo record and every body, and where it replaces signatures
+(8.7) does so as soon as a proof covers them. A node that deletes bodies must have no proof
+verifier, since its proven chain reads the lists of old blocks (8.4), and must not replace
+proven signatures (`NodeConfig::replace_proven_signatures`, 8.7), which reads the lists of the
+blocks a stored range covers; the node checks neither. No process sets a retention yet: the
+devnet node keeps everything.
 
 **The pass.** On each tick the node deletes one batch, in a write of its own
 (`Node::prune_by_depth_tick`). `chain_meta.prune_floors` holds two heights, one for undo records
@@ -2336,9 +2338,10 @@ bound below what its chain's full blocks add each second (`max_txs_per_block` ov
 without end. Blocks of 4,096 transactions 20 seconds apart add 205 a second, a little over half the
 384. A node that starts to prune a chain it kept whole catches up a batch a tick.
 
-**Signatures.** Past the bodies' number a signature goes with its body. The signatures' number
-and the wait for the proof are checked and not acted on yet: where the body stays, a node
-replaces a signature as soon as a proof covers it, or never (8.7).
+**Signatures.** Past the bodies' number a signature goes with its body. Where the body stays, it
+goes when the node replaces it with its proof (8.7), which a node does only for the ranges
+whose last block is past the number of blocks it keeps proven signatures for: none for a node
+that does not wait for the proof, the signatures' number for one that does.
 
 **What a pruned node serves.** It keeps every header. Of a block whose bodies are gone it answers a
 peer's `GetBlockTxHashes` and `GetTxs` as for a block and transactions it does not hold, and
@@ -3497,6 +3500,9 @@ can replace signatures covered by its proven chain (8.4, 8.5).
   A prover's node (`spq-prover prove`) always disables replacement so it can
   prove the ranges since a checkpoint again after a reorg (8.6).
 - Uncovered entries keep their signatures.
+- A node whose retention keeps proven signatures for a number of its newest
+  blocks (5.6) replaces only in the ranges whose last block is below them: a
+  range goes whole.
 - A prover takes blocks into ranges once they are `RANGE_DEPTH` deep (8.9).
   A deep reorg can drop a proven range (8.6). Its marks stay with their entries.
   The node skips a proven entry when returning transactions to the pool (E6).
