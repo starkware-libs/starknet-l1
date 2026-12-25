@@ -2,6 +2,8 @@ use std::net::{Ipv4Addr, SocketAddr};
 
 use tempfile::TempDir;
 
+use starknet_pq_p2p::storage::WriteOp;
+
 use super::*;
 use crate::chain_params::DEVNET_PARAMS;
 use crate::cli::default_config;
@@ -76,6 +78,41 @@ async fn a_testnet_node_of_other_parameters_is_refused_before_it_opens_storage()
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_that_deletes_bodies_beside_a_proof_verifier_is_refused_before_it_opens_storage() {
+    let parent = TempDir::new().unwrap();
+    let data_dir = parent.path().join("data");
+    let mut config = testnet_config();
+    assert_eq!(config.proof_format, Some(ProofFormat::Standard));
+    config.retention = Retention::pruned(180);
+    config.data_dir = Some(data_dir.clone());
+
+    let Err(RunError::Io(error)) = launch(&config).await else {
+        panic!("a node that deletes bodies beside a proof verifier was launched");
+    };
+
+    assert_eq!(
+        error
+            .get_ref()
+            .unwrap()
+            .downcast_ref::<PrunedBodiesWithProofs>(),
+        Some(&PrunedBodiesWithProofs)
+    );
+    assert!(!data_dir.exists());
+    // An archive node keeps every body.
+    config.retention = Retention::archive(180);
+    assert_eq!(PrunedBodiesWithProofs::check(&config), Ok(()));
+    // A node that deletes them has no verifier, and does not replace proven signatures.
+    config.retention = Retention::pruned(180);
+    config.proof_format = None;
+    assert_eq!(
+        PrunedBodiesWithProofs::check(&config),
+        Err(PrunedBodiesWithProofs)
+    );
+    config.replace_proven_signatures = false;
+    assert_eq!(PrunedBodiesWithProofs::check(&config), Ok(()));
+}
+
 /// A node on a new chain of the devnet in `data_dir`, with no miner.
 fn on_disk_config(data_dir: &Path, storage_engine: StorageEngine) -> DevnetConfig {
     DevnetConfig {
@@ -84,6 +121,67 @@ fn on_disk_config(data_dir: &Path, storage_engine: StorageEngine) -> DevnetConfi
         data_dir: Some(data_dir.to_path_buf()),
         storage_engine,
         ..testnet_config()
+    }
+}
+
+/// Stores in the database of `engine` in `data_dir` that the pruning pass deleted the bodies
+/// of the block at height 1.
+fn store_pruned_bodies(data_dir: &Path, engine: StorageEngine) {
+    fn store<S: DiskStorage>(data_dir: &Path) {
+        let mut storage = S::open(data_dir.join(S::ENGINE.database_name())).unwrap();
+        storage.write(vec![WriteOp::SetPruneFloors {
+            floors: PruneFloors {
+                undo: Height(1),
+                bodies: Height(2),
+            },
+        }]);
+    }
+    match engine {
+        StorageEngine::Redb => store::<RedbStorage>(data_dir),
+        StorageEngine::RocksDb => store::<RocksStorage>(data_dir),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_database_bodies_were_deleted_from_is_refused_beside_a_proof_verifier() {
+    for engine in StorageEngine::ALL {
+        let data_dir = TempDir::new().unwrap();
+        let with_verifier = on_disk_config(data_dir.path(), engine);
+        assert_eq!(with_verifier.proof_format, Some(ProofFormat::Standard));
+        launch(&with_verifier).await.unwrap().shutdown().await;
+        store_pruned_bodies(data_dir.path(), engine);
+
+        let Err(RunError::Io(error)) = launch(&with_verifier).await else {
+            panic!("a {engine} node with a verifier was launched on pruned bodies");
+        };
+        assert_eq!(
+            error
+                .get_ref()
+                .unwrap()
+                .downcast_ref::<PrunedBodiesWithProofs>(),
+            Some(&PrunedBodiesWithProofs)
+        );
+
+        // Nor does it open for a node without a verifier that replaces proven signatures.
+        let mut without_verifier = DevnetConfig {
+            proof_format: None,
+            ..with_verifier
+        };
+        assert!(without_verifier.replace_proven_signatures);
+        let Err(RunError::Io(error)) = launch(&without_verifier).await else {
+            panic!("a {engine} node that replaces signatures was launched on pruned bodies");
+        };
+        assert_eq!(
+            error
+                .get_ref()
+                .unwrap()
+                .downcast_ref::<PrunedBodiesWithProofs>(),
+            Some(&PrunedBodiesWithProofs)
+        );
+
+        // It opens for a node that does neither.
+        without_verifier.replace_proven_signatures = false;
+        launch(&without_verifier).await.unwrap().shutdown().await;
     }
 }
 

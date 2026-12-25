@@ -161,6 +161,67 @@ last writes, the node usually starts at an earlier block and syncs the rest agai
 `chain.rocksdb/LOG` tells. After other damage it refuses to start, or stops when it reads the
 damaged place: start it on an empty directory.
 
+## Pruning by depth
+
+With none of these flags a node deletes nothing by depth.
+
+What a node keeps of the blocks behind its head is three numbers of blocks and one yes or no:
+for how many of the newest blocks it keeps signatures, undo records, and bodies with the
+indexes that point to them, and whether a signature waits for its proof. A preset sets all four,
+at most one of:
+
+| Flag | Signatures | Undo records | Bodies and indexes |
+|---|---|---|---|
+| `--pruned` | until final | until final | until final |
+| `--archive` | until final and proven | until final | all |
+| `--full-archive` | all | all | all |
+
+A block is final `--finality-depth N` blocks deep, 180 unless told otherwise (finality is not
+in the protocol yet); a small N lets a local run prune after a few blocks.
+`--keep-signature-blocks N|all`, `--keep-undo-blocks N|all` and `--keep-body-blocks N|all` each
+replace one number of the preset, and `--wait-for-proof` makes a signature wait for both its
+depth and its proof. The flags come in any order. The node refuses numbers that do not go
+together and names the rule: undo records and signatures are kept for at least the finality
+depth, bodies for at least as long as undo records and signatures, waiting for the proof needs
+every body, and without it signatures and bodies are kept for the same number of blocks.
+
+A signature goes in one of two ways. Past the bodies' depth it goes with its body. Where the
+body stays, it goes when the node replaces it with its proof (see "Replacing signatures with
+proofs"), which a node that waits for the proof does only for the blocks past the signatures'
+depth, and `--keep-signatures` never.
+
+A node that deletes bodies (`--pruned`, or `--keep-body-blocks N`) must be given `--no-proofs`:
+with a proof verifier it reads the transaction lists of old blocks for its proven chain. Such a
+node follows the chain and produces blocks beside nodes that verify proofs, but it syncs by
+signatures alone, so it cannot sync the blocks whose signatures its peers already dropped
+(see "Replacing signatures with proofs").
+
+The node deletes on its one-second tick, in a write of its own: one batch of at most
+`--prune-batch-txs N` transactions, which may stop inside a block and go on at the next tick.
+One batch a tick, so N is both the most rows one stop of the node deletes and the most
+transactions a second the node can delete. Without the flag N is 384, about 0.1 s a stop as
+measured on a development network on redb, or what the network's full blocks add each second
+where that is more (blocks of 4,096 transactions 20 seconds apart add 205). The node refuses an N
+below that number, 0 included, since it could never keep up with full blocks. It checks the flag
+on every node, and a node that deletes nothing by depth does not use it, as with
+`--finality-depth`.
+
+A block is pruned from its first batch on: its list of transactions goes then, and the node
+answers for the block as for one whose bodies are gone, while the transactions the batch did not
+get to go in the batches after it. A node stopped between two batches of a block goes on from
+there when it starts again. A node that starts to prune a chain it kept whole catches up a batch
+a tick, and `spq_prune_lag_blocks` says how far it has to go. A redb file does not shrink: later
+rows reuse the space. RocksDB gives the space back as it merges its files.
+
+A node no longer serves what it deleted: of a block whose bodies are gone it keeps the header,
+its API answers `spq_getBlock` with `BLOCK_PRUNED` (37), and it reports the block's
+transactions as not included. A peer that asks it for such a block is told it does not hold it,
+so a node cannot sync from genesis through pruned peers alone. A node cannot revert a block
+whose undo record it deleted: a chain with more work that forks off below the undo records it
+kept stops the node. A faucet follows each payout for 100 blocks and takes one the node reports
+as not included for unpaid, so its node must keep bodies for 100 blocks at least, as the default
+depth of 180 does, or it pays again a payout whose block was pruned.
+
 ## The mining calls' port
 
 With `--data-dir`, a node serves mining RPC on `127.0.0.1:9550` by default.
@@ -473,7 +534,7 @@ The others are gauges.
 | `spq_interval_syncs_total{outcome}` | syncs of an interval of blocks from proofs (design section 8.5), by how each ended: `committed` (its blocks were written without their signatures), `declined` (its peer listed nothing, not in time, or an interval the node does not take; the next peer is asked), `faulted` (its peer sent what no honest peer sends, or stopped answering, and is disconnected if still connected) or `abandoned` (its peer left before the interval was fetched). Each sync started is counted once. A node that syncs by signatures although its peers hold proofs shows declines and faults here |
 | `spq_proofs_verified_total`, `spq_proofs_rejected_total`, `spq_proof_verification_seconds_total` | authorization proofs of listings that verified and that did not, and the time spent verifying them. A proof is verified on a thread of its own, so this time is not in `spq_message_handling_seconds_total` |
 | `spq_storage_file_bytes` | (with `--data-dir`) size of the database on disk: the redb file, or all files of the RocksDB directory, its logs included |
-| `spq_prune_batches_total`, `spq_prune_blocks_total`, `spq_prune_txs_total` | pruning batches that deleted something, the blocks they started to prune of anything, and the transactions whose body they deleted |
+| `spq_prune_batches_total`, `spq_prune_blocks_total`, `spq_prune_txs_total` | pruning batches that deleted something ("Pruning by depth"), the blocks they started to prune of anything, and the transactions whose body they deleted |
 | `spq_prune_lag_blocks` | blocks past a depth of the node's retention that its last batch left for the next, the one it stopped inside included: 0 on a node that deletes nothing by depth; on one that keeps up, 0, or 1 between the batches of a block it stopped inside |
 | `spq_api_call_seconds{method}` | (with the API) a histogram of the time from a method being called to its answer; its count is the number of calls. A call of a batch counts like any other. A call answered before a method runs (an unknown method, the wrong path) and one whose caller hangs up first are not counted |
 | `spq_api_submissions_total{outcome}` | (with the API) answered calls of `spq_submitTransaction` by outcome: `pool` and `included`, where the node holds the transaction, or the kind of the error: `malformed`, `authorization` (the signers or a signature), `nonce`, `insufficient_funds`, `price`, `pool_full`, `replacement`, `rule_not_met` (any other rule, and an account policy that is not valid, also where that is why the bytes do not decode) and `internal` |

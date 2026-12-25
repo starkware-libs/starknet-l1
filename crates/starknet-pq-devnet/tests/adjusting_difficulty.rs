@@ -20,6 +20,8 @@ use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_devnet::testnet_preset::NetworkChoice;
 use starknet_pq_net::service::NodeEvent;
 use starknet_pq_p2p::hash::BlockHash;
+use starknet_pq_p2p::pruning::PruneBatchTxs;
+use starknet_pq_p2p::retention::Retention;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::StoredHeader;
 use starknet_pq_p2p::transaction::SignatureScheme;
@@ -81,6 +83,8 @@ fn config(params: ChainParams, peers: Vec<SocketAddr>, produce_blocks: bool) -> 
         replace_proven_signatures: false,
         checkpoint_cap: None,
         inbound_tx_wait_secs: 1,
+        retention: Retention::unpruned(),
+        prune_batch_txs: PruneBatchTxs::DEFAULT,
     }
 }
 

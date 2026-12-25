@@ -1,6 +1,7 @@
 //! A devnet node, optionally producing blocks, and its run loop, which processes built on the
 //! devnet extend.
 
+use std::fmt;
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -20,7 +21,9 @@ use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::checkpoint_cap::CheckpointCap;
 use starknet_pq_p2p::config::NodeConfig;
-use starknet_pq_p2p::storage::MemoryStorage;
+use starknet_pq_p2p::pruning::PruneBatchTxs;
+use starknet_pq_p2p::retention::{BlocksKept, Retention};
+use starknet_pq_p2p::storage::{MemoryStorage, PruneFloors, Storage};
 use starknet_pq_p2p::units::Height;
 use starknet_pq_producer::chain_watch::ChainWatch;
 use starknet_pq_producer::runner::{
@@ -111,6 +114,15 @@ pub struct DevnetConfig {
     ///
     /// [`NodeConfig::inbound_tx_wait_secs`]: starknet_pq_p2p::config::NodeConfig::inbound_tx_wait_secs
     pub inbound_tx_wait_secs: u64,
+    /// The node's [`NodeConfig::retention`]: what it keeps of the blocks behind its head.
+    ///
+    /// [`NodeConfig::retention`]: starknet_pq_p2p::config::NodeConfig::retention
+    pub retention: Retention,
+    /// The node's [`NodeConfig::prune_batch_txs`]: the most transactions it deletes in one
+    /// batch of its pruning by depth.
+    ///
+    /// [`NodeConfig::prune_batch_txs`]: starknet_pq_p2p::config::NodeConfig::prune_batch_txs
+    pub prune_batch_txs: PruneBatchTxs,
 }
 
 /// A launched devnet node: the real producer's node with the devnet's parameters.
@@ -233,6 +245,64 @@ impl DevnetProducer {
     }
 }
 
+/// A retention that deletes bodies, or a database an earlier run deleted bodies from, on a
+/// node with a proof verifier or one that replaces proven signatures: both read the
+/// transaction lists of old blocks.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PrunedBodiesWithProofs;
+
+impl PrunedBodiesWithProofs {
+    /// Checks that the node of `config` never deletes a transaction list it reads: one with a
+    /// proof verifier, or that replaces proven signatures, keeps every body.
+    ///
+    /// # Errors
+    ///
+    /// When the retention of `config` deletes bodies and its node reads the lists of old
+    /// blocks.
+    pub fn check(config: &DevnetConfig) -> Result<(), Self> {
+        if config.retention.bodies() != BlocksKept::All && Self::reads_old_lists(config) {
+            return Err(Self);
+        }
+        Ok(())
+    }
+
+    /// Checks that the node of `config` on `storage` holds every transaction list it reads:
+    /// no earlier run, of another retention, deleted one.
+    ///
+    /// # Errors
+    ///
+    /// When the bodies' floor of `storage` is past its start and the node of `config` reads
+    /// the lists of old blocks.
+    fn check_stored<S: Storage>(storage: &S, config: &DevnetConfig) -> Result<(), Self> {
+        if storage.prune_floors().bodies != PruneFloors::default().bodies
+            && Self::reads_old_lists(config)
+        {
+            return Err(Self);
+        }
+        Ok(())
+    }
+
+    /// Whether the node of `config` reads the transaction lists of old blocks: for its proven
+    /// chain with a proof verifier, and for the ranges it stored where it replaces proven
+    /// signatures.
+    fn reads_old_lists(config: &DevnetConfig) -> bool {
+        config.proof_format.is_some() || config.replace_proven_signatures
+    }
+}
+
+impl fmt::Display for PrunedBodiesWithProofs {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "a node that deletes bodies, or whose database an earlier run deleted bodies \
+             from, must have no proof verifier and must not replace proven signatures: \
+             either reads the transaction lists of old blocks"
+        )
+    }
+}
+
+impl std::error::Error for PrunedBodiesWithProofs {}
+
 /// Launches the real producer's node with the devnet's configuration and rules, and the genesis
 /// accounts of `config.network`: the preset's for [`NetworkChoice::Testnet`], deriving no key,
 /// else the funded accounts of `config.params`.
@@ -240,9 +310,13 @@ impl DevnetProducer {
 /// # Errors
 ///
 /// A testnet node whose settings give another genesis hash than the preset's, or whose `params`
-/// are not [`TESTNET_PARAMS`] ([`NotTestnetParams`]), both before any storage is opened; a data
-/// directory bound to another network; or a node launch failure.
+/// are not [`TESTNET_PARAMS`] ([`NotTestnetParams`]), or a retention that deletes bodies beside
+/// a proof verifier or the replacing of proven signatures ([`PrunedBodiesWithProofs`]), all
+/// before any storage is opened; a data directory bound to another network, or one an earlier
+/// run deleted bodies from beside either ([`PrunedBodiesWithProofs`]); or a node launch
+/// failure.
 pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
+    PrunedBodiesWithProofs::check(config).map_err(|error| RunError::Io(io::Error::other(error)))?;
     let (network, params) = (config.network, config.params);
     let genesis_accounts: Arc<[(Address, Amount)]> =
         tokio::task::spawn_blocking(move || network.genesis_accounts(&params))
@@ -257,6 +331,8 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
     node_config.replace_proven_signatures = config.replace_proven_signatures;
     node_config.checkpoint_cap = config.checkpoint_cap;
     node_config.inbound_tx_wait_secs = config.inbound_tx_wait_secs;
+    node_config.retention = config.retention;
+    node_config.prune_batch_txs = config.prune_batch_txs;
     match config.network {
         NetworkChoice::Testnet => {
             check_genesis_hash(TESTNET_GENESIS_HASH, node_config.genesis_header().hash())
@@ -285,11 +361,15 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
                 StorageEngine::Redb => {
                     let storage: RedbStorage =
                         open_storage(data_dir, &node_config, difficulty_adjustment)?;
+                    PrunedBodiesWithProofs::check_stored(&storage, config)
+                        .map_err(|error| RunError::Io(io::Error::other(error)))?;
                     launch_on_storage(node_config, storage, rules, verifier, &run).await?
                 }
                 StorageEngine::RocksDb => {
                     let storage: RocksStorage =
                         open_storage(data_dir, &node_config, difficulty_adjustment)?;
+                    PrunedBodiesWithProofs::check_stored(&storage, config)
+                        .map_err(|error| RunError::Io(io::Error::other(error)))?;
                     launch_on_storage(node_config, storage, rules, verifier, &run).await?
                 }
             }

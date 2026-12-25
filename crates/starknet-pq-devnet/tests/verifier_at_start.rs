@@ -11,6 +11,8 @@ use starknet_pq_net::framing::{read_message, write_message};
 use starknet_pq_net::transport::accept_peer;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::message::{Handshake, Message};
+use starknet_pq_p2p::pruning::PruneBatchTxs;
+use starknet_pq_p2p::retention::Retention;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{ChainId, ConnectionNonce, ProtocolVersion};
@@ -50,6 +52,8 @@ fn config(peers: Vec<SocketAddr>) -> DevnetConfig {
         replace_proven_signatures: false,
         checkpoint_cap: None,
         inbound_tx_wait_secs: 1,
+        retention: Retention::unpruned(),
+        prune_batch_txs: PruneBatchTxs::DEFAULT,
     }
 }
 

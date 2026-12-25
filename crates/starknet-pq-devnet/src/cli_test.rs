@@ -1,5 +1,7 @@
 use super::*;
 use starknet_pq_api::aux_calls::TargetName;
+use starknet_pq_p2p::pruning::{PRUNE_TXS_PER_BATCH, PruneBatchTxs, min_prune_batch_txs};
+use starknet_pq_p2p::retention::Retention;
 
 use crate::chain_params::{
     ChainParams, DEFAULT_BLOCK_INTERVAL_SECS, DEFAULT_GENESIS_TIMESTAMP, DEVNET_PARAMS,
@@ -381,6 +383,8 @@ fn every_flag_applies() {
             replace_proven_signatures: false,
             checkpoint_cap: Some(CheckpointCap::new(7).unwrap()),
             inbound_tx_wait_secs: 9,
+            retention: Retention::unpruned(),
+            prune_batch_txs: PruneBatchTxs::DEFAULT,
         })))
     );
 }
@@ -1205,4 +1209,442 @@ fn the_wait_of_a_new_inbound_peer_is_settable() {
             value: "3601".to_string(),
         })
     );
+}
+
+fn retention_of(args: &[&str]) -> Retention {
+    config_of(args).retention
+}
+
+fn kept(num_blocks: u64) -> BlocksKept {
+    BlocksKept::Newest(num_blocks)
+}
+
+#[test]
+fn without_a_retention_flag_a_node_deletes_nothing_by_depth() {
+    for process in ["run", "non-producer"] {
+        let config = config_of(&[process]);
+        assert_eq!(config.retention, Retention::unpruned());
+    }
+}
+
+#[test]
+fn a_preset_is_its_retention_at_the_finality_depth() {
+    for process in ["run", "non-producer"] {
+        assert_eq!(
+            retention_of(&[process, "--no-proofs", "--pruned"]),
+            Retention::pruned(180)
+        );
+        assert_eq!(
+            retention_of(&[process, "--archive"]),
+            Retention::archive(180)
+        );
+        assert_eq!(
+            retention_of(&[process, "--full-archive"]),
+            Retention::full_archive()
+        );
+        // The depth may come before the preset or after it.
+        for args in [
+            [process, "--no-proofs", "--finality-depth", "5", "--pruned"],
+            [process, "--pruned", "--finality-depth", "5", "--no-proofs"],
+        ] {
+            assert_eq!(retention_of(&args), Retention::pruned(5));
+        }
+        assert_eq!(
+            retention_of(&[process, "--archive", "--finality-depth", "1"]),
+            Retention::archive(1)
+        );
+        // The same preset twice is that preset.
+        assert_eq!(
+            retention_of(&[process, "--archive", "--archive"]),
+            Retention::archive(180)
+        );
+    }
+    assert_eq!(FINALITY_DEPTH_BLOCKS, 180);
+    assert!(USAGE.contains(&format!("(default {FINALITY_DEPTH_BLOCKS})")));
+    assert_eq!(PRUNE_TXS_PER_BATCH, 384);
+    assert!(USAGE.contains(&format!("(default {PRUNE_TXS_PER_BATCH},")));
+}
+
+#[test]
+fn two_presets_are_refused() {
+    for (first, second) in [
+        ("--pruned", "--archive"),
+        ("--archive", "--full-archive"),
+        ("--full-archive", "--pruned"),
+    ] {
+        for process in ["run", "non-producer"] {
+            assert_eq!(
+                parse(&[process, "--no-proofs", first, second]),
+                Err(CliError::TwoRetentionPresets { first, second })
+            );
+        }
+    }
+    assert_eq!(
+        CliError::TwoRetentionPresets {
+            first: "--pruned",
+            second: "--archive",
+        }
+        .to_string(),
+        "`--pruned` and `--archive` are two presets of what the node keeps: give one"
+    );
+}
+
+#[test]
+fn a_number_replaces_the_preset_s_wherever_it_stands() {
+    let longer_undo = Retention::new(kept(180), true, kept(300), BlocksKept::All, 180).unwrap();
+    for args in [
+        ["run", "--archive", "--keep-undo-blocks", "300"],
+        ["run", "--keep-undo-blocks", "300", "--archive"],
+    ] {
+        assert_eq!(retention_of(&args), longer_undo);
+    }
+    assert_eq!(
+        retention_of(&[
+            "run",
+            "--keep-signature-blocks",
+            "200",
+            "--keep-body-blocks",
+            "200",
+            "--keep-undo-blocks",
+            "190",
+            "--pruned",
+            "--no-proofs",
+        ]),
+        Retention::new(kept(200), false, kept(190), kept(200), 180).unwrap()
+    );
+    // `all` is a number too: an archive that keeps every undo record and every signature.
+    assert_eq!(
+        retention_of(&[
+            "non-producer",
+            "--archive",
+            "--keep-undo-blocks",
+            "all",
+            "--keep-signature-blocks",
+            "all",
+        ]),
+        Retention::full_archive()
+    );
+    // Without a preset the numbers replace those of a node that deletes nothing by depth.
+    assert_eq!(
+        retention_of(&["run", "--keep-undo-blocks", "180"]),
+        Retention::new(BlocksKept::All, false, kept(180), BlocksKept::All, 180).unwrap()
+    );
+    assert_eq!(
+        retention_of(&["run", "--wait-for-proof"]),
+        Retention::full_archive()
+    );
+    assert_eq!(
+        retention_of(&["run", "--wait-for-proof", "--keep-signature-blocks", "180"]),
+        Retention::new(kept(180), true, BlocksKept::All, BlocksKept::All, 180).unwrap()
+    );
+}
+
+#[test]
+fn numbers_that_break_a_rule_of_the_retention_are_refused_with_the_rule() {
+    let refused = |args: &[&str]| match parse(args) {
+        Err(CliError::Retention(rule)) => rule,
+        other => panic!("{args:?}: a broken rule, got {other:?}"),
+    };
+    // The finality depth itself is kept, and one block fewer is not.
+    assert_eq!(
+        retention_of(&["run", "--archive", "--keep-undo-blocks", "180"]),
+        Retention::archive(180)
+    );
+    assert_eq!(
+        refused(&["run", "--archive", "--keep-undo-blocks", "179"]),
+        RetentionError::UndoBelowFinality
+    );
+    assert_eq!(
+        retention_of(&[
+            "run",
+            "--finality-depth",
+            "5",
+            "--archive",
+            "--keep-undo-blocks",
+            "5"
+        ]),
+        Retention::archive(5)
+    );
+    assert_eq!(
+        refused(&[
+            "run",
+            "--archive",
+            "--keep-undo-blocks",
+            "4",
+            "--finality-depth",
+            "5"
+        ]),
+        RetentionError::UndoBelowFinality
+    );
+    assert_eq!(
+        refused(&["run", "--archive", "--keep-signature-blocks", "179"]),
+        RetentionError::SignaturesBelowFinality
+    );
+    assert_eq!(
+        refused(&[
+            "run",
+            "--no-proofs",
+            "--pruned",
+            "--keep-undo-blocks",
+            "181"
+        ]),
+        RetentionError::BodiesBelowUndo
+    );
+    assert_eq!(
+        refused(&[
+            "run",
+            "--no-proofs",
+            "--pruned",
+            "--keep-signature-blocks",
+            "181"
+        ]),
+        RetentionError::SignaturesAboveBodies
+    );
+    assert_eq!(
+        refused(&["run", "--no-proofs", "--pruned", "--wait-for-proof"]),
+        RetentionError::WaitForProofWithoutAllBodies
+    );
+    assert_eq!(
+        refused(&["run", "--keep-signature-blocks", "200"]),
+        RetentionError::UnprovenBodyAlone
+    );
+    assert_eq!(
+        CliError::Retention(RetentionError::UndoBelowFinality).to_string(),
+        "the node cannot keep what the retention flags ask for: undo records must be kept for \
+         at least the finality depth"
+    );
+}
+
+#[test]
+fn a_number_of_blocks_kept_is_a_whole_number_from_one_or_all() {
+    for flag in [
+        "--keep-signature-blocks",
+        "--keep-undo-blocks",
+        "--keep-body-blocks",
+        "--finality-depth",
+    ] {
+        assert_eq!(
+            parse(&["run", flag, "0"]),
+            Err(CliError::OutOfRange {
+                flag: flag.to_string(),
+                min: 1,
+                max: u64::MAX,
+                value: "0".to_string(),
+            })
+        );
+        assert_eq!(
+            parse(&["run", flag, "many"]),
+            Err(CliError::NotAWholeNumber {
+                flag: flag.to_string(),
+                value: "many".to_string(),
+            })
+        );
+        assert_eq!(
+            parse(&["run", flag]),
+            Err(CliError::MissingValue {
+                flag: flag.to_string(),
+            })
+        );
+    }
+    // The depth is a number of blocks only.
+    assert_eq!(
+        parse(&["run", "--finality-depth", "all"]),
+        Err(CliError::NotAWholeNumber {
+            flag: "--finality-depth".to_string(),
+            value: "all".to_string(),
+        })
+    );
+    // The largest number is taken.
+    let most_blocks = u64::MAX.to_string();
+    assert_eq!(
+        retention_of(&["run", "--keep-undo-blocks", &most_blocks]),
+        Retention::new(BlocksKept::All, false, kept(u64::MAX), BlocksKept::All, 180).unwrap()
+    );
+}
+
+/// The transactions the devnet's full blocks add each second at its default block interval,
+/// rounded up: the fewest a pruning batch may take there.
+fn min_batch_txs() -> usize {
+    min_prune_batch_txs(
+        DEVNET_PARAMS.max_txs_per_block,
+        DEVNET_PARAMS.block_interval_secs,
+    )
+}
+
+#[test]
+fn a_node_given_no_pruning_batch_takes_the_default_or_what_its_full_blocks_add_if_more() {
+    for process in ["run", "non-producer"] {
+        for args in [
+            vec![process],
+            vec![process, "--devnet"],
+            vec![process, "--pruned", "--no-proofs"],
+        ] {
+            assert_eq!(
+                config_of(&args).prune_batch_txs,
+                PruneBatchTxs::DEFAULT,
+                "{args:?}"
+            );
+        }
+        // Blocks a second apart add all their transactions each second, more than the default.
+        let config = config_of(&[process, "--devnet", "--block-interval-secs", "1"]);
+        assert_eq!(
+            config.prune_batch_txs.get(),
+            DEVNET_PARAMS.max_txs_per_block
+        );
+    }
+}
+
+#[test]
+fn a_pruning_batch_is_at_least_what_the_network_s_full_blocks_add_a_second() {
+    let batch_of = |args: &[&str]| {
+        parse(args).map(|command| match command {
+            Command::Run(config) => config.prune_batch_txs.get(),
+            other => panic!("{args:?}: a config, got {other:?}"),
+        })
+    };
+    let min = min_batch_txs();
+    let (at_min, below_min) = (min.to_string(), (min - 1).to_string());
+    for process in ["run", "non-producer"] {
+        // With or without a retention that prunes, which alone reads it.
+        for retention in [&[][..], &["--pruned", "--no-proofs"]] {
+            let with = |num_txs: &str| {
+                let mut args = vec![process, "--prune-batch-txs", num_txs];
+                args.extend(retention);
+                batch_of(&args)
+            };
+            assert_eq!(with(&at_min), Ok(min));
+            assert_eq!(
+                with(&below_min),
+                Err(CliError::PruneBatch(PruneBatchError {
+                    num_txs: min - 1,
+                    min
+                }))
+            );
+            assert_eq!(
+                with("0"),
+                Err(CliError::PruneBatch(PruneBatchError { num_txs: 0, min }))
+            );
+            assert_eq!(with("100000"), Ok(100_000));
+        }
+        // The least follows the block interval, wherever its flag comes.
+        for args in [
+            [
+                process,
+                "--devnet",
+                "--block-interval-secs",
+                "1",
+                "--prune-batch-txs",
+                &at_min,
+            ],
+            [
+                process,
+                "--prune-batch-txs",
+                &at_min,
+                "--block-interval-secs",
+                "1",
+                "--devnet",
+            ],
+        ] {
+            assert_eq!(
+                batch_of(&args),
+                Err(CliError::PruneBatch(PruneBatchError {
+                    num_txs: min,
+                    min: DEVNET_PARAMS.max_txs_per_block
+                })),
+                "{args:?}"
+            );
+        }
+        assert_eq!(
+            batch_of(&[process, "--prune-batch-txs", "many"]),
+            Err(CliError::NotAWholeNumber {
+                flag: "--prune-batch-txs".to_string(),
+                value: "many".to_string(),
+            })
+        );
+        assert_eq!(
+            batch_of(&[process, "--prune-batch-txs"]),
+            Err(CliError::MissingValue {
+                flag: "--prune-batch-txs".to_string(),
+            })
+        );
+        // A number too large for a count is out of range.
+        assert_eq!(
+            batch_of(&[process, "--prune-batch-txs", "99999999999999999999"]),
+            Err(CliError::OutOfRange {
+                flag: "--prune-batch-txs".to_string(),
+                min: 0,
+                max: u64::try_from(usize::MAX).unwrap(),
+                value: "99999999999999999999".to_string(),
+            })
+        );
+    }
+    assert_eq!(
+        CliError::PruneBatch(PruneBatchError {
+            num_txs: 3,
+            min: 205
+        })
+        .to_string(),
+        "`--prune-batch-txs`: a pruning batch of 3 transactions is below the 205 that this \
+         chain's full blocks add each second, and a node that prunes by depth deletes one batch a second"
+    );
+}
+
+#[test]
+fn a_node_with_a_proof_verifier_does_not_delete_bodies() {
+    for process in ["run", "non-producer"] {
+        for args in [
+            vec![process, "--pruned"],
+            vec![process, "--insecure-test-proofs", "--pruned"],
+            vec![
+                process,
+                "--keep-body-blocks",
+                "500",
+                "--keep-signature-blocks",
+                "500",
+                "--keep-undo-blocks",
+                "200",
+            ],
+        ] {
+            assert_eq!(
+                parse(&args),
+                Err(CliError::PrunedBodiesWithProofs),
+                "{args:?}"
+            );
+        }
+        // With no verifier it may, whichever flag comes first.
+        for args in [
+            [process, "--pruned", "--no-proofs"],
+            [process, "--no-proofs", "--pruned"],
+        ] {
+            assert_eq!(retention_of(&args), Retention::pruned(180));
+        }
+        // A node that keeps every body has its verifier.
+        for preset in ["--archive", "--full-archive"] {
+            assert_eq!(
+                config_of(&[process, preset]).proof_format,
+                Some(ProofFormat::Standard)
+            );
+        }
+    }
+    assert_eq!(
+        CliError::PrunedBodiesWithProofs.to_string(),
+        "a node that deletes bodies needs `--no-proofs`: with a proof verifier it reads the \
+         transaction lists of old blocks for its proven chain"
+    );
+}
+
+#[test]
+fn usage_names_every_retention_flag() {
+    for flag in [
+        "--pruned | --archive | --full-archive",
+        "--keep-signature-blocks N|all",
+        "--keep-undo-blocks N|all",
+        "--keep-body-blocks N|all",
+        "--wait-for-proof",
+        "--finality-depth N",
+        "--prune-batch-txs N",
+    ] {
+        // Once in the synopsis and once in the list of flags.
+        assert_eq!(USAGE.matches(flag).count(), 2, "{flag}");
+    }
 }

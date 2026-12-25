@@ -35,6 +35,8 @@ use starknet_pq_ledger_core::Digest;
 use starknet_pq_net::service::NodeHandle;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::node::ProvenEndProof;
+use starknet_pq_p2p::pruning::PruneBatchTxs;
+use starknet_pq_p2p::retention::Retention;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{ChainId, Height};
@@ -87,6 +89,8 @@ fn config(peers: Vec<SocketAddr>, produce_blocks: bool) -> DevnetConfig {
         proof_format: None,
         replace_proven_signatures: false,
         checkpoint_cap: None,
+        retention: Retention::unpruned(),
+        prune_batch_txs: PruneBatchTxs::DEFAULT,
     }
 }
 

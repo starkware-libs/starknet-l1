@@ -9,6 +9,8 @@ use starknet_pq_devnet::chain_params::{
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_devnet::testnet_preset::NetworkChoice;
+use starknet_pq_p2p::pruning::PruneBatchTxs;
+use starknet_pq_p2p::retention::Retention;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{ChainId, Height};
@@ -44,6 +46,8 @@ fn config(produce_blocks: bool, peer_names: Vec<String>) -> DevnetConfig {
         replace_proven_signatures: false,
         checkpoint_cap: None,
         inbound_tx_wait_secs: 1,
+        retention: Retention::unpruned(),
+        prune_batch_txs: PruneBatchTxs::DEFAULT,
     }
 }
 

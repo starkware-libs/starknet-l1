@@ -14,6 +14,8 @@ use starknet_pq_devnet::testnet_preset::NetworkChoice;
 use starknet_pq_devnet_accounts::funded_seed;
 use starknet_pq_key_file::AccountKeyFile;
 use starknet_pq_ledger_core::{Amount, DomainTag, FeeParams, GasPrice, SigningKey, UNIT_DECIMALS};
+use starknet_pq_p2p::pruning::PruneBatchTxs;
+use starknet_pq_p2p::retention::Retention;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::AccountRecord;
 use starknet_pq_p2p::transaction::{Nonce, SignatureScheme};
@@ -62,6 +64,8 @@ fn config(peers: Vec<SocketAddr>, produce_blocks: bool) -> DevnetConfig {
         replace_proven_signatures: false,
         checkpoint_cap: None,
         inbound_tx_wait_secs: 1,
+        retention: Retention::unpruned(),
+        prune_batch_txs: PruneBatchTxs::DEFAULT,
     }
 }
 

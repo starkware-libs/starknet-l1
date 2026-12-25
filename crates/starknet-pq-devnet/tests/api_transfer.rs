@@ -32,7 +32,9 @@ use starknet_pq_ledger_core::{
 use starknet_pq_ledger_core::{LedgerHash, LedgerHasher};
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::hash::Address;
+use starknet_pq_p2p::pruning::PruneBatchTxs;
 use starknet_pq_p2p::release_outcome::release_commitment;
+use starknet_pq_p2p::retention::Retention;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::{
     Action, Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers, TxBody,
@@ -90,6 +92,8 @@ fn config(peers: Vec<SocketAddr>, produce_blocks: bool) -> DevnetConfig {
         replace_proven_signatures: false,
         checkpoint_cap: None,
         inbound_tx_wait_secs: 1,
+        retention: Retention::unpruned(),
+        prune_batch_txs: PruneBatchTxs::DEFAULT,
     }
 }
 

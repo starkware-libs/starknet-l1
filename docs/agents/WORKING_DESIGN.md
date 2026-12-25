@@ -2273,7 +2273,7 @@ A node deletes what its retention no longer keeps of the blocks behind its head
 (`NodeConfig::retention`, the `retention` and `pruning` modules of `starknet-pq-p2p`). It is the
 node's own choice and no rule of the network: its blocks and its state are the same whatever it
 keeps, and only what it can serve differs. Finality is not in the protocol, so a fixed depth
-stands in for it: 180 blocks.
+stands in for it: 180 blocks, which a command line may replace.
 
 **What a node keeps.** Three numbers of blocks, each a count of the newest blocks or all of
 them, and one yes or no:
@@ -2301,8 +2301,11 @@ A node given none keeps every undo record and every body, and where it replaces 
 (8.7) does so as soon as a proof covers them. A node that deletes bodies must have no proof
 verifier, since its proven chain reads the lists of old blocks (8.4), and must not replace
 proven signatures (`NodeConfig::replace_proven_signatures`, 8.7), which reads the lists of the
-blocks a stored range covers; the node checks neither. No process sets a retention yet: the
-devnet node keeps everything.
+blocks a stored range covers; `starknet-pq-p2p` checks neither. The devnet node takes the
+presets, each value and the bound of a batch from its command line (`docs/DEVNET.md`). It
+refuses a retention that deletes bodies beside a proof verifier or the replacing of proven
+signatures, and either on a database an earlier run deleted bodies from
+(`PrunedBodiesWithProofs`); its command line turns the replacing off with the verifier.
 
 **The pass.** On each tick the node deletes one batch, in a write of its own
 (`Node::prune_by_depth_tick`). `chain_meta.prune_floors` holds two heights, one for undo records

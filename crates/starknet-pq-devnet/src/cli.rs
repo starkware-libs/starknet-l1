@@ -12,6 +12,8 @@ use starknet_pq_api::api_server::ApiLimits;
 use starknet_pq_ledger_core::{ChainId, InvalidChainIdError};
 use starknet_pq_ledger_core::{FeeParams, GasPrice, MAX_BLOCK_TIMESTAMP, PriceBoundsError};
 use starknet_pq_p2p::checkpoint_cap::{CheckpointCap, MAX_CHECKPOINT_CAP, MIN_CHECKPOINT_CAP};
+use starknet_pq_p2p::pruning::{PruneBatchError, PruneBatchTxs};
+use starknet_pq_p2p::retention::{BlocksKept, FINALITY_DEPTH_BLOCKS, Retention, RetentionError};
 use starknet_pq_p2p::scheme_set::{SchemeSet, SchemeSetError};
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_proof_verifier::ProofFormat;
@@ -20,7 +22,7 @@ use starknet_pq_storage::storage_engine::StorageEngine;
 use crate::chain_params::{
     DEVNET_PARAMS, INBOUND_TX_WAIT_SECS, MAX_BLOCK_INTERVAL_SECS, MIN_DIFFICULTY,
 };
-use crate::devnet_producer::{ApiListen, DevnetConfig};
+use crate::devnet_producer::{ApiListen, DevnetConfig, PrunedBodiesWithProofs};
 use crate::mining_rpc_config::{MiningFlags, MiningFlagsError, MiningPassword};
 use crate::testnet_preset::{NetworkChoice, TESTNET_PARAMS};
 
@@ -38,6 +40,9 @@ const DEFAULT_CHECKPOINT_CAP: CheckpointCap = match CheckpointCap::new(5) {
 const MAX_INBOUND_TX_WAIT_SECS: u64 = 3_600;
 /// The value of `--keep-checkpoints` for a node that keeps every checkpoint.
 const KEEP_ALL_CHECKPOINTS: &str = "all";
+/// The value of `--keep-signature-blocks`, `--keep-undo-blocks` and `--keep-body-blocks` for
+/// a node that never deletes that kind of data.
+const KEEP_ALL_BLOCKS: &str = "all";
 
 /// The flags that set a rule of the network, which a command line takes only with `--devnet`.
 /// Every flag [`parse_flags`] writes to the devnet's parameters is here: one left out would be
@@ -149,7 +154,37 @@ macro_rules! run_and_proof_flags {
                         1.2 MB each: each time the node makes one more, its oldest go (design
                         section 8.7). A new node still syncs its whole chain from proofs
                         through it (design section 8.5). With `all` the node keeps every
-                        checkpoint. By default it keeps the last 5. Not with --no-proofs"
+                        checkpoint. By default it keeps the last 5. Not with --no-proofs
+  --pruned | --archive | --full-archive
+                        what the node keeps of the blocks behind its head, at
+                        most one of the three. --pruned deletes signatures, bodies, indexes
+                        and undo records once their block is final, and needs --no-proofs.
+                        --archive keeps bodies and indexes, deletes a signature once it is
+                        final and proven, and an undo record once final. --full-archive
+                        deletes nothing, a proven signature included. With none the node
+                        deletes nothing by depth, and replaces a signature by its proof at
+                        once (--keep-signatures keeps it)
+  --keep-signature-blocks N|all
+  --keep-undo-blocks N|all
+  --keep-body-blocks N|all
+                        keep the signatures, the undo records, or the bodies
+                        with their indexes, of the newest N blocks only, 1 or more, or of
+                        all; each replaces that number of the preset. The node refuses
+                        numbers that do not go together, and names the rule
+  --wait-for-proof      delete a signature only once its block is past
+                        --keep-signature-blocks and a proof covers it, not at the first of
+                        the two; needs every body kept
+  --finality-depth N    the number of blocks after which a block is taken as
+                        final, 1 or more (default 180); the presets keep that many, and no
+                        undo record or signature may be kept for fewer
+  --prune-batch-txs N   the most transactions the node deletes in one batch of
+                        its pruning by depth. A node that prunes by depth deletes
+                        one batch a second, so N is both the most rows one stop of
+                        the node deletes and the most transactions it deletes a
+                        second (default 384, about 0.1 s a stop
+                        as measured on a development network on redb, or what the network's
+                        full blocks add a second where that is more). The node refuses fewer
+                        than its network's full blocks add a second: it could never keep up"
     };
 }
 
@@ -181,6 +216,9 @@ usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--data-dir DIR]
                       [--mining-target-name NAME]
                       [--run-secs N] [--verbose] [--insecure-test-proofs | --no-proofs]
                       [--keep-signatures] [--keep-checkpoints N|all]
+                      [--pruned | --archive | --full-archive] [--keep-signature-blocks N|all]
+                      [--keep-undo-blocks N|all] [--keep-body-blocks N|all] [--wait-for-proof]
+                      [--finality-depth N] [--prune-batch-txs N]
 
 `run` runs one Starknet L1 node: the real producer (relay, sync, templates, signature
 verification, execution). Every node produces blocks, and does no proof of work: it hands
@@ -283,6 +321,18 @@ pub enum CliError {
     /// `--api-idle-timeout-secs` without `--api-listen`: the node would serve no API whose
     /// connections could be idle.
     ApiIdleTimeoutWithoutApi,
+    /// Two of `--pruned`, `--archive` and `--full-archive`, in the order given.
+    TwoRetentionPresets {
+        first: &'static str,
+        second: &'static str,
+    },
+    /// What the retention flags ask for together breaks this rule.
+    Retention(RetentionError),
+    /// A retention that deletes bodies on a node with a proof verifier, whose proven chain
+    /// reads the transaction lists of old blocks.
+    PrunedBodiesWithProofs,
+    /// `--prune-batch-txs` is below what the network's full blocks add each second.
+    PruneBatch(PruneBatchError),
     /// An argument is not valid UTF-8; `lossy` shows it with replacement characters.
     NotUnicode { lossy: String },
     /// The value of `--mining-password` is not valid UTF-8. It is not shown.
@@ -362,6 +412,23 @@ impl fmt::Display for CliError {
                 formatter,
                 "`--api-idle-timeout-secs` needs the API, which `--api-listen` turns on"
             ),
+            Self::TwoRetentionPresets { first, second } => write!(
+                formatter,
+                "`{first}` and `{second}` are two presets of what the node keeps: give one"
+            ),
+            Self::Retention(rule) => write!(
+                formatter,
+                "the node cannot keep what the retention flags ask for: {rule}"
+            ),
+            Self::PruneBatch(error) => write!(
+                formatter,
+                "`--prune-batch-txs`: {error}, and a node that prunes by depth deletes one batch a second"
+            ),
+            Self::PrunedBodiesWithProofs => write!(
+                formatter,
+                "a node that deletes bodies needs `--no-proofs`: with a proof verifier it \
+                 reads the transaction lists of old blocks for its proven chain"
+            ),
             Self::NotUnicode { lossy } => write!(formatter, "argument `{lossy}` is not UTF-8"),
             Self::MiningPasswordNotUnicode => {
                 write!(formatter, "the value of `--mining-password` is not UTF-8")
@@ -409,6 +476,8 @@ pub fn default_config() -> DevnetConfig {
         replace_proven_signatures: true,
         checkpoint_cap: Some(DEFAULT_CHECKPOINT_CAP),
         inbound_tx_wait_secs: INBOUND_TX_WAIT_SECS,
+        retention: Retention::unpruned(),
+        prune_batch_txs: PruneBatchTxs::DEFAULT,
     }
 }
 
@@ -480,6 +549,8 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
     let mut api_address = None;
     let mut api_idle_timeout = None;
     let mut is_checkpoint_cap_given = false;
+    let mut retention_flags = RetentionFlags::default();
+    let mut prune_batch_txs = None;
     let producer = node_flags == NodeFlags::WithProducer;
     if !producer {
         config.listen = NON_PRODUCER_LISTEN;
@@ -510,6 +581,14 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
         }
         if flag == "--keep-signatures" {
             config.replace_proven_signatures = false;
+            continue;
+        }
+        if flag == "--wait-for-proof" {
+            retention_flags.wait_for_proof = true;
+            continue;
+        }
+        if let Some(preset) = RetentionPreset::of_flag(flag) {
+            retention_flags.set_preset(preset)?;
             continue;
         }
         if producer && flag == "--mining-no-auth" {
@@ -545,6 +624,11 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
             "--mining-target-name" if producer => RunFlag::MiningTargetName,
             "--keep-checkpoints" => RunFlag::KeepCheckpoints,
             "--inbound-tx-wait-secs" => RunFlag::InboundTxWaitSecs,
+            "--keep-signature-blocks" => RunFlag::KeepSignatureBlocks,
+            "--keep-undo-blocks" => RunFlag::KeepUndoBlocks,
+            "--keep-body-blocks" => RunFlag::KeepBodyBlocks,
+            "--finality-depth" => RunFlag::FinalityDepth,
+            "--prune-batch-txs" => RunFlag::PruneBatchTxs,
             "--status-secs" => RunFlag::StatusSecs,
             "--run-secs" => RunFlag::RunSecs,
             other => return Err(CliError::UnknownFlag(other.to_string())),
@@ -622,6 +706,21 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
                 config.inbound_tx_wait_secs =
                     parse_in_range(flag, value, 0, MAX_INBOUND_TX_WAIT_SECS)?;
             }
+            RunFlag::KeepSignatureBlocks => {
+                retention_flags.signatures = Some(parse_blocks_kept(flag, value)?);
+            }
+            RunFlag::KeepUndoBlocks => {
+                retention_flags.undo = Some(parse_blocks_kept(flag, value)?);
+            }
+            RunFlag::KeepBodyBlocks => {
+                retention_flags.bodies = Some(parse_blocks_kept(flag, value)?);
+            }
+            RunFlag::FinalityDepth => {
+                retention_flags.finality_depth = Some(parse_in_range(flag, value, 1, u64::MAX)?);
+            }
+            RunFlag::PruneBatchTxs => {
+                prune_batch_txs = Some(parse_usize_in_range(flag, value, 0, usize::MAX)?);
+            }
             RunFlag::StatusSecs => {
                 config.status_interval =
                     Duration::from_secs(parse_in_range(flag, value, 1, MAX_STATUS_SECS)?);
@@ -674,7 +773,117 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
         // A node with no verifier makes no checkpoint to keep or drop.
         config.checkpoint_cap = None;
     }
+    // After every flag: a number may come before the preset it replaces a value of, and
+    // `--no-proofs` after the flags that need it.
+    config.retention = retention_flags.into_retention()?;
+    PrunedBodiesWithProofs::check(&config)
+        .map_err(|PrunedBodiesWithProofs| CliError::PrunedBodiesWithProofs)?;
+    // After every flag: the block interval may follow the batch it sets the least of. The
+    // batch is checked on every node, one that deletes nothing by depth included, which never
+    // reads it.
+    let max_txs_per_block = config.params.max_txs_per_block;
+    let block_interval_secs = config.params.block_interval_secs;
+    config.prune_batch_txs = match prune_batch_txs {
+        Some(num_txs) => PruneBatchTxs::new(num_txs, max_txs_per_block, block_interval_secs)
+            .map_err(CliError::PruneBatch)?,
+        None => PruneBatchTxs::default_for(max_txs_per_block, block_interval_secs),
+    };
     Ok(Command::Run(Box::new(config)))
+}
+
+/// A preset of what a node keeps of the blocks behind its head.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RetentionPreset {
+    Pruned,
+    Archive,
+    FullArchive,
+}
+
+impl RetentionPreset {
+    /// The preset `flag` asks for, if it is the flag of one.
+    fn of_flag(flag: &str) -> Option<Self> {
+        [Self::Pruned, Self::Archive, Self::FullArchive]
+            .into_iter()
+            .find(|preset| preset.flag() == flag)
+    }
+
+    const fn flag(self) -> &'static str {
+        match self {
+            Self::Pruned => "--pruned",
+            Self::Archive => "--archive",
+            Self::FullArchive => "--full-archive",
+        }
+    }
+
+    /// The preset's retention on a network whose blocks are final `finality_depth` deep.
+    const fn retention(self, finality_depth: u64) -> Retention {
+        match self {
+            Self::Pruned => Retention::pruned(finality_depth),
+            Self::Archive => Retention::archive(finality_depth),
+            Self::FullArchive => Retention::full_archive(),
+        }
+    }
+}
+
+/// The retention flags of a command line, in whatever order they came.
+#[derive(Default)]
+struct RetentionFlags {
+    preset: Option<RetentionPreset>,
+    /// `--keep-signature-blocks`, `--keep-undo-blocks` and `--keep-body-blocks`: each replaces
+    /// that number of the preset.
+    signatures: Option<BlocksKept>,
+    undo: Option<BlocksKept>,
+    bodies: Option<BlocksKept>,
+    /// `--wait-for-proof`: on top of a preset that does not wait.
+    wait_for_proof: bool,
+    /// `--finality-depth`; `None` for [`FINALITY_DEPTH_BLOCKS`].
+    finality_depth: Option<u64>,
+}
+
+impl RetentionFlags {
+    /// Takes the flag of `preset`. The same preset again changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`CliError::TwoRetentionPresets`] if the command line already gave another.
+    fn set_preset(&mut self, preset: RetentionPreset) -> Result<(), CliError> {
+        match self.preset.replace(preset) {
+            Some(first) if first != preset => Err(CliError::TwoRetentionPresets {
+                first: first.flag(),
+                second: preset.flag(),
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    /// What the flags ask the node to keep: the preset's values, or with no preset those of a
+    /// node that deletes nothing by depth, each replaced by the number given for it.
+    ///
+    /// # Errors
+    ///
+    /// [`CliError::Retention`] with the rule the values break together.
+    fn into_retention(self) -> Result<Retention, CliError> {
+        let Self {
+            preset,
+            signatures,
+            undo,
+            bodies,
+            wait_for_proof,
+            finality_depth,
+        } = self;
+        let finality_depth = finality_depth.unwrap_or(FINALITY_DEPTH_BLOCKS);
+        let preset = preset.map_or(Retention::unpruned(), |preset| {
+            preset.retention(finality_depth)
+        });
+        Retention::new(
+            signatures.unwrap_or(preset.signatures()),
+            wait_for_proof || preset.wait_for_proof(),
+            undo.unwrap_or(preset.undo()),
+            bodies.unwrap_or(preset.bodies()),
+            finality_depth,
+        )
+        .map_err(CliError::Retention)
+    }
 }
 
 /// Whether a node produces blocks, and so takes the flags of the mining calls.
@@ -750,6 +959,11 @@ enum RunFlag {
     MiningTargetName,
     KeepCheckpoints,
     InboundTxWaitSecs,
+    KeepSignatureBlocks,
+    KeepUndoBlocks,
+    KeepBodyBlocks,
+    FinalityDepth,
+    PruneBatchTxs,
     StatusSecs,
     RunSecs,
 }
@@ -775,13 +989,21 @@ fn parse_checkpoint_cap(flag: &str, value: &str) -> Result<Option<CheckpointCap>
     if value == KEEP_ALL_CHECKPOINTS {
         return Ok(None);
     }
-    let [min, max] = [MIN_CHECKPOINT_CAP, MAX_CHECKPOINT_CAP]
-        .map(|bound| u64::try_from(bound).expect("a bound on a count of checkpoints fits a u64"));
-    let max_checkpoints = usize::try_from(parse_in_range(flag, value, min, max)?)
-        .expect("at most the largest cap, which is a usize");
+    let max_checkpoints =
+        parse_usize_in_range(flag, value, MIN_CHECKPOINT_CAP, MAX_CHECKPOINT_CAP)?;
     Ok(Some(
         CheckpointCap::new(max_checkpoints).expect("within the bounds of a cap, checked above"),
     ))
+}
+
+/// For how many of the newest blocks a node keeps a kind of data that `value` of `flag` gives:
+/// a whole number of blocks, 1 or more, or [`KEEP_ALL_BLOCKS`] for a node that keeps it for
+/// every block.
+fn parse_blocks_kept(flag: &str, value: &str) -> Result<BlocksKept, CliError> {
+    if value == KEEP_ALL_BLOCKS {
+        return Ok(BlocksKept::All);
+    }
+    parse_in_range(flag, value, 1, u64::MAX).map(BlocksKept::Newest)
 }
 
 /// The `ip:port` socket address `value` of `flag`.
@@ -827,6 +1049,22 @@ pub fn parse_in_range(flag: &str, value: &str, min: u64, max: u64) -> Result<u64
         return Err(out_of_range());
     }
     Ok(number)
+}
+
+/// As [`parse_in_range`], for a count the process holds as a `usize`.
+///
+/// # Errors
+///
+/// Those of [`parse_in_range`].
+pub fn parse_usize_in_range(
+    flag: &str,
+    value: &str,
+    min: usize,
+    max: usize,
+) -> Result<usize, CliError> {
+    let [min, max] = [min, max].map(|bound| u64::try_from(bound).expect("a usize fits a u64"));
+    let number = parse_in_range(flag, value, min, max)?;
+    Ok(usize::try_from(number).expect("at most `max`, a usize"))
 }
 
 #[cfg(test)]

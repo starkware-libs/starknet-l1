@@ -10,6 +10,7 @@ use crate::simulator::{
 use crate::tx_simulator::TxSimulatorConfig;
 use starknet_pq_devnet::cli::{
     CliError, Command, check_mining_password_placement, parse_in_range, parse_non_producer_args,
+    parse_usize_in_range,
 };
 
 /// The most payments `--txs-per-block` asks for per block interval.
@@ -132,9 +133,9 @@ pub fn parse_tx_simulator_args(
                 txs_per_block = parse_in_range(&flag, value, 1, MAX_TXS_PER_INTERVAL)?;
             }
             "--tx-simulator-accounts" => {
-                simulator.num_accounts =
-                    usize::try_from(parse_in_range(&flag, value, 2, MAX_SIMULATOR_ACCOUNTS)?)
-                        .expect("the simulator account limit fits");
+                let max = usize::try_from(MAX_SIMULATOR_ACCOUNTS)
+                    .expect("the simulator account limit fits a usize");
+                simulator.num_accounts = parse_usize_in_range(&flag, value, 2, max)?;
             }
             "--simulator-id" => {
                 simulator.id = u32::try_from(parse_in_range(&flag, value, 0, u64::from(u32::MAX))?)

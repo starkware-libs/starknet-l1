@@ -9,6 +9,8 @@ use starknet_pq_api::api_server::{ApiLimits, serve};
 use starknet_pq_devnet::chain_params::DEVNET_PARAMS;
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, api_network_info, launch};
 use starknet_pq_devnet::testnet_preset::NetworkChoice;
+use starknet_pq_p2p::pruning::PruneBatchTxs;
+use starknet_pq_p2p::retention::Retention;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Builder;
@@ -39,6 +41,8 @@ fn config() -> DevnetConfig {
         proof_format: None,
         replace_proven_signatures: false,
         checkpoint_cap: None,
+        retention: Retention::unpruned(),
+        prune_batch_txs: PruneBatchTxs::DEFAULT,
     }
 }
 

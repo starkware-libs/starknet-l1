@@ -168,8 +168,8 @@ Pass a block hash, decimal height string or `"latest"` as `block_id`. An unknown
 returns null. The result contains `hash`, `height`, `parent_hash`, `timestamp`, `gas_used`,
 `reward_address`, `difficulty_target` (`0x` and eight hex digits), `tx_list_commitment`,
 `release_commitment` and `tx_entries`. `gas_used` excludes releases.
-A block whose transactions the node pruned returns `BLOCK_PRUNED` (37): its header is still
-stored, and a node that kept the block serves it.
+A block whose transactions the node pruned ([pruning by depth](DEVNET.md#pruning-by-depth)) returns
+`BLOCK_PRUNED` (37): its header is still stored, and a node that kept the block serves it.
 Any other known block with a missing transaction list returns `-32603`.
 
 Each entry has `tx_hash` and `signer_keys_hash`. Either `bodies` or `raw` replaces
