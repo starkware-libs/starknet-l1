@@ -564,30 +564,38 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             self.end_request(tx_hash, now);
             return Ok(());
         }
-        match self.check_offered_tx(&transaction) {
+        let outcome = match self.check_offered_tx(&transaction) {
             // Cancel this request before the disconnect retries the others (§4.4).
             Err(NotAdmitted::NeverIncludable(_)) => {
                 self.in_flight.remove(&tx_hash);
                 return Err(DisconnectReason::NeverIncludableTx);
             }
-            // A local policy refusal carries no peer penalty.
-            Err(NotAdmitted::Refused(_)) => {
-                self.end_request(tx_hash, now);
-                return Ok(());
-            }
             // Leave the request in flight so another peer can supply a valid signature.
             Err(NotAdmitted::InvalidSignature) => {
                 return Err(DisconnectReason::InvalidAuthorization);
             }
-            Ok(()) => {}
-        }
-        let offer = Offer {
-            from: Some(peer),
-            announce: true,
-            seen: now,
+            // A local policy refusal carries no peer penalty.
+            Err(NotAdmitted::Refused(refusal)) => SubmitOutcome::Refused(refusal),
+            // The state can still refuse a copy that a pending block lists.
+            Ok(()) => {
+                let offer = Offer {
+                    from: Some(peer),
+                    announce: true,
+                    seen: now,
+                };
+                self.accept_verified(transaction, offer, now, restorations)
+            }
         };
-        self.accept_verified(transaction, offer, now, restorations);
-        self.end_request(tx_hash, now);
+        if let SubmitOutcome::Refused(refusal) = outcome
+            && refusal.is_for_signing_keys()
+        {
+            // The hash does not cover the signers. The next announcer may have a copy by the
+            // right keys, and each of the others may have this one.
+            self.forget_who_knows(tx_hash);
+            self.retry_from_fallback(tx_hash, now);
+        } else {
+            self.end_request(tx_hash, now);
+        }
         Ok(())
     }
 

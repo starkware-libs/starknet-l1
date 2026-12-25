@@ -5,6 +5,7 @@ use starknet_pq_ledger_core::{
     Encode as _, FeeParams, GasAmount, GasPrice, LogicalKey, MAX_TXS_PER_BLOCK, Metadata,
     PreparationError, RoleLists, SignaturePosition, SignatureScheme, SignerError, SigningKey,
     Triplet, TripletIndex, TxBodyError, decode_exact,
+    inclusion_gas::{self, InclusionGasContext},
 };
 use starknet_pq_test_utils::{FAKE_NETWORK, FakeTxGenerator};
 use std::collections::{HashSet, VecDeque};
@@ -43,8 +44,8 @@ use crate::storage::{
 };
 use crate::transaction::size_bytes;
 use crate::transaction::test_support::{
-    TEST_NETWORK, TEST_SCHEME, address, body, forged, gas_of, one_transfer_gas,
-    one_transfer_gas_creating, signed_by, signing_key, transaction,
+    TEST_NETWORK, TEST_SCHEME, address, body, forged, one_transfer_gas, one_transfer_gas_creating,
+    signed_by, signing_key, transaction,
 };
 use crate::transaction::test_support::{configured, first_row, policy};
 use crate::transaction::{Action as TxAction, Amount, Nonce, TxBody};
@@ -262,7 +263,15 @@ pub(super) fn deliver<S: Storage>(
 /// gas of transactions that create no record: every recipient has one already. `salt` tells
 /// siblings apart.
 pub(super) fn block_on(parent: BlockHash, txs: &[&Transaction], salt: u64) -> RelayedBlock {
-    let gas: u64 = txs.iter().map(|tx| gas_of(&tx.body, 0).0).sum();
+    let gas: u64 = txs
+        .iter()
+        .map(|tx| {
+            let signers = tx.authorization.signers();
+            inclusion_gas::calculate(&tx.body, &signers, InclusionGasContext::INITIAL)
+                .unwrap()
+                .0
+        })
+        .sum();
     block_with_gas(parent, txs, salt, u128::from(gas))
 }
 
@@ -795,7 +804,7 @@ fn test_at_the_two_week_cutoff_only_the_self_watchers_alert_is_read() {
         .executor
         .check_action_at_head(
             &node.storage,
-            &node.config().execution_params(),
+            &node.next_block_params(),
             now,
             &body(1, 0, 2, 2, 100),
             &signers,
@@ -1544,22 +1553,56 @@ fn transactions_not_valid_on_the_state_are_refused_without_penalty() {
 }
 
 #[test]
-fn a_valid_signature_by_a_foreign_key_is_refused_by_state_without_banning_the_peer() {
-    let mut node = new_node();
-    let peer = pool_peer(&mut node, 1);
-    let wrong_key = signed_by(77, body(3, 0, 2, 2, 1));
-    assert_eq!(
-        wrong_key.authorization.verify_signatures(
-            &wrong_key.tx_hash(TEST_NETWORK),
-            SchemeSet::single(TEST_SCHEME)
+fn the_next_announcer_is_asked_after_a_foreign_key_but_not_after_a_row_the_policy_lacks() {
+    let foreign_key = signed_by(77, body(3, 0, 2, 2, 1));
+    let mut missing_row_body = body(3, 0, 2, 2, 1);
+    let TxAction::Transfer { triplet_index, .. } = &mut missing_row_body.action else {
+        unreachable!()
+    };
+    *triplet_index = TripletIndex::new(1).unwrap();
+    let missing_row = signed_by(3, missing_row_body);
+    let next_request = Message::GetTxs(vec![foreign_key.tx_hash(TEST_NETWORK)]);
+    for (tx, error, next_requests) in [
+        (
+            foreign_key,
+            SignerError::UnauthorizedKey(SignaturePosition::Sender(0)),
+            vec![next_request],
         ),
-        Ok(())
-    );
-    let actions = deliver(&mut node, peer, &wrong_key);
-    assert!(bans(&actions).is_empty());
-    assert!(!node.pool().contains(wrong_key.tx_hash(TEST_NETWORK)));
-    assert!(!node.storage().has_tx(wrong_key.tx_hash(TEST_NETWORK)));
-    assert_eq!(node.metrics().invalid_signatures, 0);
+        (
+            missing_row,
+            SignerError::MissingTriplet {
+                index: 1,
+                num_rows: 1,
+            },
+            vec![],
+        ),
+    ] {
+        let mut node = new_node();
+        let (peer, other) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+        let tx_hash = tx.tx_hash(TEST_NETWORK);
+        assert_eq!(
+            tx.authorization
+                .verify_signatures(&tx_hash, SchemeSet::single(TEST_SCHEME)),
+            Ok(())
+        );
+        for announcer in [peer, other] {
+            node.handle_message(announcer, Message::TxAnnounce(vec![tx_hash]), NOW);
+        }
+        node.drain_actions();
+        node.handle_message(peer, txs_reply(&[&tx]), NOW);
+        let actions = node.drain_actions();
+        assert!(bans(&actions).is_empty());
+        assert!(!node.pool().contains(tx_hash));
+        assert!(!node.storage().has_tx(tx_hash));
+        assert_eq!(node.metrics().invalid_signatures, 0);
+        assert_eq!(messages_to(&actions, other), next_requests);
+        assert_eq!(
+            node.submit_transaction(tx, NOW),
+            SubmitOutcome::Refused(Refusal::RuleNotMet(TxFailure::Preparation(
+                PreparationError::Signers(error)
+            )))
+        );
+    }
 }
 
 #[test]
@@ -1918,6 +1961,12 @@ fn a_full_pool_admits_only_a_price_above_its_lowest() {
     assert!(node.pool().contains(high.tx_hash(TEST_NETWORK)));
     assert!(!node.pool().contains(low.tx_hash(TEST_NETWORK)));
     assert!(!node.storage().has_tx(low.tx_hash(TEST_NETWORK)));
+    // Submitted again, it would be announced to the peer that sent it.
+    assert!(
+        !node.peers[&peer]
+            .known_inventory
+            .contains(&low.tx_hash(TEST_NETWORK).0)
+    );
     // The bid is below the last evicted price.
     let cheap = transaction(4, 0, 4, 9, 1);
     deliver(&mut node, peer, &cheap);
@@ -5277,6 +5326,11 @@ fn test_a_proven_entry_is_shared_and_only_the_other_keys_can_serve_a_signed_copy
         node.submit_transaction(tx.clone(), NOW),
         SubmitOutcome::Pool
     );
+    // The peer had this copy before the reorg, and is told of it again.
+    assert_eq!(
+        tx_announcements(&node.drain_actions(), peer),
+        vec![Message::TxAnnounce(vec![entry.tx_hash])]
+    );
     assert_eq!(node.pool().transaction(entry.tx_hash), Some(&tx));
     assert_eq!(node.block_transactions(first_hash), Some(vec![tx.clone()]));
     assert_eq!(node.block_transactions(sibling.hash()), Some(vec![tx]));
@@ -5636,21 +5690,171 @@ pub(super) fn upgraded(mut config: NodeConfig) -> NodeConfig {
     config
 }
 
+/// `node`'s head moves to the block of [`block_on`] holding `txs`, with the ID of its height.
+pub(super) fn extend_by(node: &mut TestNode, peer: PeerId, txs: &[&Transaction]) {
+    let head = node.head();
+    let height = head.next_height();
+    let mut block = block_on(head.hash, txs, height.0);
+    block.header.upgrade_id = node.config().upgrades.at(height).id;
+    let block = mined_again(block);
+    announce(node, peer, &block);
+    assert_eq!(node.head().hash, block.hash());
+}
+
 /// `node`'s head moves through empty blocks, each with the ID of its height, up to `height`.
 fn extend_to(node: &mut TestNode, peer: PeerId, height: Height) {
     while node.head().height < height {
-        let head = node.head();
-        let next_height = head.height + 1;
-        let next_header = BlockHeader {
-            upgrade_id: node.config().upgrades.at(next_height).id,
-            reward_address: address(PRODUCER),
-            timestamp: NOW + next_height.0,
-            ..header(head.hash, next_height.0)
-        };
-        let block = relayed(next_header, vec![]);
-        announce(node, peer, &block);
-        assert_eq!(node.head().hash, block.hash());
+        extend_by(node, peer, &[]);
     }
+}
+
+/// A config that funds accounts 1, 2 and 3 on a network of [`TWO_UPGRADES`] which accepts the
+/// schemes of both keys of [`node_with_a_backup_key`].
+pub(super) fn backup_key_config() -> NodeConfig {
+    let mut config = upgraded(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]));
+    config.signature_schemes =
+        SchemeSet::new(&[SignatureScheme::SlhDsaSha2_128f, TEST_SCHEME]).unwrap();
+    config
+}
+
+/// The first key of accounts 1 and 3 on [`node_with_a_backup_key`], of a scheme that
+/// [`SECOND_UPGRADE`] flags as unsafe.
+fn first_key() -> SigningKey {
+    SigningKey::slh_dsa_sha2_128f(&[1; 48])
+}
+
+/// `body` signed by [`first_key`].
+pub(super) fn signed_by_first_key(body: TxBody) -> Transaction {
+    let owner = first_key().authorize_tx(&body.tx_hash(TEST_NETWORK));
+    Transaction {
+        body,
+        authorization: RoleLists::from_single_signers(Some(owner), None),
+    }
+}
+
+/// A node on `config` where accounts 1 and 3 have the same logical key: [`first_key`] signs
+/// until [`SECOND_UPGRADE`], and the test key of account 1 from then on.
+pub(super) fn node_with_a_backup_key(config: NodeConfig) -> TestNode {
+    let logical_key = LogicalKey::new(
+        first_key().public_key().clone(),
+        Some(signing_key(1).public_key().clone()),
+    )
+    .unwrap();
+    let policy = AccountPolicy::new(
+        BoundedVec::new(vec![logical_key]).unwrap(),
+        BoundedVec::new(vec![Triplet::INITIAL]).unwrap(),
+        BoundedVec::new(vec![Triplet::INITIAL]).unwrap(),
+        None,
+        BoundedVec::new(vec![]).unwrap(),
+        Some(1),
+        None,
+    )
+    .unwrap();
+    let mut node = node_with_policy(config, 1, policy.clone());
+    node.storage
+        .write(vec![WriteOp::PutStateRow(StateRow::AccountPolicyState(
+            address(3),
+            Some(configured(policy)),
+        ))]);
+    node
+}
+
+#[test]
+fn when_the_activation_is_next_a_waiting_payment_leaves_the_pool_until_its_backup_key_signs_it() {
+    let mut node = node_with_a_backup_key(with_producer(backup_key_config()));
+    let peer = pool_peer(&mut node, 1);
+    let last_old_height = SECOND_UPGRADE.height.minus(1).unwrap();
+    extend_to(&mut node, peer, last_old_height.minus(1).unwrap());
+    let payment = body(1, 0, 2, 2, 100);
+    let by_first_key = signed_by_first_key(payment.clone());
+    let by_backup_key = signed_by(1, payment);
+    let announcement = Message::TxAnnounce(vec![by_first_key.tx_hash(TEST_NETWORK)]);
+    let wrong_scheme = SubmitOutcome::Refused(Refusal::RuleNotMet(TxFailure::Preparation(
+        PreparationError::Signers(SignerError::WrongScheme(SignaturePosition::Sender(0))),
+    )));
+    assert_eq!(
+        node.submit_transaction(by_backup_key.clone(), NOW),
+        wrong_scheme
+    );
+    assert_eq!(
+        node.submit_transaction(by_first_key.clone(), NOW),
+        SubmitOutcome::Pool
+    );
+    assert_eq!(
+        tx_announcements(&node.drain_actions(), peer),
+        vec![announcement.clone()]
+    );
+
+    // The block does not touch the payment's sender, so only the change of upgrade has the
+    // payment checked again.
+    extend_to(&mut node, peer, last_old_height);
+    assert!(node.pool().is_empty());
+    assert_eq!(
+        node.submit_transaction(by_first_key.clone(), NOW),
+        wrong_scheme
+    );
+
+    // Three peers announce the hash. Only the second has the copy signed again: it is asked once
+    // the first sent the old one, and the other two are told of its copy.
+    let second = pool_peer(&mut node, 2);
+    let third = pool_peer(&mut node, 3);
+    for announcer in [peer, second, third] {
+        node.handle_message(announcer, announcement.clone(), NOW);
+    }
+    node.drain_actions();
+    node.handle_message(peer, txs_reply(&[&by_first_key]), NOW);
+    assert_eq!(
+        messages_to(&node.drain_actions(), second),
+        vec![Message::GetTxs(vec![by_backup_key.tx_hash(TEST_NETWORK)])]
+    );
+    node.handle_message(second, txs_reply(&[&by_backup_key]), NOW);
+    let actions = node.drain_actions();
+    assert_eq!(tx_announcements(&actions, peer), vec![announcement.clone()]);
+    assert_eq!(tx_announcements(&actions, third), vec![announcement]);
+    let template = node.request_template(NOW + 1).unwrap();
+    assert_eq!(template.height, SECOND_UPGRADE.height);
+    assert_eq!(
+        template.tx_list,
+        vec![TxListEntry::of_transaction(&by_backup_key, TEST_NETWORK)]
+    );
+}
+
+#[test]
+fn a_sibling_block_that_takes_the_old_copy_leaves_the_backup_copy_to_the_next_announcer() {
+    let mut node = node_with_a_backup_key(backup_key_config());
+    let (peer, second) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let last_old_height = SECOND_UPGRADE.height.minus(1).unwrap();
+    extend_to(&mut node, peer, last_old_height.minus(1).unwrap());
+    let parent = node.head().hash;
+    extend_to(&mut node, peer, last_old_height);
+
+    let payment = body(1, 0, 2, 2, 100);
+    let by_first_key = signed_by_first_key(payment.clone());
+    let by_backup_key = signed_by(1, payment);
+    let tx_hash = by_backup_key.tx_hash(TEST_NETWORK);
+    let announcement = Message::TxAnnounce(vec![tx_hash]);
+    let sibling = block_on(parent, &[&by_first_key], last_old_height.0);
+    let actions = announce(&mut node, peer, &sibling);
+    assert_eq!(
+        messages_to(&actions, peer),
+        vec![listed_request(&[&by_first_key])]
+    );
+    node.handle_message(second, announcement.clone(), NOW);
+    assert_eq!(node.drain_actions(), vec![]);
+
+    // The sibling takes the copy it lists, which the block after the head cannot include.
+    node.handle_message(peer, txs_reply(&[&by_first_key]), NOW);
+    assert!(node.pending().is_empty());
+    assert_eq!(
+        messages_to(&node.drain_actions(), second),
+        vec![Message::GetTxs(vec![tx_hash])]
+    );
+    node.handle_message(second, txs_reply(&[&by_backup_key]), NOW);
+    assert_eq!(node.pool().transaction(tx_hash), Some(&by_backup_key));
+    assert_eq!(
+        tx_announcements(&node.drain_actions(), peer),
+        vec![announcement]
+    );
 }
 
 #[test]
@@ -6713,8 +6917,9 @@ fn a_transaction_held_with_a_reverted_block_enters_the_pool_when_it_is_announced
     assert!(node.pool().is_empty());
 
     // A peer announces it again. The node holds its data and verified it already, so it
-    // goes to the pool without a fetch or a second verification, and on to a pool peer that
-    // has not heard of it. The first peer delivered it once, so it is not told again.
+    // goes to the pool without a fetch or a second verification, and on to the other pool
+    // peers. The first peer delivered it once and is told again: the reorg that kept it out of
+    // this node's pool can have kept it out of the peer's.
     let newcomer = pool_peer(&mut node, 3);
     node.handle_message(
         other,
@@ -6727,11 +6932,9 @@ fn a_transaction_held_with_a_reverted_block_enters_the_pool_when_it_is_announced
         Some(second.tx_hash(TEST_NETWORK))
     );
     assert_eq!(messages_to(&actions, other), vec![]);
-    assert_eq!(messages_to(&actions, peer), vec![]);
-    assert_eq!(
-        messages_to(&actions, newcomer),
-        vec![Message::TxAnnounce(vec![second.tx_hash(TEST_NETWORK)])]
-    );
+    let announcement = vec![Message::TxAnnounce(vec![second.tx_hash(TEST_NETWORK)])];
+    assert_eq!(messages_to(&actions, peer), announcement);
+    assert_eq!(messages_to(&actions, newcomer), announcement);
     assert_eq!(node.metrics().signatures_verified, num_verified);
 
     // An included transaction that is announced again stays where it is.

@@ -26,11 +26,13 @@ use crate::node::interval_sync::{
     INTERVAL_REPLY_TIMEOUT_SECS, IntervalState, MAX_INTERVAL_SYNCS_PER_HEAD,
 };
 use crate::node::node_test::{
-    FUNDS, NOW, TestNode, announce, balance, block_on, connect_with_work, deliver, deliver_listed,
-    disconnects, funded, messages_to, node_with, pool_peer, upgraded, with_producer,
+    FUNDS, NOW, TestNode, announce, backup_key_config, balance, block_on, connect_with_work,
+    deliver, deliver_listed, disconnects, extend_by, funded, messages_to, node_with,
+    node_with_a_backup_key, pool_peer, signed_by_first_key, upgraded, with_producer,
 };
 use crate::node::{
     Action, AuxProofRefusal, DisconnectReason, ExtendProvenChainError, ProvenEndProof,
+    SubmitOutcome,
 };
 use crate::proof_check::ProofCheckId;
 use crate::proven_range::ProvenRange;
@@ -50,6 +52,7 @@ use crate::transfer_status::{DelayedState, DelayedStatus, TransferStatusEntry};
 use crate::tx_list_entry::TxListEntry;
 use crate::units::{ChainId, Height, PeerId};
 use crate::upgrades::Upgrade;
+use crate::upgrades::test_support::SECOND_UPGRADE;
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_authorization_proof::{CHECKPOINT_ENTRIES, ProofBytes, ProofOutput};
 
@@ -1143,6 +1146,53 @@ fn an_interval_with_a_header_of_another_upgrade_disconnects_its_peer() {
         )]
     );
     assert_eq!(syncer.head().height, Height::GENESIS);
+}
+
+#[test]
+fn an_interval_across_the_activation_ends_in_the_state_of_its_lister() {
+    // The last block before the activation holds a payment by the account's first key, whose
+    // scheme no proof covers, and the block after it one by the backup key.
+    let by_first_key = signed_by_first_key(body(1, 0, 2, 2, 100));
+    let by_backup_key = signed_by(1, body(1, 1, 2, 2, 100));
+    let mut lister = node_with_a_backup_key(backup_key_config());
+    lister.set_proof_verifier(Box::new(HashingVerifier));
+    let source = pool_peer(&mut lister, 3);
+    let mut hashes = vec![lister.head().hash];
+    for txs in [&[][..], &[&by_first_key], &[&by_backup_key]] {
+        for tx in txs {
+            deliver(&mut lister, source, tx);
+        }
+        extend_by(&mut lister, source, txs);
+        hashes.push(lister.head().hash);
+    }
+    assert_eq!(lister.head().height, SECOND_UPGRADE.height);
+    let records = [AuthorizationRecord::NotCovered, SIGNED];
+    let listed = listing(
+        &hashes,
+        &[(SECOND_UPGRADE.height.0, &records)],
+        digest(&[&by_backup_key]),
+    );
+    assert_eq!(lister.extend_proven_chain(hashes[0], &listed), Ok(()));
+    pool_peer(&mut lister, SYNCER.0);
+    lister.drain_actions();
+
+    let mut syncer = node_with_a_backup_key(backup_key_config());
+    let waiting_payment = signed_by_first_key(body(3, 0, 2, 2, 100));
+    assert_eq!(
+        syncer.submit_transaction(waiting_payment, NOW),
+        SubmitOutcome::Pool
+    );
+    let (mut syncer, first) = meet_lister(syncer, &lister);
+    let exchange = exchange(&mut syncer, &mut lister, first);
+    assert_eq!(exchange.disconnected, vec![]);
+    assert_eq!(syncer.head(), lister.head());
+    // The interval does not touch the waiting payment's sender, so only the change of upgrade
+    // has the payment checked again.
+    assert!(syncer.pool().is_empty());
+    // A refused interval falls back to signatures and ends in the same state: the count shows
+    // that this one was taken.
+    assert_eq!(syncer.metrics().intervals_committed, 1);
+    assert_eq!(syncer.storage.state_rows(), lister.storage.state_rows());
 }
 
 #[test]

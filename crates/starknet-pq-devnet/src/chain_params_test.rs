@@ -44,6 +44,7 @@ fn each_network_has_exactly_these_upgrades() {
         id: UpgradeId([0xc4, 0x27, 0xae, 0xf6]),
         height: Height(0),
         min_version: ProtocolVersion(1),
+        unsafe_schemes: &[],
     }]);
     assert_eq!(DEVNET_PARAMS.upgrades, LAUNCH_ALONE);
     assert_eq!(TESTNET_PARAMS.upgrades, LAUNCH_ALONE);

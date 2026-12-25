@@ -288,7 +288,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .executor
             .block_fields(
                 &self.storage,
-                &self.config.execution_params(),
+                &self.next_block_params(),
                 self.config.block_gas_limit,
                 timestamp,
                 &signed_bodies,

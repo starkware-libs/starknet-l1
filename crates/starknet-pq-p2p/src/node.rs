@@ -16,7 +16,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use starknet_pq_ledger_core::{
-    AccountPolicy, Delay, MAX_BLOCK_TIMESTAMP, PendingPolicyChange, PolicyRef, WatcherState,
+    AccountPolicy, Delay, MAX_BLOCK_TIMESTAMP, PendingPolicyChange, PolicyRef, PreparationError,
+    SignerError, WatcherState,
 };
 use tracing::warn;
 
@@ -381,6 +382,28 @@ pub enum Refusal {
     /// Execution rejected the offer at the current head. A different policy or balance
     /// can change the result.
     RuleNotMet(TxFailure),
+}
+
+impl Refusal {
+    /// Whether the same body could be admitted if other keys signed it.
+    fn is_for_signing_keys(&self) -> bool {
+        let Self::RuleNotMet(TxFailure::Preparation(PreparationError::Signers(error))) = self
+        else {
+            return false;
+        };
+        match error {
+            SignerError::SenderCount { .. }
+            | SignerError::GuardianCount { .. }
+            | SignerError::UnauthorizedKey(_)
+            | SignerError::WrongScheme(_)
+            | SignerError::RepeatedKey(_) => true,
+            // The body and the policies in force decide these, whoever signs.
+            SignerError::MissingTriplet { .. }
+            | SignerError::WatcherDisabled
+            | SignerError::WrongGuardian
+            | SignerError::GuardianDisabled => false,
+        }
+    }
 }
 
 /// Which verified copy the node is placing.

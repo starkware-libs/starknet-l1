@@ -1,23 +1,23 @@
 //! A bounded set that forgets its oldest entries: the pure caches of design §5.2
 //! (`valid_signatures`, `invalid_signatures`, `invalid_blocks`, `known_inventory`).
 
-use std::collections::{HashSet, VecDeque};
-use std::hash::Hash;
+use std::hash::{Hash, RandomState};
+
+use hashlink::LinkedHashSet;
 
 /// Keeps the `capacity` most recently inserted values.
 #[derive(Debug)]
 pub struct RecentSet<T> {
-    order: VecDeque<T>,
-    members: HashSet<T>,
+    /// In the order of their insertion, the oldest first.
+    members: LinkedHashSet<T, RandomState>,
     capacity: usize,
 }
 
-impl<T: Copy + Eq + Hash> RecentSet<T> {
+impl<T: Eq + Hash> RecentSet<T> {
     /// A set that holds at most `capacity` values; zero means it keeps nothing.
     pub fn new(capacity: usize) -> Self {
         Self {
-            order: VecDeque::new(),
-            members: HashSet::new(),
+            members: LinkedHashSet::with_hasher(RandomState::new()),
             capacity,
         }
     }
@@ -25,15 +25,18 @@ impl<T: Copy + Eq + Hash> RecentSet<T> {
     /// Inserts `value`, dropping the oldest value if the set is full. Returns `false` if it was
     /// already present (its age is then unchanged).
     pub fn insert(&mut self, value: T) -> bool {
-        if self.capacity == 0 || !self.members.insert(value) {
+        // `replace` leaves a present value at its place, where `insert` would make it the newest.
+        if self.capacity == 0 || self.members.replace(value).is_some() {
             return false;
         }
-        self.order.push_back(value);
-        if self.order.len() > self.capacity {
-            let oldest = self.order.pop_front().expect("len > capacity >= 1");
-            self.members.remove(&oldest);
+        if self.members.len() > self.capacity {
+            self.members.pop_front();
         }
         true
+    }
+
+    pub(crate) fn remove(&mut self, value: &T) {
+        self.members.remove(value);
     }
 
     pub fn contains(&self, value: &T) -> bool {

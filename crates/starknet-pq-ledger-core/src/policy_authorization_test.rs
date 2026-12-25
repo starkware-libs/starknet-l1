@@ -172,31 +172,42 @@ fn test_guardian_must_match_the_named_account_and_use_its_selected_key() {
     let guardian = Address::from([7; 32]);
     let owner_policy = policy(guardian, None);
     let guardian_policy = policy([6; 32].into(), Some(1));
-    let check = |sender_address, supplied_guardian, signer| {
+    let check = |sender_address, supplied_guardian, signer, unsafe_schemes: &[SignatureScheme]| {
         signers(vec![], vec![signer]).authorize(
             PolicyAction::ChangePolicy(TripletIndex::new(0).unwrap()),
             (sender_address, PolicyRef::Stored(&owner_policy)),
             || Some((supplied_guardian, PolicyRef::Stored(&guardian_policy))),
             SchemeSet::new(&[SHA, BLAKE]).unwrap(),
-            &[],
+            unsafe_schemes,
         )
     };
-    assert_eq!(check(sender, guardian, key(SHA, 1)), Ok(Delay::TwoWeeks));
     assert_eq!(
-        check(sender, [9; 32].into(), key(SHA, 1)),
+        check(sender, guardian, key(SHA, 1), &[]),
+        Ok(Delay::TwoWeeks)
+    );
+    assert_eq!(
+        check(sender, [9; 32].into(), key(SHA, 1), &[]),
         Err(SignerError::WrongGuardian)
     );
     assert_eq!(
-        check(guardian, guardian, key(SHA, 1)),
+        check(guardian, guardian, key(SHA, 1), &[]),
         Err(SignerError::WrongGuardian)
     );
     assert_eq!(
-        check(sender, guardian, key(SHA, 4)),
+        check(sender, guardian, key(SHA, 4), &[]),
         Err(SignerError::UnauthorizedKey(SignaturePosition::Guardian(0)))
     );
     assert_eq!(
-        check(sender, guardian, key(BLAKE, 1)),
+        check(sender, guardian, key(BLAKE, 1), &[]),
         Err(SignerError::WrongScheme(SignaturePosition::Guardian(0)))
+    );
+    assert_eq!(
+        check(sender, guardian, key(SHA, 1), &[SHA]),
+        Err(SignerError::WrongScheme(SignaturePosition::Guardian(0)))
+    );
+    assert_eq!(
+        check(sender, guardian, key(BLAKE, 1), &[SHA]),
+        Ok(Delay::TwoWeeks)
     );
 }
 

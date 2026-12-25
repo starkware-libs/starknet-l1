@@ -290,10 +290,12 @@ through them (`Executor::apply_block`, item 34):
       the exact keys committed in its transaction list, even when the transaction
       fails local admission at the current head.
     - **Admission.** `Executor::check_action_at_head` checks the head state and
-      timestamp without running a release phase. The next block may change
+      timestamp without running a release phase, under the unsafe schemes of the
+      next block's upgrade (item 38). The next block may change
       balances or activate a policy. A wallet can retry after that block.
       A state-dependent rejection carries no peer penalty. Recheck affected
-      senders when the head moves and every sender in the pool after undo.
+      senders when the head moves, and every sender in the pool after undo or
+      when the next block follows another upgrade.
     - **Replacement.** The pool holds one transaction per sender. Recheck the
       incumbent before comparing. For the same nonce, ChangePolicy outranks
       Alert, which outranks Transfer. Among changes or among transfers, shorter
@@ -437,16 +439,30 @@ through them (`Executor::apply_block`, item 34):
     of the connected peers it dialed announced a newer version than its own. Peers that dialed it do not count,
     since anyone can open many such connections.
 
+    An upgrade names the signature schemes that should no longer sign, because one of them may be broken
+    (`unsafe_schemes`). From the upgrade's height on, a key signs with its first enabled slot of a safe scheme, or
+    with its first enabled slot if none is safe ([logical keys](ACCOUNT_TX_DESIGN.md#logical-keys)). A waiting
+    payment signed by a slot that this no longer selects leaves the pool once the next block follows the upgrade
+    (E6), and its owner signs it again. A key without a safe slot still signs, so its signature can be forged: an
+    account is protected only while such keys, alone or with a guardian that can be forged too, cannot fill a row
+    of its policy. Transfers and policy changes that already wait go on, forged ones too, since a release reads no
+    signature. The owner can stop them with a policy change signed by a safe slot, and a watcher can hold them with
+    an alert, but only in a block before the one where they are due: a block applies what is due before its first
+    transaction (item 30).
+
     Rules for whoever adds an upgrade. The code checks only that the first is in force from genesis,
     that the heights increase, that no ID repeats and that the node's own version is at least every `min_version`:
     - It gets a new random ID. Until a block carries that ID, a release may remove the upgrade, or replace it by
-      one with a later height, a new ID and a higher protocol version. After that it is never changed or removed.
+      one with a later height, a new ID and a higher protocol version. After that it is never removed, and its
+      ID, height and rules never change.
     - Its release raises the protocol version, and `min_version` is the new one.
+    - A scheme is marked unsafe only by an upgrade, since the old rules can want a key's first slot and the new
+      ones its second. An upgrade copies the unsafe schemes of the one before it, unless it is meant to clear one.
     - If a signed transaction would mean or cost something else under it, or the chain of the old rules may live
       on with coins of value, it also raises the transaction version. The version is then checked by height both
       ways: the new one is refused below the upgrade's height, and the old one from it on.
     - Below its height, the new release refuses what an older one cannot decode or would refuse, such as a new
-      action. Otherwise the chain splits before that height.
+      action or a new scheme in any slot of a key. Otherwise the chain splits before that height.
     - If it narrows the price bounds or raises the transaction version, it first settles what happens to
       transactions signed long before they are sent, such as a bridge's releases: one that can no longer be
       included holds up every later nonce of its account.
@@ -922,8 +938,8 @@ Per `tx_hash`:
    that much later at every hop.
 4. The returned transaction is checked in this order: its nonce is the account's nonce, the
    balance covers the most it can cost, and only then its authorization. All three pass → it is **valid on our
-   head's state** and enters the pool → `TxAnnounce` to **all pool peers except those that announced it to us**.
-   Not to non-pool peers.
+   head's state** and enters the pool → `TxAnnounce` to **all pool peers except the one that sent it and those
+   whose `known_inventory` still has its hash** (5.2). Not to non-pool peers.
 5. Invalid authorization → *policy:* 16 points, which **ban** the announcer (4.8) → `GetTxs` to the next fallback
    announcer.
 6. Not valid on our state → don't forward. **No penalty**: the peer may be on another head.
@@ -932,6 +948,11 @@ Per `tx_hash`:
    - A same-nonce offer that loses the action, delay or fee comparison in item 34
      is dropped before signature verification (4.4 step 4). If another producer
      puts it in a block, the node fetches it with that block (2.5 step 5).
+   - The keys that signed it are at fault (a wrong or repeated key, too few or too many) → ask the next fallback
+     announcer, as in step 7. The hash does not cover the signers, so another peer can have a copy signed by the
+     right keys. This includes a copy that a pending block takes (4.4 step 3) and the head's state refuses. When the
+     body or the policies in force are at fault, such as a row the policy does not have, no copy can pass, and the
+     request ends as after any other refusal.
 7. `NotFound` or timeout → `GetTxs` to the next fallback announcer, or `GetListedTxs` with the entry of the copy
    a pending block misses, if one does (4.5 step 5). A `NotFound` for an entry first asks the same peer for any
    other entry a pending block misses that it has not declined (2.5 step 5).
@@ -1665,6 +1686,7 @@ answering an earlier `GetTxs` for that hash), and the request waits for its repl
      from item 34. The on-chain spacing rule applies only to a pending change.
 
    A refused transaction's authorization is not verified (unless step 3 did), and nothing is cached about it.
+   If the keys that signed it are at fault, the next announcer is asked (2.2 step 6).
 5. **Authorization, then the pool → E1** (section 5.3). Unless step 3 verified it already:
    Look up `(tx_hash, H(authorization bytes))` in `valid_signatures` and `invalid_signatures`. On a miss, check the
    signatures against the body's hash with their supplied public keys. Cache the result.
@@ -1946,8 +1968,9 @@ The events that add no points:
 - **Undo depth**. A node keeps the undo records (`block_undo`, 4.2) its retention says (5.6). What it
   does on a reorg deeper than that is open: today it stops at the missing record.
 - **Pool revalidation.** E6 revisits transactions from touched accounts and returning senders.
-  After a disconnect it also revisits every sender in the pool. On a forward step, should
-  a change to a guardian or watcher trigger a check of every account that names it?
+  After a disconnect, or when the next block follows another upgrade, it also revisits every
+  sender in the pool. On any other forward step, should a change to a guardian or watcher
+  trigger a check of every account that names it?
 - **The signature scheme** (to change later). The schemes a network accepts are a config value, a set
   of one or more of SLH-DSA over BLAKE2s or over SHA-2, each at the 128s and 128f parameters.
   A devnet node accepts all four by default. SLH-DSA-SHA2-128s and SLH-BLAKE2s-128s are the ones the
@@ -1960,6 +1983,8 @@ The events that add no points:
   The ledger and peer protocol share one set of enabled schemes. For a
   [logical key](ACCOUNT_TX_DESIGN.md#logical-keys), the ledger selects the first
   safe enabled slot, falling back to the first enabled slot when all are unsafe.
+  The upgrade in force at a block's height names the unsafe schemes (item 38). The
+  launch rules name none.
   Each key contributes at most one signature within its role.
 - `replace_bump`, and whether replacement is wanted at all.
 - `reconnect_backoff` after a disconnect; disconnect vs a misbehavior counter for the *policy* rows of 4.8.
@@ -2088,7 +2113,7 @@ those keys. The body is needed as long as any stored block lists the hash.
 | `delayed_requests` | `tx_hash` → inbound announcers not asked yet, first announcer first, by batch (4.3 step 3) | nothing | `inbound_tx_request_delay_millis` after the first of them announced |
 | `held_announces` | peer → the hashes it announced while new (2.2), at most `max_tx_announces_tracked_per_peer` | nothing | the end of the peer's wait |
 | `waiting_tx_announces` | peer → transactions it announced that wait for a request with it to end, in the order they came to wait (4.3, limits per peer) | nothing | until its turn comes, when it is asked for unless it arrived or is in flight by then, or until the peer disconnects; its own announcements leave at most `max_tx_announces_tracked_per_peer` with its requests, which the requests made whatever the limits (4.3) can pass |
-| `known_inventory` | peer → recent transaction/block hashes it has or was sent | nothing | small LRU per peer |
+| `known_inventory` | peer → recent transaction/block hashes it has or was sent | nothing | small LRU per peer; a transaction is forgotten for every peer when it leaves the pool without a block, when a reorg takes it off the chain, or when the head's state refuses a peer's copy for the keys that signed it, so that a copy signed again by other keys is announced |
 
 **Producing the next block** (section 6):
 
@@ -2129,7 +2154,8 @@ held copy only if the keys match. An announcement by hash can use any signed cop
 (4.3). A reverted block supplies its listed copy (E6).
 
 1. After processing a reply, ask the next fallback announcer if a pending block
-   still needs a different copy (4.4 step 3). Otherwise remove the `in_flight` entry.
+   still needs a different copy (4.4 step 3), or if the head's state refuses this one
+   for the keys that signed it (E10). Otherwise remove the `in_flight` entry.
 2. **Held for validation.** A verified copy replaces its own proven mark only
    if no block on the current chain includes the transaction hash (8.7).
    If a pending block lists the entry and `txs` lacks it, hold the copy in
@@ -2200,7 +2226,9 @@ newest first).
 1. **Recheck affected transactions** at the new head (4.4 steps 4 and 5). Recheck pool
    entries of accounts in `touched` and senders of transactions in `returning`. After
    a revert, recheck the entire pool because a recipient may have lost its record,
-   increasing the gas a sender must cover. Update each valid entry's gas and remove
+   increasing the gas a sender must cover. Recheck it too when the block after the new
+   head follows another upgrade than the block after the previous one: another slot of
+   a key may have to sign (item 38). Update each valid entry's gas and remove
    invalid entries. Preserve copies needed by pending blocks and mining candidates as in E1.
 
    For a transaction absent from the new chain and pool, offer the signed
@@ -2256,8 +2284,9 @@ newest first).
   Add the peer as a fallback for an outstanding request. Otherwise request any
   missing copy after the applicable inbound delay.
 - On `NotFound`, ask the same peer for a different entry a pending block needs, if any
-  remain that it has not declined. Otherwise, as on timeout, try the next fallback (2.2 step 7).
-  With no fallback, drop the request.
+  remain that it has not declined. Otherwise, as on timeout or when the head's state refuses the copy
+  for the keys that signed it, try the next fallback (2.2 steps 6 and 7). With no fallback, drop the
+  request.
   If an announced pending block still lacks the transaction, ask the block's announcers
   again every `request_timeout_secs` (4.5 step 5).
 - A peer announces a block that is pending here, or lists its header in a sync: it is asked for the block's
@@ -3097,7 +3126,9 @@ For each covered transaction, as it executes under the keys its block's transact
 2. For a transfer or change, resolve the signed triplet. Require exactly the
    owner keys it requests and, when required, the named guardian's own
    guardian threshold. For an alert, require the sender's watcher threshold
-   and no guardian. Each key must be the protocol-selected slot for its role.
+   and no guardian. Each key must be the protocol-selected slot for its role
+   under the unsafe schemes of the block's height (item 38). An interval can span an
+   upgrade, so they are looked up for each block.
 3. Check the record against these logical positions (`check_record`). A
    covered record with different or unrepresentable bits fails (8.4).
 4. Emit one entry per listed key, sender first, then guardian. Each entry

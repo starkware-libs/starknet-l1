@@ -1689,6 +1689,7 @@ fn execution_params() -> ExecutionParams {
     ExecutionParams {
         chain_id: NETWORK,
         signature_schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
+        unsafe_schemes: &[],
         fee_params: FeeParams::new(GasPrice(1), GasPrice(1_000)).unwrap(),
         delay_params: DelayParams::new(BLOCK_GAS_LIMIT).unwrap(),
     }

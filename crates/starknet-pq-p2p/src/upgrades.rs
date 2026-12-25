@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use starknet_pq_ledger_core::{Decode, DecodeError, Encode, Height, Reader};
+use starknet_pq_ledger_core::{Decode, DecodeError, Encode, Height, Reader, SignatureScheme};
 
 use crate::units::ProtocolVersion;
 
@@ -50,6 +50,10 @@ pub struct Upgrade {
     pub height: Height,
     /// The lowest protocol version that knows the upgrade: that of the release that added it.
     pub min_version: ProtocolVersion,
+    /// The signature schemes that may be broken: a key signs with one only if each of its enabled
+    /// slots has one of them (`LogicalKey::select`). None carries over from the upgrade before:
+    /// list them again, except those to clear.
+    pub unsafe_schemes: &'static [SignatureScheme],
 }
 
 impl Upgrade {
@@ -59,6 +63,7 @@ impl Upgrade {
         id: UpgradeId([0xc4, 0x27, 0xae, 0xf6]),
         height: Height::GENESIS,
         min_version: ProtocolVersion::V1,
+        unsafe_schemes: &[],
     };
 }
 

@@ -9,7 +9,7 @@ use crate::hash::{Address, BlockHash};
 use crate::message::Message;
 use crate::node::fast_sync::count_of;
 use crate::rules::ConsensusRules;
-use crate::storage::{BlockStatus, Storage, WriteOp};
+use crate::storage::{BlockStatus, ChainHead, Storage, WriteOp};
 use crate::transaction::{Transaction, TxBody};
 use crate::tx_list_entry::listed_tx_hashes;
 
@@ -24,7 +24,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// At startup (`None`), search all stored branches in case a stop interrupted a
     /// switch. Afterwards only the newly stored block can beat the previous head.
     pub(super) fn activate_best_chain(&mut self, stored_block: Option<BlockHash>, now: u64) {
-        let start = self.chain.head().hash;
+        let previous_head = self.chain.head();
+        let start = previous_head.hash;
         let mut moved = false;
         let mut reorged = false;
         let mut connected = Vec::new();
@@ -113,7 +114,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
         // Startup publishes the final head even without a move. It builds no template: a node
         // starts producing at its first mining call.
-        self.head_changed(new_head || stored_block.is_none(), now);
+        self.head_changed(previous_head, new_head || stored_block.is_none(), now);
     }
 
     /// The best stored block by a search of all of them, preferring `stood_on` among equals
@@ -202,7 +203,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let applied = self.executor.apply_block(
             &self.storage,
             &self.rules,
-            &self.config.execution_params(),
+            &self.config.execution_params(header.height),
             self.config.block_gas_limit,
             &header,
             &signed_bodies,
@@ -257,10 +258,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    /// E6: the chain moved, by one block or by a whole switch. `new_head` is false when a
-    /// failed switch brought the node back to the head it started from: the pool is settled
-    /// all the same, but nobody is told of a head change.
-    pub(super) fn head_changed(&mut self, new_head: bool, now: u64) {
+    /// E6: the chain moved from `previous_head`, by one block or by a whole switch. `new_head`
+    /// is false when a failed switch brought the node back to the head it started from: the
+    /// pool is settled all the same, but nobody is told of a head change.
+    pub(super) fn head_changed(&mut self, previous_head: ChainHead, new_head: bool, now: u64) {
         let head = self.chain.head();
 
         // Step 1: place again the transactions of every changed account, against the new
@@ -276,6 +277,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             {
                 continue;
             }
+            self.forget_who_knows(tx_hash);
             if let Some(transaction) = self.storage.stored_copy(&entry) {
                 returning
                     .entry(transaction.sender())
@@ -285,9 +287,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
         let mut accounts = std::mem::take(&mut self.touched);
         accounts.extend(returning.keys().copied());
-        if std::mem::take(&mut self.undone_since_head_change) {
+        let next_upgrade = self.config.upgrades.at(head.next_height());
+        if std::mem::take(&mut self.undone_since_head_change)
+            || next_upgrade.height > previous_head.next_height()
+        {
             // Undoing a block can remove a recipient's record, which raises the gas of a
-            // transaction that pays it: every pool transaction is checked again.
+            // transaction that pays it, and an upgrade can change the key that signs for an
+            // account: every pool transaction is checked again.
             accounts.extend(self.pool.senders());
         }
         for account in accounts {

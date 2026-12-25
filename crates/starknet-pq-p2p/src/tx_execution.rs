@@ -9,8 +9,8 @@ use starknet_pq_ledger_core::transaction::total_amount;
 use starknet_pq_ledger_core::{
     AccountPolicyState, Action, Address, Amount, BalanceError, ChainId, Delay, DelayParams,
     DelayedTransfer, FeeParams, GasAmount, MAX_BLOCK_TIMESTAMP, Nonce, PolicyRef, PreparationError,
-    PreparedAction, PublicKey, RoleLists, SchemeSet, Transfers, TxBody, TxBodyError, WatcherState,
-    balance_after, inclusion_gas, num_new_recipients, prepare_action,
+    PreparedAction, PublicKey, RoleLists, SchemeSet, SignatureScheme, Transfers, TxBody,
+    TxBodyError, WatcherState, balance_after, inclusion_gas, num_new_recipients, prepare_action,
 };
 
 use crate::authorization_record::SignerKeys;
@@ -36,6 +36,9 @@ pub struct ExecutionParams {
     pub chain_id: ChainId,
     /// Signature schemes enabled for key selection and policy validation.
     pub signature_schemes: SchemeSet,
+    /// The schemes that a key signs with only if each of its enabled slots has one of them
+    /// ([`Upgrade::unsafe_schemes`](crate::upgrades::Upgrade::unsafe_schemes)).
+    pub unsafe_schemes: &'static [SignatureScheme],
     /// Network bounds on the price per gas.
     pub fee_params: FeeParams,
     /// Release budget per block.
@@ -264,7 +267,7 @@ fn execute_action(
         },
         |id| &watchers[&id],
         params.signature_schemes,
-        &[],
+        params.unsafe_schemes,
     )
     .map_err(TxFailure::Preparation)?;
     let guardian_policy = policy_in_force(guardian.as_ref(), now, &watchers, &mut charged_watchers);

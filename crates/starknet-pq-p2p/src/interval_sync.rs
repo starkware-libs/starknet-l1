@@ -1184,7 +1184,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         // the state before it. So the blocks are executed before the ranges are derived, and
         // the state they reach is kept until the interval is written. Borrow the bodies so
         // the interval holds each only once while it waits for the verdict.
-        let params = self.config.execution_params();
         let mut state = IntervalState {
             base: &self.storage,
             rows: BTreeMap::new(),
@@ -1230,7 +1229,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 .apply_block(
                     &state,
                     &self.rules,
-                    &params,
+                    &self.config.execution_params(header.height),
                     self.config.block_gas_limit,
                     header,
                     &signed_bodies,
@@ -1324,9 +1323,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             executor,
             num_proven_head_changes,
         } = derived;
+        let previous_head = self.chain.head();
         // The node's chain moved while the proof was verified: the interval no longer starts
         // at the head, or was folded onto a proven chain that changed since.
-        if self.chain.head().hash != sync.after
+        if previous_head.hash != sync.after
             || self.proven_head().end != sync.after
             || self.num_proven_head_changes() != num_proven_head_changes
         {
@@ -1429,7 +1429,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.metrics
             .connected_by_signature_type
             .add(&signature_type_totals);
-        self.head_changed(true, now);
+        self.head_changed(previous_head, true, now);
         Ok(())
     }
 }

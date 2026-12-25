@@ -31,6 +31,7 @@ fn params() -> ExecutionParams {
     ExecutionParams {
         chain_id: NETWORK,
         signature_schemes: SchemeSet::single(TEST_SCHEME),
+        unsafe_schemes: &[],
         fee_params: FeeParams::new(GasPrice(1), GasPrice(u128::MAX)).unwrap(),
         delay_params: delay_params(),
     }

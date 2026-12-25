@@ -10,7 +10,7 @@ use crate::pool::{CheckedBid, PoolEntry};
 use crate::rules::ConsensusRules;
 use crate::storage::{Storage, WriteOp};
 use crate::transaction::{Transaction, TxBody, authorization_digest, size_bytes};
-use crate::tx_execution::{TxFailure, TxOutcome, check_body};
+use crate::tx_execution::{ExecutionParams, TxFailure, TxOutcome, check_body};
 use crate::tx_list_entry::TxListEntry;
 
 use crate::node::{CopySource, Node, NotAdmitted, Offer, Refusal, SubmitOutcome};
@@ -143,13 +143,19 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.admission_rules().check_body(body).is_ok()
     }
 
+    /// The rules of the block after the head, which the pool and the template are made for.
+    pub(super) fn next_block_params(&self) -> ExecutionParams {
+        self.config
+            .execution_params(self.chain.head().next_height())
+    }
+
     /// Returns the outcome at the current head or the reason for refusal.
     /// A later release or policy activation can change eligibility before inclusion.
     pub(super) fn check_state(&self, transaction: &Transaction) -> Result<TxOutcome, Refusal> {
         self.executor
             .check_action_at_head(
                 &self.storage,
-                &self.config.execution_params(),
+                &self.next_block_params(),
                 self.chain.head_timestamp(),
                 &transaction.body,
                 &transaction.authorization.signers(),
@@ -392,8 +398,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 .ok_or(Refusal::PoolFull)?;
             for id in evicted {
                 let entry = self.pool.evict(id).expect("selected for eviction");
-                self.submitted_since_head_change.remove(&id);
-                self.retain_for_blocks(id, entry.transaction);
+                self.clean_up_after_removal(id, entry.transaction);
             }
         }
         // The pool now serves this copy. Pending blocks may still need other signers.
@@ -472,9 +477,25 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let Some(entry) = self.pool.remove(tx_hash) else {
             return false;
         };
-        self.submitted_since_head_change.remove(&tx_hash);
-        self.retain_for_blocks(tx_hash, entry.transaction);
+        self.clean_up_after_removal(tx_hash, entry.transaction);
         true
+    }
+
+    /// Updates what the node keeps beside the pool when a transaction leaves it without being
+    /// included in a block.
+    fn clean_up_after_removal(&mut self, tx_hash: TxHash, transaction: Transaction) {
+        self.submitted_since_head_change.remove(&tx_hash);
+        self.forget_who_knows(tx_hash);
+        self.retain_for_blocks(tx_hash, transaction);
+    }
+
+    /// Forgets which peers know a transaction that is in neither the pool nor the chain. It can
+    /// come back signed again by other keys, under the same hash, and a hash is not announced
+    /// to a peer that knows it.
+    pub(super) fn forget_who_knows(&mut self, tx_hash: TxHash) {
+        for state in self.peers.values_mut() {
+            state.known_inventory.remove(&tx_hash.0);
+        }
     }
 
     /// A removed transaction may still be needed by a pending block or an issued candidate.

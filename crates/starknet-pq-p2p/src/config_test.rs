@@ -21,11 +21,13 @@ fn the_execution_params_match_the_config() {
     let mut config = config();
     config.chain_id = ChainId::from_static("DEV_7");
     config.delay_params = delay_params;
+    config.upgrades = TWO_UPGRADES;
     assert_eq!(
-        config.execution_params(),
+        config.execution_params(SECOND_UPGRADE.height),
         ExecutionParams {
             chain_id: ChainId::from_static("DEV_7"),
             signature_schemes: config.signature_schemes,
+            unsafe_schemes: SECOND_UPGRADE.unsafe_schemes,
             fee_params: config.fee_params,
             delay_params,
         }

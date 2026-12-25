@@ -716,7 +716,7 @@ pub(crate) fn node_on_blocks_with_a_guarded_account() -> (TestNode, Vec<BlockHas
     let fields = Executor::new(0)
         .block_fields(
             &node.storage,
-            &node.config().execution_params(),
+            &node.next_block_params(),
             node.config().block_gas_limit,
             NOW + 2,
             &signed,

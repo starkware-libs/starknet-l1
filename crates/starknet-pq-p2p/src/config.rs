@@ -166,11 +166,12 @@ pub struct NodeConfig {
 }
 
 impl NodeConfig {
-    /// What the network fixes for transaction execution.
-    pub const fn execution_params(&self) -> ExecutionParams {
+    /// What the network fixes for the execution of transactions in a block at `height`.
+    pub fn execution_params(&self, height: Height) -> ExecutionParams {
         ExecutionParams {
             chain_id: self.chain_id,
             signature_schemes: self.signature_schemes,
+            unsafe_schemes: self.upgrades.at(height).unsafe_schemes,
             fee_params: self.fee_params,
             delay_params: self.delay_params,
         }

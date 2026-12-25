@@ -40,6 +40,7 @@ pub(crate) fn params_with(block_release_gas_limit: GasAmount) -> ExecutionParams
     ExecutionParams {
         chain_id: NETWORK,
         signature_schemes: SchemeSet::single(TEST_SCHEME),
+        unsafe_schemes: &[],
         fee_params: fee_params(),
         delay_params: DelayParams::new(block_release_gas_limit).unwrap(),
     }
