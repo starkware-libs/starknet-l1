@@ -5,8 +5,8 @@
 //! - [`framing`]: length-prefixed frames and the preamble that opens every connection.
 //! - [`transport`]: the one TCP connection per peer (design §1.4), dialing, reading the
 //!   preamble of an accepted connection, and the session-authentication hook.
-//! - [`peer_manager`]: the connection manager after reth's design: slot refill, backoff,
-//!   caps on inbound connections (all, and per IP) and bans.
+//! - [`peer_manager`]: the connection manager after reth's design: slot refill, backoff
+//!   and caps on inbound connections (all, and per IP).
 //! - [`message_stats`]: what the connections carried and what handling it cost, per kind of
 //!   message.
 //! - [`proof_check_stats`]: the authorization proofs the service verified for its node, off

@@ -1168,10 +1168,9 @@ fn a_restarted_node_still_refuses_an_address_by_its_stored_score() {
     .unwrap();
 
     assert_eq!(restarted.score(ip(1), started_at), INVALID_DATA_POINTS);
-    assert_eq!(
-        restarted.active_bans(started_at),
-        vec![(ip(1), started_at + 3 * HALVING_INTERVAL_SECS)]
-    );
+    let ban_end = started_at + 3 * HALVING_INTERVAL_SECS;
+    assert!(restarted.is_banned(ip(1), ban_end - 1));
+    assert!(!restarted.is_banned(ip(1), ban_end));
 }
 
 #[test]

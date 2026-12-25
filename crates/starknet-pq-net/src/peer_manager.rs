@@ -1,8 +1,9 @@
 //! The connection manager (design §1.2): which discovered nodes to dial, slot refill, backoff
-//! after failed dials and disconnects, caps on inbound connections, and bans. The design is reth's
-//! `PeersManager`, reduced to what Starknet L1 needs; without I/O, the service drives it.
+//! after failed dials and disconnects, and caps on inbound connections. It holds no bans: the node
+//! does, and the service asks it. The design is reth's `PeersManager`, reduced to what Starknet L1
+//! needs; without I/O, the service drives it.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
 
 /// How long to wait before dialing an address again after a failed dial, by number of
@@ -96,8 +97,6 @@ pub struct PeerManager {
     dialing: BTreeSet<SocketAddr>,
     outbound: BTreeSet<SocketAddr>,
     inbound: BTreeSet<SocketAddr>,
-    /// IP → the first second since the Unix epoch at which it is no longer banned.
-    bans: HashMap<IpAddr, u64>,
 }
 
 impl PeerManager {
@@ -110,7 +109,6 @@ impl PeerManager {
             dialing: BTreeSet::new(),
             outbound: BTreeSet::new(),
             inbound: BTreeSet::new(),
-            bans: HashMap::new(),
         }
     }
 
@@ -147,32 +145,9 @@ impl PeerManager {
         self.static_peers.contains(&addr)
     }
 
-    /// Whether `ip` is banned at `now`.
-    pub fn is_banned(&self, ip: IpAddr, now: u64) -> bool {
-        self.bans.get(&ip).is_some_and(|until| *until > now)
-    }
-
-    /// Forgets the bans that ended by `now`, so that the table does not grow with the bans
-    /// ever made.
-    pub fn forget_ended_bans(&mut self, now: u64) {
-        self.bans.retain(|_, until| *until > now);
-    }
-
-    /// The number of bans held, ended or not.
-    pub fn num_bans(&self) -> usize {
-        self.bans.len()
-    }
-
-    /// Offers a discovered address. Known, connected, dialing or banned addresses are ignored.
-    pub fn add_candidate(&mut self, addr: SocketAddr, now: u64) {
-        if !self.is_banned(addr.ip(), now) {
-            self.insert_candidate(addr);
-        }
-    }
-
     /// Makes `addr` a candidate to dial now, unless it is one already, is connected or is
     /// being dialed.
-    fn insert_candidate(&mut self, addr: SocketAddr) {
+    pub fn add_candidate(&mut self, addr: SocketAddr) {
         if self.is_connected(addr)
             || self.dialing.contains(&addr)
             || self.candidates.contains_key(&addr)
@@ -195,14 +170,20 @@ impl PeerManager {
         self.static_peers.insert(addr);
         self.taken_back.remove(&addr);
         self.candidates.remove(&addr);
-        self.insert_candidate(addr);
+        self.add_candidate(addr);
     }
 
     /// Addresses to dial now to fill the outbound slots; each is marked dialing until
     /// [`Self::dial_succeeded`] or [`Self::dial_failed`].
     /// Each address comes with the failures recorded against it so far, which a failed dial
     /// passes back to [`Self::dial_failed`] to continue the backoff ladder.
-    pub fn next_dials(&mut self, now: u64) -> Vec<(SocketAddr, u32)> {
+    /// A candidate is eligible if its retry time is at or before `now` (seconds since the
+    /// Unix epoch) and `is_banned` returns false for its IP. Other candidates stay queued.
+    pub fn next_dials(
+        &mut self,
+        is_banned: impl Fn(IpAddr) -> bool,
+        now: u64,
+    ) -> Vec<(SocketAddr, u32)> {
         let mut dials = Vec::new();
         let free = self
             .config
@@ -212,7 +193,7 @@ impl PeerManager {
             if dials.len() >= free {
                 break;
             }
-            if candidate.retry_at <= now && !self.is_banned(addr.ip(), now) {
+            if candidate.retry_at <= now && !is_banned(addr.ip()) {
                 dials.push((*addr, candidate.failures));
             }
         }
@@ -249,14 +230,13 @@ impl PeerManager {
             .insert(addr, Candidate { failures, retry_at });
     }
 
-    /// Accept an inbound connection if its source IP is allowed, the inbound limits
-    /// leave room and no connection or dial already uses the same IP and port.
+    /// Accept an inbound connection if the inbound limits leave room and no connection or
+    /// dial already uses the same IP and port.
     /// The connection counts until [`Self::disconnected`], even during the preamble.
-    pub fn accept_inbound(&mut self, addr: SocketAddr, now: u64) -> bool {
+    pub fn accept_inbound(&mut self, addr: SocketAddr) -> bool {
         // A disconnect identifies just the address. Keep one link or dial per endpoint.
         if self.is_connected(addr)
             || self.dialing.contains(&addr)
-            || self.is_banned(addr.ip(), now)
             || self.inbound.len() >= self.config.max_inbound
         {
             return false;
@@ -292,13 +272,6 @@ impl PeerManager {
                 retry_at: now.saturating_add(wait),
             },
         );
-    }
-
-    /// Bans `ip` until `until`, in seconds since the Unix epoch and exclusive: the IP is
-    /// banned at every time before `until` and may be dialed and accepted at `until` itself.
-    /// Its candidates are kept and dialed when the ban ends: a ban lasts minutes.
-    pub fn ban(&mut self, ip: IpAddr, until: u64) {
-        self.bans.insert(ip, until);
     }
 }
 

@@ -570,7 +570,7 @@ Contents:
 
 | Item | What |
 |---|---|
-| Connection manager (small) | Keep ~8 outbound connections to the addresses given + an inbound cap; backoff and bans after reth's design |
+| Connection manager (small) | Keep ~8 outbound connections to the addresses given + an inbound cap; backoff after reth's design |
 | Session authentication | After the TLS handshake: hybrid signature (SLH-DSA + a classical signature) over the TLS session exporter. Open: what a peer's keys are checked against, since a node publishes no record |
 | Bans | The node's policy, not a protocol rule (4.8): a bad-point score per IP, halved every minute; never for relaying a block that turns out invalid |
 
@@ -679,7 +679,7 @@ measured yet.
 
 **Addresses.** The transport also asks for addresses and answers (1.5).
 
-**Accepting.** The connection manager decides when the connection is accepted, before a byte is read from it: not an
+**Accepting.** A connection is let in or refused when it is accepted, before a byte is read from it: not an
 IP that is banned, at most `max_inbound` (32) connections in all, at most `max_inbound_per_ip` (10) from one IP, and no
 limit per IP for a loopback address, so a development network on one machine is not held to it. An accepted connection
 holds its place from then until it closes, whether or not it completes its preamble, so the tasks that wait on strangers
@@ -2200,8 +2200,8 @@ newest first).
    fork choice continues from there. The account cache starts empty and fills as blocks are connected or disconnected.
 3. Start with an empty pool. There is no snapshot or peer replay on startup.
    The node can learn the transactions again from submissions, announcements or blocks.
-4. Load `peer_scores`; the first halving is one minute after the start. The connection manager is given the bans
-   before it dials or accepts anyone, so that a banned address is not dialed after a restart either (4.8).
+4. Load `peer_scores`; the first halving is one minute after the start. Whether an IP is banned is read from them
+   at each dial and each accepted connection, so a banned address is not dialed after a restart either (4.8).
 5. Run fork choice (4.5 step 10) from the stored head before serving requests. Search all stored branches
    again after each failed switch. Run E6 once for the final head, even if it did not change, so the node
    publishes its head and builds its template without waiting for another block.

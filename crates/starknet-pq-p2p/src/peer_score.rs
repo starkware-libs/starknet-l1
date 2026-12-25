@@ -92,14 +92,6 @@ impl PeerScores {
         )
     }
 
-    /// The refused addresses, sorted, each with the time its refusal ends.
-    pub fn refused(&self, now: u64) -> Vec<(IpAddr, u64)> {
-        self.scores
-            .keys()
-            .filter_map(|ip| Some((*ip, self.refused_until(*ip, now)?)))
-            .collect()
-    }
-
     /// The number of entries, as of the last halving applied.
     pub fn len(&self) -> usize {
         self.scores.len()

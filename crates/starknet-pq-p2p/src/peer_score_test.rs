@@ -34,7 +34,6 @@ fn an_address_is_refused_until_its_score_falls_below_three() {
     assert_eq!(scores.refused_until(ip(2), START), Some(START + 180));
     assert_eq!(scores.refused_until(ip(2), START + 179), Some(START + 180));
     assert_eq!(scores.refused_until(ip(2), START + 180), None);
-    assert_eq!(scores.refused(START), vec![(ip(2), START + 180)]);
 
     scores.add(ip(3), DISCONNECT_POINTS);
     assert_eq!(scores.refused_until(ip(3), START), Some(START + 60));

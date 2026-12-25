@@ -1,6 +1,7 @@
 use starknet_pq_ledger_core::{Amount, GasAmount, PublicKey, RoleLists, SignatureScheme};
 use starknet_pq_p2p::merkle::tx_list_root;
 use starknet_pq_p2p::message::{BlockTxHashes, BlockTxHashesReply, TxsReply};
+use starknet_pq_p2p::peer_score::INVALID_DATA_POINTS;
 use starknet_pq_p2p::release_outcome::release_commitment;
 use starknet_pq_p2p::rules::FixedTargetRules;
 use starknet_pq_p2p::storage::{BlockStatus, MemoryStorage, PruneFloors, PruneLeftover, WriteOp};
@@ -639,18 +640,43 @@ async fn a_peer_is_stalled_when_its_send_queue_is_full_not_when_its_writer_has_e
     assert_eq!(ended.send_load.num_messages.load(Ordering::Relaxed), 1);
 }
 
-/// Dropping a stalled peer scores it while the node's actions are carried out. The ban this
-/// makes is one more action, which the manager hears of before it picks whom to dial.
-#[tokio::test]
-async fn a_ban_made_while_dispatching_is_known_before_the_next_dials() {
+/// The service of a node started on `storage`, with no task running it.
+async fn service_on(
+    storage: MemoryStorage,
+) -> (
+    Service<MemoryStorage, FixedTargetRules, NoSessionAuth>,
+    NodeHandle,
+) {
     let rules = FixedTargetRules {
         target: CompactTarget::EASIEST,
         reward: Amount(1),
     };
     let config = test_config::default_node_config();
-    let node = Node::new(config, MemoryStorage::new(), rules, now_secs()).unwrap();
+    let node = Node::new(config, storage, rules, now_secs()).unwrap();
     let config = ServiceConfig::new(test_config::NETWORK, None);
-    let (mut service, _handle) = build(node, config, NoSessionAuth).await.unwrap();
+    build(node, config, NoSessionAuth).await.unwrap()
+}
+
+#[tokio::test]
+async fn an_offered_address_of_a_banned_ip_does_not_become_a_candidate() {
+    let addr = SocketAddr::from(([127, 0, 0, 1], 1));
+    let mut storage = MemoryStorage::new();
+    storage.write(vec![WriteOp::PutScore {
+        ip: addr.ip(),
+        score: INVALID_DATA_POINTS,
+    }]);
+    let (mut service, _handle) = service_on(storage).await;
+    assert!(service.node.is_banned(addr.ip(), now_secs()));
+
+    service.handle_command(Command::AddCandidate(addr));
+    assert_eq!(service.manager.num_candidates(), 0);
+}
+
+/// Dropping a stalled peer scores it while the node's actions are carried out, which comes
+/// before the node is asked which candidates are banned.
+#[tokio::test]
+async fn a_ban_made_while_dispatching_is_known_before_the_next_dials() {
+    let (mut service, _handle) = service_on(MemoryStorage::new()).await;
 
     // A queue of one message, full already, so the node's handshake stalls it.
     let addr = SocketAddr::from(([127, 0, 0, 1], 1));
@@ -677,10 +703,10 @@ async fn a_ban_made_while_dispatching_is_known_before_the_next_dials() {
     // Another address of that IP, due to be dialed now.
     service
         .manager
-        .add_candidate(SocketAddr::from(([127, 0, 0, 1], 2)), now_secs());
+        .add_candidate(SocketAddr::from(([127, 0, 0, 1], 2)));
 
     service.refill_dials();
-    assert!(service.manager.is_banned(addr.ip(), now_secs()));
+    assert!(service.node.is_banned(addr.ip(), now_secs()));
     // Not handed out to be dialed.
     assert_eq!(service.manager.num_candidates(), 1);
 }

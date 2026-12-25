@@ -525,7 +525,8 @@ impl NodeHandle {
         self.ask(|reply| Command::AuxPow(block_hash, reply)).await
     }
 
-    /// Offers an address to dial, e.g. a bootnode or a discovered peer.
+    /// Offers an address to dial, e.g. a bootnode or a discovered peer. One whose IP is banned
+    /// is ignored.
     pub async fn add_candidate(&self, addr: SocketAddr) -> Result<(), ServiceStopped> {
         self.tell(Command::AddCandidate(addr)).await
     }
@@ -951,12 +952,7 @@ where
     let message_stats = Arc::new(MessageStats::default());
     let proof_check_stats = Arc::new(ProofCheckStats::default());
     let verification_stats = Arc::new(VerificationStats::default());
-    // The node loaded its bans from storage; the manager, which chooses whom to dial and whom
-    // to let in, starts with none and hears of a ban only when it is made.
-    let mut manager = PeerManager::new(config.peer_manager);
-    for (ip, until) in node.active_bans(now_secs()) {
-        manager.ban(ip, until);
-    }
+    let manager = PeerManager::new(config.peer_manager);
     let admission_rules = node.admission_rules();
     // The key must be one no peer can guess, so without the system's random numbers there is
     // no address book and no service.
@@ -1084,7 +1080,6 @@ where
                 _ = ticker.tick() => {
                     let now = now_secs();
                     self.node.tick(now);
-                    self.manager.forget_ended_bans(now);
                     self.refill_dials();
                     self.ping_peers();
                     self.send_forwarded_addresses();
@@ -1208,7 +1203,9 @@ where
                 let _ = reply.send(self.node.storage().aux_pow(block_hash));
             }
             Command::AddCandidate(addr) => {
-                self.manager.add_candidate(addr, now);
+                if !self.node.is_banned(addr.ip(), now) {
+                    self.manager.add_candidate(addr);
+                }
                 self.refill_dials();
             }
             Command::AddStaticPeer(addr) => {
@@ -1330,11 +1327,14 @@ where
     }
 
     fn refill_dials(&mut self) {
-        // A ban the node has made and the manager has not heard of yet comes first, so that no
-        // address it covers is dialed.
+        // Sending a queued message can drop a stalled peer and ban its IP. That comes first, so
+        // that no address the ban covers is dialed.
         self.dispatch_actions();
         let now = now_secs();
-        for (addr, failures) in self.manager.next_dials(now) {
+        let dials = self
+            .manager
+            .next_dials(|ip| self.node.is_banned(ip, now), now);
+        for (addr, failures) in dials {
             let chain_id = self.config.chain_id;
             let timeout = self.config.dial_timeout;
             let authenticator = Arc::clone(&self.authenticator);
@@ -1373,12 +1373,8 @@ where
     /// of tasks waiting on strangers is bounded by the caps.
     fn on_inbound(&mut self, stream: TcpStream, addr: SocketAddr) {
         let now = now_secs();
-        if !self.manager.accept_inbound(addr, now) {
+        if self.node.is_banned(addr.ip(), now) || !self.manager.accept_inbound(addr) {
             debug!(target: "net::service", %addr, "inbound refused");
-            return;
-        }
-        if self.node.is_banned(addr.ip(), now) {
-            self.manager.disconnected(addr, now);
             return;
         }
         let chain_id = self.config.chain_id;
@@ -1799,7 +1795,6 @@ where
                     }
                     Action::Ban { peer, ip, until } => {
                         warn!(target: "net::service", %peer, %ip, until, "banning");
-                        self.manager.ban(ip, until);
                     }
                     Action::HeadChanged(head) => {
                         let _ = self.events.send(NodeEvent::HeadChanged(head));

@@ -224,9 +224,9 @@ pub enum Action {
         peer: PeerId,
         reason: DisconnectReason,
     },
-    /// Refuse new connections with `ip` until `until` (seconds since the Unix epoch), after a
-    /// fault of `peer`. Connections already up stay: one at fault has its own
-    /// [`Action::Disconnect`].
+    /// After a fault of `peer`, new connections with `ip` are refused before `until` (seconds
+    /// since the Unix epoch, exclusive): the transport asks [`Node::is_banned`] before each.
+    /// Connections already up stay: one at fault has its own [`Action::Disconnect`].
     Ban {
         peer: PeerId,
         ip: IpAddr,
@@ -1020,16 +1020,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// The bad points of `ip` at `now`.
     pub fn score(&self, ip: IpAddr, now: u64) -> u8 {
         self.scores.score(ip, now)
-    }
-
-    /// The bans that last beyond `now`, sorted by IP, each with the time it ends at, in
-    /// seconds since the Unix epoch and exclusive: the IP is banned at every time before it.
-    /// After a start these are the bans loaded from storage (design §5.3 E9 step 4), which
-    /// whoever dials and accepts connections for the node has to be told, since
-    /// [`Action::Ban`] is emitted only at a fault: one that makes a ban, or one of an address
-    /// already refused.
-    pub fn active_bans(&self, now: u64) -> Vec<(IpAddr, u64)> {
-        self.scores.refused(now)
     }
 
     /// Whether no sync with a peer is under way (design §3.7). A producer that has caught up
