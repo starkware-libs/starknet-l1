@@ -3,33 +3,42 @@
 
 use tempfile::TempDir;
 
-use super::DiskStorage;
+use super::{DiskStorage, or_abort};
+use crate::database::{Changes, Database};
 use crate::table_names::TABLES;
 
-/// The rows of one table, as key and value bytes, in the order of the keys. Numbers are
-/// big-endian, so that the rows of two engines compare.
+/// The rows of one table, as key and value bytes, in the order of the keys.
 pub(crate) type TableRows = Vec<(Vec<u8>, Vec<u8>)>;
 
-/// A storage whose tables a test can reach directly.
-pub(crate) trait TestStorage: DiskStorage {
-    /// The rows of the table called `table`, as the database holds them.
-    fn table_rows(&self, table: &str) -> TableRows;
+impl<D: Database> DiskStorage<D> {
+    /// The rows of `table`, as the database holds them.
+    pub(crate) fn table_rows(&self, table: &'static str) -> TableRows {
+        self.rows(table, &[], None)
+            .map(|(key, row)| (key.into_vec(), row.into_vec()))
+            .collect()
+    }
 
-    /// Deletes the row of `key` from the table called `table`, to break an invariant.
-    fn remove_row(&mut self, table: &str, key: &[u8]);
+    /// Deletes the row of `key` from `table`, to break an invariant.
+    pub(crate) fn remove_row(&mut self, table: &'static str, key: &[u8]) {
+        let mut changes = Changes::default();
+        changes.remove(table, key);
+        or_abort(table, self.database.commit(changes, true));
+    }
 }
 
 /// The rows of every table.
-pub(crate) fn every_row(storage: &impl TestStorage) -> [(&'static str, TableRows); TABLES.len()] {
+pub(crate) fn every_row(
+    storage: &DiskStorage<impl Database>,
+) -> [(&'static str, TableRows); TABLES.len()] {
     TABLES.map(|table| (table, storage.table_rows(table)))
 }
 
 /// The storage in `directory`, created if it is not there.
-pub(crate) fn open<S: TestStorage>(directory: &TempDir) -> S {
-    S::open(directory.path().join(S::ENGINE.database_name())).unwrap()
+pub(crate) fn open<D: Database>(directory: &TempDir) -> DiskStorage<D> {
+    DiskStorage::open(directory.path().join(D::ENGINE.database_name())).unwrap()
 }
 
-/// Runs each named test, a function generic over its [`TestStorage`], once per engine: as
+/// Runs each named test, a function generic over its [`Database`], once per engine: as
 /// `on_redb::<test>` and as `on_rocksdb::<test>`.
 macro_rules! on_every_engine {
     ($($(#[$attribute:meta])* $test:ident,)*) => {
@@ -38,7 +47,7 @@ macro_rules! on_every_engine {
                 #[test]
                 $(#[$attribute])*
                 fn $test() {
-                    super::$test::<crate::redb_storage::RedbStorage>();
+                    super::$test::<crate::redb_database::RedbDatabase>();
                 }
             )*
         }
@@ -47,7 +56,7 @@ macro_rules! on_every_engine {
                 #[test]
                 $(#[$attribute])*
                 fn $test() {
-                    super::$test::<crate::rocks_storage::RocksStorage>();
+                    super::$test::<crate::rocks_database::RocksDatabase>();
                 }
             )*
         }

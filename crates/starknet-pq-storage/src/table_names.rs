@@ -11,9 +11,10 @@ pub(crate) const HEADERS: &str = "headers";
 pub(crate) const AUX_POWS: &str = "aux_pows";
 /// Block hash → transaction list, each hash with the public keys of the block's copy.
 pub(crate) const BLOCK_TXS: &str = "block_txs";
-/// Transaction hash → each block that lists it, by hash, with its position there (`u32`).
+/// Transaction hash, then the hash of a block that lists it, then its position there (`u32`,
+/// big-endian) → an empty row.
 pub(crate) const TX_BLOCKS: &str = "tx_blocks";
-/// Height → block hash of the current chain.
+/// Height (`u64`, big-endian) → block hash of the current chain.
 pub(crate) const MAIN_CHAIN: &str = "main_chain";
 /// Address → account record. An empty record has no row.
 pub(crate) const ACCOUNTS: &str = "accounts";
@@ -52,7 +53,7 @@ pub(crate) const BLOCK_RELEASES: &str = "block_releases";
 /// encodes, for every transfer that waits a block of the current chain requested or examined. The
 /// status index (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4): a local table, not state.
 pub(crate) const TRANSFER_STATUS: &str = "transfer_status";
-/// The height a checkpoint ends at → the encoded chain proof (design §8.4).
+/// The height a checkpoint ends at (`u64`, big-endian) → the encoded chain proof (design §8.4).
 pub(crate) const CHECKPOINTS: &str = "checkpoints";
 
 /// Every table.

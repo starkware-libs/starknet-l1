@@ -127,8 +127,9 @@ fn on_disk_config(data_dir: &Path, storage_engine: StorageEngine) -> DevnetConfi
 /// Stores in the database of `engine` in `data_dir` that the pruning pass deleted the bodies
 /// of the block at height 1.
 fn store_pruned_bodies(data_dir: &Path, engine: StorageEngine) {
-    fn store<S: DiskStorage>(data_dir: &Path) {
-        let mut storage = S::open(data_dir.join(S::ENGINE.database_name())).unwrap();
+    fn store<D: Database>(data_dir: &Path) {
+        let path = data_dir.join(D::ENGINE.database_name());
+        let mut storage = DiskStorage::<D>::open(path).unwrap();
         storage.write(vec![WriteOp::SetPruneFloors {
             floors: PruneFloors {
                 undo: Height(1),
@@ -137,8 +138,8 @@ fn store_pruned_bodies(data_dir: &Path, engine: StorageEngine) {
         }]);
     }
     match engine {
-        StorageEngine::Redb => store::<RedbStorage>(data_dir),
-        StorageEngine::RocksDb => store::<RocksStorage>(data_dir),
+        StorageEngine::Redb => store::<RedbDatabase>(data_dir),
+        StorageEngine::RocksDb => store::<RocksDatabase>(data_dir),
     }
 }
 

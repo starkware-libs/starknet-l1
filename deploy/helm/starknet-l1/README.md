@@ -127,9 +127,6 @@ If the faucet uses an independent key instead, check that its scheme is still en
 is disabled, replace the key with one for an enabled scheme. Fund the chosen address on the new
 chain. Restart affected pods once the secrets have synced.
 
-A release whose volumes hold redb chains, the default before RocksDB, needs
-`network.storageEngine: redb`: without it its nodes do not start.
-
 ## The faucet
 
 `faucet.enabled` deploys [`spq-faucet`](../../../docs/DEVNET.md#a-faucet), which pays 10 STRK to

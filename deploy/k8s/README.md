@@ -25,9 +25,7 @@ the same chain and carry on. On GKE a miner does about 564,000 hashes a second o
 which the node's default starting difficulty, the testnet's, is set for.
 
 **An image that changes the chain or the storage format cannot be rolled out over a running
-devnet**: deploy it with "Start over" under Operate, which says why and what a pod logs. Volumes
-with redb chains, the default before RocksDB, need `STORAGE_ENGINE: redb` in `config.yaml` before
-the update: without it their pods do not start.
+devnet**: deploy it with "Start over" under Operate, which says why and what a pod logs.
 
 ## How the pods find each other
 
