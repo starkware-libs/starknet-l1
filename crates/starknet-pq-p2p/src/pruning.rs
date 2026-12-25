@@ -16,6 +16,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
+use crate::duration_counts::DurationCounts;
 use crate::hash::BlockHash;
 use crate::retention::{BlocksKept, Retention};
 use crate::storage::{PruneFloors, PruneLeftover, Storage, WriteOp};
@@ -394,6 +395,8 @@ pub struct PruneMetrics {
     /// Blocks past a cut-off left after the last batch, the one it stopped inside included:
     /// a level, not a count.
     pub lag_blocks: u64,
+    /// How long each batch that deleted something took, its reads and its write.
+    pub batch_durations: DurationCounts,
 }
 
 impl PruneMetrics {

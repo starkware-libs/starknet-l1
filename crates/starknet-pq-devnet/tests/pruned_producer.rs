@@ -376,13 +376,14 @@ async fn wait_until_pruned(
     let started = Instant::now();
     loop {
         let PruneMetrics {
-            // How many batches the blocks went in depends on when the ticks came.
-            num_batches: _,
+            num_batches,
             num_blocks,
             num_txs,
             lag_blocks,
+            batch_durations,
         } = producer.metrics_snapshot().await.unwrap().node.prune;
         if (num_blocks, num_txs, lag_blocks) == expected {
+            assert_eq!(batch_durations.count(), num_batches);
             return last_pruned;
         }
         assert!(
@@ -589,6 +590,19 @@ async fn check_a_producer_that_prunes(storage_engine: StorageEngine) {
     assert_serves_the_newest_blocks_alone(&producer, ports.api(), &chain, last_pruned).await;
     assert_follows_and_keeps_everything(&follower, &producer, &chain, &payer).await;
 
+    // The writes of the database that connect a block are timed, and so is each block the
+    // node connects.
+    let snapshot = producer.metrics_snapshot().await.unwrap();
+    let num_blocks_connected = chain.head().height.0;
+    let storage_connect_writes = snapshot
+        .storage_connect_writes
+        .expect("a producer on disk times its writes");
+    // The write that stored genesis made it the head, as the write of each block after it.
+    assert_eq!(storage_connect_writes.count(), num_blocks_connected + 1);
+    assert_eq!(
+        snapshot.node.block_connect_durations.count(),
+        num_blocks_connected
+    );
     let follower_addr = follower.handle().local_addr().unwrap();
     ports.stop().await;
     producer.shutdown().await;

@@ -28,15 +28,16 @@ fn floors(undo: u64, bodies: u64) -> PruneFloors {
     }
 }
 
-/// The counts of `metrics`: batches, blocks, transactions, lag.
-fn counts(metrics: &PruneMetrics) -> (u64, u64, u64, u64) {
-    let PruneMetrics {
-        num_batches,
-        num_blocks,
-        num_txs,
-        lag_blocks,
-    } = *metrics;
-    (num_batches, num_blocks, num_txs, lag_blocks)
+/// The counts of `metrics`, and how many durations it counted: batches, blocks, transactions,
+/// lag, durations. The durations themselves are the clock's.
+fn counts(metrics: &PruneMetrics) -> (u64, u64, u64, u64, u64) {
+    (
+        metrics.num_batches,
+        metrics.num_blocks,
+        metrics.num_txs,
+        metrics.lag_blocks,
+        metrics.batch_durations.count(),
+    )
 }
 
 /// A config that funds accounts 1 and 2, of a node that keeps `retention`.
@@ -191,7 +192,7 @@ fn a_node_deletes_on_a_tick_exactly_what_is_below_its_cut_off() {
     assert_eq!(held(&node, &blocks), held_of_six_blocks_pruned());
     assert_eq!(node.storage().prune_floors(), floors(5, 5));
     assert_eq!(node.storage().num_block_undos(), 2);
-    assert_eq!(counts(&node.metrics().prune), (1, 4, 2, 0));
+    assert_eq!(counts(&node.metrics().prune), (1, 4, 2, 0, 1));
     // The chain and its state are what they were.
     assert_eq!(node.head().hash, blocks[5].block.hash());
     assert_eq!(
@@ -202,7 +203,9 @@ fn a_node_deletes_on_a_tick_exactly_what_is_below_its_cut_off() {
 
     // A tick with nothing to prune counts no batch.
     node.tick(NOW);
-    assert_eq!(counts(&node.metrics().prune), (1, 4, 2, 0));
+    assert_eq!(counts(&node.metrics().prune), (1, 4, 2, 0, 1));
+    assert_eq!(node.metrics().tick_durations.count(), 2);
+    assert_eq!(node.metrics().block_connect_durations.count(), 6);
 }
 
 #[test]
@@ -239,7 +242,7 @@ fn an_archive_node_deletes_undo_records_and_keeps_every_body() {
             payments_included: vec![1, 2, 5],
         }
     );
-    assert_eq!(counts(&node.metrics().prune), (1, 4, 0, 0));
+    assert_eq!(counts(&node.metrics().prune), (1, 4, 0, 0, 1));
 }
 
 #[test]
@@ -329,7 +332,7 @@ fn a_node_prunes_a_block_over_as_many_ticks_as_its_batch_needs() {
         tx_hashes.map(|tx_hash| node.storage().has_tx(tx_hash)),
         [false, false, true]
     );
-    assert_eq!(counts(&node.metrics().prune), (1, 1, 2, 1));
+    assert_eq!(counts(&node.metrics().prune), (1, 1, 2, 1, 1));
 
     // From then on the block is pruned to whoever asks for it: the node's own reads, and a
     // peer.
@@ -359,12 +362,12 @@ fn a_node_prunes_a_block_over_as_many_ticks_as_its_batch_needs() {
         tx_hashes.map(|tx_hash| node.tx_inclusion(tx_hash).is_some()),
         [false; 3]
     );
-    assert_eq!(counts(&node.metrics().prune), (2, 1, 3, 0));
+    assert_eq!(counts(&node.metrics().prune), (2, 1, 3, 0, 2));
     // The state is what it was.
     assert_eq!(balance(&node, 4), FUNDS + 300);
 
     node.tick(NOW);
-    assert_eq!(counts(&node.metrics().prune), (2, 1, 3, 0));
+    assert_eq!(counts(&node.metrics().prune), (2, 1, 3, 0, 2));
 }
 
 #[test]
@@ -401,7 +404,7 @@ fn a_node_stopped_inside_a_block_goes_on_from_what_it_left() {
         tx_hashes.map(|tx_hash| node.storage().has_tx(tx_hash)),
         [false; 3]
     );
-    assert_eq!(counts(&node.metrics().prune), (1, 0, 1, 0));
+    assert_eq!(counts(&node.metrics().prune), (1, 0, 1, 0, 1));
 
     // It holds what a node holds that pruned the block in one batch.
     let (at_once, _, _, _) = node_with_a_block_of_three_payments();
@@ -409,7 +412,7 @@ fn a_node_stopped_inside_a_block_goes_on_from_what_it_left() {
     config.prune_batch_txs = PruneBatchTxs::DEFAULT;
     let mut at_once = Node::new(config, at_once.into_storage(), rules(), NOW).unwrap();
     at_once.tick(NOW);
-    assert_eq!(counts(&at_once.metrics().prune), (1, 1, 3, 0));
+    assert_eq!(counts(&at_once.metrics().prune), (1, 1, 3, 0, 1));
     assert_eq!(node.into_storage(), at_once.into_storage());
 }
 

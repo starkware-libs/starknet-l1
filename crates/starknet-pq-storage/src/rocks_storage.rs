@@ -56,6 +56,7 @@ use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_p2p::units::Height;
 use starknet_pq_pow::aux_pow::AuxPow;
 
+use crate::connect_write_durations::ConnectWriteDurations;
 use crate::disk_storage::{
     DiskStorage, FORMAT_VERSION, OtherNetwork, TRANSFER_STATUS_KEY_BYTES, decoded, format_marker,
     or_abort, proven_mark, signatures, transfer_status_key,
@@ -124,6 +125,7 @@ impl std::error::Error for OpenError {}
 #[derive(Debug)]
 pub struct RocksStorage {
     database: DB,
+    connect_write_durations: ConnectWriteDurations,
 }
 
 impl DiskStorage for RocksStorage {
@@ -148,13 +150,20 @@ impl DiskStorage for RocksStorage {
         let tables = TABLES.map(|table| ColumnFamilyDescriptor::new(table, table_options(&cache)));
         let database =
             DB::open_cf_descriptors(&options, path, tables).map_err(OpenError::Database)?;
-        let storage = Self { database };
+        let storage = Self {
+            database,
+            connect_write_durations: ConnectWriteDurations::default(),
+        };
         // Only a new database has no marker yet.
         let marker = format_marker(FORMAT_VERSION);
         storage
             .try_put_if_absent(CHAIN_META, FORMAT_VERSION_KEY.as_bytes(), &marker)
             .map_err(OpenError::Database)?;
         Ok(storage)
+    }
+
+    fn connect_write_durations(&self) -> ConnectWriteDurations {
+        self.connect_write_durations.clone()
     }
 
     fn bind_to_network(&mut self, params: &[u8]) -> Result<(), OtherNetwork> {
@@ -300,7 +309,10 @@ impl StateStorage for RocksStorage {
 
 impl Storage for RocksStorage {
     fn write(&mut self, ops: Vec<WriteOp>) {
-        or_abort("a write", self.try_write(ops));
+        let written = self
+            .connect_write_durations
+            .timed(ops, |ops| self.try_write(ops));
+        or_abort("a write", written);
     }
 
     fn tx(&self, tx_hash: TxHash) -> Option<Transaction> {

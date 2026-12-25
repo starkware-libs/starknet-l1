@@ -2,6 +2,7 @@
 //! connecting and disconnecting blocks, and placing again the transactions a move touched.
 
 use std::collections::{BTreeMap, HashSet};
+use std::time::Instant;
 
 use crate::executor::SignedBody;
 use crate::hash::{Address, BlockHash};
@@ -51,7 +52,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             }
             let mut failed = false;
             for block_hash in path.connect {
+                // A metric (`duration_counts.rs`): no decision reads it.
+                let connect_started = Instant::now();
                 if self.connect_block(block_hash, now) {
+                    self.metrics
+                        .block_connect_durations
+                        .observe(connect_started.elapsed());
                     connected.push(block_hash);
                     moved = true;
                 } else {

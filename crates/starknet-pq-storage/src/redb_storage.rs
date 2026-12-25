@@ -37,6 +37,7 @@ use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_p2p::units::Height;
 use starknet_pq_pow::aux_pow::AuxPow;
 
+use crate::connect_write_durations::ConnectWriteDurations;
 use crate::disk_storage::{
     DiskStorage, FORMAT_VERSION, OtherNetwork, TRANSFER_STATUS_KEY_BYTES, decoded, format_marker,
     or_abort, proven_mark, signatures, transfer_status_key,
@@ -141,6 +142,7 @@ enum StoredFormat {
 #[derive(Debug)]
 pub struct RedbStorage {
     database: Database,
+    connect_write_durations: ConnectWriteDurations,
 }
 
 impl DiskStorage for RedbStorage {
@@ -154,9 +156,16 @@ impl DiskStorage for RedbStorage {
             .create(path)
             .map_err(OpenError::Database)?;
         match Self::create_tables(&database).map_err(OpenError::Tables)? {
-            StoredFormat::ThisBuild => Ok(Self { database }),
+            StoredFormat::ThisBuild => Ok(Self {
+                database,
+                connect_write_durations: ConnectWriteDurations::default(),
+            }),
             StoredFormat::Other { found } => Err(OpenError::FormatVersion { found }),
         }
+    }
+
+    fn connect_write_durations(&self) -> ConnectWriteDurations {
+        self.connect_write_durations.clone()
     }
 
     fn bind_to_network(&mut self, params: &[u8]) -> Result<(), OtherNetwork> {
@@ -757,7 +766,10 @@ impl StateStorage for RedbStorage {
 
 impl Storage for RedbStorage {
     fn write(&mut self, ops: Vec<WriteOp>) {
-        or_abort("a write", self.try_write(ops));
+        let written = self
+            .connect_write_durations
+            .timed(ops, |ops| self.try_write(ops));
+        or_abort("a write", written);
     }
 
     fn tx(&self, tx_hash: TxHash) -> Option<Transaction> {

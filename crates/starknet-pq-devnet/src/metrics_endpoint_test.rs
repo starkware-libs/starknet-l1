@@ -6,6 +6,7 @@ use std::time::Instant;
 use serde_json::Value;
 use starknet_pq_api::api_counters::ApiCounters;
 use starknet_pq_ledger_core::{BLOCK_GAS_LIMIT, GasAmount};
+use starknet_pq_p2p::duration_counts::DURATION_BOUNDS_MS;
 use starknet_pq_p2p::hash::{Address, Digest};
 use starknet_pq_p2p::pruning::PruneMetrics;
 use starknet_pq_p2p::refusal_counts::RefusalCounts;
@@ -92,7 +93,10 @@ fn snapshot(head_header: Option<BlockHeader>) -> MetricsSnapshot {
                 num_blocks: 29,
                 num_txs: 31,
                 lag_blocks: 32,
+                batch_durations: durations(&[3, 40]),
             },
+            block_connect_durations: durations(&[1, 150, 70_000]),
+            tick_durations: durations(&[7]),
         },
         blocks_dropped: 14,
         chain_gas: 987_654,
@@ -112,7 +116,82 @@ fn snapshot(head_header: Option<BlockHeader>) -> MetricsSnapshot {
             verification_nanos: 250_000_000,
         },
         storage_file_bytes: None,
+        storage_connect_writes: None,
     }
+}
+
+/// Counts of durations of `durations_ms` milliseconds each.
+fn durations(durations_ms: &[u64]) -> DurationCounts {
+    let mut counts = DurationCounts::default();
+    for duration_ms in durations_ms {
+        counts.observe(Duration::from_millis(*duration_ms));
+    }
+    counts
+}
+
+/// The samples of the histogram `name` over [`DURATION_BOUNDS_MS`], whose buckets hold
+/// `cumulative_counts` in the order of the bounds, and that counted `count` durations of
+/// `sum` seconds in all.
+fn duration_samples(
+    name: &str,
+    cumulative_counts: [u64; DURATION_BOUNDS_MS.len()],
+    sum: &str,
+    count: u64,
+) -> Vec<String> {
+    let bounds = [
+        "0.001", "0.002", "0.005", "0.01", "0.02", "0.05", "0.1", "0.2", "0.5", "1", "2", "5",
+        "10", "20", "60",
+    ];
+    let mut samples: Vec<String> = bounds
+        .iter()
+        .zip(cumulative_counts)
+        .map(|(bound, cumulative_count)| {
+            format!("{name}_bucket{{le=\"{bound}\"}} {cumulative_count}")
+        })
+        .collect();
+    samples.push(format!("{name}_bucket{{le=\"+Inf\"}} {count}"));
+    samples.push(format!("{name}_sum {sum}"));
+    samples.push(format!("{name}_count {count}"));
+    samples
+}
+
+/// The samples of the node's pruning and of its loop's timings in [`snapshot`], in order.
+fn prune_and_timing_samples() -> Vec<String> {
+    let mut samples: Vec<String> = [
+        "spq_prune_batches_total 28",
+        "spq_prune_blocks_total 29",
+        "spq_prune_txs_total 31",
+        "spq_prune_lag_blocks 32",
+    ]
+    .map(str::to_string)
+    .to_vec();
+    // Batches of 3 and 40 ms.
+    samples.extend(duration_samples(
+        "spq_prune_batch_seconds",
+        [0, 0, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2],
+        "0.043",
+        2,
+    ));
+    samples.extend(timing_samples());
+    samples
+}
+
+/// The samples of the loop's timings in [`snapshot`]: blocks connected in 1 ms, 150 ms and
+/// 70 s, the last above every bound, and one tick of 7 ms.
+fn timing_samples() -> Vec<String> {
+    let mut samples = duration_samples(
+        "spq_block_connect_seconds",
+        [1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2],
+        "70.151",
+        3,
+    );
+    samples.extend(duration_samples(
+        "spq_tick_seconds",
+        [0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+        "0.007",
+        1,
+    ));
+    samples
 }
 
 /// Intervals of 4, 10 and 700 seconds: the last is above every bound.
@@ -398,16 +477,89 @@ fn a_node_exposes_every_figure_under_its_own_name() {
     .map(str::to_string)
     .to_vec();
     expected.extend(message_samples());
-    expected.extend(
-        [
-            "spq_prune_batches_total 28",
-            "spq_prune_blocks_total 29",
-            "spq_prune_txs_total 31",
-            "spq_prune_lag_blocks 32",
-        ]
-        .map(str::to_string),
-    );
+    expected.extend(prune_and_timing_samples());
     assert_eq!(samples(&exposition), expected);
+}
+
+/// The samples of `exposition` from the first of the metric `name` on.
+fn samples_from<'a>(exposition: &'a str, name: &str) -> Vec<&'a str> {
+    samples(exposition)
+        .into_iter()
+        .skip_while(|sample| !sample.starts_with(name))
+        .collect()
+}
+
+#[test]
+fn the_durations_of_the_storage_s_connect_writes_are_there_for_a_process_with_a_data_directory() {
+    let in_memory = render(&info(Role::Node), &snapshot(None));
+    assert!(!in_memory.contains("spq_storage_"));
+    let on_disk = MetricsSnapshot {
+        storage_connect_writes: Some(durations(&[2, 30])),
+        ..snapshot(None)
+    };
+    let exposition = render(&info(Role::Node), &on_disk);
+    assert_eq!(
+        samples_from(&exposition, "spq_storage_"),
+        duration_samples(
+            "spq_storage_connect_write_seconds",
+            [0, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2],
+            "0.032",
+            2,
+        )
+    );
+    assert!(exposition.contains(
+        "# TYPE spq_storage_connect_write_seconds histogram\n\
+         spq_storage_connect_write_seconds_bucket"
+    ));
+}
+
+#[test]
+fn writes_that_took_less_than_a_millisecond_add_up_in_the_sum() {
+    let mut connect_writes = DurationCounts::default();
+    for _ in 0..3 {
+        connect_writes.observe(Duration::from_micros(250));
+    }
+    let on_disk = MetricsSnapshot {
+        storage_connect_writes: Some(connect_writes),
+        ..snapshot(None)
+    };
+    let exposition = render(&info(Role::Node), &on_disk);
+    assert_eq!(
+        samples_from(&exposition, "spq_storage_connect_write_seconds"),
+        duration_samples(
+            "spq_storage_connect_write_seconds",
+            [3; DURATION_BOUNDS_MS.len()],
+            "0.00075",
+            3,
+        )
+    );
+}
+
+#[test]
+fn a_histogram_and_duration_counts_of_the_same_durations_are_written_alike() {
+    let durations_ms = [0, 1, 2, 3, 999, 1_000, 60_000, 60_001];
+    let mut histogram = Histogram::new(DURATION_BOUNDS_MS);
+    for duration_ms in durations_ms {
+        histogram.observe_ms(duration_ms);
+    }
+    let written = |buckets: &dyn Fn(&mut Exposition)| {
+        let mut out = Exposition::new();
+        buckets(&mut out);
+        out.into_text()
+    };
+    let of_the_histogram = written(&|out| out.histogram("spq_seconds", "Help.", &histogram));
+    let of_the_counts =
+        written(&|out| out.histogram("spq_seconds", "Help.", &durations(&durations_ms)));
+    assert_eq!(of_the_histogram, of_the_counts);
+    assert_eq!(
+        samples(&of_the_counts),
+        duration_samples(
+            "spq_seconds",
+            [2, 3, 4, 4, 4, 4, 4, 4, 4, 6, 6, 6, 6, 6, 7],
+            "122.006",
+            8
+        )
+    );
 }
 
 #[test]
@@ -419,6 +571,11 @@ fn durations_are_written_in_seconds() {
     assert_eq!(seconds_from_millis(1_500), "1.5");
     assert_eq!(seconds_from_millis(600_000), "600");
     assert_eq!(seconds_from_millis(10_007), "10.007");
+    assert_eq!(seconds_from_micros(0), "0");
+    assert_eq!(seconds_from_micros(1), "0.000001");
+    assert_eq!(seconds_from_micros(1_500), "0.0015");
+    assert_eq!(seconds_from_micros(1_500_000), "1.5");
+    assert_eq!(seconds_from_micros(61_000_007), "61.000007");
     assert_eq!(seconds_from_nanos(0), "0.000000000");
     assert_eq!(seconds_from_nanos(999_999_999), "0.999999999");
     assert_eq!(seconds_from_nanos(61_000_000_001), "61.000000001");
@@ -480,8 +637,8 @@ fn every_metric_has_a_help_and_a_type_line_before_its_samples() {
         num_metrics += 1;
     }
     // 33 of every process, 10 new with the chain's and the messages', 4 of the proofs and
-    // the interval syncs, and 4 of the pruning.
-    assert_eq!(num_metrics, 33 + 10 + 4 + 4);
+    // the interval syncs, 5 of the pruning and 2 of the loop's timings.
+    assert_eq!(num_metrics, 33 + 10 + 4 + 5 + 2);
 }
 
 #[test]

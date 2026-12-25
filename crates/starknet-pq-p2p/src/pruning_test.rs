@@ -6,6 +6,7 @@ use starknet_pq_ledger_core::MAX_TXS_PER_BLOCK;
 
 use super::test_support::{StoredChain, tx_hash_at};
 use super::*;
+use crate::duration_counts::DurationCounts;
 use crate::hash::TxHash;
 use crate::storage::BlockTx;
 use crate::transaction::test_support::transaction;
@@ -809,6 +810,8 @@ fn each_batch_that_wrote_adds_to_the_counts_and_replaces_the_lag() {
             num_blocks: 2,
             num_txs: 8,
             lag_blocks: 4,
+            // The node times its batches, around their write.
+            batch_durations: DurationCounts::default(),
         }
     );
 }

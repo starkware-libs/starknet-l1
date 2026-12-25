@@ -204,7 +204,8 @@ async fn scrape_a_relay_at_genesis(printed: Printed) {
         ),
         "0.000000000"
     );
-    assert!(!exposition.contains("spq_storage_file_bytes"));
+    // A process that keeps its chain in memory has no figure of a database.
+    assert!(!exposition.contains("spq_storage_"));
     // A node that keeps everything prunes nothing.
     assert_eq!(sample(exposition, "spq_prune_batches_total"), "0");
     assert_eq!(sample(exposition, "spq_prune_lag_blocks"), "0");
@@ -559,7 +560,9 @@ async fn scrape_a_producer_on_disk(printed: Printed, storage_file: std::path::Pa
         reported > 0 && reported <= on_disk,
         "{reported} of {on_disk}"
     );
-    // This node prunes nothing of its database.
+    // With a database come the durations of its writes that connect a block, and this node
+    // prunes nothing of it.
+    assert!(exposition.contains("# TYPE spq_storage_connect_write_seconds histogram\n"));
     assert_eq!(number("spq_prune_batches_total"), 0);
 }
 

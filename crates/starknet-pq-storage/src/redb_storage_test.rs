@@ -72,6 +72,7 @@ on_every_engine! {
     pruning_rows_that_are_not_there_changes_nothing,
     a_block_pruned_in_two_pieces_reads_as_one_pruned_whole,
     a_plan_over_a_thousand_transactions_prunes_them_on_disk,
+    the_durations_of_the_writes_that_connect_a_block_are_counted_and_of_no_other,
 }
 
 impl TestStorage for RedbStorage {
@@ -2872,6 +2873,32 @@ fn a_kill_loses_a_pruning_write_whole_and_keeps_one_written_with_a_connected_blo
         prunable_reads(&open::<RedbStorage>(&killed), &entries, &block_hashes),
         expected
     );
+}
+
+fn the_durations_of_the_writes_that_connect_a_block_are_counted_and_of_no_other<S: TestStorage>() {
+    let directory = TempDir::new().unwrap();
+    let mut on_disk = open::<S>(&directory);
+    let connect_write_durations = on_disk.connect_write_durations();
+    assert_eq!(connect_write_durations.snapshot().count(), 0);
+
+    // Genesis and two blocks: three writes that connect a block.
+    let mut blocks = Vec::new();
+    extend_chain(&mut on_disk, &mut blocks, 3, 1);
+    // Writes that connect no block: a peer's score, and a pruning batch.
+    on_disk.write(vec![WriteOp::PutScore {
+        ip: "10.0.0.1".parse().unwrap(),
+        score: 1,
+    }]);
+    let mut prune_ops = prune_whole_block(&blocks[1]);
+    prune_ops.push(WriteOp::SetPruneFloors {
+        floors: floors(2, 2),
+    });
+    on_disk.write(prune_ops);
+    assert_eq!(connect_write_durations.snapshot().count(), 3);
+
+    let (_, ops) = next_block_ops(blocks.last(), 1);
+    on_disk.write(ops);
+    assert_eq!(connect_write_durations.snapshot().count(), 4);
 }
 
 fn a_plan_over_a_thousand_transactions_prunes_them_on_disk<S: TestStorage>() {

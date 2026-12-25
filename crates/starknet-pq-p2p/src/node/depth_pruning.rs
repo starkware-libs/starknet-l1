@@ -1,6 +1,8 @@
 //! Pruning by depth: what the node deletes of the blocks behind its head, as its retention
 //! says (`NodeConfig::retention`).
 
+use std::time::Instant;
+
 use crate::node::Node;
 use crate::pruning::prune_plan;
 use crate::rules::ConsensusRules;
@@ -18,6 +20,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         if !self.config.retention.prunes_by_depth() {
             return;
         }
+        // A metric (`duration_counts.rs`): no decision reads it.
+        let started = Instant::now();
         let plan = prune_plan(
             &self.storage,
             &self.config.retention,
@@ -27,6 +31,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.metrics.prune.record(&plan);
         if !plan.ops.is_empty() {
             self.storage.write(plan.ops);
+            self.metrics
+                .prune
+                .batch_durations
+                .observe(started.elapsed());
         }
     }
 }

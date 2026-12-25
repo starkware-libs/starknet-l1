@@ -19,6 +19,7 @@ use starknet_pq_net::message_stats::{MessageKindStats, NUM_MESSAGE_KINDS, SEND_W
 use starknet_pq_net::proof_check_stats::ProofCheckCounts;
 use starknet_pq_net::verification_stats::SchemeVerification;
 use starknet_pq_p2p::block::BlockHeader;
+use starknet_pq_p2p::duration_counts::DurationCounts;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::message::Message;
 use starknet_pq_p2p::node::NodeMetrics;
@@ -48,6 +49,9 @@ pub const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 /// The end of a request's head.
 const HEAD_END: &[u8] = b"\r\n\r\n";
+/// Microseconds in a millisecond and in a second: a histogram's sum is written in seconds.
+const MICROS_PER_MILLI: u64 = 1_000;
+const MICROS_PER_SECOND: u64 = 1_000_000;
 
 /// What the process is in its network.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +122,52 @@ pub struct MetricsSnapshot {
     /// its logs included. `None` for a process that keeps its chain in memory, or if a file
     /// could not be read.
     pub storage_file_bytes: Option<u64>,
+    /// How long the writes of the database that connect a block took; `None` for a process
+    /// that keeps its chain in memory.
+    pub storage_connect_writes: Option<DurationCounts>,
+}
+
+/// Durations counted in buckets, as [`Exposition::histogram`] writes them: what the histograms
+/// of the crates below have in common.
+pub trait DurationBuckets {
+    /// Each bucket's inclusive upper bound in milliseconds with the number of durations at or
+    /// below it, in increasing order of the bounds.
+    fn cumulative_counts(&self) -> impl Iterator<Item = (u64, u64)> + '_;
+
+    /// The number of durations counted, those above every bound included.
+    fn count(&self) -> u64;
+
+    /// The sum of the durations counted, in microseconds.
+    fn sum_micros(&self) -> u64;
+}
+
+impl DurationBuckets for Histogram {
+    fn cumulative_counts(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+        Self::cumulative_counts(self)
+    }
+
+    fn count(&self) -> u64 {
+        Self::count(self)
+    }
+
+    fn sum_micros(&self) -> u64 {
+        // A metric: it saturates, as the histogram's own sum does.
+        Self::sum_ms(self).saturating_mul(MICROS_PER_MILLI)
+    }
+}
+
+impl DurationBuckets for DurationCounts {
+    fn cumulative_counts(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+        Self::cumulative_counts(self)
+    }
+
+    fn count(&self) -> u64 {
+        Self::count(self)
+    }
+
+    fn sum_micros(&self) -> u64 {
+        Self::sum_micros(self)
+    }
 }
 
 /// The first six bytes of `block_hash` as a big-endian number. Six bytes are exact in the
@@ -175,14 +225,14 @@ impl Exposition {
 
     /// Durations since the process started, in seconds: a cumulative count per bucket, the
     /// sum and the count.
-    pub fn histogram(&mut self, name: &str, help: &str, histogram: &Histogram) {
+    pub fn histogram(&mut self, name: &str, help: &str, histogram: &impl DurationBuckets) {
         self.open(name, "histogram", help);
         self.histogram_samples(name, "", histogram);
     }
 
     /// The samples of one histogram of the metric `name`, `labels` being what tells it from
     /// the metric's others, or empty for its only one.
-    fn histogram_samples(&mut self, name: &str, labels: &str, histogram: &Histogram) {
+    fn histogram_samples(&mut self, name: &str, labels: &str, histogram: &impl DurationBuckets) {
         let bucket = format!("{name}_bucket");
         let separator = if labels.is_empty() { "" } else { "," };
         for (upper_bound_ms, cumulative_count) in histogram.cumulative_counts() {
@@ -201,7 +251,7 @@ impl Exposition {
         self.sample(
             &format!("{name}_sum"),
             labels,
-            seconds_from_millis(histogram.sum_ms()),
+            seconds_from_micros(histogram.sum_micros()),
         );
         self.sample(&format!("{name}_count"), labels, histogram.count());
     }
@@ -426,8 +476,9 @@ pub fn render_miner(info: &MinerInfo, status: &RpcMinerStatus) -> String {
 
 /// `snapshot` and `info` in the Prometheus text exposition format: the body of the answer to
 /// a scrape. Counters and histograms count since the process started. The head header's
-/// metrics are there only when `snapshot.head_header` is set, and the storage's only when
-/// `snapshot.storage_file_bytes` is.
+/// metrics are there only when `snapshot.head_header` is set, the size of the storage only
+/// when `snapshot.storage_file_bytes` is, and the durations of its writes only when
+/// `snapshot.storage_connect_writes` is.
 pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
     let mut out = Exposition::new();
     let status = &snapshot.status;
@@ -770,18 +821,54 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
          the one it stopped inside included.",
         prune.lag_blocks,
     );
+    out.histogram(
+        "spq_prune_batch_seconds",
+        "Time each pruning batch that deleted something took: its reads and its write.",
+        &prune.batch_durations,
+    );
+    out.histogram(
+        "spq_block_connect_seconds",
+        "Time the node took to connect each block to the chain: its reads of the block, its \
+         execution, its write and taking its transactions out of the pool.",
+        &node.block_connect_durations,
+    );
+    out.histogram(
+        "spq_tick_seconds",
+        "Time each tick of the node took, whatever it did.",
+        &node.tick_durations,
+    );
+    if let Some(storage_connect_writes) = &snapshot.storage_connect_writes {
+        out.histogram(
+            "spq_storage_connect_write_seconds",
+            "Time each write of the database that connected a block took, to the end of its \
+             commit.",
+            storage_connect_writes,
+        );
+    }
 
     out.0
 }
 
 /// `millis` milliseconds in seconds, without trailing zeros: `1500` is `1.5`.
 pub fn seconds_from_millis(millis: u64) -> String {
-    let fraction = format!("{:03}", millis % 1_000);
+    seconds_with_fraction(millis / 1_000, &format!("{:03}", millis % 1_000))
+}
+
+/// `micros` microseconds in seconds, without trailing zeros: `1500` is `0.0015`.
+fn seconds_from_micros(micros: u64) -> String {
+    seconds_with_fraction(
+        micros / MICROS_PER_SECOND,
+        &format!("{:06}", micros % MICROS_PER_SECOND),
+    )
+}
+
+/// `seconds` and the decimals `fraction` of one more, without trailing zeros.
+fn seconds_with_fraction(seconds: u64, fraction: &str) -> String {
     let fraction = fraction.trim_end_matches('0');
     if fraction.is_empty() {
-        format!("{}", millis / 1_000)
+        format!("{seconds}")
     } else {
-        format!("{}.{fraction}", millis / 1_000)
+        format!("{seconds}.{fraction}")
     }
 }
 

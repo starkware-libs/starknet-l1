@@ -11,6 +11,7 @@ use starknet_pq_p2p::hash::{BlockHash, TxHash};
 use starknet_pq_p2p::storage::Storage;
 use tracing::error;
 
+use crate::connect_write_durations::ConnectWriteDurations;
 use crate::storage_engine::StorageEngine;
 use crate::table_names::TXS;
 use crate::table_rows::decode_proven_mark;
@@ -36,6 +37,10 @@ pub trait DiskStorage: Storage + Sized {
     /// The database could not be created or opened, another process holds it open, or this
     /// build does not read its format.
     fn open(path: impl AsRef<Path>) -> Result<Self, Self::OpenError>;
+
+    /// How long this database's writes that connect a block took: a reader for the process,
+    /// to take before the node gets the storage.
+    fn connect_write_durations(&self) -> ConnectWriteDurations;
 
     /// Binds the database to a network: the first call stores `params`, the caller's description
     /// of everything a chain depends on that the tables do not hold themselves, and every

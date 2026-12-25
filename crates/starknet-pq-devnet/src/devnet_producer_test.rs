@@ -257,3 +257,29 @@ fn the_size_of_a_database_is_its_files() {
     let error = storage_bytes(&directory.path().join("missing")).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::NotFound);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_in_memory_has_no_durations_of_storage_writes() {
+    let producer = launch(&testnet_config()).await.unwrap();
+    let snapshot = producer.metrics_snapshot().await.unwrap();
+    assert_eq!(snapshot.storage_connect_writes, None);
+    producer.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_on_either_engine_gives_the_durations_of_its_database_s_connect_writes() {
+    for engine in StorageEngine::ALL {
+        let data_dir = TempDir::new().unwrap();
+        let producer = launch(&on_disk_config(data_dir.path(), engine))
+            .await
+            .unwrap();
+        let snapshot = producer.metrics_snapshot().await.unwrap();
+        // A start on an empty directory connects genesis: one write that connects a block.
+        assert_eq!(
+            snapshot.storage_connect_writes.unwrap().count(),
+            1,
+            "{engine}"
+        );
+        producer.shutdown().await;
+    }
+}

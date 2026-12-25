@@ -13,6 +13,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::Instant;
 
 use starknet_pq_ledger_core::{
     AccountPolicy, Delay, MAX_BLOCK_TIMESTAMP, PendingPolicyChange, PolicyRef, WatcherState,
@@ -22,6 +23,7 @@ use crate::block::BlockHeader;
 use crate::candidate_book::{Candidate, CandidateBook};
 use crate::chain::{ChainIndex, ChainRecoveryError};
 use crate::config::NodeConfig;
+use crate::duration_counts::DurationCounts;
 use crate::executor::Executor;
 use crate::hash::{Address, AuthorizationDigest, BlockHash, Digest, TxHash};
 use crate::message::{
@@ -314,6 +316,11 @@ pub struct NodeMetrics {
     pub intervals_abandoned: u64,
     /// What the node pruned by depth.
     pub prune: PruneMetrics,
+    /// How long each connection of a block to the current chain took, its execution and its
+    /// write.
+    pub block_connect_durations: DurationCounts,
+    /// How long each tick took, whatever it did.
+    pub tick_durations: DurationCounts,
 }
 
 impl NodeMetrics {
@@ -1150,6 +1157,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// Runs timeouts, pool expiry, the halving of scores, sync maintenance and the stop of
     /// production nobody asks for, and notes when the node has caught up.
     pub fn tick(&mut self, now: u64) {
+        // A metric (`duration_counts.rs`): no decision reads it.
+        let started = Instant::now();
         self.halve_scores(now);
         self.stop_idle_production(now);
         self.update_caught_up(now);
@@ -1247,6 +1256,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
         // Last: aging the pool can move transactions a pending block lists into `held`.
         self.forget_past_held_cap(now);
+        self.metrics.tick_durations.observe(started.elapsed());
     }
 
     // Handshake (design §2.1).

@@ -30,6 +30,7 @@ use starknet_pq_producer::runner::{
     RunConfig, RunError, RunningProducer, Status, launch_on_storage,
 };
 use starknet_pq_proof_verifier::{FormatVerifier, ProofFormat};
+use starknet_pq_storage::connect_write_durations::ConnectWriteDurations;
 use starknet_pq_storage::disk_storage::DiskStorage;
 use starknet_pq_storage::redb_storage::RedbStorage;
 use starknet_pq_storage::rocks_storage::RocksStorage;
@@ -132,6 +133,8 @@ pub struct DevnetProducer {
     genesis_accounts: Arc<[(Address, Amount)]>,
     /// The database, for a process that keeps its chain on disk.
     storage_path: Option<PathBuf>,
+    /// How long the writes of that database that connect a block took.
+    storage_connect_writes: Option<ConnectWriteDurations>,
 }
 
 impl DevnetProducer {
@@ -178,6 +181,10 @@ impl DevnetProducer {
             scheme_verifications: handle.scheme_verifications(),
             proof_checks: handle.proof_check_counts(),
             storage_file_bytes,
+            storage_connect_writes: self
+                .storage_connect_writes
+                .as_ref()
+                .map(ConnectWriteDurations::snapshot),
         })
     }
 
@@ -353,24 +360,35 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
     let verifier = config
         .proof_format
         .map(|format| Box::new(FormatVerifier::new(format)) as _);
-    let producer = match &config.data_dir {
-        None => launch_on_storage(node_config, MemoryStorage::new(), rules, verifier, &run).await?,
+    let (producer, storage_connect_writes) = match &config.data_dir {
+        None => {
+            let storage = MemoryStorage::new();
+            let producer = launch_on_storage(node_config, storage, rules, verifier, &run).await?;
+            (producer, None)
+        }
         Some(data_dir) => {
             let difficulty_adjustment = config.params.difficulty_adjustment();
+            // The reader of the durations is taken before the node has the storage.
             match config.storage_engine {
                 StorageEngine::Redb => {
                     let storage: RedbStorage =
                         open_storage(data_dir, &node_config, difficulty_adjustment)?;
                     PrunedBodiesWithProofs::check_stored(&storage, config)
                         .map_err(|error| RunError::Io(io::Error::other(error)))?;
-                    launch_on_storage(node_config, storage, rules, verifier, &run).await?
+                    let connect_writes = storage.connect_write_durations();
+                    let producer =
+                        launch_on_storage(node_config, storage, rules, verifier, &run).await?;
+                    (producer, Some(connect_writes))
                 }
                 StorageEngine::RocksDb => {
                     let storage: RocksStorage =
                         open_storage(data_dir, &node_config, difficulty_adjustment)?;
                     PrunedBodiesWithProofs::check_stored(&storage, config)
                         .map_err(|error| RunError::Io(io::Error::other(error)))?;
-                    launch_on_storage(node_config, storage, rules, verifier, &run).await?
+                    let connect_writes = storage.connect_write_durations();
+                    let producer =
+                        launch_on_storage(node_config, storage, rules, verifier, &run).await?;
+                    (producer, Some(connect_writes))
                 }
             }
         }
@@ -382,6 +400,7 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
             .data_dir
             .as_ref()
             .map(|data_dir| data_dir.join(config.storage_engine.database_name())),
+        storage_connect_writes,
     })
 }
 

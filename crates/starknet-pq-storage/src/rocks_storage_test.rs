@@ -305,7 +305,10 @@ fn a_write_is_one_synced_record() {
         TABLES.map(|table| ColumnFamilyDescriptor::new(table, table_options(&cache))),
     )
     .unwrap();
-    let mut storage = RocksStorage { database };
+    let mut storage = RocksStorage {
+        database,
+        connect_write_durations: ConnectWriteDurations::default(),
+    };
     let num_records_and_syncs = || {
         [Ticker::WriteWithWal, Ticker::WalFileSynced].map(|ticker| options.get_ticker_count(ticker))
     };

@@ -27,6 +27,7 @@ pub mod chain_proof;
 pub mod checkpoint_cap;
 pub mod config;
 mod delayed_queue_in_block;
+pub mod duration_counts;
 pub mod executor;
 pub mod hash;
 pub mod interval_size;
