@@ -42,6 +42,7 @@ pub mod producer;
 pub mod proof_check;
 pub mod proven_range;
 pub mod proven_ranges_reply;
+pub mod pruning;
 pub mod range_digests_reply;
 pub mod recent;
 pub mod refusal_counts;

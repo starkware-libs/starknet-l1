@@ -1,0 +1,200 @@
+//! A chain written straight into a [`MemoryStorage`], as a node writes one, for the tests of
+//! the pruning pass and of the node's pruners. The pass reads no header field and no body, so
+//! the transactions are made-up hashes, each held as a body with the mark of a proof.
+
+use starknet_pq_pow::work::Work;
+
+use crate::block::BlockHeader;
+use crate::block::test_support::header;
+use crate::hash::{BlockHash, Digest, TxHash};
+use crate::storage::{
+    BlockStatus, BlockTx, BlockUndo, ChainHead, MemoryStorage, Storage, StoredHeader, WriteOp,
+};
+use crate::transaction::test_support::body;
+use crate::tx_list_entry::test_support::entry_of_hash;
+use crate::units::Height;
+
+/// The salt of the headers of side blocks, which no block of a current chain uses.
+const SIDE_BLOCK_SALT: u64 = 1 << 32;
+
+/// The hash of the transaction at `position` of the current chain's block at `height`.
+pub(crate) fn tx_hash_at(height: u64, position: usize) -> TxHash {
+    let mut bytes = [0; 32];
+    bytes[..8].copy_from_slice(&height.to_be_bytes());
+    bytes[8..16].copy_from_slice(&u64::try_from(position).unwrap().to_be_bytes());
+    TxHash(Digest(bytes))
+}
+
+/// A storage that holds a current chain, and what the tests ask of it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct StoredChain {
+    pub(crate) storage: MemoryStorage,
+    /// The blocks of the current chain by height, genesis first.
+    pub(crate) blocks: Vec<BlockHash>,
+    /// The transactions of each of those blocks, in block order.
+    pub(crate) txs: Vec<Vec<TxHash>>,
+}
+
+impl StoredChain {
+    /// Genesis, and above it one block for each entry of `num_txs`, with that many
+    /// transactions ([`tx_hash_at`]), their rows, and an undo record.
+    pub(crate) fn new(num_txs: &[usize]) -> Self {
+        let genesis = BlockHeader {
+            height: Height::GENESIS,
+            ..header(BlockHash::default(), 0)
+        };
+        let mut chain = Self {
+            storage: MemoryStorage::new(),
+            blocks: Vec::new(),
+            txs: Vec::new(),
+        };
+        chain.connect(genesis, &[]);
+        for (height, num_block_txs) in (1u64..).zip(num_txs) {
+            let tx_hashes: Vec<TxHash> = (0..*num_block_txs)
+                .map(|position| tx_hash_at(height, position))
+                .collect();
+            let parent_hash = chain.blocks[chain.blocks.len() - 1];
+            chain.connect(
+                BlockHeader {
+                    height: Height(height),
+                    ..header(parent_hash, height)
+                },
+                &tx_hashes,
+            );
+        }
+        chain
+    }
+
+    /// Stores `header` with `tx_hashes` and their rows, and makes it the head. Every block but
+    /// genesis gets an undo record.
+    fn connect(&mut self, header: BlockHeader, tx_hashes: &[TxHash]) {
+        let block_hash = header.hash();
+        let genesis_hash = self.blocks.first().copied().unwrap_or(block_hash);
+        let total_work = Work::from(u128::from(header.height.0) + 1);
+        let transactions = tx_hashes
+            .iter()
+            .map(|tx_hash| BlockTx::Proven {
+                entry: entry_of_hash(*tx_hash),
+                body: body(1, 0, 5, 2, 10),
+                after: genesis_hash,
+            })
+            .collect();
+        let mut ops = vec![
+            put_block(header, total_work, transactions),
+            WriteOp::ConnectHead {
+                head: ChainHead {
+                    hash: block_hash,
+                    height: header.height,
+                    total_work,
+                },
+            },
+        ];
+        if header.height != Height::GENESIS {
+            ops.push(WriteOp::PutBlockUndo {
+                block_hash,
+                undo: BlockUndo::default(),
+            });
+        }
+        self.storage.write(ops);
+        self.blocks.push(block_hash);
+        self.txs.push(tx_hashes.to_vec());
+    }
+
+    /// Stores a block off the current chain, a child of genesis, that lists `tx_hashes` with
+    /// the keys the current chain lists them with, whose rows the storage holds already.
+    /// `salt` tells such blocks apart.
+    pub(crate) fn put_side_block(&mut self, tx_hashes: &[TxHash], salt: u64) -> BlockHash {
+        let transactions = tx_hashes
+            .iter()
+            .map(|tx_hash| BlockTx::Stored(entry_of_hash(*tx_hash)))
+            .collect();
+        self.put_side_block_of(transactions, salt)
+    }
+
+    /// Stores a block off the current chain, a child of genesis, of `transactions`. `salt`
+    /// tells such blocks apart.
+    pub(crate) fn put_side_block_of(&mut self, transactions: Vec<BlockTx>, salt: u64) -> BlockHash {
+        let side = BlockHeader {
+            height: Height(1),
+            ..header(self.blocks[0], SIDE_BLOCK_SALT + salt)
+        };
+        self.storage
+            .write(vec![put_block(side, Work::from(2), transactions)]);
+        side.hash()
+    }
+
+    pub(crate) fn head_height(&self) -> Height {
+        self.storage.head().unwrap().height
+    }
+
+    /// The heights above genesis whose block of the current chain holds its undo record.
+    pub(crate) fn heights_with_undo(&self) -> Vec<u64> {
+        self.heights_where(|block_hash| self.storage.block_undo(block_hash).is_some())
+    }
+
+    /// The heights above genesis whose block of the current chain holds its transaction list.
+    pub(crate) fn heights_with_list(&self) -> Vec<u64> {
+        self.heights_where(|block_hash| self.storage.block_txs(block_hash).is_some())
+    }
+
+    fn heights_where(&self, holds: impl Fn(BlockHash) -> bool) -> Vec<u64> {
+        (1u64..)
+            .zip(&self.blocks[1..])
+            .filter(|(_, block_hash)| holds(**block_hash))
+            .map(|(height, _)| height)
+            .collect()
+    }
+
+    /// The transactions of the current chain's blocks that have a row, in chain order.
+    pub(crate) fn txs_with_row(&self) -> Vec<TxHash> {
+        self.chain_txs()
+            .filter(|tx_hash| self.storage.has_tx(*tx_hash))
+            .collect()
+    }
+
+    /// The transactions of the current chain's blocks that the index of the blocks that
+    /// include a transaction still places in their block, at their position, in chain order.
+    pub(crate) fn txs_indexed_in_their_block(&self) -> Vec<TxHash> {
+        self.blocks
+            .iter()
+            .zip(&self.txs)
+            .flat_map(|(block_hash, tx_hashes)| {
+                (0u32..)
+                    .zip(tx_hashes)
+                    .filter(|(position, tx_hash)| {
+                        self.storage
+                            .blocks_including(**tx_hash)
+                            .contains(&(*block_hash, *position))
+                    })
+                    .map(|(_, tx_hash)| *tx_hash)
+            })
+            .collect()
+    }
+
+    /// The transactions of the blocks of the current chain at `heights`, in chain order.
+    pub(crate) fn txs_at(&self, heights: impl IntoIterator<Item = u64>) -> Vec<TxHash> {
+        heights
+            .into_iter()
+            .flat_map(|height| self.txs[usize::try_from(height).unwrap()].iter().copied())
+            .collect()
+    }
+
+    fn chain_txs(&self) -> impl Iterator<Item = TxHash> + '_ {
+        self.txs.iter().flatten().copied()
+    }
+}
+
+/// The write that stores `header` as a block of `transactions` with `total_work` behind it.
+fn put_block(header: BlockHeader, total_work: Work, transactions: Vec<BlockTx>) -> WriteOp {
+    WriteOp::PutBlock {
+        block_hash: header.hash(),
+        stored: StoredHeader {
+            header,
+            height: header.height,
+            total_work,
+            status: BlockStatus::Stored,
+        },
+        aux_pow: None,
+        transactions,
+    }
+}

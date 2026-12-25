@@ -20,7 +20,9 @@ use starknet_pq_p2p::node::{Action as NodeAction, Node};
 use starknet_pq_p2p::peer::Direction;
 use starknet_pq_p2p::pool::PoolLimits;
 use starknet_pq_p2p::proven_range::ProvenRange;
+use starknet_pq_p2p::pruning::prune_plan;
 use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry};
+use starknet_pq_p2p::retention::Retention;
 use starknet_pq_p2p::rules::FixedTargetRules;
 use starknet_pq_p2p::storage::{BlockStatus, BlockTx, MemoryStorage};
 use starknet_pq_p2p::transfer_status::{TransferEffect, TransferStatusEntry};
@@ -69,6 +71,7 @@ on_every_engine! {
     a_pruned_block_reads_as_absent_and_what_another_block_lists_stays,
     pruning_rows_that_are_not_there_changes_nothing,
     a_block_pruned_in_two_pieces_reads_as_one_pruned_whole,
+    a_plan_over_a_thousand_transactions_prunes_them_on_disk,
 }
 
 impl TestStorage for RedbStorage {
@@ -2564,23 +2567,32 @@ fn a_pruned_block_reads_as_absent_and_what_another_block_lists_stays<S: TestStor
     assert_eq!(on_disk.proven_by(proven_entry), Some(genesis.block_hash));
     assert_eq!(other_entry.tx_hash, copied_entry.tx_hash);
 
-    on_disk.write(vec![
-        WriteOp::PruneBlock {
-            block_hash: first.block_hash,
-            undo: true,
-            list: true,
-        },
-        WriteOp::PruneTxs {
-            block_hash: first.block_hash,
-            first_position: 0,
-            listed: first.tx_hashes(),
-            entries: vec![proven_entry.clone(), copied_entry.clone()],
-            bodies: vec![proven_entry.tx_hash],
-        },
-        WriteOp::SetPruneFloors {
-            floors: floors(2, 2),
-        },
-    ]);
+    // The pass, with a retention of the head alone, reads from the file that the first block
+    // goes whole but for what its sibling lists: the second transaction, and the body of the
+    // third.
+    let plan = prune_plan(&on_disk, &Retention::pruned(1), Height(2), usize::MAX);
+    assert_eq!(
+        plan.ops,
+        vec![
+            WriteOp::PruneBlock {
+                block_hash: first.block_hash,
+                undo: true,
+                list: true,
+            },
+            WriteOp::PruneTxs {
+                block_hash: first.block_hash,
+                first_position: 0,
+                listed: first.tx_hashes(),
+                entries: vec![proven_entry.clone(), copied_entry.clone()],
+                bodies: vec![proven_entry.tx_hash],
+            },
+            WriteOp::SetPruneFloors {
+                floors: floors(2, 2)
+            },
+        ]
+    );
+    assert_eq!((plan.num_blocks, plan.num_txs, plan.lag_blocks), (1, 1, 0));
+    on_disk.write(plan.ops);
 
     assert_eq!(on_disk.prune_floors(), floors(2, 2));
     // Every row of the proven transaction is gone, the mark too.
@@ -2858,6 +2870,116 @@ fn a_kill_loses_a_pruning_write_whole_and_keeps_one_written_with_a_connected_blo
         prunable_reads(&open::<RedbStorage>(&killed), &entries, &block_hashes),
         expected
     );
+}
+
+fn a_plan_over_a_thousand_transactions_prunes_them_on_disk<S: TestStorage>() {
+    let (_directory, mut on_disk, blocks) = stored_chain::<S>(64, 16);
+    let plan = prune_plan(&on_disk, &Retention::pruned(1), Height(64), usize::MAX);
+    assert_eq!(
+        (plan.num_blocks, plan.num_txs, plan.lag_blocks),
+        (63, 1_008, 0)
+    );
+    on_disk.write(plan.ops);
+
+    assert_eq!(on_disk.prune_floors(), floors(64, 64));
+    let bodies_of = |chain_block: &ChainBlock| {
+        on_disk.listed_bodies(&chain_block.entries.iter().collect::<Vec<_>>())
+    };
+    assert_eq!(bodies_of(&blocks[63]), vec![None; 16]);
+    assert_eq!(bodies_of(&blocks[64]).iter().flatten().count(), 16);
+}
+
+/// What follows the connection of a generated block.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum PruningAfter {
+    Nothing,
+    /// A batch of at most this many transactions.
+    Batch(usize),
+    /// Everything that may go.
+    Everything,
+}
+
+/// A generated block of a chain.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GeneratedChainBlock {
+    num_txs: u8,
+    /// How many of the block's first transactions are held with the mark of a proof.
+    num_proven: u8,
+    /// With `Some`, a sibling of the block is stored, which lists this many of the block's
+    /// first transactions: those at an even position with the block's keys, and its own copy
+    /// of each of the others, signed by other keys.
+    num_shared: Option<u8>,
+    pub(crate) pruning_after: PruningAfter,
+}
+
+pub(crate) fn generated_chain_block()
+-> impl proptest::strategy::Strategy<Value = GeneratedChainBlock> {
+    (0..=3u8).prop_flat_map(|num_txs| {
+        (
+            0..=num_txs,
+            proptest::option::weighted(0.4, 0..=num_txs),
+            prop_oneof![
+                2 => Just(PruningAfter::Nothing),
+                2 => (0..6usize).prop_map(PruningAfter::Batch),
+                1 => Just(PruningAfter::Everything),
+            ],
+        )
+            .prop_map(
+                move |(num_proven, num_shared, pruning_after)| GeneratedChainBlock {
+                    num_txs,
+                    num_proven,
+                    num_shared,
+                    pruning_after,
+                },
+            )
+    })
+}
+
+/// The block `generated` asks for after `parent`, its sibling if it has one, and the write
+/// that connects the block.
+pub(crate) fn generated_connect(
+    parent: Option<&ChainBlock>,
+    generated: GeneratedChainBlock,
+) -> (ChainBlock, Option<ChainBlock>, Vec<WriteOp>) {
+    let (chain_block, mut ops) = next_block_ops(parent, generated.num_txs);
+    let height = chain_block.height.0;
+    ops.extend(
+        chain_block.entries[..usize::from(generated.num_proven)]
+            .iter()
+            .map(|entry| WriteOp::MarkProven {
+                entry: entry.clone(),
+                after: chain_block.block_hash,
+            }),
+    );
+    let Some(num_shared) = generated.num_shared else {
+        return (chain_block, None, ops);
+    };
+    let parent_hash = parent.map_or_else(BlockHash::default, |parent| parent.block_hash);
+    let (sibling_hash, sibling) = block(parent_hash, height, 1);
+    let transactions: Vec<BlockTx> = (0..num_shared)
+        .map(|sender| {
+            if sender % 2 == 0 {
+                BlockTx::Stored(chain_block.entries[usize::from(sender)].clone())
+            } else {
+                signed_tx(copy_of(&transaction(sender, height), 9, 9))
+            }
+        })
+        .collect();
+    let sibling_block = ChainBlock {
+        block_hash: sibling_hash,
+        height: chain_block.height,
+        entries: transactions
+            .iter()
+            .map(|transaction| transaction.clone().into_parts().0)
+            .collect(),
+    };
+    ops.push(WriteOp::PutBlock {
+        block_hash: sibling_hash,
+        stored: sibling,
+        aux_pow: None,
+        transactions,
+    });
+    (chain_block, Some(sibling_block), ops)
 }
 
 /// The blocks and the entries of the store the generated pruning ops are over, and the write

@@ -1,8 +1,11 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use proptest::prelude::*;
-use starknet_pq_p2p::storage::{BlockStatus, BlockTx, MemoryStorage, WriteOp};
+use starknet_pq_p2p::pruning::prune_plan;
+use starknet_pq_p2p::retention::{BlocksKept, Retention};
+use starknet_pq_p2p::storage::{BlockStatus, BlockTx, MemoryStorage, PruneFloors, WriteOp};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
+use starknet_pq_p2p::units::Height;
 use tempfile::TempDir;
 
 use super::*;
@@ -11,9 +14,9 @@ use crate::disk_storage::disk_storage_test_support::{
 };
 use crate::redb_storage::RedbStorage;
 use crate::redb_storage::redb_storage_test::{
-    NUM_PROPERTY_CASES, block, contents, copy_of, generated_prune_op, listed_entry,
-    proven_chain_writes, proven_contents, prunable_reads, prunable_store, signed_tx, store_block,
-    transaction, writes,
+    ChainBlock, NUM_PROPERTY_CASES, PruningAfter, block, contents, copy_of, generated_chain_block,
+    generated_connect, generated_prune_op, listed_entry, proven_chain_writes, proven_contents,
+    prunable_reads, prunable_store, signed_tx, store_block, transaction, writes,
 };
 use crate::rocks_storage::RocksStorage;
 
@@ -255,6 +258,89 @@ fn any_pruning_ops_leave_every_storage_the_same() {
             storages.assert_same_prunable(&entries, &block_hashes);
         }
         let EveryStorage { in_memory, redb, rocks } = storages;
+        drop((redb, rocks));
+        EveryStorage::open(&directory, in_memory).assert_same_prunable(&entries, &block_hashes);
+    });
+}
+
+/// Differential: a generated chain, with transactions held with the mark of a proof and siblings
+/// that list some of a block's transactions, some as copies of their own signed by other keys, is
+/// pruned in batches as it grows. The pass plans the same batch from every storage, and after
+/// every write the engines' databases hold the same rows and read as the memory storage does,
+/// also once reopened. The last batch takes everything that may go, so every case ends at the
+/// cut-offs.
+#[test]
+fn any_chain_pruned_as_it_grows_leaves_every_storage_the_same() {
+    proptest!(ProptestConfig::with_cases(NUM_PROPERTY_CASES), |(
+        generated_blocks in proptest::collection::vec(generated_chain_block(), 4..10),
+        num_undo_kept in 1..=2u64,
+        num_more_bodies_kept in proptest::option::weighted(0.8, 0..=2u64),
+    )| {
+        let bodies = num_more_bodies_kept.map_or(BlocksKept::All, |num_more| {
+            BlocksKept::Newest(num_undo_kept + num_more)
+        });
+        let retention = Retention::new(
+            bodies,
+            false,
+            BlocksKept::Newest(num_undo_kept),
+            bodies,
+            num_undo_kept,
+        )
+        .unwrap();
+        let directory = TempDir::new().unwrap();
+        let mut storages = EveryStorage::open(&directory, MemoryStorage::new());
+        let mut blocks: Vec<ChainBlock> = Vec::new();
+        let (mut entries, mut block_hashes) = (Vec::new(), Vec::new());
+        let last = generated_blocks.len() - 1;
+        for (index, generated) in generated_blocks.into_iter().enumerate() {
+            let (chain_block, sibling, ops) = generated_connect(blocks.last(), generated);
+            entries.extend(chain_block.entries.iter().cloned());
+            block_hashes.push(chain_block.block_hash);
+            if let Some(sibling) = sibling {
+                block_hashes.push(sibling.block_hash);
+                // The sibling's own copies: what it shares is in the block's list.
+                entries.extend(
+                    sibling
+                        .entries
+                        .into_iter()
+                        .filter(|entry| !chain_block.entries.contains(entry)),
+                );
+            }
+            let head_height = chain_block.height;
+            blocks.push(chain_block);
+            storages.write(ops);
+
+            // The batch after the block, `None` for none: at most so many transactions, or
+            // everything that may go, which the last block always asks for.
+            let max_txs = match generated.pruning_after {
+                _ if index == last => Some(usize::MAX),
+                PruningAfter::Nothing => None,
+                PruningAfter::Batch(max_txs) => Some(max_txs),
+                PruningAfter::Everything => Some(usize::MAX),
+            };
+            if let Some(max_txs) = max_txs {
+                let EveryStorage { in_memory, redb, rocks } = &storages;
+                let plan = prune_plan(in_memory, &retention, head_height, max_txs);
+                prop_assert_eq!(&prune_plan(redb, &retention, head_height, max_txs), &plan);
+                prop_assert_eq!(&prune_plan(rocks, &retention, head_height, max_txs), &plan);
+                storages.write(plan.ops);
+            }
+            storages.assert_same_prunable(&entries, &block_hashes);
+        }
+
+        // At least four blocks and at most two undo records kept: the first block's is gone.
+        let head_height = blocks[last].height;
+        let first_kept = |blocks_kept: BlocksKept| {
+            blocks_kept.first_kept(head_height).unwrap_or(Height(1))
+        };
+        let expected_floors = PruneFloors {
+            undo: first_kept(retention.undo()),
+            bodies: first_kept(retention.bodies()),
+        };
+        prop_assert_eq!(expected_floors.undo, Height(head_height.0 - num_undo_kept + 1));
+        let EveryStorage { in_memory, redb, rocks } = storages;
+        prop_assert_eq!(in_memory.prune_floors(), expected_floors);
+        prop_assert_eq!(in_memory.block_undo(blocks[1].block_hash), None);
         drop((redb, rocks));
         EveryStorage::open(&directory, in_memory).assert_same_prunable(&entries, &block_hashes);
     });
