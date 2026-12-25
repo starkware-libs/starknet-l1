@@ -10,23 +10,25 @@ use proptest::prelude::*;
 use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
 use starknet_pq_ledger_core::transaction::{Transfer, Transfers};
 use starknet_pq_ledger_core::{
-    AccountPolicy, Action, Amount, Authorization, BLOCK_GAS_LIMIT, ChainId, Delay, DelayParams,
-    Digest, FeeParams, GasAmount, GasPrice, Nonce, PublicKey, RoleLists, SchemeSet, Signature,
-    SignatureScheme, TransactionVersion, TripletIndex,
+    AccountPolicy, Action, Amount, Authorization, BLOCK_GAS_LIMIT, BoundedVec, ChainId, Delay,
+    DelayParams, Digest, FeeParams, GasAmount, GasPrice, LogicalKey, Nonce, PublicKey, RoleLists,
+    SchemeSet, Signature, SignatureScheme, TransactionVersion, Triplet, TripletIndex,
 };
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, KeyBits, SignerKeys};
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::chain::{ChainIndex, ChainRecoveryError};
 use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::config::{GenesisParams, NodeConfig};
-use starknet_pq_p2p::executor::{Executor, SignedBody, StateFailure};
+use starknet_pq_p2p::executor::{AppliedBlock, Executor, SignedBody, StateFailure};
 use starknet_pq_p2p::message::{Handshake, Message, TxsReply};
 use starknet_pq_p2p::node::{Action as NodeAction, Node};
 use starknet_pq_p2p::peer::Direction;
 use starknet_pq_p2p::pool::PoolLimits;
 use starknet_pq_p2p::proven_range::ProvenRange;
 use starknet_pq_p2p::pruning::{PruneBatchTxs, prune_plan};
-use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry};
+use starknet_pq_p2p::release_outcome::{
+    FinalRelease, ReleaseEffect, ReleaseListEntry, ReleaseOutcome, release_commitment,
+};
 use starknet_pq_p2p::retention::{BlocksKept, Retention};
 use starknet_pq_p2p::rules::FixedTargetRules;
 use starknet_pq_p2p::storage::{BlockStatus, BlockTx, MemoryStorage};
@@ -80,6 +82,7 @@ on_every_engine! {
     test_all_stored_forks_keep_their_listed_entries,
     any_writes_of_state_rows_and_undo_records_read_back_as_from_the_memory_storage,
     blocks_applied_then_reverted_leave_the_accounts_table_byte_for_byte_as_it_was,
+    transfers_released_then_reverted_read_back_as_from_the_memory_storage,
     test_watcher_undo_restores_a_full_history_after_pruning_and_reopen,
     prune_floors_start_at_height_one_and_the_last_written_outlive_a_reopen,
     the_prune_leftover_is_absent_until_written_and_the_last_written_outlives_a_reopen,
@@ -1559,6 +1562,39 @@ fn generated_txs(
         .collect()
 }
 
+/// Applies a block of `txs` to the state `on_disk` holds. The `gas_used` of `header` is a function of
+/// that state: a first attempt names it, unless a transaction fails or it is right already.
+fn apply_generated_block(
+    executor: &mut Executor,
+    on_disk: &impl StateStorage,
+    mut header: BlockHeader,
+    txs: &[(TxBody, Signers)],
+) -> Result<(BlockHeader, AppliedBlock), StateFailure> {
+    let rules = FixedTargetRules {
+        target: CompactTarget::EASIEST,
+        reward: Amount(1_000),
+    };
+    let params = ExecutionParams {
+        chain_id: ChainId::DEVNET,
+        signature_schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
+        fee_params: FeeParams::new(GasPrice(1), GasPrice(1_000)).unwrap(),
+        delay_params: DelayParams::new(BLOCK_GAS_LIMIT).unwrap(),
+    };
+    let signed: Vec<SignedBody<'_>> = txs
+        .iter()
+        .map(|(body, signers)| SignedBody { body, signers })
+        .collect();
+    let mut apply = |header: &BlockHeader| {
+        executor.apply_block(on_disk, &rules, &params, BLOCK_GAS_LIMIT, header, &signed)
+    };
+    let mut outcome = apply(&header);
+    if let Err(StateFailure::GasMismatch { found, .. }) = outcome {
+        header.gas_used = found;
+        outcome = apply(&header);
+    }
+    outcome.map(|applied_block| (header, applied_block))
+}
+
 fn assert_listed_entry(
     storage: &impl Storage,
     hash: BlockHash,
@@ -1577,7 +1613,7 @@ fn assert_listed_entry(
 }
 
 /// Every write of the state is synced to the disk, so the cases are few.
-const NUM_PROPERTY_CASES: u32 = 32;
+pub(crate) const NUM_PROPERTY_CASES: u32 = 32;
 
 /// Each step adds a sibling, optionally switches to it and optionally replaces
 /// its signatures. Repeated body and key choices must keep any earlier mark.
@@ -1688,15 +1724,6 @@ fn blocks_applied_then_reverted_leave_the_accounts_table_byte_for_byte_as_it_was
         // The first block is valid whatever is generated: the first account, always funded, pays.
         let funded = [vec![true], others_funded].concat();
         let blocks = [vec![(0, vec![(0, 1, 1)])], later_blocks].concat();
-        let rules = FixedTargetRules {
-            target: CompactTarget::EASIEST,
-            reward: Amount(1_000),
-        };
-        let params=ExecutionParams{chain_id:ChainId::DEVNET,signature_schemes:SchemeSet::single(SignatureScheme::SlhBlake2s128s),
-        fee_params: FeeParams::new(GasPrice(1),GasPrice(1_000)).unwrap(),
-        delay_params:DelayParams::new(BLOCK_GAS_LIMIT)
-            .unwrap(),
-        };
         let directory = TempDir::new().unwrap();
         let mut on_disk = open::<D>(&directory);
         let mut in_memory = MemoryStorage::new();
@@ -1726,37 +1753,25 @@ fn blocks_applied_then_reverted_leave_the_accounts_table_byte_for_byte_as_it_was
         for block in &blocks {
             let bytes_at_head = on_disk.table_rows(ACCOUNTS);
             let txs = generated_txs(&executor, &on_disk, block);
-            let signed: Vec<SignedBody<'_>> = txs
-                .iter()
-                .map(|(body, owner)| SignedBody {
-                    body,
-                    signers:owner,
-                })
-                .collect();
-            let mut header = BlockHeader {
-                upgrade_id: Upgrade::LAUNCH.id,
-                parent_hash,
-                // One above the last applied block: a block that fails is not on the chain.
-                height: Height(u64::try_from(applied.len()).unwrap() + 1),
-                tx_list_commitment: Digest::default(),
-                release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
-                gas_used: GasAmount(0),
-                reward_address: generated_address(block.0),
-                timestamp: 1_700_000_000,
-                difficulty_target: CompactTarget::EASIEST,
-            };
-            // The header's `gas_used` is a function of the state: a first attempt without it names
-            // the sum, unless a transaction fails or the block is empty.
-            let mut apply = |header: &BlockHeader| {
-                executor.apply_block(&on_disk, &rules, &params, BLOCK_GAS_LIMIT, header, &signed)
-            };
-            let mut outcome = apply(&header);
-            if let Err(StateFailure::GasMismatch { found, .. }) = outcome {
-                header.gas_used = found;
-                outcome = apply(&header);
-            }
-            let applied_block = match outcome {
-                Ok(applied_block) => applied_block,
+            let outcome = apply_generated_block(
+                &mut executor,
+                &on_disk,
+                BlockHeader {
+                    upgrade_id: Upgrade::LAUNCH.id,
+                    parent_hash,
+                    // One above the last applied block: a block that fails is not on the chain.
+                    height: Height(u64::try_from(applied.len()).unwrap() + 1),
+                    tx_list_commitment: Digest::default(),
+                    release_commitment: release_commitment(&[]),
+                    gas_used: GasAmount(0),
+                    reward_address: generated_address(block.0),
+                    timestamp: 1_700_000_000,
+                    difficulty_target: CompactTarget::EASIEST,
+                },
+                &txs,
+            );
+            let (header, applied_block) = match outcome {
+                Ok(applied) => applied,
                 // A sender that was not funded and earned too little: the block is invalid and
                 // nothing is written.
                 Err(StateFailure::Tx { index, failure: TxFailure::Balance }) => {
@@ -1804,6 +1819,90 @@ fn blocks_applied_then_reverted_leave_the_accounts_table_byte_for_byte_as_it_was
             assert_same_state_and_undo_records(&on_disk, &in_memory, &block_hashes);
         }
     });
+}
+
+/// Each block releases the transfers that the block before it requested, which deletes the rows at
+/// the front of the queue, and its revert writes them back there.
+fn transfers_released_then_reverted_read_back_as_from_the_memory_storage<D: Database>() {
+    let delay = Delay::TenMinutes;
+    let sender = generated_address(0);
+    let policy = AccountPolicy::new(
+        BoundedVec::new(vec![LogicalKey::new(public_key(0), None).unwrap()]).unwrap(),
+        BoundedVec::new(vec![Triplet::new(false, 1, delay).unwrap()]).unwrap(),
+        BoundedVec::new(vec![Triplet::INITIAL]).unwrap(),
+        None,
+        BoundedVec::new(vec![]).unwrap(),
+        None,
+        None,
+    )
+    .unwrap();
+    let genesis_rows: Vec<WriteOp> = [
+        StateRow::Account(sender, account(1_000_000_000_000, 1)),
+        StateRow::AccountPolicyState(sender, Some(configured(policy))),
+    ]
+    .map(WriteOp::PutStateRow)
+    .into();
+    let directory = TempDir::new().unwrap();
+    let mut on_disk = open::<D>(&directory);
+    let mut in_memory = MemoryStorage::new();
+    on_disk.write(genesis_rows.clone());
+    in_memory.write(genesis_rows);
+
+    let mut executor = Executor::new(2);
+    // Each block's header and the hashes it has an entry of the status index for.
+    let mut applied: Vec<(BlockHeader, Vec<TxHash>)> = Vec::new();
+    let mut block_hashes: Vec<BlockHash> = Vec::new();
+    let mut requested: Vec<TxHash> = Vec::new();
+    for index in 0..4 {
+        let final_releases: Vec<FinalRelease> = requested
+            .iter()
+            .map(|&tx_hash| FinalRelease {
+                tx_hash,
+                outcome: ReleaseOutcome::Released,
+            })
+            .collect();
+        let txs = generated_txs(&executor, &on_disk, &(1, vec![(0, 1, 500), (0, 2, 600)]));
+        let header = BlockHeader {
+            upgrade_id: Upgrade::LAUNCH.id,
+            parent_hash: block_hashes.last().copied().unwrap_or_default(),
+            height: Height(index + 1),
+            tx_list_commitment: Digest::default(),
+            release_commitment: release_commitment(&final_releases),
+            gas_used: GasAmount(0),
+            reward_address: generated_address(1),
+            timestamp: 1_700_000_000 + index * delay.seconds(),
+            difficulty_target: CompactTarget::EASIEST,
+        };
+        let (header, block) = apply_generated_block(&mut executor, &on_disk, header, &txs).unwrap();
+        let released: Vec<ReleaseListEntry> = requested
+            .iter()
+            .map(|&tx_hash| ReleaseListEntry {
+                tx_hash,
+                effect: ReleaseEffect::Released,
+            })
+            .collect();
+        assert_eq!(block.releases, released);
+        let mut entries = requested;
+        requested = txs
+            .iter()
+            .map(|(body, _)| body.tx_hash(ChainId::DEVNET))
+            .collect();
+        entries.extend(&requested);
+        on_disk.write(block.writes.clone());
+        in_memory.write(block.writes);
+        block_hashes.push(header.hash());
+        applied.push((header, entries));
+        assert_eq!(queue_rows(&on_disk).len(), txs.len());
+        assert_same_state_and_undo_records(&on_disk, &in_memory, &block_hashes);
+    }
+    while let Some((header, entries)) = applied.pop() {
+        let undo = on_disk.block_undo(header.hash()).unwrap();
+        let ops = executor.revert(&header, undo, &entries);
+        on_disk.write(ops.clone());
+        in_memory.write(ops);
+        assert_same_state_and_undo_records(&on_disk, &in_memory, &block_hashes);
+    }
+    assert_eq!(queue_rows(&on_disk), []);
 }
 
 fn test_watcher_undo_restores_a_full_history_after_pruning_and_reopen<D: Database>() {
@@ -3040,6 +3139,7 @@ fn a_write_that_panics_midway_changes_nothing<D: Database>() {
     let mut script = writes().into_iter().chain(proven_chain_writes());
     on_disk.write(script.next().unwrap());
     let rows_before = every_row(&on_disk);
+    let contents_before = contents(&on_disk);
 
     // Changes in every table, then an op that the storage refuses.
     let ops: Vec<WriteOp> = script.flatten().collect();
@@ -3052,6 +3152,7 @@ fn a_write_that_panics_midway_changes_nothing<D: Database>() {
     let durations = on_disk.connect_write_durations();
     let num_writes_counted = durations.snapshot().count();
     catch_unwind(AssertUnwindSafe(|| on_disk.write(refused_ops))).unwrap_err();
+    assert_eq!(contents(&on_disk), contents_before);
     // The refused write would have connected a block.
     assert_eq!(durations.snapshot().count(), num_writes_counted);
     drop(on_disk);

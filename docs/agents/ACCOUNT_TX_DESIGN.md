@@ -323,7 +323,8 @@ A one-recipient transfer is 16 bytes of key and 146 of row. The sender's record 
 - **A cap on the fees of an account's delayed transfers, not on their number, and no cancel of one
   transfer.** The policy's delayed fee cap limits `waiting_fees` (6.4). Each row is paid for by its
   request, and gas bounds the queue (2.5).
-- **It is on disk and nowhere else.** No index in memory and nothing to rebuild at a restart.
+- **It is on disk and nowhere else.** No index in memory, and nothing to rebuild at a restart but one key on
+  RocksDB: where the queue starts, which one search finds at open (2.3).
 - **Undo** is the rule of item 27 unchanged: a block's undo record holds, for each row it wrote or deleted,
   the row as it was.
 
@@ -349,6 +350,7 @@ that are still in memory, have written and deleted with what storage returns.
 `n` is the number of rows in the queue. A block's release phase examines `k` rows (4.1): it releases or
 drops `d` of them and reschedules `s`, with `k = d + s`. The table counts on redb, where a storage read
 or write is one descent of a B-tree: `O(log n)` pages, 4 levels at 10 million rows and 5 at 100 million.
+On RocksDB, the default engine, a write goes to a log and to memory, and files are merged later.
 
 | Operation | Time | Storage writes |
 |---|---|---|
@@ -363,12 +365,41 @@ For a live request the release phase reads the sender's policy and current
 watcher levels (4.1, step 4). It checks funds at payment and updates the
 sender and recipients. Cancellation skips the watcher reads.
 
+**Where the queue starts on RocksDB.** RocksDB keeps a deleted row in its files, under a marker, until it
+merges them, and a search steps over each one it meets. The rows released lately are all at the front, so a
+search from the least key would take time in proportion to them, whatever `n` is. The storage therefore keeps
+the key of the first row in memory (`RocksDatabase`), and no search starts before it.
+
+- One search finds the key when the database opens. It steps over every deleted row not merged yet: an open
+  took 1.3 to 2.3 s in the runs of 2.4, this search included.
+- After a write that changes the queue, a search from the earlier of the old key and the first key changed
+  finds the new one. So a row written before it, as the undo of a block does, moves it back.
+- It is a key and no place in a file, so nothing RocksDB does with its files changes it.
+
 ### 2.4 Measurements
 
-Measured on redb on disk with a benchmark harness that is not in this repository. The load is blocks of
-about 1,000 releases and 1,000 insertions, each with its undo record and a synced commit, on a virtual
-machine with 4 virtual CPUs and 16 GB of memory. The harness writes redb directly, and the rest of a
-release (policy reads, credits) is in no number.
+The numbers come from benchmark harnesses that are not in this repository. They count the operations on the
+queue, with each block's undo record and synced commit. The rest of a release (policy reads, credits) is in
+no number.
+
+**Both engines, on a disk like a cloud volume.** 8 million rows wait, and each block releases about 2,000
+and adds 2,000. The process has 2 CPUs and 2 GB of memory, and the disk is limited to 3,000 operations and
+140 MiB a second. Mean milliseconds a block over 400 blocks (60 for redb in the last two rows):
+
+| Delays | redb | RocksDB | RocksDB, searching from the least key |
+|---|---|---|---|
+| A mix of 10 minutes to a week | 30 | 29 | 102 |
+| One day for every transfer | 12 | 23 | 103 |
+| Release times spread evenly, which no policy gives | 1,706 | 27 | 112 |
+
+- The last column grows with the number of rows released lately: it was 252 to 358 ms over blocks 601 to
+  800.
+- RocksDB merges files beside the blocks, on the same disk. In 800 blocks of the mix run back to back, 158 ran
+  during a merge and took 43 ms on average, the slowest 585 ms. 43 ran during a flush alone and took 26 ms, the
+  slowest 136 ms. The other 599 took 20 ms, the slowest 47 ms.
+
+**redb with longer queues, on a disk with no limit.** Blocks of about 1,000 releases and 1,000 insertions, on a
+virtual machine with 4 virtual CPUs and 16 GB of memory:
 
 | Release times spread across the queue (the worst case) | 17.28 million rows | 100 million rows |
 |---|---|---|

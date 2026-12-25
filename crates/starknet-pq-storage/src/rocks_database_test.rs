@@ -1,21 +1,28 @@
+use core::ops::Range;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 
+use proptest::prelude::*;
 use rocksdb::DEFAULT_COLUMN_FAMILY_NAME;
+use rocksdb::perf::{PerfContext, PerfMetric, PerfStatsLevel, set_perf_stats};
 use rocksdb::statistics::Ticker;
+use starknet_pq_ledger_core::{DelayedTransfer, DelayedTransferKey};
 use starknet_pq_p2p::hash::BlockHash;
-use starknet_pq_p2p::storage::{Storage, WriteOp};
+use starknet_pq_p2p::storage::{MemoryStorage, StateRow, StateStorage, Storage, WriteOp};
 use tempfile::TempDir;
 
 use super::*;
 use crate::disk_storage::DiskStorage;
 use crate::disk_storage::disk_storage_test::{
-    block, floors, leftover_from, pieces_of, proven_chain_writes, prunable_reads,
-    prune_whole_block, signed_tx, store_block, stored_chain, transaction, writes,
+    NUM_PROPERTY_CASES, block, floors, leftover_from, pieces_of, proven_chain_writes,
+    prunable_reads, prune_whole_block, signed_tx, store_block, stored_chain, transaction, writes,
 };
 use crate::disk_storage::disk_storage_test_support::{every_row, open};
+use crate::generated_state_rows::{
+    GENERATED_KEY_PARTS, generated_queue_key, queue_key, queued_transfer,
+};
 use crate::table_names::TXS;
 
 fn database_path(directory: &TempDir) -> PathBuf {
@@ -114,7 +121,7 @@ fn a_damaged_log_opens_at_the_last_whole_write_after_one_table_left_the_log() {
     }
     storage
         .database
-        .0
+        .database
         .flush_cf(storage.database.table(TXS))
         .unwrap();
     assert_eq!(log_files(&directory).len(), 2);
@@ -233,7 +240,7 @@ fn a_storage_opened_on_a_cut_log_keeps_its_next_writes() {
     for table in TABLES {
         storage
             .database
-            .0
+            .database
             .flush_cf(storage.database.table(table))
             .unwrap();
     }
@@ -274,7 +281,7 @@ fn a_missing_or_short_older_log_is_refused() {
         storage.write(ops);
         storage
             .database
-            .0
+            .database
             .flush_cf(storage.database.table(TXS))
             .unwrap();
     }
@@ -306,7 +313,10 @@ fn a_write_is_one_synced_record() {
         TABLES.map(|table| ColumnFamilyDescriptor::new(table, table_options(&cache))),
     )
     .unwrap();
-    let mut storage = DiskStorage::new(RocksDatabase(database));
+    let mut storage = DiskStorage::new(RocksDatabase {
+        database,
+        queue_start: None,
+    });
     let num_records_and_syncs = || {
         [Ticker::WriteWithWal, Ticker::WalFileSynced].map(|ticker| options.get_ticker_count(ticker))
     };
@@ -343,7 +353,7 @@ fn a_database_without_its_current_file_is_refused_at_every_open_and_keeps_its_ro
             for table in TABLES {
                 storage
                     .database
-                    .0
+                    .database
                     .flush_cf(storage.database.table(table))
                     .unwrap();
             }
@@ -400,7 +410,7 @@ fn only_the_exact_format_marker_is_accepted() {
         let storage = open::<RocksDatabase>(&directory);
         storage
             .database
-            .0
+            .database
             .put_cf(
                 storage.database.table(CHAIN_META),
                 FORMAT_VERSION_KEY.as_bytes(),
@@ -511,4 +521,232 @@ fn a_database_whose_creation_was_cut_short_opens_as_a_new_one() {
     let storage = open::<RocksDatabase>(&directory);
     let new_storage = open::<RocksDatabase>(&TempDir::new().unwrap());
     assert_eq!(every_row(&storage), every_row(&new_storage));
+}
+
+/// Writes the rows of the queue of `keys`, or deletes them.
+fn queue_writes(
+    keys: impl IntoIterator<Item = DelayedTransferKey>,
+    transfer: Option<DelayedTransfer>,
+) -> Vec<WriteOp> {
+    keys.into_iter()
+        .map(|key| WriteOp::PutStateRow(StateRow::DelayedTransfer(key, transfer.clone())))
+        .collect()
+}
+
+#[test]
+fn the_queue_starts_at_its_first_row_after_every_write() {
+    let transfer = || Some(queued_transfer(1));
+    let greatest_key = queue_key(u64::MAX, u64::MAX);
+    let directory = TempDir::new().unwrap();
+    let mut storage = open::<RocksDatabase>(&directory);
+    assert_eq!(storage.database.queue_start, None);
+    for (write, ops, expected_start) in [
+        (
+            "two rows in the empty queue",
+            queue_writes([queue_key(6, 1), queue_key(5, 0)], transfer()),
+            Some(queue_key(5, 0)),
+        ),
+        (
+            "the first row is deleted",
+            queue_writes([queue_key(5, 0)], None),
+            Some(queue_key(6, 1)),
+        ),
+        (
+            "it is written back, as a revert does",
+            queue_writes([queue_key(5, 0)], transfer()),
+            Some(queue_key(5, 0)),
+        ),
+        (
+            "a row before it is written and deleted in one write",
+            [
+                queue_writes([queue_key(1, 0)], transfer()),
+                queue_writes([queue_key(1, 0)], None),
+            ]
+            .concat(),
+            Some(queue_key(5, 0)),
+        ),
+        (
+            "the first row moves to the end, as when it is rescheduled",
+            [
+                queue_writes([queue_key(5, 0)], None),
+                queue_writes([queue_key(9, 2)], transfer()),
+            ]
+            .concat(),
+            Some(queue_key(6, 1)),
+        ),
+        (
+            "every row is deleted",
+            queue_writes([queue_key(6, 1), queue_key(9, 2)], None),
+            None,
+        ),
+        (
+            "a row before all of those",
+            queue_writes([queue_key(2, 3)], transfer()),
+            Some(queue_key(2, 3)),
+        ),
+        (
+            "only the greatest key is left",
+            [
+                queue_writes([queue_key(2, 3)], None),
+                queue_writes([greatest_key], transfer()),
+            ]
+            .concat(),
+            Some(greatest_key),
+        ),
+        (
+            "the greatest key is deleted",
+            queue_writes([greatest_key], None),
+            None,
+        ),
+    ] {
+        storage.write(ops);
+        for state in ["written", "reopened"] {
+            assert_eq!(
+                storage.database.queue_start,
+                expected_start.map(|start| start.to_bytes().to_vec()),
+                "{write}, {state}"
+            );
+            assert_eq!(
+                storage.first_delayed_transfer(queue_key(0, 0)),
+                expected_start.zip(transfer()),
+                "{write}, {state}"
+            );
+            drop(storage);
+            storage = open::<RocksDatabase>(&directory);
+        }
+    }
+}
+
+/// RocksDB keeps a deleted row until it merges its files, and every search from before the row
+/// steps over it. The counter is RocksDB's own.
+#[test]
+fn a_search_of_the_queue_steps_over_no_deleted_row() {
+    const NUM_DELETED: u32 = 1_000;
+    let rows = |indices: Range<u32>, transfer: Option<DelayedTransfer>| {
+        queue_writes(
+            indices.map(|index| queue_key(u64::from(index), 0)),
+            transfer,
+        )
+    };
+    let start_after_write = |storage: &mut DiskStorage<RocksDatabase>, ops| {
+        storage.write(ops);
+        storage.database.queue_start.clone()
+    };
+    let first_key = |storage: &DiskStorage<RocksDatabase>| {
+        let (first_key, _) = storage.first_delayed_transfer(queue_key(0, 0))?;
+        Some(first_key.to_bytes().to_vec())
+    };
+    let directory = TempDir::new().unwrap();
+    let mut storage = open::<RocksDatabase>(&directory);
+    set_perf_stats(PerfStatsLevel::EnableCount);
+    let mut counters = PerfContext::default();
+    // The key a call gives, and how many deleted rows it steps over.
+    let mut observed = |call: &mut dyn FnMut() -> Option<Vec<u8>>| {
+        counters.reset();
+        let key = call();
+        let num_deleted = counters.metric(PerfMetric::InternalDeleteSkippedCount);
+        (key, num_deleted)
+    };
+
+    // A block releases every row but one, then a block's transfers behind that one are reverted.
+    let waiting = NUM_DELETED;
+    let waiting_key = Some(queue_key(u64::from(waiting), 0).to_bytes().to_vec());
+    let end = waiting + 1 + NUM_DELETED;
+    storage.write(rows(0..end, Some(queued_transfer(1))));
+    storage.write(rows(0..waiting, None));
+    assert_eq!(
+        observed(&mut || storage.database.first_queue_key(&[]).unwrap()),
+        (waiting_key.clone(), u64::from(NUM_DELETED))
+    );
+    let reverted = rows(waiting + 1..end, None);
+    assert_eq!(
+        observed(&mut || start_after_write(&mut storage, reverted.clone())),
+        (waiting_key.clone(), 0)
+    );
+    assert_eq!(observed(&mut || first_key(&storage)), (waiting_key, 0));
+    // Nor does a search of a queue whose every row is deleted.
+    storage.write(rows(waiting..waiting + 1, None));
+    assert_eq!(observed(&mut || first_key(&storage)), (None, 0));
+}
+
+#[derive(Clone, Debug)]
+enum QueueStep {
+    /// The rows of one write, each written or deleted.
+    Write(Vec<(DelayedTransferKey, bool)>),
+    DeleteEveryRow,
+    /// The rows in memory go to a file.
+    Flush,
+    /// The files are merged, which drops the deleted rows.
+    Compact,
+    Reopen,
+}
+
+fn generated_queue_step() -> impl Strategy<Value = QueueStep> {
+    prop_oneof![
+        6 => proptest::collection::vec((generated_queue_key(), any::<bool>()), 1..6)
+            .prop_map(QueueStep::Write),
+        1 => Just(QueueStep::DeleteEveryRow),
+        1 => Just(QueueStep::Flush),
+        1 => Just(QueueStep::Compact),
+        1 => Just(QueueStep::Reopen),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(NUM_PROPERTY_CASES))]
+
+    /// Differential: whatever is written, and whatever RocksDB does with its files between the
+    /// writes, the start is the key of the first row, and a search from any key reads as the
+    /// memory storage does.
+    #[test]
+    fn no_flush_merge_or_reopen_changes_a_search_of_the_queue(
+        steps in proptest::collection::vec(generated_queue_step(), 1..24),
+    ) {
+        let every_key = GENERATED_KEY_PARTS.into_iter().flat_map(|release_time| {
+            GENERATED_KEY_PARTS.map(|sequence_number| queue_key(release_time, sequence_number))
+        });
+        let directory = TempDir::new().unwrap();
+        let mut storage = open::<RocksDatabase>(&directory);
+        let mut in_memory = MemoryStorage::new();
+        for step in steps {
+            let ops = match step {
+                QueueStep::Write(rows) => rows
+                    .into_iter()
+                    .flat_map(|(key, is_written)| {
+                        queue_writes([key], is_written.then(|| queued_transfer(1)))
+                    })
+                    .collect(),
+                QueueStep::DeleteEveryRow => queue_writes(every_key.clone(), None),
+                QueueStep::Flush => {
+                    let RocksDatabase { database, .. } = &storage.database;
+                    database.flush_cf(storage.database.table(DELAYED_TRANSFERS)).unwrap();
+                    Vec::new()
+                }
+                QueueStep::Compact => {
+                    let RocksDatabase { database, .. } = &storage.database;
+                    let queue = storage.database.table(DELAYED_TRANSFERS);
+                    database.compact_range_cf(queue, None::<&[u8]>, None::<&[u8]>);
+                    Vec::new()
+                }
+                QueueStep::Reopen => {
+                    drop(storage);
+                    storage = open::<RocksDatabase>(&directory);
+                    Vec::new()
+                }
+            };
+            storage.write(ops.clone());
+            in_memory.write(ops);
+            for from in every_key.clone() {
+                prop_assert_eq!(
+                    storage.first_delayed_transfer(from),
+                    in_memory.first_delayed_transfer(from),
+                    "from {:?}", from
+                );
+            }
+            prop_assert_eq!(
+                &storage.database.queue_start,
+                &storage.database.first_queue_key(&[]).unwrap()
+            );
+        }
+    }
 }

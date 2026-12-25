@@ -12,11 +12,17 @@
 //! the log later is outside this promise. RocksDB's checksums find most of it. The replay then ends
 //! there too, so the database opens as it was after an earlier call, which only RocksDB's own `LOG`
 //! file tells, or the open fails, if a table's files hold rows from after the damage.
+//!
+//! RocksDB keeps a deleted row in its files, under a marker, until it merges them, and a search
+//! steps over each one it meets. The blocks delete the queue of delayed transfers at its front, so
+//! a search from the least key would step over every row released lately. The database remembers
+//! the queue's first key instead, and no search of the queue starts before it.
 
 use core::fmt;
 use core::ops::Deref;
 use std::fs;
 use std::io::ErrorKind;
+use std::iter;
 use std::path::Path;
 
 use rocksdb::{
@@ -26,7 +32,7 @@ use rocksdb::{
 
 use crate::database::{Changes, Database, FORMAT_VERSION, KeyedRow, format_marker};
 use crate::storage_engine::StorageEngine;
-use crate::table_names::{CHAIN_META, FORMAT_VERSION_KEY, TABLES};
+use crate::table_names::{CHAIN_META, DELAYED_TRANSFERS, FORMAT_VERSION_KEY, TABLES};
 
 /// The file that says which of its files a RocksDB database is made of. It is there from the
 /// creation on, before any file of rows.
@@ -73,7 +79,12 @@ impl std::error::Error for OpenError {}
 
 /// A RocksDB database directory.
 #[derive(Debug)]
-pub struct RocksDatabase(DB);
+pub struct RocksDatabase {
+    database: DB,
+    /// The first key of `delayed_transfers`, `None` if the table is empty. A search at `open` finds
+    /// it, and `commit`, the only place that writes to the database, keeps it.
+    queue_start: Option<Vec<u8>>,
+}
 
 impl Database for RocksDatabase {
     const ENGINE: StorageEngine = StorageEngine::RocksDb;
@@ -95,9 +106,12 @@ impl Database for RocksDatabase {
         }
         let cache = Cache::new_lru_cache(CACHE_MAX_BYTES);
         let tables = TABLES.map(|table| ColumnFamilyDescriptor::new(table, table_options(&cache)));
-        let mut database = DB::open_cf_descriptors(&options, path, tables)
-            .map(Self)
-            .map_err(OpenError::Database)?;
+        let mut database = Self {
+            database: DB::open_cf_descriptors(&options, path, tables)
+                .map_err(OpenError::Database)?,
+            queue_start: None,
+        };
+        database.queue_start = database.first_queue_key(&[]).map_err(OpenError::Database)?;
         // Only a new database has no marker yet.
         let is_new = database
             .row(CHAIN_META, FORMAT_VERSION_KEY.as_bytes())
@@ -119,7 +133,7 @@ impl Database for RocksDatabase {
         table: &'static str,
         key: &[u8],
     ) -> Result<Option<impl Deref<Target = [u8]> + use<'_>>, rocksdb::Error> {
-        self.0.get_pinned_cf(self.table(table), key)
+        self.database.get_pinned_cf(self.table(table), key)
     }
 
     fn rows(
@@ -129,14 +143,17 @@ impl Database for RocksDatabase {
         end_key: Option<&[u8]>,
     ) -> Result<impl Iterator<Item = Result<KeyedRow, rocksdb::Error>> + use<'_>, rocksdb::Error>
     {
-        let mut options = ReadOptions::default();
-        options.set_iterate_lower_bound(first_key);
-        if let Some(end_key) = end_key {
-            options.set_iterate_upper_bound(end_key);
-        }
-        Ok(self
-            .0
-            .iterator_cf_opt(self.table(table), options, IteratorMode::Start))
+        let first_key = if table == DELAYED_TRANSFERS {
+            self.queue_start
+                .as_deref()
+                .map(|queue_start| queue_start.max(first_key))
+        } else {
+            Some(first_key)
+        };
+        Ok(first_key
+            .map(|first_key| self.search(table, first_key, end_key))
+            .into_iter()
+            .flatten())
     }
 
     fn keys<T>(
@@ -144,7 +161,7 @@ impl Database for RocksDatabase {
         table: &'static str,
         mut read: impl FnMut(&[u8]) -> T,
     ) -> Result<Vec<T>, rocksdb::Error> {
-        let mut rows = self.0.raw_iterator_cf(self.table(table));
+        let mut rows = self.database.raw_iterator_cf(self.table(table));
         rows.seek_to_first();
         let mut keys = Vec::new();
         while let Some(key) = rows.key() {
@@ -162,6 +179,11 @@ impl Database for RocksDatabase {
         changes: Changes,
         _must_survive_a_crash: bool,
     ) -> Result<(), rocksdb::Error> {
+        let first_queue_change = changes
+            .0
+            .get(DELAYED_TRANSFERS)
+            .and_then(|rows| rows.keys().next())
+            .cloned();
         let mut batch = WriteBatch::default();
         for (table, rows) in changes.0 {
             let table = self.table(table);
@@ -174,15 +196,64 @@ impl Database for RocksDatabase {
         }
         let mut options = WriteOptions::default();
         options.set_sync(true);
-        self.0.write_opt(batch, &options)
+        self.database.write_opt(batch, &options)?;
+        if let Some(changed_key) = first_queue_change {
+            // No row is before the earlier of the old start and the first key changed.
+            let from = match self.queue_start.take() {
+                Some(queue_start) => queue_start.min(changed_key),
+                None => changed_key,
+            };
+            self.queue_start = self.first_queue_key(&from)?;
+        }
+        Ok(())
     }
 }
 
 impl RocksDatabase {
     fn table(&self, table: &str) -> &ColumnFamily {
-        self.0
+        self.database
             .cf_handle(table)
             .expect("every table is created or opened with the database")
+    }
+
+    /// The rows of `table` from `first_key` on and before `end_key`, whatever `queue_start` is.
+    /// Each is looked for when it is asked for. RocksDB's own iterator looks for the next row when
+    /// it gives one, over every deleted row between them.
+    fn search(
+        &self,
+        table: &str,
+        first_key: &[u8],
+        end_key: Option<&[u8]>,
+    ) -> impl Iterator<Item = Result<KeyedRow, rocksdb::Error>> + use<'_> {
+        let mut options = ReadOptions::default();
+        options.set_iterate_lower_bound(first_key);
+        if let Some(end_key) = end_key {
+            options.set_iterate_upper_bound(end_key);
+        }
+        let mut rows = self
+            .database
+            .raw_iterator_cf_opt(self.table(table), options);
+        let mut is_first = true;
+        iter::from_fn(move || {
+            if is_first {
+                rows.seek_to_first();
+                is_first = false;
+            } else {
+                rows.next();
+            }
+            match rows.item() {
+                Some((key, row)) => Some(Ok((key.into(), row.into()))),
+                None => rows.status().err().map(Err),
+            }
+        })
+    }
+
+    /// The first key of `delayed_transfers` that is not before `from`.
+    fn first_queue_key(&self, from: &[u8]) -> Result<Option<Vec<u8>>, rocksdb::Error> {
+        let mut rows = self.database.raw_iterator_cf(self.table(DELAYED_TRANSFERS));
+        rows.seek(from);
+        rows.status()?;
+        Ok(rows.key().map(<[u8]>::to_vec))
     }
 }
 
