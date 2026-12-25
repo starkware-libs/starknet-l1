@@ -222,6 +222,10 @@ kept stops the node. A faucet follows each payout for 100 blocks and takes one t
 as not included for unpaid, so its node must keep bodies for 100 blocks at least, as the default
 depth of 180 does, or it pays again a payout whose block was pruned.
 
+In a pod (`deploy/k8s/entrypoint.sh`) the producer's node takes them from `RETENTION` (`pruned`,
+`archive` or `full-archive`), `FINALITY_DEPTH` and `PRUNE_BATCH_TXS`; a value the node would not
+take stops the pod, and no other role reads them.
+
 ## The mining calls' port
 
 With `--data-dir`, a node serves mining RPC on `127.0.0.1:9550` by default.

@@ -28,6 +28,8 @@ use starknet_pq_devnet::rpc_miner_config::{
     DEFAULT_MINING_RPC, RpcMinerCommand, RpcMinerConfig, RpcMinerCredential, parse_rpc_miner_args,
 };
 use starknet_pq_devnet::testnet_preset::{NetworkChoice, TESTNET_PARAMS};
+use starknet_pq_p2p::pruning::{PruneBatchError, PruneBatchTxs, min_prune_batch_txs};
+use starknet_pq_p2p::retention::Retention;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::ChainId;
@@ -792,6 +794,162 @@ fn every_node_drops_signatures_unless_told_to_keep_them() {
             .unwrap_err()
             .contains("REPLACE_SIGNATURES must be true or false, got yes")
     );
+}
+
+/// `RETENTION`, `FINALITY_DEPTH` and `PRUNE_BATCH_TXS` are the producer's node's `--pruned`,
+/// `--archive` or `--full-archive`, `--finality-depth` and `--prune-batch-txs`. Unset or empty
+/// they give no flag.
+#[test]
+fn a_producer_pod_keeps_and_prunes_what_its_environment_says() {
+    let producer = |env: &[(&'static str, &'static str)]| {
+        let mut with_role = vec![("ROLE", "producer"), ("POD_NAME", "producer-1")];
+        with_role.extend_from_slice(env);
+        with_role
+    };
+    let retention_words = |env: &[(&'static str, &'static str)]| -> Vec<String> {
+        entrypoint(&producer(env))
+            .unwrap()
+            .into_iter()
+            .filter(|word| {
+                [
+                    "--pruned",
+                    "--archive",
+                    "--full-archive",
+                    "--finality-depth",
+                    "--prune-batch-txs",
+                ]
+                .contains(&word.as_str())
+            })
+            .collect()
+    };
+    for unset in [
+        &[][..],
+        &[
+            ("RETENTION", ""),
+            ("FINALITY_DEPTH", ""),
+            ("PRUNE_BATCH_TXS", ""),
+        ],
+    ] {
+        assert_eq!(retention_words(unset), Vec::<String>::new());
+        let config = parsed(&producer(unset));
+        assert_eq!(config.retention, Retention::unpruned());
+        assert_eq!(config.prune_batch_txs, PruneBatchTxs::DEFAULT);
+    }
+
+    // A node that deletes bodies has no verifier, so the network's proofs are off for it.
+    let pruned = parsed(&producer(&[("RETENTION", "pruned"), ("PROOFS", "none")]));
+    assert_eq!(pruned.retention, Retention::pruned(180));
+    let archive = parsed(&producer(&[
+        ("RETENTION", "archive"),
+        ("FINALITY_DEPTH", "12"),
+    ]));
+    assert_eq!(archive.retention, Retention::archive(12));
+    let full_archive = parsed(&producer(&[("RETENTION", "full-archive")]));
+    assert_eq!(full_archive.retention, Retention::full_archive());
+
+    let pruned_sooner = parsed(&producer(&[
+        ("RETENTION", "pruned"),
+        ("PROOFS", "none"),
+        ("FINALITY_DEPTH", "3"),
+    ]));
+    assert_eq!(pruned_sooner.retention, Retention::pruned(3));
+    assert_eq!(pruned_sooner.prune_batch_txs, PruneBatchTxs::DEFAULT);
+
+    let larger_batches = parsed(&producer(&[
+        ("RETENTION", "pruned"),
+        ("PROOFS", "none"),
+        ("PRUNE_BATCH_TXS", "1000"),
+    ]));
+    assert_eq!(larger_batches.retention, Retention::pruned(180));
+    assert_eq!(larger_batches.prune_batch_txs.get(), 1_000);
+
+    // The node itself refuses to delete bodies beside a proof verifier: the pod does not start.
+    let words = entrypoint(&producer(&[("RETENTION", "pruned")])).unwrap();
+    assert_eq!(
+        parse_args(words.iter().map(Into::into)),
+        Err(CliError::PrunedBodiesWithProofs)
+    );
+    // And a batch of fewer transactions than the testnet's full blocks add each second.
+    let words = entrypoint(&producer(&[("PRUNE_BATCH_TXS", "1")])).unwrap();
+    assert_eq!(
+        parse_args(words.iter().map(Into::into)),
+        Err(CliError::PruneBatch(PruneBatchError {
+            num_txs: 1,
+            min: min_prune_batch_txs(
+                TESTNET_PARAMS.max_txs_per_block,
+                TESTNET_PARAMS.block_interval_secs
+            ),
+        }))
+    );
+}
+
+#[test]
+fn a_retention_setting_the_node_would_not_take_stops_the_producer_pod() {
+    for (variable, value, message) in [
+        (
+            "RETENTION",
+            "light",
+            "RETENTION must be pruned, archive or full-archive, got light",
+        ),
+        (
+            "RETENTION",
+            "--pruned",
+            "RETENTION must be pruned, archive or full-archive, got --pruned",
+        ),
+        (
+            "FINALITY_DEPTH",
+            "0",
+            "FINALITY_DEPTH must be a number of blocks, 1 or more, got 0",
+        ),
+        (
+            "FINALITY_DEPTH",
+            "ten",
+            "FINALITY_DEPTH must be a number of blocks, 1 or more, got ten",
+        ),
+        (
+            "PRUNE_BATCH_TXS",
+            "0",
+            "PRUNE_BATCH_TXS must be a number of transactions, 1 or more, got 0",
+        ),
+        (
+            "PRUNE_BATCH_TXS",
+            "all",
+            "PRUNE_BATCH_TXS must be a number of transactions, 1 or more, got all",
+        ),
+    ] {
+        let refused = entrypoint(&[
+            ("ROLE", "producer"),
+            ("POD_NAME", "producer-0"),
+            (variable, value),
+        ]);
+        assert_eq!(refused.unwrap_err().trim_end(), message);
+    }
+}
+
+/// The settings are the producer's alone: the other roles, which may read them from the
+/// shared configuration, start as without them.
+#[test]
+fn no_pod_but_a_producer_s_reads_the_retention_settings() {
+    let settings = [
+        ("RETENTION", "light"),
+        ("PRUNE_BATCH_TXS", "0"),
+        ("FINALITY_DEPTH", "0"),
+    ];
+    for role in [
+        &[("ROLE", "tx-simulator")][..],
+        &[("ROLE", "sync")],
+        &[("ROLE", "prover")],
+        &[("ROLE", "prover-worker")],
+        &[("ROLE", "miner"), ("POD_NAME", "producer-0")],
+    ] {
+        let mut with_settings = role.to_vec();
+        with_settings.extend_from_slice(&settings);
+        assert_eq!(
+            command_line(&with_settings).unwrap(),
+            command_line(role).unwrap(),
+            "{role:?}"
+        );
+    }
 }
 
 /// The prover runs `spq-prover prove`: its own flags, then those of the devnet node it is,

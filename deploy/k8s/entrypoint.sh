@@ -76,6 +76,16 @@
 #                     signatures its proven chain covers; false: it keeps them
 #                     (`--keep-signatures`). Ignored with PROOFS=none, where no node holds a
 #                     proof to replace them by.
+#   RETENTION         (producer) what the producer's node keeps of the blocks behind its head:
+#                     pruned (`--pruned`, which the node takes with PROOFS=none only), archive
+#                     or full-archive. Unset or empty: no flag, and the node deletes nothing by
+#                     depth
+#   FINALITY_DEPTH    (producer) the number of blocks after which a block is final,
+#                     `--finality-depth`, 1 or more. Unset or empty: the binary's, 180
+#   PRUNE_BATCH_TXS   (producer) the most transactions the node deletes in one batch of its
+#                     pruning by depth, a batch a second, `--prune-batch-txs`, 1 or more; the
+#                     node refuses fewer than the network's full blocks add a second. Unset
+#                     or empty: the binary's, 384 or that number where it is more
 #   PROVER_WORKERS_PORT
 #                     (prover, prover-worker) the prover's port that its proving workers
 #                     connect to (default 9100)
@@ -225,6 +235,35 @@ keep_signatures() {
     [ "$proofs" = none ] || args+=(--keep-signatures)
 }
 
+# What the producer's node keeps of the blocks behind its head, how deep a block is final, and
+# how many transactions it deletes in a batch. A value that is none of a setting's stops the
+# pod here. No other role reads them, so the shared configuration may set them for the
+# producers alone.
+retention() {
+    case "${RETENTION:-}" in
+    "") ;;
+    pruned | archive | full-archive) args+=("--$RETENTION") ;;
+    *)
+        echo "RETENTION must be pruned, archive or full-archive, got $RETENTION" >&2
+        exit 1
+        ;;
+    esac
+    if [ -n "${FINALITY_DEPTH:-}" ]; then
+        if ! [[ "$FINALITY_DEPTH" =~ ^[1-9][0-9]{0,18}$ ]]; then
+            echo "FINALITY_DEPTH must be a number of blocks, 1 or more, got $FINALITY_DEPTH" >&2
+            exit 1
+        fi
+        args+=(--finality-depth "$FINALITY_DEPTH")
+    fi
+    if [ -n "${PRUNE_BATCH_TXS:-}" ]; then
+        if ! [[ "$PRUNE_BATCH_TXS" =~ ^[1-9][0-9]{0,18}$ ]]; then
+            echo "PRUNE_BATCH_TXS must be a number of transactions, 1 or more, got $PRUNE_BATCH_TXS" >&2
+            exit 1
+        fi
+        args+=(--prune-batch-txs "$PRUNE_BATCH_TXS")
+    fi
+}
+
 # The prover and its workers make proofs, so they need a format.
 needs_proofs() {
     if [ "$proofs" = none ]; then
@@ -241,6 +280,7 @@ producer)
     command=run
     proof_format
     replace_signatures
+    retention
     # The API for wallets and explorers. The mining calls are served on 127.0.0.1:9550 by
     # default, behind the cookie in the data directory, for the miner in the pod.
     # Let the load balancer retire a kept connection first, after its 600 seconds.
