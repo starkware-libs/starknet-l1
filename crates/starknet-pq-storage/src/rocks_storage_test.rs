@@ -331,27 +331,6 @@ fn a_write_is_one_synced_record() {
     }
 }
 
-/// Uses `PendingWrite` directly: no list of ops removes a row and then reads it.
-#[test]
-fn a_write_reads_the_row_it_removed_as_absent() {
-    let directory = TempDir::new().unwrap();
-    let storage = open::<RocksStorage>(&directory);
-    let read = |write: &PendingWrite<'_>| write.read(TXS, b"key", <[u8]>::to_vec).unwrap();
-    let mut write = PendingWrite::new(&storage);
-    write.insert(TXS, b"key", b"stored".to_vec());
-    write.commit().unwrap();
-
-    let mut write = PendingWrite::new(&storage);
-    assert_eq!(read(&write), Some(b"stored".to_vec()));
-    write.remove(TXS, b"key");
-    assert_eq!(read(&write), None);
-    write.insert(TXS, b"key", b"again".to_vec());
-    assert_eq!(read(&write), Some(b"again".to_vec()));
-    write.remove(TXS, b"key");
-    write.commit().unwrap();
-    assert_eq!(read(&PendingWrite::new(&storage)), None);
-}
-
 /// A panic would end only the task that reads, and the node would run on. The test runs itself again
 /// in a process of its own, which reads the damaged key.
 #[test]

@@ -4,11 +4,10 @@
 //! keys, which is that of their bytes, is the order of the numbers. `tx_blocks` has a key per
 //! block, transaction hash, block hash and position, and nothing under it.
 //!
-//! One [`Storage::write`] call is one RocksDB batch. The call's changes gather in a
-//! `PendingWrite`, through which its later ops read, and go to the database together: as one
-//! record of the write-ahead log, whatever number of tables it changes, synced to disk before the
-//! call returns. The call is applied whole or not at all, also across a crash, and a crash takes
-//! back no call that returned.
+//! One [`Storage::write`] call is one RocksDB batch. The call's changes are worked out first, then
+//! go to the database together: as one record of the write-ahead log, whatever number of tables it
+//! changes, synced to disk before the call returns. The call is applied whole or not at all, also
+//! across a crash, and a crash takes back no call that returned.
 //!
 //! RocksDB's own transactions are not used: a `TransactionDB` can lose synced writes. When a crash
 //! tears the first record of a log file, it keeps that file, and stops at the torn record again at
@@ -33,14 +32,13 @@ use std::path::Path;
 
 use rocksdb::{
     BlockBasedOptions, Cache, ColumnFamily, ColumnFamilyDescriptor, DB, DBCompressionType,
-    DBPinnableSlice, Direction, IteratorMode, Options, PrefixRange, ReadOptions, WriteBatch,
+    DBPinnableSlice, IterateBounds, IteratorMode, Options, PrefixRange, ReadOptions, WriteBatch,
     WriteOptions,
 };
 use starknet_pq_ledger_core::encoding::{Decode, DecodeError, Encode, Reader};
 use starknet_pq_ledger_core::transaction::Transaction;
 use starknet_pq_ledger_core::{
-    AccountPolicyState, AccountRecord, DELAYED_TRANSFER_KEY_BYTES, DelayedTransfer,
-    DelayedTransferKey, TxBody, WatcherState,
+    AccountPolicyState, AccountRecord, DelayedTransfer, DelayedTransferKey, TxBody, WatcherState,
 };
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, SignerKeys};
 use starknet_pq_p2p::chain_proof::ChainProof;
@@ -58,7 +56,7 @@ use starknet_pq_pow::aux_pow::AuxPow;
 
 use crate::connect_write_durations::ConnectWriteDurations;
 use crate::disk_storage::{
-    DiskStorage, FORMAT_VERSION, OtherNetwork, TRANSFER_STATUS_KEY_BYTES, decoded, format_marker,
+    DiskStorage, FORMAT_VERSION, OtherNetwork, decoded, disconnected_height, format_marker,
     or_abort, proven_mark, signatures, transfer_status_key,
 };
 use crate::storage_engine::StorageEngine;
@@ -157,7 +155,7 @@ impl DiskStorage for RocksStorage {
         // Only a new database has no marker yet.
         let marker = format_marker(FORMAT_VERSION);
         storage
-            .try_put_if_absent(CHAIN_META, FORMAT_VERSION_KEY.as_bytes(), &marker)
+            .try_put_meta_if_absent(FORMAT_VERSION_KEY, &marker)
             .map_err(OpenError::Database)?;
         Ok(storage)
     }
@@ -167,7 +165,7 @@ impl DiskStorage for RocksStorage {
     }
 
     fn bind_to_network(&mut self, params: &[u8]) -> Result<(), OtherNetwork> {
-        let stored = self.try_put_if_absent(CHAIN_META, NETWORK_PARAMS_KEY.as_bytes(), params);
+        let stored = self.try_put_meta_if_absent(NETWORK_PARAMS_KEY, params);
         match or_abort(CHAIN_META, stored) {
             Some(stored) if stored != params => Err(OtherNetwork { stored }),
             _ => Ok(()),
@@ -176,18 +174,19 @@ impl DiskStorage for RocksStorage {
 }
 
 impl RocksStorage {
-    /// The row of `key` before this call, which stores `row` if there was none.
-    fn try_put_if_absent(
+    /// The `chain_meta` row of `key` before this call, which stores `row` if there was none.
+    fn try_put_meta_if_absent(
         &self,
-        table: &'static str,
-        key: &[u8],
+        key: &str,
         row: &[u8],
     ) -> Result<Option<Vec<u8>>, rocksdb::Error> {
-        let mut write = PendingWrite::new(self);
-        let stored = write.read(table, key, <[u8]>::to_vec)?;
+        let stored = self
+            .try_row(CHAIN_META, key.as_bytes())?
+            .map(|stored| stored.to_vec());
         if stored.is_none() {
-            write.insert(table, key, row.to_vec());
-            write.commit()?;
+            let mut changes = Changes::default();
+            changes.insert(CHAIN_META, key, row.to_vec());
+            self.commit(changes)?;
         }
         Ok(stored)
     }
@@ -198,23 +197,324 @@ impl RocksStorage {
             .expect("every table is created or opened with the database")
     }
 
-    fn try_write(&self, ops: Vec<WriteOp>) -> Result<(), rocksdb::Error> {
-        let mut write = PendingWrite::new(self);
+    /// The rows that `ops` store or remove, worked out in their order: an op sees what the ones
+    /// before it changed. Only reads the database.
+    fn collect_changes(&self, ops: Vec<WriteOp>) -> Result<Changes, rocksdb::Error> {
+        let mut changes = Changes::default();
         for op in ops {
-            write.apply(op)?;
+            match op {
+                WriteOp::PutTx {
+                    transaction,
+                    tx_hash,
+                } => {
+                    let (entry, body, authorization) =
+                        StoredAuthorization::from_transaction(tx_hash, transaction);
+                    let key = entry.storage_key();
+                    if self
+                        .read_after(&changes, TXS, &key, proven_mark)?
+                        .is_none_or(|mark| mark.is_some())
+                    {
+                        if !self.has_row(&changes, TX_BODIES, tx_hash.as_bytes())? {
+                            changes.insert(TX_BODIES, tx_hash.as_bytes(), body.encode());
+                        }
+                        changes.insert(TXS, key, encode_authorization(&authorization));
+                    }
+                }
+                WriteOp::MarkProven { entry, after } => {
+                    let key = entry.storage_key();
+                    let mark = self
+                        .read_after(&changes, TXS, &key, proven_mark)?
+                        .expect("a covered entry is stored with its block");
+                    if mark.is_none() {
+                        let mark = StoredAuthorization::Proven(after);
+                        changes.insert(TXS, key, encode_authorization(&mark));
+                    }
+                }
+                WriteOp::PutBlock {
+                    block_hash,
+                    stored,
+                    aux_pow,
+                    transactions,
+                } => {
+                    let mut tx_list = Vec::with_capacity(transactions.len());
+                    for (index, transaction) in transactions.into_iter().enumerate() {
+                        let (entry, copy) = transaction.into_parts();
+                        let key = entry.storage_key();
+                        let hash = entry.tx_hash.as_bytes();
+                        if let Some((body, authorization)) = copy {
+                            if !self.has_row(&changes, TX_BODIES, hash)? {
+                                changes.insert(TX_BODIES, hash, body.encode());
+                            }
+                            if !self.has_row(&changes, TXS, &key)? {
+                                changes.insert(TXS, key, encode_authorization(&authorization));
+                            }
+                        } else {
+                            assert!(
+                                self.has_row(&changes, TX_BODIES, hash)?
+                                    && self.has_row(&changes, TXS, &key)?,
+                                "a block must supply each body and entry it does not reuse"
+                            );
+                        }
+                        let position =
+                            u32::try_from(index).expect("the block transaction count fits u32");
+                        changes.insert(
+                            TX_BLOCKS,
+                            tx_block_key(entry.tx_hash, block_hash, position),
+                            Vec::new(),
+                        );
+                        tx_list.push(entry);
+                    }
+                    if let Some(aux_pow) = aux_pow {
+                        changes.insert(AUX_POWS, block_hash.as_bytes(), aux_pow.encode());
+                    }
+                    changes.insert(
+                        HEADERS,
+                        block_hash.as_bytes(),
+                        encode_stored_header(&stored),
+                    );
+                    changes.insert(BLOCK_TXS, block_hash.as_bytes(), encode_tx_list(&tx_list));
+                }
+                WriteOp::SetBlockStatus { block_hash, status } => {
+                    let stored =
+                        self.read_after(&changes, HEADERS, block_hash.as_bytes(), |row| {
+                            decoded(HEADERS, row, decode_stored_header)
+                        })?;
+                    if let Some(stored) = stored {
+                        let stored = StoredHeader { status, ..stored };
+                        changes.insert(
+                            HEADERS,
+                            block_hash.as_bytes(),
+                            encode_stored_header(&stored),
+                        );
+                    }
+                }
+                WriteOp::ConnectHead { head } => {
+                    changes.insert(
+                        MAIN_CHAIN,
+                        height_key(head.height),
+                        head.hash.as_bytes().to_vec(),
+                    );
+                    changes.insert(CHAIN_META, HEAD_KEY, encode_chain_head(&head));
+                }
+                WriteOp::DisconnectHead { new_head } => {
+                    changes.remove(MAIN_CHAIN, height_key(disconnected_height(new_head.height)));
+                    changes.insert(CHAIN_META, HEAD_KEY, encode_chain_head(&new_head));
+                }
+                WriteOp::PutStateRow(row) => {
+                    // The value an absent row reads as has no row, and so no bytes to encode.
+                    let is_present = !row.is_absent();
+                    let (table, key, row) = match row {
+                        StateRow::Account(address, record) => (
+                            ACCOUNTS,
+                            address.as_bytes().to_vec(),
+                            is_present.then(|| encode_account(&record)),
+                        ),
+                        StateRow::AccountPolicyState(address, policy_state) => (
+                            ACCOUNT_POLICY_STATES,
+                            address.as_bytes().to_vec(),
+                            policy_state.as_ref().map(Encode::encode),
+                        ),
+                        StateRow::Watcher(address, watcher) => (
+                            WATCHER_HISTORY,
+                            address.as_bytes().to_vec(),
+                            is_present.then(|| watcher.encode()),
+                        ),
+                        StateRow::DelayedTransfer(key, delayed_transfer) => (
+                            DELAYED_TRANSFERS,
+                            key.to_bytes().to_vec(),
+                            delayed_transfer.as_ref().map(Encode::encode),
+                        ),
+                        StateRow::DelayedSequence(next_sequence_number) => (
+                            DELAYED_META,
+                            NEXT_SEQUENCE_NUMBER_KEY.into(),
+                            is_present.then(|| next_sequence_number.to_be_bytes().to_vec()),
+                        ),
+                    };
+                    changes.set(table, key, row);
+                }
+                WriteOp::PutBlockUndo { block_hash, undo } => {
+                    changes.insert(BLOCK_UNDO, block_hash.as_bytes(), encode_block_undo(&undo));
+                }
+                WriteOp::DeleteBlockUndo { block_hash } => {
+                    changes.remove(BLOCK_UNDO, block_hash.as_bytes());
+                }
+                WriteOp::PutBlockSignerKeys {
+                    block_hash,
+                    signer_keys,
+                } => {
+                    changes.insert(
+                        BLOCK_SIGNER_KEYS,
+                        block_hash.as_bytes(),
+                        encode_block_signer_keys(&signer_keys),
+                    );
+                }
+                WriteOp::DeleteBlockSignerKeys { block_hash } => {
+                    changes.remove(BLOCK_SIGNER_KEYS, block_hash.as_bytes());
+                }
+                WriteOp::PutBlockReleases {
+                    block_hash,
+                    releases,
+                } => {
+                    changes.insert(
+                        BLOCK_RELEASES,
+                        block_hash.as_bytes(),
+                        encode_block_releases(&releases),
+                    );
+                }
+                WriteOp::DeleteBlockReleases { block_hash } => {
+                    changes.remove(BLOCK_RELEASES, block_hash.as_bytes());
+                }
+                WriteOp::PutTransferStatus {
+                    tx_hash,
+                    block_hash,
+                    entry,
+                } => {
+                    changes.insert(
+                        TRANSFER_STATUS,
+                        transfer_status_key(tx_hash, block_hash),
+                        entry.encode(),
+                    );
+                }
+                WriteOp::DeleteTransferStatus {
+                    tx_hash,
+                    block_hash,
+                } => {
+                    changes.remove(TRANSFER_STATUS, transfer_status_key(tx_hash, block_hash));
+                }
+                WriteOp::PutScore { ip, score } => {
+                    changes.insert(PEER_SCORES, score_key(ip), vec![score]);
+                }
+                WriteOp::DeleteScore { ip } => {
+                    changes.remove(PEER_SCORES, score_key(ip));
+                }
+                WriteOp::PutProvenRange { range } => {
+                    changes.insert(PROVEN_RANGES, range.after.as_bytes(), range.encode());
+                }
+                WriteOp::DeleteProvenRange { after } => {
+                    changes.remove(PROVEN_RANGES, after.as_bytes());
+                }
+                WriteOp::PutBlockRecords {
+                    block_hash,
+                    records,
+                } => {
+                    changes.insert(
+                        BLOCK_RECORDS,
+                        block_hash.as_bytes(),
+                        encode_block_records(&records),
+                    );
+                }
+                WriteOp::DeleteBlockRecords { block_hash } => {
+                    changes.remove(BLOCK_RECORDS, block_hash.as_bytes());
+                }
+                WriteOp::PutCheckpoint { chain_proof } => {
+                    changes.insert(
+                        CHECKPOINTS,
+                        height_key(chain_proof.last_height),
+                        chain_proof.encode(),
+                    );
+                }
+                WriteOp::DeleteCheckpoint { last_height } => {
+                    changes.remove(CHECKPOINTS, height_key(last_height));
+                }
+                WriteOp::PutChainProof { chain_proof } => {
+                    changes.insert(CHAIN_META, LATEST_CHAIN_PROOF_KEY, chain_proof.encode());
+                }
+                WriteOp::DeleteChainProof => {
+                    changes.remove(CHAIN_META, LATEST_CHAIN_PROOF_KEY);
+                }
+                WriteOp::PruneBlock {
+                    block_hash,
+                    undo,
+                    list,
+                } => {
+                    // A row that is not there is no change: an earlier pass, or a reorg, took it.
+                    if undo {
+                        changes.remove(BLOCK_UNDO, block_hash.as_bytes());
+                    }
+                    if list {
+                        changes.remove(BLOCK_TXS, block_hash.as_bytes());
+                    }
+                }
+                WriteOp::PruneTxs {
+                    block_hash,
+                    first_position,
+                    listed,
+                    entries,
+                    bodies,
+                } => {
+                    // A row that is not there is no change, as above.
+                    for (position, tx_hash) in (first_position..).zip(listed) {
+                        changes.remove(TX_BLOCKS, tx_block_key(tx_hash, block_hash, position));
+                    }
+                    for entry in entries {
+                        changes.remove(TXS, entry.storage_key());
+                    }
+                    for tx_hash in bodies {
+                        changes.remove(TX_BODIES, tx_hash.as_bytes());
+                    }
+                }
+                WriteOp::SetPruneFloors { floors } => {
+                    changes.insert(CHAIN_META, PRUNE_FLOORS_KEY, encode_prune_floors(floors));
+                }
+                WriteOp::SetPruneLeftover { leftover } => {
+                    changes.set(
+                        CHAIN_META,
+                        PRUNE_LEFTOVER_KEY,
+                        leftover.as_ref().map(encode_prune_leftover),
+                    );
+                }
+            }
         }
-        write.commit()
+        Ok(changes)
+    }
+
+    /// What `read` makes of the row of `key` after `changes`; `None` if there is no such row.
+    fn read_after<T>(
+        &self,
+        changes: &Changes,
+        table: &str,
+        key: &[u8],
+        read: impl FnOnce(&[u8]) -> T,
+    ) -> Result<Option<T>, rocksdb::Error> {
+        if let Some(changed_row) = changes.0.get(table).and_then(|rows| rows.get(key)) {
+            return Ok(changed_row.as_deref().map(read));
+        }
+        Ok(self.try_row(table, key)?.map(|row| read(&row)))
+    }
+
+    fn has_row(&self, changes: &Changes, table: &str, key: &[u8]) -> Result<bool, rocksdb::Error> {
+        Ok(self.read_after(changes, table, key, |_| ())?.is_some())
+    }
+
+    /// Applies `changes` at once and syncs them to disk. The only place that writes to the
+    /// database. A write of peer scores alone, or of the pruning pass alone, is synced too: the
+    /// sync is what keeps the writes in order, as the pages of an unsynced log may reach the disk
+    /// in any order.
+    fn commit(&self, changes: Changes) -> Result<(), rocksdb::Error> {
+        let mut batch = WriteBatch::default();
+        for (table, rows) in changes.0 {
+            let table = self.table(table);
+            for (key, row) in rows {
+                match row {
+                    Some(row) => batch.put_cf(table, key, row),
+                    None => batch.delete_cf(table, key),
+                }
+            }
+        }
+        let mut options = WriteOptions::default();
+        options.set_sync(true);
+        self.database.write_opt(batch, &options)
     }
 
     fn try_row(
         &self,
         table: &str,
-        key: &[u8],
+        key: impl AsRef<[u8]>,
     ) -> Result<Option<DBPinnableSlice<'_>>, rocksdb::Error> {
         self.database.get_pinned_cf(self.table(table), key)
     }
 
-    fn row_bytes(&self, table: &str, key: &[u8]) -> Option<DBPinnableSlice<'_>> {
+    fn row_bytes(&self, table: &str, key: impl AsRef<[u8]>) -> Option<DBPinnableSlice<'_>> {
         or_abort(table, self.try_row(table, key))
     }
 
@@ -222,27 +522,21 @@ impl RocksStorage {
     fn row<T, E: From<DecodeError> + fmt::Display>(
         &self,
         table: &str,
-        key: &[u8],
+        key: impl AsRef<[u8]>,
         decode: impl FnOnce(&mut Reader<'_>) -> Result<T, E>,
     ) -> Option<T> {
         self.row_bytes(table, key)
             .map(|row| decoded(table, &row, decode))
     }
 
-    /// The rows of a table, key and value, in the order of the keys, from the first key at or
-    /// after `from`.
-    fn rows_from(&self, table: &'static str, from: &[u8]) -> impl Iterator<Item = RowBytes> {
-        let mode = IteratorMode::From(from, Direction::Forward);
-        self.database
-            .iterator_cf(self.table(table), mode)
-            .map(move |row| or_abort(table, row))
-    }
-
-    /// The rows of a table whose keys start with `prefix`, key and value, in the order of the
-    /// keys.
-    fn rows_of(&self, table: &'static str, prefix: &[u8]) -> impl Iterator<Item = RowBytes> {
+    /// The rows of a table whose keys are in `range`, key and value, in the order of the keys.
+    fn rows(
+        &self,
+        table: &'static str,
+        range: impl IterateBounds,
+    ) -> impl Iterator<Item = (Box<[u8]>, Box<[u8]>)> {
         let mut options = ReadOptions::default();
-        options.set_iterate_range(PrefixRange(prefix));
+        options.set_iterate_range(range);
         self.database
             .iterator_cf_opt(self.table(table), options, IteratorMode::Start)
             .map(move |row| or_abort(table, row))
@@ -251,16 +545,6 @@ impl RocksStorage {
     /// The body of a stored entry, which must exist.
     fn required_body(&self, tx_hash: TxHash) -> TxBody {
         self.tx_body(tx_hash).expect("a stored entry has its body")
-    }
-
-    /// Whether the block `block_hash` requested the delayed transfer of `tx_hash`.
-    fn is_requested_in(&self, tx_hash: TxHash, block_hash: BlockHash) -> bool {
-        let entry = self.row(
-            TRANSFER_STATUS,
-            &transfer_status_key(tx_hash, block_hash),
-            TransferStatusEntry::decode_from,
-        );
-        matches!(entry, Some(TransferStatusEntry::Requested { .. }))
     }
 }
 
@@ -291,10 +575,9 @@ impl StateStorage for RocksStorage {
         &self,
         from: DelayedTransferKey,
     ) -> Option<(DelayedTransferKey, DelayedTransfer)> {
-        let (key, row) = self.rows_from(DELAYED_TRANSFERS, &from.to_bytes()).next()?;
-        let key: [u8; DELAYED_TRANSFER_KEY_BYTES] = fixed(DELAYED_TRANSFERS, &key);
+        let (key, row) = self.rows(DELAYED_TRANSFERS, from.to_bytes()..).next()?;
         Some((
-            DelayedTransferKey::from_bytes(key),
+            DelayedTransferKey::from_bytes(fixed(DELAYED_TRANSFERS, &key)),
             decoded(DELAYED_TRANSFERS, &row, DelayedTransfer::decode_from),
         ))
     }
@@ -302,7 +585,7 @@ impl StateStorage for RocksStorage {
     fn next_delayed_sequence_number(&self) -> u64 {
         // The counter with no row is 0, where it starts: that is the rule, and no substitute
         // for a missing value.
-        self.row_bytes(DELAYED_META, NEXT_SEQUENCE_NUMBER_KEY.as_bytes())
+        self.row_bytes(DELAYED_META, NEXT_SEQUENCE_NUMBER_KEY)
             .map_or(0, |row| u64::from_be_bytes(fixed(DELAYED_META, &row)))
     }
 }
@@ -311,13 +594,13 @@ impl Storage for RocksStorage {
     fn write(&mut self, ops: Vec<WriteOp>) {
         let written = self
             .connect_write_durations
-            .timed(ops, |ops| self.try_write(ops));
+            .timed(ops, |ops| self.commit(self.collect_changes(ops)?));
         or_abort("a write", written);
     }
 
     fn tx(&self, tx_hash: TxHash) -> Option<Transaction> {
         let authorization = self
-            .rows_of(TXS, tx_hash.as_bytes())
+            .rows(TXS, PrefixRange(tx_hash.as_bytes()))
             .find_map(|(_, row)| signatures(&row))?;
         Some(Transaction {
             body: self.required_body(tx_hash),
@@ -326,7 +609,7 @@ impl Storage for RocksStorage {
     }
 
     fn listed_tx(&self, entry: &TxListEntry) -> Option<Transaction> {
-        let row = self.row_bytes(TXS, &entry.storage_key())?;
+        let row = self.row_bytes(TXS, entry.storage_key())?;
         Some(Transaction {
             body: self.required_body(entry.tx_hash),
             authorization: signatures(&row)?,
@@ -348,7 +631,9 @@ impl Storage for RocksStorage {
             .map(|&tx_hash| {
                 let body = self.tx_body(tx_hash)?;
                 Some(BlockBody::new(body, canonical, |block_hash| {
-                    self.is_requested_in(tx_hash, block_hash)
+                    let key = transfer_status_key(tx_hash, block_hash);
+                    let entry = self.row(TRANSFER_STATUS, key, TransferStatusEntry::decode_from);
+                    matches!(entry, Some(TransferStatusEntry::Requested { .. }))
                 }))
             })
             .collect()
@@ -359,11 +644,11 @@ impl Storage for RocksStorage {
     }
 
     fn has_entry(&self, entry: &TxListEntry) -> bool {
-        self.row_bytes(TXS, &entry.storage_key()).is_some()
+        self.row_bytes(TXS, entry.storage_key()).is_some()
     }
 
     fn proven_by(&self, entry: &TxListEntry) -> Option<BlockHash> {
-        proven_mark(&self.row_bytes(TXS, &entry.storage_key())?)
+        proven_mark(&self.row_bytes(TXS, entry.storage_key())?)
     }
 
     fn header(&self, block_hash: BlockHash) -> Option<StoredHeader> {
@@ -375,10 +660,10 @@ impl Storage for RocksStorage {
     }
 
     fn headers(&self) -> Vec<(BlockHash, StoredHeader)> {
-        self.rows_from(HEADERS, &[])
+        self.rows(HEADERS, ..)
             .map(|(block_hash, stored)| {
                 (
-                    BlockHash::from(fixed::<32>(HEADERS, &block_hash)),
+                    decoded(HEADERS, &block_hash, BlockHash::decode_from),
                     decoded(HEADERS, &stored, decode_stored_header),
                 )
             })
@@ -390,34 +675,33 @@ impl Storage for RocksStorage {
     }
 
     fn blocks_including(&self, tx_hash: TxHash) -> Vec<(BlockHash, u32)> {
-        self.rows_of(TX_BLOCKS, tx_hash.as_bytes())
+        self.rows(TX_BLOCKS, PrefixRange(tx_hash.as_bytes()))
             .map(|(key, _)| {
-                let key: [u8; TX_BLOCK_KEY_BYTES] = fixed(TX_BLOCKS, &key);
-                let (block_hash, position) = key[32..].split_at(32);
-                (
-                    BlockHash::from(fixed::<32>(TX_BLOCKS, block_hash)),
-                    u32::from_be_bytes(fixed(TX_BLOCKS, position)),
-                )
+                // Every key of the range starts with the 32 bytes of the prefix.
+                decoded(TX_BLOCKS, &key[32..], |reader| {
+                    let block_hash = BlockHash::decode_from(reader)?;
+                    let position = u32::from_be_bytes(reader.take_array()?);
+                    Ok::<_, DecodeError>((block_hash, position))
+                })
             })
             .collect()
     }
 
     fn main_chain(&self) -> impl Iterator<Item = (Height, BlockHash)> {
-        self.rows_from(MAIN_CHAIN, &[]).map(|(height, block_hash)| {
+        self.rows(MAIN_CHAIN, ..).map(|(height, block_hash)| {
             (
                 Height(u64::from_be_bytes(fixed(MAIN_CHAIN, &height))),
-                BlockHash::from(fixed::<32>(MAIN_CHAIN, &block_hash)),
+                decoded(MAIN_CHAIN, &block_hash, BlockHash::decode_from),
             )
         })
     }
 
     fn main_chain_at(&self, height: Height) -> Option<BlockHash> {
-        self.row_bytes(MAIN_CHAIN, &height_key(height))
-            .map(|row| BlockHash::from(fixed::<32>(MAIN_CHAIN, &row)))
+        self.row(MAIN_CHAIN, height_key(height), BlockHash::decode_from)
     }
 
     fn head(&self) -> Option<ChainHead> {
-        self.row(CHAIN_META, HEAD_KEY.as_bytes(), decode_chain_head)
+        self.row(CHAIN_META, HEAD_KEY, decode_chain_head)
     }
 
     fn block_undo(&self, block_hash: BlockHash) -> Option<BlockUndo> {
@@ -437,11 +721,11 @@ impl Storage for RocksStorage {
     }
 
     fn transfer_status(&self, tx_hash: TxHash) -> Vec<(BlockHash, TransferStatusEntry)> {
-        self.rows_of(TRANSFER_STATUS, tx_hash.as_bytes())
+        self.rows(TRANSFER_STATUS, PrefixRange(tx_hash.as_bytes()))
             .map(|(key, entry)| {
-                let key: [u8; TRANSFER_STATUS_KEY_BYTES] = fixed(TRANSFER_STATUS, &key);
+                // Every key of the range starts with the 32 bytes of the prefix.
                 (
-                    BlockHash::from(fixed::<32>(TRANSFER_STATUS, &key[32..])),
+                    decoded(TRANSFER_STATUS, &key[32..], BlockHash::decode_from),
                     decoded(TRANSFER_STATUS, &entry, TransferStatusEntry::decode_from),
                 )
             })
@@ -449,7 +733,7 @@ impl Storage for RocksStorage {
     }
 
     fn peer_scores(&self) -> Vec<(IpAddr, u8)> {
-        self.rows_from(PEER_SCORES, &[])
+        self.rows(PEER_SCORES, ..)
             .map(|(ip, score)| {
                 let ip = or_abort(PEER_SCORES, str::from_utf8(&ip));
                 let [score] = fixed(PEER_SCORES, &score);
@@ -469,7 +753,7 @@ impl Storage for RocksStorage {
     fn checkpoint(&self, last_height: Height) -> Option<ChainProof> {
         self.row(
             CHECKPOINTS,
-            &height_key(last_height),
+            height_key(last_height),
             ChainProof::decode_from,
         )
     }
@@ -490,395 +774,46 @@ impl Storage for RocksStorage {
     fn prune_floors(&self) -> PruneFloors {
         // No row is the start, where a node that never pruned is: that is the rule, and no
         // substitute for a missing value.
-        self.row(CHAIN_META, PRUNE_FLOORS_KEY.as_bytes(), decode_prune_floors)
+        self.row(CHAIN_META, PRUNE_FLOORS_KEY, decode_prune_floors)
             .unwrap_or_default()
     }
 
     fn prune_leftover(&self) -> Option<PruneLeftover> {
-        self.row(
-            CHAIN_META,
-            PRUNE_LEFTOVER_KEY.as_bytes(),
-            decode_prune_leftover,
-        )
+        self.row(CHAIN_META, PRUNE_LEFTOVER_KEY, decode_prune_leftover)
     }
 
     fn chain_proof(&self) -> Option<ChainProof> {
-        self.row(
-            CHAIN_META,
-            LATEST_CHAIN_PROOF_KEY.as_bytes(),
-            ChainProof::decode_from,
-        )
+        self.row(CHAIN_META, LATEST_CHAIN_PROOF_KEY, ChainProof::decode_from)
     }
 }
 
-/// The changes one write has made so far, over the rows stored before it. An op reads through
-/// it, so it sees what the ops before it changed. The database holds none of them until
-/// [`PendingWrite::commit`]: dropped before, for example by a panic, the write changes nothing.
-struct PendingWrite<'a> {
-    storage: &'a RocksStorage,
-    /// By table, then by key: the row to store, or `None` for a row to remove.
-    changes: BTreeMap<&'static str, BTreeMap<Vec<u8>, Option<Vec<u8>>>>,
-}
+/// The rows a write stores or removes, by table, then by key: the row to store, or `None` to
+/// remove it.
+#[derive(Default)]
+struct Changes(BTreeMap<&'static str, BTreeMap<Vec<u8>, Option<Vec<u8>>>>);
 
-impl<'a> PendingWrite<'a> {
-    const fn new(storage: &'a RocksStorage) -> Self {
-        Self {
-            storage,
-            changes: BTreeMap::new(),
-        }
+impl Changes {
+    fn insert(&mut self, table: &'static str, key: impl Into<Vec<u8>>, row: Vec<u8>) {
+        self.set(table, key, Some(row));
     }
 
-    fn apply(&mut self, op: WriteOp) -> Result<(), rocksdb::Error> {
-        match op {
-            WriteOp::PutTx {
-                transaction,
-                tx_hash,
-            } => {
-                let (entry, body, authorization) =
-                    StoredAuthorization::from_transaction(tx_hash, transaction);
-                let key = entry.storage_key();
-                if self
-                    .read(TXS, &key, proven_mark)?
-                    .is_none_or(|mark| mark.is_some())
-                {
-                    if !self.has_row(TX_BODIES, tx_hash.as_bytes())? {
-                        self.insert(TX_BODIES, tx_hash.as_bytes(), body.encode());
-                    }
-                    self.insert(TXS, &key, encode_authorization(&authorization));
-                }
-            }
-            WriteOp::MarkProven { entry, after } => {
-                let key = entry.storage_key();
-                let mark = self
-                    .read(TXS, &key, proven_mark)?
-                    .expect("a covered entry is stored with its block");
-                if mark.is_none() {
-                    let mark = StoredAuthorization::Proven(after);
-                    self.insert(TXS, &key, encode_authorization(&mark));
-                }
-            }
-            WriteOp::PutBlock {
-                block_hash,
-                stored,
-                aux_pow,
-                transactions,
-            } => {
-                let mut tx_list = Vec::with_capacity(transactions.len());
-                for (index, transaction) in transactions.into_iter().enumerate() {
-                    let (entry, copy) = transaction.into_parts();
-                    let key = entry.storage_key();
-                    let hash = entry.tx_hash.as_bytes();
-                    if let Some((body, authorization)) = copy {
-                        if !self.has_row(TX_BODIES, hash)? {
-                            self.insert(TX_BODIES, hash, body.encode());
-                        }
-                        if !self.has_row(TXS, &key)? {
-                            self.insert(TXS, &key, encode_authorization(&authorization));
-                        }
-                    } else {
-                        assert!(
-                            self.has_row(TX_BODIES, hash)? && self.has_row(TXS, &key)?,
-                            "a block must supply each body and entry it does not reuse"
-                        );
-                    }
-                    let position =
-                        u32::try_from(index).expect("the block transaction count fits u32");
-                    self.insert(
-                        TX_BLOCKS,
-                        &tx_block_key(entry.tx_hash, block_hash, position),
-                        Vec::new(),
-                    );
-                    tx_list.push(entry);
-                }
-                if let Some(aux_pow) = aux_pow {
-                    self.insert(AUX_POWS, block_hash.as_bytes(), aux_pow.encode());
-                }
-                self.insert(
-                    HEADERS,
-                    block_hash.as_bytes(),
-                    encode_stored_header(&stored),
-                );
-                self.insert(BLOCK_TXS, block_hash.as_bytes(), encode_tx_list(&tx_list));
-            }
-            WriteOp::SetBlockStatus { block_hash, status } => {
-                let stored = self.read(HEADERS, block_hash.as_bytes(), |row| {
-                    decoded(HEADERS, row, decode_stored_header)
-                })?;
-                if let Some(stored) = stored {
-                    let stored = StoredHeader { status, ..stored };
-                    self.insert(
-                        HEADERS,
-                        block_hash.as_bytes(),
-                        encode_stored_header(&stored),
-                    );
-                }
-            }
-            WriteOp::ConnectHead { head } => {
-                self.insert(
-                    MAIN_CHAIN,
-                    &height_key(head.height),
-                    head.hash.as_bytes().to_vec(),
-                );
-                self.insert(CHAIN_META, HEAD_KEY.as_bytes(), encode_chain_head(&head));
-            }
-            WriteOp::DisconnectHead { new_head } => {
-                self.remove(MAIN_CHAIN, &height_key(new_head.height + 1));
-                self.insert(
-                    CHAIN_META,
-                    HEAD_KEY.as_bytes(),
-                    encode_chain_head(&new_head),
-                );
-            }
-            WriteOp::PutStateRow(row) => self.put_state_row(row),
-            WriteOp::PutBlockUndo { block_hash, undo } => {
-                self.insert(BLOCK_UNDO, block_hash.as_bytes(), encode_block_undo(&undo));
-            }
-            WriteOp::DeleteBlockUndo { block_hash } => {
-                self.remove(BLOCK_UNDO, block_hash.as_bytes());
-            }
-            WriteOp::PutBlockSignerKeys {
-                block_hash,
-                signer_keys,
-            } => {
-                self.insert(
-                    BLOCK_SIGNER_KEYS,
-                    block_hash.as_bytes(),
-                    encode_block_signer_keys(&signer_keys),
-                );
-            }
-            WriteOp::DeleteBlockSignerKeys { block_hash } => {
-                self.remove(BLOCK_SIGNER_KEYS, block_hash.as_bytes());
-            }
-            WriteOp::PutBlockReleases {
-                block_hash,
-                releases,
-            } => {
-                self.insert(
-                    BLOCK_RELEASES,
-                    block_hash.as_bytes(),
-                    encode_block_releases(&releases),
-                );
-            }
-            WriteOp::DeleteBlockReleases { block_hash } => {
-                self.remove(BLOCK_RELEASES, block_hash.as_bytes());
-            }
-            WriteOp::PutTransferStatus {
-                tx_hash,
-                block_hash,
-                entry,
-            } => {
-                self.insert(
-                    TRANSFER_STATUS,
-                    &transfer_status_key(tx_hash, block_hash),
-                    entry.encode(),
-                );
-            }
-            WriteOp::DeleteTransferStatus {
-                tx_hash,
-                block_hash,
-            } => {
-                self.remove(TRANSFER_STATUS, &transfer_status_key(tx_hash, block_hash));
-            }
-            WriteOp::PutScore { ip, score } => {
-                self.insert(PEER_SCORES, score_key(ip).as_bytes(), vec![score]);
-            }
-            WriteOp::DeleteScore { ip } => {
-                self.remove(PEER_SCORES, score_key(ip).as_bytes());
-            }
-            WriteOp::PutProvenRange { range } => {
-                self.insert(PROVEN_RANGES, range.after.as_bytes(), range.encode());
-            }
-            WriteOp::DeleteProvenRange { after } => {
-                self.remove(PROVEN_RANGES, after.as_bytes());
-            }
-            WriteOp::PutBlockRecords {
-                block_hash,
-                records,
-            } => {
-                self.insert(
-                    BLOCK_RECORDS,
-                    block_hash.as_bytes(),
-                    encode_block_records(&records),
-                );
-            }
-            WriteOp::DeleteBlockRecords { block_hash } => {
-                self.remove(BLOCK_RECORDS, block_hash.as_bytes());
-            }
-            WriteOp::PutCheckpoint { chain_proof } => {
-                self.insert(
-                    CHECKPOINTS,
-                    &height_key(chain_proof.last_height),
-                    chain_proof.encode(),
-                );
-            }
-            WriteOp::DeleteCheckpoint { last_height } => {
-                self.remove(CHECKPOINTS, &height_key(last_height));
-            }
-            WriteOp::PutChainProof { chain_proof } => {
-                self.insert(
-                    CHAIN_META,
-                    LATEST_CHAIN_PROOF_KEY.as_bytes(),
-                    chain_proof.encode(),
-                );
-            }
-            WriteOp::DeleteChainProof => {
-                self.remove(CHAIN_META, LATEST_CHAIN_PROOF_KEY.as_bytes());
-            }
-            WriteOp::PruneBlock {
-                block_hash,
-                undo,
-                list,
-            } => {
-                // A row that is not there is no change: an earlier pass, or a reorg, took it.
-                if undo {
-                    self.remove(BLOCK_UNDO, block_hash.as_bytes());
-                }
-                if list {
-                    self.remove(BLOCK_TXS, block_hash.as_bytes());
-                }
-            }
-            WriteOp::PruneTxs {
-                block_hash,
-                first_position,
-                listed,
-                entries,
-                bodies,
-            } => {
-                // A row that is not there is no change, as above.
-                for (position, tx_hash) in (first_position..).zip(listed) {
-                    self.remove(TX_BLOCKS, &tx_block_key(tx_hash, block_hash, position));
-                }
-                for entry in entries {
-                    self.remove(TXS, &entry.storage_key());
-                }
-                for tx_hash in bodies {
-                    self.remove(TX_BODIES, tx_hash.as_bytes());
-                }
-            }
-            WriteOp::SetPruneFloors { floors } => {
-                self.insert(
-                    CHAIN_META,
-                    PRUNE_FLOORS_KEY.as_bytes(),
-                    encode_prune_floors(floors),
-                );
-            }
-            WriteOp::SetPruneLeftover { leftover } => match leftover {
-                Some(leftover) => self.insert(
-                    CHAIN_META,
-                    PRUNE_LEFTOVER_KEY.as_bytes(),
-                    encode_prune_leftover(&leftover),
-                ),
-                None => self.remove(CHAIN_META, PRUNE_LEFTOVER_KEY.as_bytes()),
-            },
-        }
-        Ok(())
+    fn remove(&mut self, table: &'static str, key: impl Into<Vec<u8>>) {
+        self.set(table, key, None);
     }
 
-    fn put_state_row(&mut self, row: StateRow) {
-        let absent = row.is_absent();
-        match row {
-            StateRow::Account(address, _) if absent => self.remove(ACCOUNTS, address.as_bytes()),
-            StateRow::Account(address, record) => {
-                self.insert(ACCOUNTS, address.as_bytes(), encode_account(&record))
-            }
-            StateRow::AccountPolicyState(address, None) => {
-                self.remove(ACCOUNT_POLICY_STATES, address.as_bytes())
-            }
-            StateRow::AccountPolicyState(address, Some(policy_state)) => self.insert(
-                ACCOUNT_POLICY_STATES,
-                address.as_bytes(),
-                policy_state.encode(),
-            ),
-            StateRow::Watcher(address, _) if absent => {
-                self.remove(WATCHER_HISTORY, address.as_bytes())
-            }
-            StateRow::Watcher(address, watcher) => {
-                self.insert(WATCHER_HISTORY, address.as_bytes(), watcher.encode())
-            }
-            StateRow::DelayedTransfer(key, None) => self.remove(DELAYED_TRANSFERS, &key.to_bytes()),
-            StateRow::DelayedTransfer(key, Some(delayed_transfer)) => self.insert(
-                DELAYED_TRANSFERS,
-                &key.to_bytes(),
-                delayed_transfer.encode(),
-            ),
-            StateRow::DelayedSequence(_) if absent => {
-                self.remove(DELAYED_META, NEXT_SEQUENCE_NUMBER_KEY.as_bytes())
-            }
-            StateRow::DelayedSequence(next_sequence_number) => self.insert(
-                DELAYED_META,
-                NEXT_SEQUENCE_NUMBER_KEY.as_bytes(),
-                next_sequence_number.to_be_bytes().to_vec(),
-            ),
-        }
-    }
-
-    /// What `read` makes of the row of `key`; `None` if there is no such row.
-    fn read<T>(
-        &self,
-        table: &'static str,
-        key: &[u8],
-        read: impl FnOnce(&[u8]) -> T,
-    ) -> Result<Option<T>, rocksdb::Error> {
-        if let Some(changed) = self.changes.get(table).and_then(|rows| rows.get(key)) {
-            return Ok(changed.as_deref().map(read));
-        }
-        let stored = self.storage.try_row(table, key)?;
-        Ok(stored.map(|row| read(&row)))
-    }
-
-    fn has_row(&self, table: &'static str, key: &[u8]) -> Result<bool, rocksdb::Error> {
-        Ok(self.read(table, key, |_| ())?.is_some())
-    }
-
-    fn insert(&mut self, table: &'static str, key: &[u8], row: Vec<u8>) {
-        self.change(table, key, Some(row));
-    }
-
-    fn remove(&mut self, table: &'static str, key: &[u8]) {
-        self.change(table, key, None);
-    }
-
-    fn change(&mut self, table: &'static str, key: &[u8], row: Option<Vec<u8>>) {
-        self.changes
-            .entry(table)
-            .or_default()
-            .insert(key.to_vec(), row);
-    }
-
-    /// Applies every change at once and syncs them to disk. The only place that writes to the
-    /// database. A write of peer scores alone, or of the pruning pass alone, is synced too: the
-    /// sync is what keeps the writes in order, as the pages of an unsynced log may reach the disk
-    /// in any order.
-    fn commit(self) -> Result<(), rocksdb::Error> {
-        let Self { storage, changes } = self;
-        let mut batch = WriteBatch::default();
-        for (table, rows) in changes {
-            let table = storage.table(table);
-            for (key, row) in rows {
-                match row {
-                    Some(row) => batch.put_cf(table, key, row),
-                    None => batch.delete_cf(table, key),
-                }
-            }
-        }
-        let mut options = WriteOptions::default();
-        options.set_sync(true);
-        storage.database.write_opt(batch, &options)
+    fn set(&mut self, table: &'static str, key: impl Into<Vec<u8>>, row: Option<Vec<u8>>) {
+        self.0.entry(table).or_default().insert(key.into(), row);
     }
 }
 
-/// A row as the database holds it: the key bytes and the row bytes.
-type RowBytes = (Box<[u8]>, Box<[u8]>);
-
-/// The bytes of a `tx_blocks` key: a transaction hash, a block hash and a position.
-const TX_BLOCK_KEY_BYTES: usize = 32 + 32 + 4;
-
-fn tx_block_key(tx_hash: TxHash, block_hash: BlockHash, position: u32) -> [u8; TX_BLOCK_KEY_BYTES] {
-    let mut key = [0; TX_BLOCK_KEY_BYTES];
-    key[..32].copy_from_slice(tx_hash.as_bytes());
-    key[32..64].copy_from_slice(block_hash.as_bytes());
-    key[64..].copy_from_slice(&position.to_be_bytes());
-    key
+/// The `tx_blocks` key of a block that lists a transaction at `position`.
+fn tx_block_key(tx_hash: TxHash, block_hash: BlockHash, position: u32) -> Vec<u8> {
+    [
+        tx_hash.as_bytes().as_slice(),
+        block_hash.as_bytes(),
+        &position.to_be_bytes(),
+    ]
+    .concat()
 }
 
 const fn height_key(height: Height) -> [u8; 8] {
@@ -913,12 +848,8 @@ fn check_format(database: &DB, tables: &[String]) -> Result<(), OpenError> {
         let table = database
             .cf_handle(table)
             .expect("the database was opened with these tables");
-        let first_row = database.iterator_cf(table, IteratorMode::Start).next();
-        if first_row
-            .transpose()
-            .map_err(OpenError::Database)?
-            .is_some()
-        {
+        if let Some(first_row) = database.iterator_cf(table, IteratorMode::Start).next() {
+            first_row.map_err(OpenError::Database)?;
             return Err(OpenError::FormatVersion { found: Vec::new() });
         }
     }

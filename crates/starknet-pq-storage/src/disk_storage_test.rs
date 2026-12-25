@@ -3,9 +3,12 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use proptest::prelude::*;
 use starknet_pq_p2p::pruning::prune_plan;
 use starknet_pq_p2p::retention::{BlocksKept, Retention};
-use starknet_pq_p2p::storage::{BlockStatus, BlockTx, MemoryStorage, PruneFloors, WriteOp};
+use starknet_pq_p2p::storage::{
+    BlockStatus, BlockTx, ChainHead, MemoryStorage, PruneFloors, WriteOp,
+};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_p2p::units::Height;
+use starknet_pq_pow::work::Work;
 use tempfile::TempDir;
 
 use super::*;
@@ -19,9 +22,11 @@ use crate::redb_storage::redb_storage_test::{
     prunable_reads, prunable_store, signed_tx, store_block, transaction, writes,
 };
 use crate::rocks_storage::RocksStorage;
+use crate::table_names::MAIN_CHAIN;
 
 on_every_engine! {
     a_write_that_panics_midway_changes_nothing,
+    a_disconnection_from_above_the_last_height_is_refused_and_changes_nothing,
 }
 
 /// The memory storage and one storage of each engine, which take the same writes.
@@ -90,7 +95,8 @@ impl EveryStorage {
 }
 
 /// Ops on the one entry of a payment of `sender` at `nonce`, by name: the ops that read a row
-/// before they change it, in each form that can meet another. Each block is this payment's own.
+/// before they change it, in each form that can meet another, and one that deletes the rows they
+/// read. Each block is this payment's own.
 fn ops_on_one_entry(sender: u8, nonce: u64) -> Vec<(&'static str, WriteOp)> {
     let payment = transaction(sender, nonce);
     let entry = listed_entry(&payment);
@@ -142,11 +148,21 @@ fn ops_on_one_entry(sender: u8, nonce: u64) -> Vec<(&'static str, WriteOp)> {
                 status: BlockStatus::StateInvalid,
             },
         ),
+        (
+            "prune",
+            WriteOp::PruneTxs {
+                block_hash: block(parent_hash, 1, 1).0,
+                first_position: 0,
+                listed: vec![tx_hash],
+                entries: vec![entry],
+                bodies: vec![tx_hash],
+            },
+        ),
     ]
 }
 
 /// Two ops in one write act as the same two in two writes, whatever each finds: every pair of
-/// ops that read what they change, on an entry that is absent, signed or proven before.
+/// [`ops_on_one_entry`], on an entry that is absent, signed or proven before.
 #[test]
 fn an_op_sees_what_the_op_before_it_in_the_same_write_changed() {
     let directory = TempDir::new().unwrap();
@@ -374,4 +390,30 @@ fn a_write_that_panics_midway_changes_nothing<S: TestStorage>() {
     }
     assert_eq!(contents(&on_disk), contents(&in_memory));
     assert_eq!(proven_contents(&on_disk), proven_contents(&in_memory));
+}
+
+/// No block is above the last height, so none was disconnected to leave a head there.
+fn a_disconnection_from_above_the_last_height_is_refused_and_changes_nothing<S: TestStorage>() {
+    let directory = TempDir::new().unwrap();
+    let mut on_disk = open::<S>(&directory);
+    let head_at = |height| ChainHead {
+        hash: BlockHash::default(),
+        height: Height(height),
+        total_work: Work::from(1),
+    };
+    on_disk.write(vec![WriteOp::ConnectHead {
+        head: head_at(u64::MAX),
+    }]);
+    let rows_before = every_row(&on_disk);
+    let refused_op = WriteOp::DisconnectHead {
+        new_head: head_at(u64::MAX),
+    };
+    catch_unwind(AssertUnwindSafe(|| on_disk.write(vec![refused_op]))).unwrap_err();
+    assert_eq!(every_row(&on_disk), rows_before);
+
+    on_disk.write(vec![WriteOp::DisconnectHead {
+        new_head: head_at(u64::MAX - 1),
+    }]);
+    assert_eq!(on_disk.head(), Some(head_at(u64::MAX - 1)));
+    assert_eq!(on_disk.table_rows(MAIN_CHAIN), []);
 }

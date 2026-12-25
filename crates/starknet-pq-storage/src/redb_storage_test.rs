@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use proptest::prelude::*;
-use redb::{DatabaseError, Key, ReadableMultimapTable, StorageError, TableHandle, Value};
+use redb::{DatabaseError, ReadTransaction, ReadableMultimapTable, StorageError};
 use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
 use starknet_pq_ledger_core::transaction::{Transfer, Transfers};
 use starknet_pq_ledger_core::{

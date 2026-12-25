@@ -9,15 +9,18 @@
 //! The trait's reads and writes are infallible. A failure of the file or a row that does not
 //! decode leaves nothing to continue on, so the process is aborted.
 
+use core::borrow::Borrow;
 use core::fmt;
+use core::ops::RangeBounds;
 use std::net::IpAddr;
 use std::path::Path;
 
 use redb::{
-    AccessGuard, Database, Durability, MultimapTableDefinition, ReadOnlyTable, ReadTransaction,
-    ReadableDatabase, ReadableTable, TableDefinition, WriteTransaction,
+    AccessGuard, Database, Durability, Key, MultimapTableDefinition, MultimapTableHandle,
+    ReadOnlyTable, ReadableDatabase, ReadableTable, TableDefinition, TableHandle, Value,
+    WriteTransaction,
 };
-use starknet_pq_ledger_core::encoding::{Decode, DecodeError, Encode, Reader, decode_exact};
+use starknet_pq_ledger_core::encoding::{Decode, DecodeError, Encode, Reader};
 use starknet_pq_ledger_core::transaction::Transaction;
 use starknet_pq_ledger_core::{
     AccountPolicyState, AccountRecord, DELAYED_TRANSFER_KEY_BYTES, DIGEST_BYTES, DelayedTransfer,
@@ -39,8 +42,8 @@ use starknet_pq_pow::aux_pow::AuxPow;
 
 use crate::connect_write_durations::ConnectWriteDurations;
 use crate::disk_storage::{
-    DiskStorage, FORMAT_VERSION, OtherNetwork, TRANSFER_STATUS_KEY_BYTES, decoded, format_marker,
-    or_abort, proven_mark, signatures, transfer_status_key,
+    DiskStorage, FORMAT_VERSION, OtherNetwork, TRANSFER_STATUS_KEY_BYTES, decoded,
+    disconnected_height, format_marker, or_abort, proven_mark, signatures, transfer_status_key,
 };
 use crate::storage_engine::StorageEngine;
 use crate::table_names::{
@@ -130,14 +133,6 @@ impl fmt::Display for OpenError {
 
 impl std::error::Error for OpenError {}
 
-/// Whose format a database file is in, as its `chain_meta` rows say.
-enum StoredFormat {
-    /// This build's: [`FORMAT_VERSION`], or a new file.
-    ThisBuild,
-    /// Another version, `found`.
-    Other { found: Vec<u8> },
-}
-
 /// The tables in a redb database file.
 #[derive(Debug)]
 pub struct RedbStorage {
@@ -155,13 +150,13 @@ impl DiskStorage for RedbStorage {
             .set_cache_size(CACHE_MAX_BYTES)
             .create(path)
             .map_err(OpenError::Database)?;
-        match Self::create_tables(&database).map_err(OpenError::Tables)? {
-            StoredFormat::ThisBuild => Ok(Self {
-                database,
-                connect_write_durations: ConnectWriteDurations::default(),
-            }),
-            StoredFormat::Other { found } => Err(OpenError::FormatVersion { found }),
+        if let Some(found) = Self::create_tables(&database).map_err(OpenError::Tables)? {
+            return Err(OpenError::FormatVersion { found });
         }
+        Ok(Self {
+            database,
+            connect_write_durations: ConnectWriteDurations::default(),
+        })
     }
 
     fn connect_write_durations(&self) -> ConnectWriteDurations {
@@ -169,7 +164,7 @@ impl DiskStorage for RedbStorage {
     }
 
     fn bind_to_network(&mut self, params: &[u8]) -> Result<(), OtherNetwork> {
-        match or_abort("chain_meta", self.try_bind_to_network(params)) {
+        match or_abort(CHAIN_META.name(), self.try_bind_to_network(params)) {
             Some(stored) if stored != params => Err(OtherNetwork { stored }),
             _ => Ok(()),
         }
@@ -194,55 +189,32 @@ impl RedbStorage {
         Ok(stored)
     }
 
-    /// Creates the tables a new file lacks, so that reads never meet a missing table, and
-    /// says whose format the file is in; a new file gets this build's. A file of another
-    /// format is left as it is: nothing is created, migrated or deleted in a file this build
-    /// refuses.
-    fn create_tables(database: &Database) -> Result<StoredFormat, redb::Error> {
+    /// Creates the tables a new file lacks, so that reads never meet a missing table, and gives
+    /// a new file this build's format marker. `None` if the file is in this build's format, or
+    /// else its marker, empty if it has none: a file of another format is left as it is, and
+    /// nothing is created, migrated or deleted in it.
+    fn create_tables(database: &Database) -> Result<Option<Vec<u8>>, redb::Error> {
         let transaction = begin_write(database)?;
         let is_new = transaction.list_tables()?.next().is_none()
             && transaction.list_multimap_tables()?.next().is_none();
         let marker = format_marker(FORMAT_VERSION);
         {
-            let mut meta = transaction.open_table(CHAIN_META)?;
+            let mut chain_meta = transaction.open_table(CHAIN_META)?;
             if is_new {
-                meta.insert(FORMAT_VERSION_KEY, marker.as_slice())?;
+                chain_meta.insert(FORMAT_VERSION_KEY, marker.as_slice())?;
             } else {
-                // Only an empty database may acquire a marker. On refusal the transaction
-                // rolls back, including any table created by open_table.
-                let stored = meta.get(FORMAT_VERSION_KEY)?;
-                let found = stored.as_ref().map_or(&[][..], |row| row.value());
-                if found != marker {
-                    return Ok(StoredFormat::Other {
-                        found: found.to_vec(),
-                    });
+                // Only an empty database may acquire a marker. On refusal the transaction rolls
+                // back, including any table created by open_table.
+                let marker_row = chain_meta.get(FORMAT_VERSION_KEY)?;
+                let stored_marker = marker_row.as_ref().map_or(&[][..], |row| row.value());
+                if stored_marker != marker {
+                    return Ok(Some(stored_marker.to_vec()));
                 }
             }
         }
-        {
-            transaction.open_table(TXS)?;
-            transaction.open_table(HEADERS)?;
-            transaction.open_table(AUX_POWS)?;
-            transaction.open_table(BLOCK_TXS)?;
-            transaction.open_multimap_table(TX_BLOCKS)?;
-            transaction.open_table(MAIN_CHAIN)?;
-            transaction.open_table(ACCOUNTS)?;
-            transaction.open_table(ACCOUNT_POLICY_STATES)?;
-            transaction.open_table(WATCHER_HISTORY)?;
-            transaction.open_table(DELAYED_TRANSFERS)?;
-            transaction.open_table(DELAYED_META)?;
-            transaction.open_table(BLOCK_UNDO)?;
-            transaction.open_table(BLOCK_SIGNER_KEYS)?;
-            transaction.open_table(BLOCK_RELEASES)?;
-            transaction.open_table(TRANSFER_STATUS)?;
-            transaction.open_table(PEER_SCORES)?;
-            transaction.open_table(PROVEN_RANGES)?;
-            transaction.open_table(BLOCK_RECORDS)?;
-            transaction.open_table(CHECKPOINTS)?;
-            transaction.open_table(TX_BODIES)?;
-        }
+        apply_to_transaction(&transaction, Vec::new())?;
         transaction.commit()?;
-        Ok(StoredFormat::ThisBuild)
+        Ok(None)
     }
 
     fn try_write(&self, ops: Vec<WriteOp>) -> Result<(), redb::Error> {
@@ -253,483 +225,46 @@ impl RedbStorage {
             Durability::None
         };
         transaction.set_durability(durability)?;
-        {
-            let mut txs = transaction.open_table(TXS)?;
-            let mut headers = transaction.open_table(HEADERS)?;
-            let mut aux_pows = transaction.open_table(AUX_POWS)?;
-            let mut block_txs = transaction.open_table(BLOCK_TXS)?;
-            let mut tx_blocks = transaction.open_multimap_table(TX_BLOCKS)?;
-            let mut main_chain = transaction.open_table(MAIN_CHAIN)?;
-            let mut accounts = transaction.open_table(ACCOUNTS)?;
-            let mut account_policy_states = transaction.open_table(ACCOUNT_POLICY_STATES)?;
-            let mut watchers = transaction.open_table(WATCHER_HISTORY)?;
-            let mut delayed_transfers = transaction.open_table(DELAYED_TRANSFERS)?;
-            let mut delayed_meta = transaction.open_table(DELAYED_META)?;
-            let mut block_undo = transaction.open_table(BLOCK_UNDO)?;
-            let mut block_signer_keys = transaction.open_table(BLOCK_SIGNER_KEYS)?;
-            let mut block_releases = transaction.open_table(BLOCK_RELEASES)?;
-            let mut transfer_status = transaction.open_table(TRANSFER_STATUS)?;
-            let mut peer_scores = transaction.open_table(PEER_SCORES)?;
-            let mut chain_meta = transaction.open_table(CHAIN_META)?;
-            let mut tx_bodies = transaction.open_table(TX_BODIES)?;
-            let mut proven_ranges = transaction.open_table(PROVEN_RANGES)?;
-            let mut block_records = transaction.open_table(BLOCK_RECORDS)?;
-            let mut checkpoints = transaction.open_table(CHECKPOINTS)?;
-            for op in ops {
-                match op {
-                    WriteOp::PutTx {
-                        transaction,
-                        tx_hash,
-                    } => {
-                        let (entry, body, authorization) =
-                            StoredAuthorization::from_transaction(tx_hash, transaction);
-                        let key = entry.storage_key();
-                        if txs
-                            .get(&key)?
-                            .is_none_or(|row| proven_mark(row.value()).is_some())
-                        {
-                            if tx_bodies.get(tx_hash.as_bytes())?.is_none() {
-                                tx_bodies.insert(tx_hash.as_bytes(), body.encode().as_slice())?;
-                            }
-                            txs.insert(&key, encode_authorization(&authorization).as_slice())?;
-                        }
-                    }
-                    WriteOp::MarkProven { entry, after } => {
-                        let key = entry.storage_key();
-                        let mark = txs
-                            .get(&key)?
-                            .map(|row| proven_mark(row.value()))
-                            .expect("a covered entry is stored with its block");
-                        if mark.is_none() {
-                            let mark = StoredAuthorization::Proven(after);
-                            txs.insert(&key, encode_authorization(&mark).as_slice())?;
-                        }
-                    }
-                    WriteOp::PutBlock {
-                        block_hash,
-                        stored,
-                        aux_pow,
-                        transactions,
-                    } => {
-                        let mut tx_list = Vec::with_capacity(transactions.len());
-                        for (index, transaction) in transactions.into_iter().enumerate() {
-                            let (entry, copy) = transaction.into_parts();
-                            let key = entry.storage_key();
-                            let hash = entry.tx_hash.as_bytes();
-                            if let Some((body, authorization)) = copy {
-                                if tx_bodies.get(hash)?.is_none() {
-                                    tx_bodies.insert(hash, body.encode().as_slice())?;
-                                }
-                                if txs.get(&key)?.is_none() {
-                                    txs.insert(
-                                        &key,
-                                        encode_authorization(&authorization).as_slice(),
-                                    )?;
-                                }
-                            } else {
-                                assert!(
-                                    tx_bodies.get(hash)?.is_some() && txs.get(&key)?.is_some(),
-                                    "a block must supply each body and entry it does not reuse"
-                                );
-                            }
-                            let position =
-                                u32::try_from(index).expect("the block transaction count fits u32");
-                            tx_blocks.insert(hash, (block_hash.as_bytes(), position))?;
-                            tx_list.push(entry);
-                        }
-                        if let Some(aux_pow) = aux_pow {
-                            aux_pows.insert(block_hash.as_bytes(), aux_pow.encode().as_slice())?;
-                        }
-                        headers.insert(
-                            block_hash.as_bytes(),
-                            encode_stored_header(&stored).as_slice(),
-                        )?;
-                        block_txs
-                            .insert(block_hash.as_bytes(), encode_tx_list(&tx_list).as_slice())?;
-                    }
-                    WriteOp::SetBlockStatus { block_hash, status } => {
-                        let stored = headers
-                            .get(block_hash.as_bytes())?
-                            .map(|row| decoded("headers", row.value(), decode_stored_header));
-                        if let Some(stored) = stored {
-                            let stored = StoredHeader { status, ..stored };
-                            headers.insert(
-                                block_hash.as_bytes(),
-                                encode_stored_header(&stored).as_slice(),
-                            )?;
-                        }
-                    }
-                    WriteOp::ConnectHead { head } => {
-                        main_chain.insert(head.height.0, head.hash.as_bytes())?;
-                        chain_meta.insert(HEAD_KEY, encode_chain_head(&head).as_slice())?;
-                    }
-                    WriteOp::DisconnectHead { new_head } => {
-                        main_chain.remove(new_head.height.0 + 1)?;
-                        chain_meta.insert(HEAD_KEY, encode_chain_head(&new_head).as_slice())?;
-                    }
-                    WriteOp::PutStateRow(row) => {
-                        let absent = row.is_absent();
-                        match row {
-                            StateRow::Account(address, _) if absent => {
-                                accounts.remove(address.as_bytes())?;
-                            }
-                            StateRow::Account(address, record) => {
-                                accounts.insert(
-                                    address.as_bytes(),
-                                    encode_account(&record).as_slice(),
-                                )?;
-                            }
-                            StateRow::AccountPolicyState(address, None) => {
-                                account_policy_states.remove(address.as_bytes())?;
-                            }
-                            StateRow::AccountPolicyState(address, Some(policy_state)) => {
-                                account_policy_states
-                                    .insert(address.as_bytes(), policy_state.encode().as_slice())?;
-                            }
-                            StateRow::Watcher(address, _) if absent => {
-                                watchers.remove(address.as_bytes())?;
-                            }
-                            StateRow::Watcher(address, watcher) => {
-                                watchers.insert(address.as_bytes(), watcher.encode().as_slice())?;
-                            }
-                            StateRow::DelayedTransfer(key, None) => {
-                                delayed_transfers.remove(&key.to_bytes())?;
-                            }
-                            StateRow::DelayedTransfer(key, Some(delayed_transfer)) => {
-                                delayed_transfers.insert(
-                                    &key.to_bytes(),
-                                    delayed_transfer.encode().as_slice(),
-                                )?;
-                            }
-                            StateRow::DelayedSequence(_) if absent => {
-                                delayed_meta.remove(NEXT_SEQUENCE_NUMBER_KEY)?;
-                            }
-                            StateRow::DelayedSequence(next_sequence_number) => {
-                                delayed_meta
-                                    .insert(NEXT_SEQUENCE_NUMBER_KEY, next_sequence_number)?;
-                            }
-                        }
-                    }
-                    WriteOp::PutBlockUndo { block_hash, undo } => {
-                        block_undo
-                            .insert(block_hash.as_bytes(), encode_block_undo(&undo).as_slice())?;
-                    }
-                    WriteOp::DeleteBlockUndo { block_hash } => {
-                        block_undo.remove(block_hash.as_bytes())?;
-                    }
-                    WriteOp::PutBlockSignerKeys {
-                        block_hash,
-                        signer_keys,
-                    } => {
-                        block_signer_keys.insert(
-                            block_hash.as_bytes(),
-                            encode_block_signer_keys(&signer_keys).as_slice(),
-                        )?;
-                    }
-                    WriteOp::DeleteBlockSignerKeys { block_hash } => {
-                        block_signer_keys.remove(block_hash.as_bytes())?;
-                    }
-                    WriteOp::PutBlockReleases {
-                        block_hash,
-                        releases,
-                    } => {
-                        block_releases.insert(
-                            block_hash.as_bytes(),
-                            encode_block_releases(&releases).as_slice(),
-                        )?;
-                    }
-                    WriteOp::DeleteBlockReleases { block_hash } => {
-                        block_releases.remove(block_hash.as_bytes())?;
-                    }
-                    WriteOp::PutTransferStatus {
-                        tx_hash,
-                        block_hash,
-                        entry,
-                    } => {
-                        transfer_status.insert(
-                            &transfer_status_key(tx_hash, block_hash),
-                            entry.encode().as_slice(),
-                        )?;
-                    }
-                    WriteOp::DeleteTransferStatus {
-                        tx_hash,
-                        block_hash,
-                    } => {
-                        transfer_status.remove(&transfer_status_key(tx_hash, block_hash))?;
-                    }
-                    WriteOp::PutScore { ip, score } => {
-                        peer_scores.insert(score_key(ip).as_str(), score)?;
-                    }
-                    WriteOp::DeleteScore { ip } => {
-                        peer_scores.remove(score_key(ip).as_str())?;
-                    }
-                    WriteOp::PutProvenRange { range } => {
-                        proven_ranges.insert(range.after.as_bytes(), range.encode().as_slice())?;
-                    }
-                    WriteOp::DeleteProvenRange { after } => {
-                        proven_ranges.remove(after.as_bytes())?;
-                    }
-                    WriteOp::PutBlockRecords {
-                        block_hash,
-                        records,
-                    } => {
-                        block_records.insert(
-                            block_hash.as_bytes(),
-                            encode_block_records(&records).as_slice(),
-                        )?;
-                    }
-                    WriteOp::DeleteBlockRecords { block_hash } => {
-                        block_records.remove(block_hash.as_bytes())?;
-                    }
-                    WriteOp::PutCheckpoint { chain_proof } => {
-                        checkpoints
-                            .insert(chain_proof.last_height.0, chain_proof.encode().as_slice())?;
-                    }
-                    WriteOp::DeleteCheckpoint { last_height } => {
-                        checkpoints.remove(last_height.0)?;
-                    }
-                    WriteOp::PutChainProof { chain_proof } => {
-                        chain_meta
-                            .insert(LATEST_CHAIN_PROOF_KEY, chain_proof.encode().as_slice())?;
-                    }
-                    WriteOp::DeleteChainProof => {
-                        chain_meta.remove(LATEST_CHAIN_PROOF_KEY)?;
-                    }
-                    WriteOp::PruneBlock {
-                        block_hash,
-                        undo,
-                        list,
-                    } => {
-                        // A row that is not there is skipped: `remove` of one changes nothing.
-                        if undo {
-                            block_undo.remove(block_hash.as_bytes())?;
-                        }
-                        if list {
-                            block_txs.remove(block_hash.as_bytes())?;
-                        }
-                    }
-                    WriteOp::PruneTxs {
-                        block_hash,
-                        first_position,
-                        listed,
-                        entries,
-                        bodies,
-                    } => {
-                        // A row that is not there is skipped, as above.
-                        for (position, tx_hash) in (first_position..).zip(listed) {
-                            tx_blocks
-                                .remove(tx_hash.as_bytes(), (block_hash.as_bytes(), position))?;
-                        }
-                        for entry in entries {
-                            txs.remove(&entry.storage_key())?;
-                        }
-                        for tx_hash in bodies {
-                            tx_bodies.remove(tx_hash.as_bytes())?;
-                        }
-                    }
-                    WriteOp::SetPruneFloors { floors } => {
-                        chain_meta
-                            .insert(PRUNE_FLOORS_KEY, encode_prune_floors(floors).as_slice())?;
-                    }
-                    WriteOp::SetPruneLeftover { leftover } => match leftover {
-                        Some(leftover) => {
-                            chain_meta.insert(
-                                PRUNE_LEFTOVER_KEY,
-                                encode_prune_leftover(&leftover).as_slice(),
-                            )?;
-                        }
-                        None => {
-                            chain_meta.remove(PRUNE_LEFTOVER_KEY)?;
-                        }
-                    },
-                }
-            }
-        }
+        apply_to_transaction(&transaction, ops)?;
         transaction.commit()?;
         Ok(())
     }
 
-    /// The row of `key` in a table of encoded rows, decoded.
-    fn row<T, E: From<DecodeError> + fmt::Display>(
-        &self,
-        table: TableDefinition<'_, HashKey, &[u8]>,
-        name: &'static str,
-        key: &[u8; 32],
-        decode: impl FnOnce(&mut Reader<'_>) -> Result<T, E>,
-    ) -> Option<T> {
-        or_abort(name, self.try_row(table, key)).map(|bytes| decoded(name, &bytes, decode))
+    /// `table` in a snapshot of its own.
+    fn table<K: Key, V: Value>(&self, table: TableDefinition<'_, K, V>) -> ReadOnlyTable<K, V> {
+        let read = or_abort(table.name(), self.database.begin_read());
+        or_abort(table.name(), read.open_table(table))
     }
 
-    fn try_row(
+    /// The row of `key` in a table of encoded rows, decoded.
+    fn row<'key, K: Key, T, E: From<DecodeError> + fmt::Display>(
         &self,
-        table: TableDefinition<'_, HashKey, &[u8]>,
-        key: &[u8; 32],
-    ) -> Result<Option<Vec<u8>>, redb::Error> {
-        let table = self.database.begin_read()?.open_table(table)?;
-        Ok(table.get(key)?.map(|row| row.value().to_vec()))
+        table: TableDefinition<'_, K, &'static [u8]>,
+        key: impl Borrow<K::SelfType<'key>>,
+        decode: impl FnOnce(&mut Reader<'_>) -> Result<T, E>,
+    ) -> Option<T> {
+        stored_row(&self.table(table), key).map(|row| decoded(table.name(), row.value(), decode))
     }
 
     /// Both sides of the transaction lookup from one snapshot.
     fn transaction_tables(&self) -> (EntryTable, BodyTable) {
-        let read = or_abort("txs", self.database.begin_read());
+        let read = or_abort(TXS.name(), self.database.begin_read());
         (
-            or_abort("txs", read.open_table(TXS)),
-            or_abort("tx_bodies", read.open_table(TX_BODIES)),
+            or_abort(TXS.name(), read.open_table(TXS)),
+            or_abort(TX_BODIES.name(), read.open_table(TX_BODIES)),
         )
-    }
-
-    /// Keep the guard for the caller so an entry check need not copy signature bytes.
-    fn entry(&self, entry: &TxListEntry) -> Option<AccessGuard<'static, &'static [u8]>> {
-        let read = or_abort("txs", self.database.begin_read());
-        let txs = or_abort("txs", read.open_table(TXS));
-        or_abort("txs", txs.get(&entry.storage_key()))
-    }
-
-    /// The first row of `delayed_transfers` whose key is `from` or after it, as its bytes.
-    fn try_first_delayed_transfer(
-        &self,
-        from: DelayedTransferKey,
-    ) -> Result<Option<DelayedTransferRowBytes>, redb::Error> {
-        let table = self.database.begin_read()?.open_table(DELAYED_TRANSFERS)?;
-        // The table is ordered by its key bytes, which order as the keys do.
-        let mut rows = table.range::<&[u8; DELAYED_TRANSFER_KEY_BYTES]>(&from.to_bytes()..)?;
-        Ok(match rows.next() {
-            None => None,
-            Some(row) => {
-                let (key, delayed_transfer) = row?;
-                Some((*key.value(), delayed_transfer.value().to_vec()))
-            }
-        })
-    }
-
-    fn try_next_delayed_sequence_number(&self) -> Result<Option<u64>, redb::Error> {
-        let table = self.database.begin_read()?.open_table(DELAYED_META)?;
-        Ok(table.get(NEXT_SEQUENCE_NUMBER_KEY)?.map(|row| row.value()))
-    }
-
-    /// The body of each of `tx_hashes` in one read transaction.
-    fn try_map_bodies<T>(
-        read: &ReadTransaction,
-        tx_hashes: &[TxHash],
-        map: impl Fn(TxHash, TxBody) -> T,
-    ) -> Result<Vec<Option<T>>, redb::Error> {
-        let tx_bodies = read.open_table(TX_BODIES)?;
-        let mut bodies = Vec::with_capacity(tx_hashes.len());
-        for &tx_hash in tx_hashes {
-            let body = tx_bodies
-                .get(tx_hash.as_bytes())?
-                .map(|row| or_abort("tx_bodies", decode_exact(row.value())));
-            bodies.push(body.map(|body| map(tx_hash, body)));
-        }
-        Ok(bodies)
-    }
-
-    fn try_headers(&self) -> Result<Vec<(BlockHash, StoredHeader)>, redb::Error> {
-        let table = self.database.begin_read()?.open_table(HEADERS)?;
-        let mut rows = Vec::new();
-        for row in table.iter()? {
-            let (block_hash, stored) = row?;
-            rows.push((
-                BlockHash::from(*block_hash.value()),
-                decoded("headers", stored.value(), decode_stored_header),
-            ));
-        }
-        Ok(rows)
-    }
-
-    /// Each entry of `transfer_status` of `tx_hash`, with its block's hash and its bytes, in
-    /// the order of the hashes.
-    fn try_transfer_status(
-        &self,
-        tx_hash: TxHash,
-    ) -> Result<Vec<(BlockHash, Vec<u8>)>, redb::Error> {
-        let table = self.database.begin_read()?.open_table(TRANSFER_STATUS)?;
-        let first = transfer_status_key(tx_hash, BlockHash::from([0; 32]));
-        let last = transfer_status_key(tx_hash, BlockHash::from([0xff; 32]));
-        let mut entries = Vec::new();
-        for row in table.range::<&[u8; TRANSFER_STATUS_KEY_BYTES]>(&first..=&last)? {
-            let (key, entry) = row?;
-            let (_, block_hash) = key.value().split_at(32);
-            let block_hash: [u8; 32] = block_hash
-                .try_into()
-                .expect("a key of 64 bytes ends with a block hash of 32");
-            entries.push((BlockHash::from(block_hash), entry.value().to_vec()));
-        }
-        Ok(entries)
-    }
-
-    fn try_blocks_including(&self, tx_hash: TxHash) -> Result<Vec<(BlockHash, u32)>, redb::Error> {
-        let table = self.database.begin_read()?.open_multimap_table(TX_BLOCKS)?;
-        let mut blocks = Vec::new();
-        for inclusion in table.get(tx_hash.as_bytes())? {
-            let inclusion = inclusion?;
-            let (hash, position) = inclusion.value();
-            blocks.push((BlockHash::from(*hash), position));
-        }
-        Ok(blocks)
-    }
-
-    fn try_main_chain_at(&self, height: Height) -> Result<Option<BlockHash>, redb::Error> {
-        let table = self.database.begin_read()?.open_table(MAIN_CHAIN)?;
-        Ok(table
-            .get(height.0)?
-            .map(|row| BlockHash::from(*row.value())))
-    }
-
-    fn try_head(&self) -> Result<Option<Vec<u8>>, redb::Error> {
-        let table = self.database.begin_read()?.open_table(CHAIN_META)?;
-        Ok(table.get(HEAD_KEY)?.map(|row| row.value().to_vec()))
-    }
-
-    fn try_checkpoint(&self, last_height: Height) -> Result<Option<Vec<u8>>, redb::Error> {
-        let table = self.database.begin_read()?.open_table(CHECKPOINTS)?;
-        Ok(table.get(last_height.0)?.map(|row| row.value().to_vec()))
-    }
-
-    fn try_checkpoint_heights(&self) -> Result<Vec<Height>, redb::Error> {
-        let table = self.database.begin_read()?.open_table(CHECKPOINTS)?;
-        let mut heights = Vec::new();
-        // The table is ordered by its key, the height.
-        for row in table.iter()? {
-            heights.push(Height(row?.0.value()));
-        }
-        Ok(heights)
-    }
-
-    /// The `chain_meta` row at `key`.
-    fn try_chain_meta_row(&self, key: &str) -> Result<Option<Vec<u8>>, redb::Error> {
-        let table = self.database.begin_read()?.open_table(CHAIN_META)?;
-        Ok(table.get(key)?.map(|row| row.value().to_vec()))
-    }
-
-    fn try_latest_chain_proof(&self) -> Result<Option<Vec<u8>>, redb::Error> {
-        let table = self.database.begin_read()?.open_table(CHAIN_META)?;
-        Ok(table
-            .get(LATEST_CHAIN_PROOF_KEY)?
-            .map(|row| row.value().to_vec()))
-    }
-
-    fn try_peer_scores(&self) -> Result<Vec<(String, u8)>, redb::Error> {
-        let table = self.database.begin_read()?.open_table(PEER_SCORES)?;
-        let mut scores = Vec::new();
-        for row in table.iter()? {
-            let (ip, score) = row?;
-            scores.push((ip.value().to_owned(), score.value()));
-        }
-        Ok(scores)
     }
 }
 
 impl StateStorage for RedbStorage {
     fn account(&self, address: Address) -> AccountRecord {
-        self.row(ACCOUNTS, "accounts", address.as_bytes(), decode_account)
+        self.row(ACCOUNTS, address.as_bytes(), decode_account)
             .unwrap_or_default()
     }
 
     fn account_policy_state(&self, address: Address) -> Option<AccountPolicyState> {
         self.row(
             ACCOUNT_POLICY_STATES,
-            "account_policy_states",
             address.as_bytes(),
             AccountPolicyState::decode_from,
         )
@@ -738,7 +273,6 @@ impl StateStorage for RedbStorage {
     fn watcher(&self, address: Address) -> WatcherState {
         self.row(
             WATCHER_HISTORY,
-            "watcher_history",
             address.as_bytes(),
             WatcherState::decode_from,
         )
@@ -749,18 +283,24 @@ impl StateStorage for RedbStorage {
         &self,
         from: DelayedTransferKey,
     ) -> Option<(DelayedTransferKey, DelayedTransfer)> {
-        or_abort("delayed_transfers", self.try_first_delayed_transfer(from)).map(|(key, row)| {
-            (
-                DelayedTransferKey::from_bytes(key),
-                decoded("delayed_transfers", &row, DelayedTransfer::decode_from),
-            )
-        })
+        let table = self.table(DELAYED_TRANSFERS);
+        // The table is ordered by its key bytes, which order as the keys do.
+        let (key, row) = rows(table, &from.to_bytes()..).next()?;
+        Some((
+            DelayedTransferKey::from_bytes(*key.value()),
+            decoded(
+                DELAYED_TRANSFERS.name(),
+                row.value(),
+                DelayedTransfer::decode_from,
+            ),
+        ))
     }
 
     fn next_delayed_sequence_number(&self) -> u64 {
         // The counter with no row is 0, where it starts: that is the rule, and no substitute
         // for a missing value.
-        or_abort("delayed_meta", self.try_next_delayed_sequence_number()).unwrap_or(0)
+        stored_row(&self.table(DELAYED_META), NEXT_SEQUENCE_NUMBER_KEY)
+            .map_or(0, |next_sequence_number| next_sequence_number.value())
     }
 }
 
@@ -775,14 +315,8 @@ impl Storage for RedbStorage {
     fn tx(&self, tx_hash: TxHash) -> Option<Transaction> {
         let (txs, bodies) = self.transaction_tables();
         let keys = TxListEntry::storage_keys(tx_hash);
-        let mut rows = or_abort(
-            "txs",
-            txs.range::<&[u8; 2 * DIGEST_BYTES]>(keys.start()..=keys.end()),
-        );
-        let authorization = rows.find_map(|row| {
-            let (_, bytes) = or_abort("txs", row);
-            signatures(bytes.value())
-        })?;
+        let authorization = rows(txs, keys.start()..=keys.end())
+            .find_map(|(_, authorization)| signatures(authorization.value()))?;
         Some(Transaction {
             body: required_body(&bodies, tx_hash),
             authorization,
@@ -791,26 +325,21 @@ impl Storage for RedbStorage {
 
     fn listed_tx(&self, entry: &TxListEntry) -> Option<Transaction> {
         let (txs, bodies) = self.transaction_tables();
-        let row = or_abort("txs", txs.get(&entry.storage_key()))?;
+        let row = stored_row(&txs, &entry.storage_key())?;
         signed_copy(&bodies, entry.tx_hash, row.value())
     }
 
     fn tx_body(&self, tx_hash: TxHash) -> Option<TxBody> {
-        self.row(
-            TX_BODIES,
-            "tx_bodies",
-            tx_hash.as_bytes(),
-            TxBody::decode_from,
-        )
+        stored_body(&self.table(TX_BODIES), tx_hash)
     }
 
     /// One read transaction for all of `tx_hashes`.
     fn tx_bodies(&self, tx_hashes: &[TxHash]) -> Vec<Option<TxBody>> {
-        let read = or_abort("reading bodies", self.database.begin_read());
-        or_abort(
-            "tx_bodies",
-            Self::try_map_bodies(&read, tx_hashes, |_, body| body),
-        )
+        let bodies = self.table(TX_BODIES);
+        tx_hashes
+            .iter()
+            .map(|&tx_hash| stored_body(&bodies, tx_hash))
+            .collect()
     }
 
     fn block_bodies(
@@ -819,46 +348,45 @@ impl Storage for RedbStorage {
         canonical: Option<BlockHash>,
     ) -> Vec<Option<BlockBody>> {
         let read = or_abort("reading block bodies", self.database.begin_read());
+        let bodies = or_abort(TX_BODIES.name(), read.open_table(TX_BODIES));
         let status =
-            canonical.map(|_| or_abort("transfer_status", read.open_table(TRANSFER_STATUS)));
-        let bodies = Self::try_map_bodies(&read, tx_hashes, |tx_hash, body| {
-            BlockBody::new(body, canonical, |hash| {
-                let table = status
-                    .as_ref()
-                    .expect("canonical read opens transfer_status");
-                let key = transfer_status_key(tx_hash, hash);
-                or_abort("transfer_status", table.get(&key)).is_some_and(|row| {
-                    matches!(
+            canonical.map(|_| or_abort(TRANSFER_STATUS.name(), read.open_table(TRANSFER_STATUS)));
+        tx_hashes
+            .iter()
+            .map(|&tx_hash| {
+                let body = stored_body(&bodies, tx_hash)?;
+                Some(BlockBody::new(body, canonical, |block_hash| {
+                    let status = status
+                        .as_ref()
+                        .expect("canonical read opens transfer_status");
+                    let key = transfer_status_key(tx_hash, block_hash);
+                    let entry = stored_row(status, &key).map(|row| {
                         decoded(
-                            "transfer_status",
+                            TRANSFER_STATUS.name(),
                             row.value(),
-                            TransferStatusEntry::decode_from
-                        ),
-                        TransferStatusEntry::Requested { .. }
-                    )
-                })
+                            TransferStatusEntry::decode_from,
+                        )
+                    });
+                    matches!(entry, Some(TransferStatusEntry::Requested { .. }))
+                }))
             })
-        });
-        or_abort("tx_bodies", bodies)
+            .collect()
     }
 
     fn has_tx(&self, tx_hash: TxHash) -> bool {
-        let read = or_abort("tx_bodies", self.database.begin_read());
-        let bodies = or_abort("tx_bodies", read.open_table(TX_BODIES));
-        or_abort("tx_bodies", bodies.get(tx_hash.as_bytes())).is_some()
+        stored_row(&self.table(TX_BODIES), tx_hash.as_bytes()).is_some()
     }
 
     fn has_entry(&self, entry: &TxListEntry) -> bool {
-        self.entry(entry).is_some()
+        stored_row(&self.table(TXS), &entry.storage_key()).is_some()
     }
 
     fn proven_by(&self, entry: &TxListEntry) -> Option<BlockHash> {
-        proven_mark(self.entry(entry)?.value())
+        proven_mark(stored_row(&self.table(TXS), &entry.storage_key())?.value())
     }
 
     fn required_proof(&self, entry: &TxListEntry) -> Option<BlockHash> {
-        let row = self
-            .entry(entry)
+        let row = stored_row(&self.table(TXS), &entry.storage_key())
             .expect("a stored block has every listed entry");
         proven_mark(row.value())
     }
@@ -869,7 +397,7 @@ impl Storage for RedbStorage {
         entries
             .iter()
             .map(|entry| {
-                or_abort("txs", txs.get(&entry.storage_key()))?;
+                stored_row(&txs, &entry.storage_key())?;
                 Some(required_body(&bodies, entry.tx_hash))
             })
             .collect()
@@ -890,152 +418,132 @@ impl Storage for RedbStorage {
     }
 
     fn header(&self, block_hash: BlockHash) -> Option<StoredHeader> {
-        self.row(
-            HEADERS,
-            "headers",
-            block_hash.as_bytes(),
-            decode_stored_header,
-        )
+        self.row(HEADERS, block_hash.as_bytes(), decode_stored_header)
     }
 
     fn aux_pow(&self, block_hash: BlockHash) -> Option<AuxPow> {
-        self.row(
-            AUX_POWS,
-            "aux_pows",
-            block_hash.as_bytes(),
-            AuxPow::decode_from,
-        )
+        self.row(AUX_POWS, block_hash.as_bytes(), AuxPow::decode_from)
     }
 
     fn headers(&self) -> Vec<(BlockHash, StoredHeader)> {
-        or_abort("headers", self.try_headers())
+        rows(self.table(HEADERS), ..)
+            .map(|(block_hash, stored)| {
+                (
+                    BlockHash::from(*block_hash.value()),
+                    decoded(HEADERS.name(), stored.value(), decode_stored_header),
+                )
+            })
+            .collect()
     }
 
     fn block_txs(&self, block_hash: BlockHash) -> Option<Vec<TxListEntry>> {
-        self.row(
-            BLOCK_TXS,
-            "block_txs",
-            block_hash.as_bytes(),
-            decode_tx_list,
-        )
+        self.row(BLOCK_TXS, block_hash.as_bytes(), decode_tx_list)
     }
 
     fn blocks_including(&self, tx_hash: TxHash) -> Vec<(BlockHash, u32)> {
-        or_abort("tx_blocks", self.try_blocks_including(tx_hash))
+        let read = or_abort(TX_BLOCKS.name(), self.database.begin_read());
+        let table = or_abort(TX_BLOCKS.name(), read.open_multimap_table(TX_BLOCKS));
+        or_abort(TX_BLOCKS.name(), table.get(tx_hash.as_bytes()))
+            .map(|inclusion| {
+                let inclusion = or_abort(TX_BLOCKS.name(), inclusion);
+                let (block_hash, position) = inclusion.value();
+                (BlockHash::from(*block_hash), position)
+            })
+            .collect()
     }
 
     fn main_chain(&self) -> impl Iterator<Item = (Height, BlockHash)> {
-        let read = or_abort("main_chain", self.database.begin_read());
-        let table = or_abort("main_chain", read.open_table(MAIN_CHAIN));
-        or_abort("main_chain", table.range::<u64>(..)).map(|row| {
-            let (height, hash) = or_abort("main_chain", row);
-            (Height(height.value()), BlockHash::from(*hash.value()))
-        })
+        rows(self.table(MAIN_CHAIN), ..)
+            .map(|(height, hash)| (Height(height.value()), BlockHash::from(*hash.value())))
     }
 
     fn main_chain_at(&self, height: Height) -> Option<BlockHash> {
-        or_abort("main_chain", self.try_main_chain_at(height))
+        stored_row(&self.table(MAIN_CHAIN), height.0).map(|hash| BlockHash::from(*hash.value()))
     }
 
     fn head(&self) -> Option<ChainHead> {
-        or_abort("chain_meta", self.try_head())
-            .map(|bytes| decoded("chain_meta", &bytes, decode_chain_head))
+        self.row(CHAIN_META, HEAD_KEY, decode_chain_head)
     }
 
     fn block_undo(&self, block_hash: BlockHash) -> Option<BlockUndo> {
-        self.row(
-            BLOCK_UNDO,
-            "block_undo",
-            block_hash.as_bytes(),
-            decode_block_undo,
-        )
+        self.row(BLOCK_UNDO, block_hash.as_bytes(), decode_block_undo)
     }
 
     fn block_signer_keys(&self, block_hash: BlockHash) -> Option<Vec<SignerKeys>> {
         self.row(
             BLOCK_SIGNER_KEYS,
-            "block_signer_keys",
             block_hash.as_bytes(),
             decode_block_signer_keys,
         )
     }
 
     fn block_releases(&self, block_hash: BlockHash) -> Option<Vec<ReleaseListEntry>> {
-        self.row(
-            BLOCK_RELEASES,
-            "block_releases",
-            block_hash.as_bytes(),
-            decode_block_releases,
-        )
+        self.row(BLOCK_RELEASES, block_hash.as_bytes(), decode_block_releases)
     }
 
     fn transfer_status(&self, tx_hash: TxHash) -> Vec<(BlockHash, TransferStatusEntry)> {
-        or_abort("transfer_status", self.try_transfer_status(tx_hash))
-            .into_iter()
-            .map(|(block_hash, bytes)| {
+        let first = transfer_status_key(tx_hash, BlockHash::from([0; 32]));
+        let last = transfer_status_key(tx_hash, BlockHash::from([0xff; 32]));
+        rows(self.table(TRANSFER_STATUS), &first..=&last)
+            .map(|(key, entry)| {
+                let block_hash = key
+                    .value()
+                    .last_chunk::<32>()
+                    .expect("a key of 64 bytes ends with a block hash of 32");
                 (
-                    block_hash,
-                    decoded("transfer_status", &bytes, TransferStatusEntry::decode_from),
+                    BlockHash::from(*block_hash),
+                    decoded(
+                        TRANSFER_STATUS.name(),
+                        entry.value(),
+                        TransferStatusEntry::decode_from,
+                    ),
                 )
             })
             .collect()
     }
 
     fn peer_scores(&self) -> Vec<(IpAddr, u8)> {
-        or_abort("peer_scores", self.try_peer_scores())
-            .into_iter()
-            .map(|(ip, score)| (or_abort("peer_scores", ip.parse()), score))
+        rows(self.table(PEER_SCORES), ..)
+            .map(|(ip, score)| {
+                let ip = or_abort(PEER_SCORES.name(), ip.value().parse());
+                (ip, score.value())
+            })
             .collect()
     }
 
     fn proven_range(&self, after: BlockHash) -> Option<ProvenRange> {
-        self.row(
-            PROVEN_RANGES,
-            "proven_ranges",
-            after.as_bytes(),
-            ProvenRange::decode_from,
-        )
+        self.row(PROVEN_RANGES, after.as_bytes(), ProvenRange::decode_from)
     }
 
     fn block_records(&self, block_hash: BlockHash) -> Option<Vec<AuthorizationRecord>> {
-        self.row(
-            BLOCK_RECORDS,
-            "block_records",
-            block_hash.as_bytes(),
-            decode_block_records,
-        )
+        self.row(BLOCK_RECORDS, block_hash.as_bytes(), decode_block_records)
     }
 
     fn checkpoint(&self, last_height: Height) -> Option<ChainProof> {
-        or_abort("checkpoints", self.try_checkpoint(last_height))
-            .map(|bytes| or_abort("checkpoints", decode_exact(&bytes)))
+        self.row(CHECKPOINTS, last_height.0, ChainProof::decode_from)
     }
 
     fn checkpoint_heights(&self) -> Vec<Height> {
-        or_abort("checkpoints", self.try_checkpoint_heights())
+        rows(self.table(CHECKPOINTS), ..)
+            .map(|(height, _)| Height(height.value()))
+            .collect()
     }
 
     fn prune_floors(&self) -> PruneFloors {
         // No row is the start, where a node that never pruned is: that is the rule, and no
         // substitute for a missing value.
-        or_abort("chain_meta", self.try_chain_meta_row(PRUNE_FLOORS_KEY))
-            .map(|bytes| decoded("chain_meta", &bytes, decode_prune_floors))
+        self.row(CHAIN_META, PRUNE_FLOORS_KEY, decode_prune_floors)
             .unwrap_or_default()
     }
 
     fn prune_leftover(&self) -> Option<PruneLeftover> {
-        or_abort("chain_meta", self.try_chain_meta_row(PRUNE_LEFTOVER_KEY))
-            .map(|bytes| decoded("chain_meta", &bytes, decode_prune_leftover))
+        self.row(CHAIN_META, PRUNE_LEFTOVER_KEY, decode_prune_leftover)
     }
 
     fn chain_proof(&self) -> Option<ChainProof> {
-        or_abort("chain_meta", self.try_latest_chain_proof())
-            .map(|bytes| or_abort("chain_meta", decode_exact(&bytes)))
+        self.row(CHAIN_META, LATEST_CHAIN_PROOF_KEY, ChainProof::decode_from)
     }
 }
-
-/// A row of `delayed_transfers` as the file holds it: the key bytes and the row bytes.
-type DelayedTransferRowBytes = ([u8; DELAYED_TRANSFER_KEY_BYTES], Vec<u8>);
 
 /// Starts a write whose commit, if synced, also saves which pages of the file are in use. Without
 /// that, an open after a crash reads the whole file, however large, to work it out again.
@@ -1045,16 +553,318 @@ fn begin_write(database: &Database) -> Result<WriteTransaction, redb::Error> {
     Ok(transaction)
 }
 
+/// Applies `ops` in order to `write_transaction`, which the caller commits. Opening a table creates
+/// it if the file lacks it, so this creates every table, also for no ops.
+fn apply_to_transaction(
+    write_transaction: &WriteTransaction,
+    ops: Vec<WriteOp>,
+) -> Result<(), redb::Error> {
+    let mut txs = write_transaction.open_table(TXS)?;
+    let mut headers = write_transaction.open_table(HEADERS)?;
+    let mut aux_pows = write_transaction.open_table(AUX_POWS)?;
+    let mut block_txs = write_transaction.open_table(BLOCK_TXS)?;
+    let mut tx_blocks = write_transaction.open_multimap_table(TX_BLOCKS)?;
+    let mut main_chain = write_transaction.open_table(MAIN_CHAIN)?;
+    let mut accounts = write_transaction.open_table(ACCOUNTS)?;
+    let mut account_policy_states = write_transaction.open_table(ACCOUNT_POLICY_STATES)?;
+    let mut watchers = write_transaction.open_table(WATCHER_HISTORY)?;
+    let mut delayed_transfers = write_transaction.open_table(DELAYED_TRANSFERS)?;
+    let mut delayed_meta = write_transaction.open_table(DELAYED_META)?;
+    let mut block_undo = write_transaction.open_table(BLOCK_UNDO)?;
+    let mut block_signer_keys = write_transaction.open_table(BLOCK_SIGNER_KEYS)?;
+    let mut block_releases = write_transaction.open_table(BLOCK_RELEASES)?;
+    let mut transfer_status = write_transaction.open_table(TRANSFER_STATUS)?;
+    let mut peer_scores = write_transaction.open_table(PEER_SCORES)?;
+    let mut chain_meta = write_transaction.open_table(CHAIN_META)?;
+    let mut tx_bodies = write_transaction.open_table(TX_BODIES)?;
+    let mut proven_ranges = write_transaction.open_table(PROVEN_RANGES)?;
+    let mut block_records = write_transaction.open_table(BLOCK_RECORDS)?;
+    let mut checkpoints = write_transaction.open_table(CHECKPOINTS)?;
+    for op in ops {
+        match op {
+            WriteOp::PutTx {
+                transaction,
+                tx_hash,
+            } => {
+                let (entry, body, authorization) =
+                    StoredAuthorization::from_transaction(tx_hash, transaction);
+                let key = entry.storage_key();
+                if txs
+                    .get(&key)?
+                    .is_none_or(|row| proven_mark(row.value()).is_some())
+                {
+                    if tx_bodies.get(tx_hash.as_bytes())?.is_none() {
+                        tx_bodies.insert(tx_hash.as_bytes(), body.encode().as_slice())?;
+                    }
+                    txs.insert(&key, encode_authorization(&authorization).as_slice())?;
+                }
+            }
+            WriteOp::MarkProven { entry, after } => {
+                let key = entry.storage_key();
+                let mark = txs
+                    .get(&key)?
+                    .map(|row| proven_mark(row.value()))
+                    .expect("a covered entry is stored with its block");
+                if mark.is_none() {
+                    let mark = StoredAuthorization::Proven(after);
+                    txs.insert(&key, encode_authorization(&mark).as_slice())?;
+                }
+            }
+            WriteOp::PutBlock {
+                block_hash,
+                stored,
+                aux_pow,
+                transactions,
+            } => {
+                let mut tx_list = Vec::with_capacity(transactions.len());
+                for (index, transaction) in transactions.into_iter().enumerate() {
+                    let (entry, copy) = transaction.into_parts();
+                    let key = entry.storage_key();
+                    let hash = entry.tx_hash.as_bytes();
+                    if let Some((body, authorization)) = copy {
+                        if tx_bodies.get(hash)?.is_none() {
+                            tx_bodies.insert(hash, body.encode().as_slice())?;
+                        }
+                        if txs.get(&key)?.is_none() {
+                            txs.insert(&key, encode_authorization(&authorization).as_slice())?;
+                        }
+                    } else {
+                        assert!(
+                            tx_bodies.get(hash)?.is_some() && txs.get(&key)?.is_some(),
+                            "a block must supply each body and entry it does not reuse"
+                        );
+                    }
+                    let position =
+                        u32::try_from(index).expect("the block transaction count fits u32");
+                    tx_blocks.insert(hash, (block_hash.as_bytes(), position))?;
+                    tx_list.push(entry);
+                }
+                if let Some(aux_pow) = aux_pow {
+                    aux_pows.insert(block_hash.as_bytes(), aux_pow.encode().as_slice())?;
+                }
+                headers.insert(
+                    block_hash.as_bytes(),
+                    encode_stored_header(&stored).as_slice(),
+                )?;
+                block_txs.insert(block_hash.as_bytes(), encode_tx_list(&tx_list).as_slice())?;
+            }
+            WriteOp::SetBlockStatus { block_hash, status } => {
+                let stored = headers
+                    .get(block_hash.as_bytes())?
+                    .map(|row| decoded(HEADERS.name(), row.value(), decode_stored_header));
+                if let Some(stored) = stored {
+                    let stored = StoredHeader { status, ..stored };
+                    headers.insert(
+                        block_hash.as_bytes(),
+                        encode_stored_header(&stored).as_slice(),
+                    )?;
+                }
+            }
+            WriteOp::ConnectHead { head } => {
+                main_chain.insert(head.height.0, head.hash.as_bytes())?;
+                chain_meta.insert(HEAD_KEY, encode_chain_head(&head).as_slice())?;
+            }
+            WriteOp::DisconnectHead { new_head } => {
+                main_chain.remove(disconnected_height(new_head.height).0)?;
+                chain_meta.insert(HEAD_KEY, encode_chain_head(&new_head).as_slice())?;
+            }
+            WriteOp::PutStateRow(row) => {
+                let absent = row.is_absent();
+                match row {
+                    StateRow::Account(address, _) if absent => {
+                        accounts.remove(address.as_bytes())?;
+                    }
+                    StateRow::Account(address, record) => {
+                        accounts.insert(address.as_bytes(), encode_account(&record).as_slice())?;
+                    }
+                    StateRow::AccountPolicyState(address, None) => {
+                        account_policy_states.remove(address.as_bytes())?;
+                    }
+                    StateRow::AccountPolicyState(address, Some(policy_state)) => {
+                        account_policy_states
+                            .insert(address.as_bytes(), policy_state.encode().as_slice())?;
+                    }
+                    StateRow::Watcher(address, _) if absent => {
+                        watchers.remove(address.as_bytes())?;
+                    }
+                    StateRow::Watcher(address, watcher) => {
+                        watchers.insert(address.as_bytes(), watcher.encode().as_slice())?;
+                    }
+                    StateRow::DelayedTransfer(key, None) => {
+                        delayed_transfers.remove(&key.to_bytes())?;
+                    }
+                    StateRow::DelayedTransfer(key, Some(delayed_transfer)) => {
+                        delayed_transfers
+                            .insert(&key.to_bytes(), delayed_transfer.encode().as_slice())?;
+                    }
+                    StateRow::DelayedSequence(_) if absent => {
+                        delayed_meta.remove(NEXT_SEQUENCE_NUMBER_KEY)?;
+                    }
+                    StateRow::DelayedSequence(next_sequence_number) => {
+                        delayed_meta.insert(NEXT_SEQUENCE_NUMBER_KEY, next_sequence_number)?;
+                    }
+                }
+            }
+            WriteOp::PutBlockUndo { block_hash, undo } => {
+                block_undo.insert(block_hash.as_bytes(), encode_block_undo(&undo).as_slice())?;
+            }
+            WriteOp::DeleteBlockUndo { block_hash } => {
+                block_undo.remove(block_hash.as_bytes())?;
+            }
+            WriteOp::PutBlockSignerKeys {
+                block_hash,
+                signer_keys,
+            } => {
+                block_signer_keys.insert(
+                    block_hash.as_bytes(),
+                    encode_block_signer_keys(&signer_keys).as_slice(),
+                )?;
+            }
+            WriteOp::DeleteBlockSignerKeys { block_hash } => {
+                block_signer_keys.remove(block_hash.as_bytes())?;
+            }
+            WriteOp::PutBlockReleases {
+                block_hash,
+                releases,
+            } => {
+                block_releases.insert(
+                    block_hash.as_bytes(),
+                    encode_block_releases(&releases).as_slice(),
+                )?;
+            }
+            WriteOp::DeleteBlockReleases { block_hash } => {
+                block_releases.remove(block_hash.as_bytes())?;
+            }
+            WriteOp::PutTransferStatus {
+                tx_hash,
+                block_hash,
+                entry,
+            } => {
+                transfer_status.insert(
+                    &transfer_status_key(tx_hash, block_hash),
+                    entry.encode().as_slice(),
+                )?;
+            }
+            WriteOp::DeleteTransferStatus {
+                tx_hash,
+                block_hash,
+            } => {
+                transfer_status.remove(&transfer_status_key(tx_hash, block_hash))?;
+            }
+            WriteOp::PutScore { ip, score } => {
+                peer_scores.insert(score_key(ip).as_str(), score)?;
+            }
+            WriteOp::DeleteScore { ip } => {
+                peer_scores.remove(score_key(ip).as_str())?;
+            }
+            WriteOp::PutProvenRange { range } => {
+                proven_ranges.insert(range.after.as_bytes(), range.encode().as_slice())?;
+            }
+            WriteOp::DeleteProvenRange { after } => {
+                proven_ranges.remove(after.as_bytes())?;
+            }
+            WriteOp::PutBlockRecords {
+                block_hash,
+                records,
+            } => {
+                block_records.insert(
+                    block_hash.as_bytes(),
+                    encode_block_records(&records).as_slice(),
+                )?;
+            }
+            WriteOp::DeleteBlockRecords { block_hash } => {
+                block_records.remove(block_hash.as_bytes())?;
+            }
+            WriteOp::PutCheckpoint { chain_proof } => {
+                checkpoints.insert(chain_proof.last_height.0, chain_proof.encode().as_slice())?;
+            }
+            WriteOp::DeleteCheckpoint { last_height } => {
+                checkpoints.remove(last_height.0)?;
+            }
+            WriteOp::PutChainProof { chain_proof } => {
+                chain_meta.insert(LATEST_CHAIN_PROOF_KEY, chain_proof.encode().as_slice())?;
+            }
+            WriteOp::DeleteChainProof => {
+                chain_meta.remove(LATEST_CHAIN_PROOF_KEY)?;
+            }
+            WriteOp::PruneBlock {
+                block_hash,
+                undo,
+                list,
+            } => {
+                // A row that is not there is skipped: `remove` of one changes nothing.
+                if undo {
+                    block_undo.remove(block_hash.as_bytes())?;
+                }
+                if list {
+                    block_txs.remove(block_hash.as_bytes())?;
+                }
+            }
+            WriteOp::PruneTxs {
+                block_hash,
+                first_position,
+                listed,
+                entries,
+                bodies,
+            } => {
+                // A row that is not there is skipped, as above.
+                for (position, tx_hash) in (first_position..).zip(listed) {
+                    tx_blocks.remove(tx_hash.as_bytes(), (block_hash.as_bytes(), position))?;
+                }
+                for entry in entries {
+                    txs.remove(&entry.storage_key())?;
+                }
+                for tx_hash in bodies {
+                    tx_bodies.remove(tx_hash.as_bytes())?;
+                }
+            }
+            WriteOp::SetPruneFloors { floors } => {
+                chain_meta.insert(PRUNE_FLOORS_KEY, encode_prune_floors(floors).as_slice())?;
+            }
+            WriteOp::SetPruneLeftover { leftover } => match leftover {
+                Some(leftover) => {
+                    chain_meta.insert(
+                        PRUNE_LEFTOVER_KEY,
+                        encode_prune_leftover(&leftover).as_slice(),
+                    )?;
+                }
+                None => {
+                    chain_meta.remove(PRUNE_LEFTOVER_KEY)?;
+                }
+            },
+        }
+    }
+    Ok(())
+}
+
+/// The row of `key` as `table` holds it.
+fn stored_row<'key, K: Key, V: Value>(
+    table: &ReadOnlyTable<K, V>,
+    key: impl Borrow<K::SelfType<'key>>,
+) -> Option<AccessGuard<'static, V>> {
+    or_abort(table.name(), table.get(key))
+}
+
+/// The rows of `table` whose keys are in `keys`, in the order of the keys.
+fn rows<'key, K: Key, V: Value>(
+    table: ReadOnlyTable<K, V>,
+    keys: impl RangeBounds<K::SelfType<'key>>,
+) -> impl Iterator<Item = (AccessGuard<'static, K>, AccessGuard<'static, V>)> {
+    or_abort(table.name(), table.range(keys)).map(move |row| or_abort(table.name(), row))
+}
+
+fn stored_body(bodies: &BodyTable, tx_hash: TxHash) -> Option<TxBody> {
+    stored_row(bodies, tx_hash.as_bytes())
+        .map(|row| decoded(TX_BODIES.name(), row.value(), TxBody::decode_from))
+}
+
 fn required_body(bodies: &BodyTable, tx_hash: TxHash) -> TxBody {
-    let row =
-        or_abort("tx_bodies", bodies.get(tx_hash.as_bytes())).expect("a stored entry has its body");
-    or_abort("tx_bodies", decode_exact(row.value()))
+    stored_body(bodies, tx_hash).expect("a stored entry has its body")
 }
 
 /// The entry must exist for a stored block. Only a proven mark has no signatures.
 fn required_copy(txs: &EntryTable, bodies: &BodyTable, entry: &TxListEntry) -> Option<Transaction> {
-    let row = or_abort("txs", txs.get(&entry.storage_key()))
-        .expect("a stored block has every listed entry");
+    let row = stored_row(txs, &entry.storage_key()).expect("a stored block has every listed entry");
     signed_copy(bodies, entry.tx_hash, row.value())
 }
 

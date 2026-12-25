@@ -9,6 +9,7 @@ use starknet_pq_ledger_core::encoding::{DecodeError, Reader, decode_exact};
 use starknet_pq_ledger_core::{Authorization, DIGEST_BYTES, RoleLists};
 use starknet_pq_p2p::hash::{BlockHash, TxHash};
 use starknet_pq_p2p::storage::Storage;
+use starknet_pq_p2p::units::Height;
 use tracing::error;
 
 use crate::connect_write_durations::ConnectWriteDurations;
@@ -87,6 +88,12 @@ pub(crate) fn or_abort<T, E: fmt::Display>(doing: &str, result: Result<T, E>) ->
     }
 }
 
+/// The height of the block whose disconnection leaves a head at `new_head_height`.
+pub(crate) fn disconnected_height(new_head_height: Height) -> Height {
+    let height = new_head_height.0.checked_add(1);
+    Height(height.expect("the disconnected block was one above its parent"))
+}
+
 /// The `transfer_status` key of the entry of block `block_hash` for the transfer `tx_hash`
 /// requested: the transaction's hash, then the block's hash, so that one transfer's entries are one
 /// range.
@@ -100,7 +107,7 @@ pub(crate) fn transfer_status_key(
     key
 }
 
-/// A whole row, decoded.
+/// A whole key or row, decoded.
 pub(crate) fn decoded<T, E: From<DecodeError> + fmt::Display>(
     table: &str,
     bytes: &[u8],
