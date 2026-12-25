@@ -487,8 +487,7 @@ node dials only a configured list of addresses or names; a miner on real Bitcoin
 (`starknet-pq-miner`, item 24) works on a simulated Bitcoin mining job that commits to this chain alone, and an
 AuxPoW as merged-mining software makes it is checked only against recorded blocks (one of Dogecoin and three of Namecoin, one of them with its work); a difficulty adjustment in the protocol crates (it is the devnet's:
 6.3); a network configuration file. Of items 13 to 18,
-as implemented, every undo
-record of the current chain is kept, none is pruned; the wallet, which is not told which recipients have a
+as implemented, the wallet, which is not told which recipients have a
 record, budgets for all of them being new.
 Storage format 1 uses a single `storage_format` row in `chain_meta`. Its value is the four bytes
 `SNPQ` followed by the version as a big-endian `u64`. Only an empty database can be initialized.
@@ -1509,9 +1508,8 @@ Operations:
 What this relies on:
 
 - **A block can be reverted only while its undo record is kept.** The transactions alone are not enough: a
-  policy change does not hold the row it replaces, and nothing in a block lists what its release phase did. How many blocks back the
-  records are kept, and so how deep a reorg the node can follow, is *open* (4.9). On testnet: all of
-  them.
+  policy change does not hold the row it replaces, and nothing in a block lists what its release phase did. A node keeps the
+  records its retention says (5.6), all of them by default, and can follow a reorg no deeper.
 - Two nodes hold the same state because they applied the same blocks. Nothing in the protocol lets them compare it;
   a bug in one executor shows up as a disagreement on a block's validity.
 - The reward is minted **after** the block's transactions, so a producer cannot spend it in
@@ -1903,8 +1901,8 @@ The events that add no points:
 - `N`: how many block intervals before a pending block is forgotten; a cap on pending blocks per peer.
 - **Spam.** Should the node rate-limit peers whose transactions incur signature
   checks but fail verification or encounter a full pool?
-- **Undo depth**. How many blocks back the node keeps undo records (`block_undo`, 4.2), and so how
-  deep a reorg it can follow; and what it does on a reorg deeper than that. On testnet every record is kept.
+- **Undo depth**. A node keeps the undo records (`block_undo`, 4.2) its retention says (5.6). What it
+  does on a reorg deeper than that is open: today it stops at the missing record.
 - **Pool revalidation.** E6 revisits transactions from touched accounts and returning senders.
   After a disconnect it also revisits every sender in the pool. On a forward step, should
   a change to a guardian or watcher trigger a check of every account that names it?
@@ -1988,13 +1986,13 @@ the format marker alone tells one layout from another.
 | `block_txs` | `block_hash` → `List[tx_entry]` | Ordered hashes and public keys for the block's copies (item 35). The node can recompute and serve the commitment after replacing signatures. | E3 |
 | `tx_blocks` | `tx_hash` → set of `(block_hash, position)` | Reverse index of `block_txs` with the zero-based `u32` position on each fork. | E3 |
 | `main_chain` | `height` → `block_hash` | The current chain. | E4, E5 |
-| `chain_meta` | key → value | `head` (hash, height, total work). `latest_chain_proof`: the node's latest chain proof (8.4). `prune_floors`: the heights below which the undo records and the lists of transactions of the current chain's blocks were deleted, two little-endian `u64`s, the undo records' then the lists'; no row reads as height 1 for both. `prune_leftover`: what is still to delete of the last block whose list went, when its transactions go in more than one write: the block's hash, the position of the first entry left (a little-endian `u32`), then a `u32` count and each entry left, its hash with its keys as in `block_txs`; no row when nothing is left. The storage takes the writes that delete them and set both rows; no node writes them yet. | E4, E5; the chain proof when the proven chain changes (8.4 to 8.6) |
+| `chain_meta` | key → value | `head` (hash, height, total work). `latest_chain_proof`: the node's latest chain proof (8.4). `prune_floors`: how far the pruning pass got (5.6), two heights as little-endian `u64`s, the undo records' then the lists'; no row reads as height 1 for both. `prune_leftover`: what the pass has still to delete of the last block whose list it took (5.6): the block's hash, the position of the first entry left (a little-endian `u32`), then a `u32` count and each entry left, its hash with its keys as in `block_txs`; no row when nothing is left. | E4, E5; the chain proof when the proven chain changes (8.4 to 8.6); whichever of the floors and the leftover changed, with each pruning batch (5.6) |
 | `accounts` | address → (balance, nonce, waiting fees) | A 16-byte balance, an eight-byte nonce and 16 bytes of waiting fees (item 29). A missing row reads as zero for all three. | E4, E5 |
 | `account_policy_states` | address → `AccountPolicyState` | Full policy, cancellation count and optional pending change. Missing selects the initial policy (item 31). | E4, E5 |
 | `delayed_transfers` | `(release time, sequence number)` → `(tx hash, sender, requested at, cancel count, fee, records paid for, List[transfer])` | The queue of delayed transfers (4.2), written when a transfer comes to wait and read, deleted and rewritten by the release phase of a block (item 30), both when the node connects a block (`Executor::apply_block`). The key is 16 bytes, the release time then the sequence number, each a big-endian `u64`, so the order of the table is the order of the queue: by release time, then by the order the transfers were queued in. The row: the hash of the transaction that requested the transfer, its sender, the timestamp of the block that included the request and the sender's cancel count at the request as `u64`s, the fee the request paid in 16 bytes, the number of recipient records it paid to create in one byte, then the transfers as a transaction carries them (146 bytes for one recipient). More records paid for than transfers does not decode. Read in key order: the first row at or after a key. State after `chain_meta.head`, changed only together with the head. | E4, E5 |
 | `delayed_meta` | `"next_sequence_number"` → `u64` | The sequence number the next queued transfer takes (4.2), the one row of the table. No row = 0, where the counter starts. State after `chain_meta.head`, changed only together with the head. | E4, E5 |
 | `watcher_history` | watcher address → `WatcherState` | Current alert and up to 175 retained raises. Clearing keeps recent raises. See [watcher history](ACCOUNT_TX_DESIGN.md#watcher-history). | E4, E5 |
-| `block_undo` | `block_hash` → `List[(state table, key, value before the block or absent)]`, in key order, one entry per row | The undo record of each block of the current chain (4.2): the state rows the block wrote, each as it was before the block. The state tables are `accounts`, `account_policy_states`, `delayed_transfers`, `delayed_meta` and `watcher_history`, so a key is an address, the 16 bytes of a queued transfer's key, or nothing for the one row of `delayed_meta`. On disk: a `u32` count, then per entry the table's tag byte (0 for `accounts`, 1 for `account_policy_states`, 2 for `delayed_transfers`, 3 for `delayed_meta`, 4 for `watcher_history`), the key, and a byte that is 0 for a row that was absent or 1 followed by the length-prefixed row, which for `delayed_meta` is the counter as 8 little-endian bytes. An unknown tag, entries out of key order, a repeated entry and an entry marked as a row that existed whose value is the one an absent row reads as (an empty account, a zero counter or an empty watcher row) do not decode. Written when the block is connected, deleted when it is disconnected; a side-chain block has none. How far back they are kept: *open* (4.9). | E4, E5 |
+| `block_undo` | `block_hash` → `List[(state table, key, value before the block or absent)]`, in key order, one entry per row | The undo record of each block of the current chain (4.2): the state rows the block wrote, each as it was before the block. The state tables are `accounts`, `account_policy_states`, `delayed_transfers`, `delayed_meta` and `watcher_history`, so a key is an address, the 16 bytes of a queued transfer's key, or nothing for the one row of `delayed_meta`. On disk: a `u32` count, then per entry the table's tag byte (0 for `accounts`, 1 for `account_policy_states`, 2 for `delayed_transfers`, 3 for `delayed_meta`, 4 for `watcher_history`), the key, and a byte that is 0 for a row that was absent or 1 followed by the length-prefixed row, which for `delayed_meta` is the counter as 8 little-endian bytes. An unknown tag, entries out of key order, a repeated entry and an entry marked as a row that existed whose value is the one an absent row reads as (an empty account, a zero counter or an empty watcher row) do not decode. Written when the block is connected, deleted when it is disconnected or when the node's retention no longer keeps it (5.6); a side-chain block has none. | E4, E5, the pruning pass (5.6) |
 | `block_signer_keys` | `block_hash` → `List[(owner bits, custody bits)]`, in block order | The keys that signed each transaction of a block of the current chain, as bits under the policies in force at the transaction's point in the block (8.2, 8.3, item 34): what a prover makes the block's records of, and what a listed record is checked against. On disk: a `u32` count, then four bytes a transaction. Written when the block is connected, deleted when it is disconnected, with the undo record; genesis, which holds no transaction, has none. | E4, E5 |
 | `block_releases` | `block_hash` → `List[(tx_hash, effect, release time if rescheduled)]` | Each row examined in order, including reschedules. The local row holds a `u32` count, then each 32-byte hash and its effect (0 released, 1 rescheduled, 2 dropped as canceled, 3 dropped for insufficient funds). A reschedule adds its new `u64` deadline. The queue holds the sender only while the transfer waits. Write on connect and delete on disconnect with the undo record for each canonical block above genesis. | E4, E5 |
 | `transfer_status` | `(tx_hash, block_hash)` → `requested(release time)` or `examined(effect, release time if rescheduled)` | The status index (`ACCOUNT_TX_DESIGN.md`, 4.4): what each block of the current chain did with the delayed transfer `tx_hash` requested. The request entry holds only the initial release time. Each examination records its effect. Reading entries by canonical height gives the latest schedule and any final outcome. A cancellation appears here only when the release phase drops the transfer. A local table, not state. On disk the key is the transaction's hash then the block's hash, so that one transfer's entries are one range. Written when the block is connected, deleted when it is disconnected, with the undo record: the revert deletes the entry of each of the block's transactions and of each transfer its `block_releases` row names, and a hash the block has none for deletes nothing. Every block of the current chain above genesis has its entries. | E4, E5 |
@@ -2011,9 +2009,10 @@ can change without rewriting the index.
 - **A reorg** (E6): a transaction from a block that left the chain is offered to the pool only if no block of the new
   current chain includes it.
 
-Testnet keeps the full history. Side-chain retention is open. A `txs` entry
-is needed as long as any stored block lists that hash with those keys.
-The body is needed as long as any stored block lists the hash.
+A transaction included in a block of the current chain is deleted only by a
+node whose retention says so (5.6); by default never. Side-chain retention is
+open. A `txs` entry is needed as long as any stored block lists that hash with
+those keys. The body is needed as long as any stored block lists the hash.
 
 ### 5.2 In-memory maps (caches)
 
@@ -2266,6 +2265,97 @@ assumes a reverted block's entry is signed. E6 skips proven entries (8.7).
 - *Implementation:* the in-memory chain index (`ChainIndex` in `starknet-pq-p2p`) holds every stored header, about
   300 bytes per block, and a restart reads the whole `headers` table to rebuild it. Options: keep only
   `(parent, height, total_work)` per block and read headers from the store, or window the index near the head.
+
+### 5.6 Pruning by depth
+
+A node deletes what its retention no longer keeps of the blocks behind its head
+(`NodeConfig::retention`, the `retention` and `pruning` modules of `starknet-pq-p2p`). It is the
+node's own choice and no rule of the network: its blocks and its state are the same whatever it
+keeps, and only what it can serve differs. Finality is not in the protocol, so a fixed depth
+stands in for it: 180 blocks.
+
+**What a node keeps.** Three numbers of blocks, each a count of the newest blocks or all of
+them, and one yes or no:
+
+| Value | What stays for that many of the newest blocks |
+|---|---|
+| signatures | the transactions' signatures |
+| undo | the blocks' undo records (`block_undo`) |
+| bodies | the blocks' transaction lists (`block_txs`), their entries in `tx_blocks`, and the transactions' rows: the entry of `txs` each block lists, with its signatures or the mark of a proof, and the body in `tx_bodies` |
+| wait for the proof | whether a signature goes only once its block is past the signatures' number and a proof covers it, or at the first of the two |
+
+`Retention::new` refuses values that do not go together: undo records and signatures are kept
+for at least the finality depth; bodies for at least as long as undo records, since reverting a
+block reads its list, and as signatures; waiting for the proof needs every body; and without
+it signatures and bodies are kept for the same number of blocks, since the node deletes an
+unproven signature only with its body. Three presets:
+
+| Preset | Signatures | Undo | Bodies | Waits for the proof |
+|---|---|---|---|---|
+| pruned | finality depth | finality depth | finality depth | no |
+| archive | finality depth | finality depth | all | yes |
+| full archive | all | all | all | yes |
+
+A node given none keeps every undo record and every body. A node that deletes bodies must have
+no proof verifier, since its proven chain reads the lists of old blocks (8.4), and must not
+replace proven signatures (`NodeConfig::replace_proven_signatures`, 8.7), which reads the lists
+of the blocks a stored range covers; the node checks neither. No process sets a retention yet: the devnet node keeps everything.
+
+**The pass.** On each tick the node deletes one batch, in a write of its own
+(`Node::prune_by_depth_tick`). `chain_meta.prune_floors` holds two heights, one for undo records
+and one for bodies: every block of the current chain below a floor, but genesis, lost its undo
+record, or its list of transactions. A batch goes up from the lower floor that has work, block by
+block of the current chain, to the first height each kind still keeps under the head. The head
+block always stays. An entry of `txs` stays while another stored block lists the transaction with
+the same keys, and a body while another stored block lists the transaction.
+
+**A batch stops inside a block.** A batch takes at most `NodeConfig::prune_batch_txs` transactions,
+a block that gives none counting for one, so no batch takes more entries of lists than the bound,
+whatever a block holds. An undo record goes whole with its block, whatever its size.
+A block's undo record and its list go with the first piece, and the bodies' floor moves past the
+block in that write: from then on the block reads as pruned to everything that reads a block,
+though the transactions no batch got to yet keep their rows and their entries in `tx_blocks`. Those
+entries are stored as `chain_meta.prune_leftover` in the same write, and the next batch the node
+runs starts with them, whatever it keeps by then; a node started again with a retention that
+deletes nothing by depth runs none, and they stay. Each write deletes rows and stores whichever of the floors and the
+leftover changed with them, so a node that stops between two pieces of a block goes on where it stopped:
+no row is deleted twice and none is left. The write need not outlive a crash (5.1): redb leaves it
+unsynced, and a crash that loses it loses the floors and the leftover with it, so the pass runs again
+from the write before. RocksDB syncs it like every write.
+
+**The bound.** A tick comes each second, so the bound is both the most transactions one batch
+deletes, holding the node's loop, and the most the node deletes a second. It counts the
+transactions deleted alone: an undo record goes whole, a block's for one of the bound where the
+block gives no transaction, and a batch also writes again what it leaves of the block it stops inside, and reads the list
+of each other stored block that lists a transaction it takes, work that grows with the block and
+with the forks stored. It is `PRUNE_TXS_PER_BATCH`, 384,
+unless the node is given another: on a development network a node on redb deleted a transaction in
+about 0.27 ms, so such a batch holds the loop for about a tenth of a second. A node that prunes refuses a
+bound below what its chain's full blocks add each second (`max_txs_per_block` over
+`block_interval_secs`, rounded up; `ConfigError::PruneBatchTxs`), with which it would fall behind
+without end. Blocks of 4,096 transactions 20 seconds apart add 205 a second, a little over half the
+384. A node that starts to prune a chain it kept whole catches up a batch a tick.
+
+**Signatures.** Past the bodies' number a signature goes with its body. The signatures' number
+and the wait for the proof are checked and not acted on yet: where the body stays, a node
+replaces a signature as soon as a proof covers it, or never (8.7).
+
+**What a pruned node serves.** It keeps every header. Of a block whose bodies are gone it answers a
+peer's `GetBlockTxHashes` and `GetTxs` as for a block and transactions it does not hold, and
+reports the transactions as not included. Its API has no answer of its own for such a block
+yet: `spq_getBlock` answers with an internal error. A block the pass is inside is such a block; of its
+transactions, those no batch got to yet are still served by hash and reported as included, until
+their batch.
+
+**Known limits.**
+
+- A node that syncs blocks from a peer that pruned them is told the peer does not hold them,
+  and asks again without end. It needs a peer that kept them.
+- A node cannot revert a block whose undo record it deleted. Fork choice does not check for
+  it: a chain with more work that forks off below the undo floor stops the node at the missing
+  record. Such a reorg is deeper than the finality depth.
+- Side-chain blocks, and the rows of `block_signer_keys`, `block_releases`, `block_records`
+  and `transfer_status`, are not deleted.
 
 ---
 
@@ -3709,9 +3799,9 @@ The range and prover values are the prover's own and do not affect validity.
   proof, which is what the design allows a false worker; bounding the time needs the pool to hold a worker's
   failures against it, or workers that are authenticated.
 - **The bits of the blocks a node executed.** A node keeps them per block of its current chain
-  (`block_signer_keys`, item 34), four bytes a transaction, for as long as the block's undo record. How far
-  back both are kept is open (4.9); a node that dropped them could not extend its proven chain over those
-  blocks without executing them again.
+  (`block_signer_keys`, item 34), four bytes a transaction, also once it deleted the block's undo record
+  (5.6). How far back they are kept is open; a node that dropped them could not extend its proven chain
+  over those blocks without executing them again.
 - **Proven marks.** The mark holds the hash of the block a range starts after
   (5.1). The node uses the mark to distinguish a proven entry from a signed
   one even after the range is dropped (8.7). Whether to keep the hash in

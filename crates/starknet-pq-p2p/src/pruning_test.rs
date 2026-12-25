@@ -767,6 +767,52 @@ proptest! {
     }
 }
 
+/// A plan of the counts given that writes something, or nothing.
+fn plan_of(writes: bool, num_blocks: u64, num_txs: u64, lag_blocks: u64) -> PrunePlan {
+    PrunePlan {
+        ops: if writes {
+            vec![WriteOp::SetPruneLeftover { leftover: None }]
+        } else {
+            vec![]
+        },
+        num_blocks,
+        num_txs,
+        lag_blocks,
+    }
+}
+
+#[test]
+fn a_batch_that_wrote_nothing_sets_the_lag_and_counts_nothing_else() {
+    let mut metrics = PruneMetrics::default();
+    metrics.record(&plan_of(false, 0, 0, 9));
+    assert_eq!(
+        metrics,
+        PruneMetrics {
+            lag_blocks: 9,
+            ..PruneMetrics::default()
+        }
+    );
+}
+
+#[test]
+fn each_batch_that_wrote_adds_to_the_counts_and_replaces_the_lag() {
+    let mut metrics = PruneMetrics::default();
+    metrics.record(&plan_of(true, 2, 5, 7));
+    // A batch that only goes on with a block an earlier one started.
+    metrics.record(&plan_of(true, 0, 3, 6));
+    metrics.record(&plan_of(false, 0, 0, 4));
+
+    assert_eq!(
+        metrics,
+        PruneMetrics {
+            num_batches: 2,
+            num_blocks: 2,
+            num_txs: 8,
+            lag_blocks: 4,
+        }
+    );
+}
+
 #[test]
 fn a_full_block_goes_in_as_many_batches_as_the_default_bound_needs_and_none_is_larger() {
     // Under a head at 2 that keeps one block, the full block at height 1 may go.

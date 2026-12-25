@@ -7,6 +7,7 @@ use serde_json::Value;
 use starknet_pq_api::api_counters::ApiCounters;
 use starknet_pq_ledger_core::{BLOCK_GAS_LIMIT, GasAmount};
 use starknet_pq_p2p::hash::{Address, Digest};
+use starknet_pq_p2p::pruning::PruneMetrics;
 use starknet_pq_p2p::refusal_counts::RefusalCounts;
 use starknet_pq_p2p::transaction::{Amount, SignatureScheme};
 use starknet_pq_p2p::units::Height;
@@ -86,6 +87,7 @@ fn snapshot(head_header: Option<BlockHeader>) -> MetricsSnapshot {
             intervals_declined: 25,
             intervals_faulted: 26,
             intervals_abandoned: 27,
+            prune: PruneMetrics::default(),
         },
         blocks_dropped: 14,
         chain_gas: 987_654,

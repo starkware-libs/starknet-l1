@@ -6,8 +6,9 @@
 //!
 //! This file holds the node's types, its entry points and its peers. The rest of `impl Node` is
 //! split by what it handles: `tx_relay` and `tx_admission` for transactions, `block_relay`,
-//! `fork_choice` and `header_sync` for blocks, `production` for templates and candidates, and
-//! `fast_sync` and `interval_sync` for proven ranges.
+//! `fork_choice` and `header_sync` for blocks, `production` for templates and candidates,
+//! `fast_sync` and `interval_sync` for proven ranges, and `depth_pruning` for what the node
+//! deletes behind its head.
 
 use std::collections::{BTreeSet, HashMap};
 use std::net::IpAddr;
@@ -34,6 +35,7 @@ use crate::pending::{BlockOrigin, PendingBlocks};
 use crate::pool::TxPool;
 use crate::producer::{BuiltBlock, SharedTemplate};
 use crate::proof_check::ProofCheckId;
+use crate::pruning::PruneMetrics;
 use crate::recent::RecentSet;
 use crate::refusal_counts::RefusalCounts;
 use crate::release_outcome::{ReleaseEffect, ReleaseListEntry};
@@ -54,6 +56,7 @@ use starknet_pq_pow::submitted_aux_pow::SubmittedAuxPowError;
 use starknet_pq_pow::work::Work;
 
 mod block_relay;
+mod depth_pruning;
 mod fork_choice;
 mod header_sync;
 mod production;
@@ -309,6 +312,8 @@ pub struct NodeMetrics {
     pub intervals_faulted: u64,
     /// Interval syncs dropped because their peer left before the interval was fetched.
     pub intervals_abandoned: u64,
+    /// What the node pruned by depth.
+    pub prune: PruneMetrics,
 }
 
 impl NodeMetrics {
@@ -1238,6 +1243,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.interval_sync_tick(now);
         self.proven_ranges_tick(now);
         self.replace_signatures_tick();
+        self.prune_by_depth_tick();
 
         // Last: aging the pool can move transactions a pending block lists into `held`.
         self.forget_past_held_cap(now);

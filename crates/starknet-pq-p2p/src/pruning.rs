@@ -1,16 +1,17 @@
 //! The pruning pass: what a node deletes of the blocks past the cut-offs of its
 //! [`Retention`], in bounded batches from a stored position.
 //!
-//! [`prune_plan`] reads the storage and returns the writes of one batch; no node calls it yet.
-//! A batch may stop inside a block: the block's list of transactions goes with the first
-//! piece, so the block reads as pruned from then on, and the entries no batch got to are
-//! stored as the leftover, which the next batch starts with.
+//! [`prune_plan`] reads the storage and returns the writes of one batch, which the node
+//! writes on a tick (`node/depth_pruning.rs`). A batch may stop inside a block: the block's
+//! list of transactions goes with the first piece, so the block reads as pruned from then on,
+//! and the entries no batch got to are stored as the leftover, which the next batch starts
+//! with.
 //!
 //! A batch only deletes blocks of the current chain that are past a cut-off, which a reorg
 //! never reaches, so a plan stays right when the head moves between the read and the write.
 //! It does not when a block is stored in between that lists a transaction the plan deletes
-//! the row of: the plan took the row for one no other stored block lists. A caller plans and
-//! writes within one event, so that nothing comes between.
+//! the row of: the plan took the row for one no other stored block lists. The node plans and
+//! writes within one event, so nothing comes between.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -378,6 +379,40 @@ impl<S: Storage> OtherLists<'_, S> {
             listing = Listing::OtherKeys;
         }
         listing
+    }
+}
+
+/// Counts of the pruning a node did, for metrics.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PruneMetrics {
+    /// Batches that deleted something.
+    pub num_batches: u64,
+    /// Blocks the batches started to prune.
+    pub num_blocks: u64,
+    /// Transactions whose body the batches deleted.
+    pub num_txs: u64,
+    /// Blocks past a cut-off left after the last batch, the one it stopped inside included:
+    /// a level, not a count.
+    pub lag_blocks: u64,
+}
+
+impl PruneMetrics {
+    /// Counts the batch `plan`.
+    pub(crate) fn record(&mut self, plan: &PrunePlan) {
+        let PrunePlan {
+            ops,
+            num_blocks,
+            num_txs,
+            lag_blocks,
+        } = plan;
+        self.lag_blocks = *lag_blocks;
+        if ops.is_empty() {
+            return;
+        }
+        // Metrics: saturating.
+        self.num_batches = self.num_batches.saturating_add(1);
+        self.num_blocks = self.num_blocks.saturating_add(*num_blocks);
+        self.num_txs = self.num_txs.saturating_add(*num_txs);
     }
 }
 

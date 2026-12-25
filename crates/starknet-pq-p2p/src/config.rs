@@ -154,7 +154,6 @@ pub struct NodeConfig {
     pub checkpoint_cap: Option<CheckpointCap>,
     /// What the node keeps of the blocks behind its head. A node that deletes bodies must
     /// have no proof verifier: its proven chain would read the lists of blocks it pruned.
-    /// The node does not prune yet: it checks this and the batch below, and reads neither.
     pub retention: Retention,
     /// The most transactions one batch of the pruning pass takes, a batch a tick. A node that
     /// prunes by depth needs at least what its chain's full blocks add each second
