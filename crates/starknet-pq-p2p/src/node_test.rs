@@ -2220,6 +2220,22 @@ fn a_peer_is_asked_for_as_many_transactions_as_the_limit_and_for_the_next_as_req
 }
 
 #[test]
+fn a_transaction_past_what_the_node_remembers_is_dropped_though_a_request_is_left_for_it() {
+    let mut node = node_with_announce_limits(3, 2);
+    let peer = pool_peer(&mut node, 1);
+    let tx_hashes = [1, 2, 3].map(synthetic_tx_hash);
+    node.handle_message(peer, Message::TxAnnounce(tx_hashes.to_vec()), NOW);
+    assert_eq!(
+        node.drain_actions(),
+        vec![Action::Send {
+            peer,
+            message: Message::GetTxs(tx_hashes[..2].to_vec())
+        }]
+    );
+    assert_eq!(waiting_tx_announces(&node, peer), vec![]);
+}
+
+#[test]
 fn a_transaction_announced_again_while_it_waits_keeps_one_place() {
     let mut node = node_with_announce_limits(1, 3);
     let peer = pool_peer(&mut node, 1);

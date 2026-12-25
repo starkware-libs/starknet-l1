@@ -299,37 +299,31 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let num_tracked = num_asked
             .saturating_add(state.waiting_tx_announces.len())
             .saturating_add(state.num_delayed_tx_announces);
-        // What is left under each limit, none if the peer is over it.
-        let mut announced = AnnouncedToFetch {
-            num_requests_left: self
+        // The limits per peer (design §4.3). A peer over a limit has nothing left under it.
+        let mut not_held_tx_hashes = limited_tx_hashes;
+        if stage != AnnounceStage::Admitted {
+            // Those past what the node remembers of the peer are dropped: another announcer
+            // supplies them.
+            let num_tracked_left = self
                 .config
-                .max_tx_requests_in_flight_per_peer
-                .saturating_sub(num_asked),
-            num_tracked_left: (stage != AnnounceStage::Admitted).then(|| {
-                self.config
-                    .max_tx_announces_tracked_per_peer
-                    .saturating_sub(num_tracked)
-            }),
-            is_delayed,
-            not_held_tx_hashes: Vec::new(),
-            waiting_tx_hashes: Vec::new(),
-        };
-        for tx_hash in limited_tx_hashes {
-            announced.add(tx_hash);
-        }
-        let AnnouncedToFetch {
-            not_held_tx_hashes,
-            waiting_tx_hashes,
-            ..
-        } = announced;
-        if let Some(state) = self.peers.get_mut(&peer) {
-            for tx_hash in waiting_tx_hashes {
-                state.waiting_tx_announces.push(tx_hash);
-            }
+                .max_tx_announces_tracked_per_peer
+                .saturating_sub(num_tracked);
+            not_held_tx_hashes.truncate(num_tracked_left);
         }
         if is_delayed {
+            // The limit on the requests in flight applies when the delay ends.
             self.delay_tx_requests(peer, not_held_tx_hashes);
         } else {
+            let num_requests_left = self
+                .config
+                .max_tx_requests_in_flight_per_peer
+                .saturating_sub(num_asked);
+            let num_to_ask = num_requests_left.min(not_held_tx_hashes.len());
+            if let Some(state) = self.peers.get_mut(&peer) {
+                for tx_hash in not_held_tx_hashes.drain(num_to_ask..) {
+                    state.waiting_tx_announces.push(tx_hash);
+                }
+            }
             self.request_txs_not_held(peer, not_held_tx_hashes, now);
         }
         for tx_hash in tx_hashes {
@@ -795,56 +789,4 @@ enum AnnounceStage {
     /// `waiting_tx_announces`: to ask for now, and already within what the node remembers of
     /// the peer.
     Admitted,
-}
-
-/// The transactions of one announcement that the node is to fetch, sorted under the
-/// announcer's limits (design §4.3).
-struct AnnouncedToFetch {
-    /// Requests the node may still put in flight with the peer.
-    num_requests_left: usize,
-    /// Transactions the node may still remember the peer announced. `None` for transactions
-    /// it remembers already ([`AnnounceStage::Admitted`]), which are not held to that limit a
-    /// second time.
-    num_tracked_left: Option<usize>,
-    /// Whether the requests are held back for the inbound delay: the limit on the requests in
-    /// flight then applies when the delay ends.
-    is_delayed: bool,
-    /// Those to ask for, or to hold back for the delay, in the order announced.
-    not_held_tx_hashes: Vec<TxHash>,
-    /// Those to ask for once a request with the peer ends.
-    waiting_tx_hashes: Vec<TxHash>,
-}
-
-impl AnnouncedToFetch {
-    /// Sorts one more transaction to fetch. It is dropped if the peer has announced as many
-    /// as the node remembers: another announcer supplies it.
-    fn add(&mut self, tx_hash: TxHash) {
-        if !self.takes_tracked_place() {
-            return;
-        }
-        if self.is_delayed {
-            self.not_held_tx_hashes.push(tx_hash);
-        } else if self.num_requests_left == 0 {
-            self.waiting_tx_hashes.push(tx_hash);
-        } else {
-            self.num_requests_left = self
-                .num_requests_left
-                .checked_sub(1)
-                .expect("a request is left, as checked above");
-            self.not_held_tx_hashes.push(tx_hash);
-        }
-    }
-
-    /// Counts one more transaction the node remembers the peer announced. Returns `false`,
-    /// and counts nothing, if it remembers as many as it may.
-    fn takes_tracked_place(&mut self) -> bool {
-        let Some(num_tracked_left) = &mut self.num_tracked_left else {
-            return true;
-        };
-        let Some(num_left_after) = num_tracked_left.checked_sub(1) else {
-            return false;
-        };
-        *num_tracked_left = num_left_after;
-        true
-    }
 }
