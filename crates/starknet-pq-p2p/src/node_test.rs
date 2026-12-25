@@ -3710,10 +3710,6 @@ impl Storage for CountingStorage {
         self.count_tx_read();
         self.inner.proven_by(entry)
     }
-    fn listed_bodies(&self, entries: &[&TxListEntry]) -> Vec<Option<TxBody>> {
-        entries.iter().for_each(|_| self.count_tx_read());
-        self.inner.listed_bodies(entries)
-    }
     fn aux_pow(&self, block_hash: BlockHash) -> Option<AuxPow> {
         self.inner.aux_pow(block_hash)
     }
@@ -3863,7 +3859,7 @@ fn an_announcement_reads_storage_only_for_what_memory_does_not_account_for() {
 }
 
 #[test]
-fn applying_a_block_reads_each_account_it_touches_once() {
+fn applying_a_block_reads_only_the_tx_bodies_and_each_touched_account_once() {
     let mut node = Node::new(
         funded(&[(1, FUNDS), (2, FUNDS)]),
         CountingStorage::default(),
@@ -3883,9 +3879,11 @@ fn applying_a_block_reads_each_account_it_touches_once() {
         1,
         gas() + gas_creating(),
     );
+    let num_tx_reads = node.storage().num_tx_reads.get();
     let num_account_reads = node.storage().num_account_reads.get();
     announce(&mut node, peer, &block);
     assert_eq!(node.head().hash, block.hash());
+    assert_eq!(node.storage().num_tx_reads.get() - num_tx_reads, 2);
     // Accounts 1, 2 and 7 and the producer's: four records, none of them in the executor's
     // cache before the block, each read from storage once.
     assert_eq!(

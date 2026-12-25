@@ -186,12 +186,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .storage
             .block_txs(block_hash)
             .expect("a stored block's transaction list is stored with it");
-        let entries: Vec<_> = tx_list.iter().collect();
+        // Storage guarantees each listed authorization exists. Execution takes the
+        // signer keys directly from the block's list.
         let bodies: Vec<TxBody> = self
             .storage
-            .listed_bodies(&entries)
+            .tx_bodies(&listed_tx_hashes(&tx_list))
             .into_iter()
-            .map(|body| body.expect("every stored block has its listed entries and bodies"))
+            .map(|body| body.expect("every stored block has its transaction bodies"))
             .collect();
         let signed_bodies = bodies
             .iter()
