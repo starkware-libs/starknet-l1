@@ -585,11 +585,12 @@ kubectl apply -n <namespace> -f ../pod-monitoring.yaml   # scrapes the prover an
 The syncer runs the devnet's image, which must have this entrypoint: an image built before
 it refuses `ROLE=sync`, and the syncer restarts in a loop. The prover dials every producer,
 like the transaction simulator, and its workers dial the prover. Both of their pods keep off N1
-machines, some of which lack AVX2. The network's `SCHEME` must include `SLH-BLAKE2s-128s`, the
-one the proofs cover, and the prover refuses to start otherwise; a transaction signed under
-another scheme is not proven, and nodes keep and fetch it whole. `PROOFS` in
+machines, some of which lack AVX2. The network's `SCHEME` must include `SLH-DSA-SHA2-128s` or
+`SLH-BLAKE2s-128s`, the schemes the proofs cover, and the prover refuses to start otherwise; a
+transaction signed under another scheme is not proven, and nodes keep and fetch it whole.
+`PROOFS` in
 `config.yaml` is the format every node verifies and the prover makes: `standard`, or
-`insecure-test`, which has no security and lets a worker prove in about 4 GB. With `none`
+`insecure-test`, which has no security and lets a worker prove in a few GB. With `none`
 the nodes verify every signature and ask for no proof, and the prover and its workers refuse
 to start. The prover keeps its proofs on its volume and stops on a volume
 whose chain proof is of another format, so change `PROOFS` with "Start over". A chain proof of
@@ -626,15 +627,18 @@ fewer ("Tune"), about 60 signatures since an odd-indexed account's payment has t
 so a range is about eight blocks. A block that takes several intervals holds those intervals'
 payments, so a range of such blocks is fewer. A change needs only a restart of the prover pod.
 
-**What to expect** under the standard format. A worker's process peaks near 93 GiB, so each
-worker needs a machine of 32 vCPUs and 128 GB to itself (an e2-standard-32 or an n2-standard-32,
+**What to expect** under the standard format. A worker's process peaks near 93 GiB for a leaf
+of `SLH-BLAKE2s-128s` signatures (an `SLH-DSA-SHA2-128s` leaf is not measured yet, estimated
+near 104 GiB), so each worker needs a machine of 32 vCPUs and 128 GB to itself (an
+e2-standard-32 or an n2-standard-32,
 116.5 GiB allocatable; not a 32-vCPU machine of 64 GB or less). The cluster figures below, how far
 the proofs trail the head and how many workers the transaction simulator kept busy, were measured over an hour
 with 5 workers on n2-standard-32 spot machines (Intel at 2.8 GHz) at 22 signatures a leaf, before
 the leaf grew to 99: measure them again. The workers the shipped load needs are computed from the
 times of `authorization_proof_cost`.
 
-- **Proving.** A range's proof is a tree of leaves of 99 signatures, their leaf folds and folds.
+- **Proving.** A range's proof is a tree of leaves of 99 `SLH-BLAKE2s-128s` or 65
+  `SLH-DSA-SHA2-128s` signatures, their leaf folds and folds; the figures are for `SLH-BLAKE2s-128s`.
   On an e2-standard-32 (Intel at 2.2 GHz), `authorization_proof_cost prove 99` (the example of
   `starknet-pq-circuit-proofs`) takes about 106 seconds and `prove 198` about 165, after a setup of
   about 33: a leaf takes about 59 seconds whatever it holds, and a tree of full leaves costs a

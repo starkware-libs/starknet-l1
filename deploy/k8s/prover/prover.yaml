@@ -159,8 +159,9 @@ spec:
                 name: spq-network
           resources:
             # A machine of 32 vCPUs and 128 GB to itself: under the standard format a worker's
-            # process peaks near 93 GiB (91.1 to 93.0 GiB proving 22, 99 or 198 signatures on
-            # an e2-standard-32), so an e2-standard-32 or an n2-standard-32 (116.5 GiB
+            # process peaks near 93 GiB for a leaf of SLH-BLAKE2s-128s signatures (91.1 to 93.0
+            # GiB proving 22, 99 or 198 on an e2-standard-32; an SLH-DSA-SHA2-128s leaf is not
+            # measured yet, estimated near 104 GiB), so an e2-standard-32 or an n2-standard-32 (116.5 GiB
             # allocatable) fits it, and a 32-vCPU machine of 64 GB or less does not. On dev-01,
             # ScaleOps rewrites a pod's requests from what it used (it set the workers' to 17.6
             # CPUs and 33 GB), and leaves the limit; a lower memory request can put a worker

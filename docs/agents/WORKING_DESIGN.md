@@ -3710,8 +3710,10 @@ protocol role: it is trusted by no one, and any node may run one.
   commitments kept). On a machine
   with AVX-512, `RUSTFLAGS="-C target-cpu=native"` takes a further fifth off (1.87 s), for a binary that runs
   only on such a CPU. An aarch64 build needs nothing.
-- **Memory.** About 93 GiB to prove at the standard format, the same for any range (91.1 to 93.0 GiB at the
-  peak for 22, 99 and 198 signatures, on an e2-standard-32), so a worker needs a machine of about 128 GB.
+- **Memory.** About 93 GiB to prove a leaf of SLH-BLAKE2s-128s signatures at the standard format, the same
+  for any range of them (91.1 to 93.0 GiB at the peak for 22, 99 and 198 signatures, on an e2-standard-32,
+  measured before the SHA2 leaf and the larger fold layout), so a worker needs a machine of about 128 GB. Proving its SLH-DSA-SHA2-128s leaf is not measured yet; the
+  leaf's cells put the peak near 104 GiB.
 
 ### 8.10 Parameters
 

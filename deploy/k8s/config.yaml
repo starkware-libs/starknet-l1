@@ -30,8 +30,9 @@ data:
   # Every node: the proof format, "standard", "insecure-test" or "none". A node
   # verifies the proofs of its format and asks its peers for proven ranges; with "none" it
   # verifies every signature. "insecure-test" has no security at all: it is for trying the
-  # prover on small machines (a worker proves in up to 4.2 GB in place of 93 GiB). Every node
-  # and the prover must agree. A node's volume keeps the proofs it took, and a prover stops on
+  # prover on small machines (a worker proves in a few GB; the standard format takes about
+  # 93 GiB for a leaf of SLH-BLAKE2s-128s signatures, and its SLH-DSA-SHA2-128s leaf is not
+  # measured yet). Every node and the prover must agree. A node's volume keeps the proofs it took, and a prover stops on
   # a volume whose chain proof is of another format, so change it with "Start over" (README).
   PROOFS: "standard"
   # The producers, the transaction simulator and the syncer drop the 7.9 KB signature of each
