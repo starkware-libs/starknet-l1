@@ -333,17 +333,19 @@ A one-recipient transfer is 16 bytes of key and 146 of row. The sender's record 
 `StateStorage`, the overlay a block executes in (`BlockState`) and both implementations of `Storage` gain
 these. `StateStorage` and both storages have the ordered read, as `first_delayed_transfer`, and the read of
 the next sequence number; a write reaches a storage as a row of the state. The overlay has the three
-operations, as `first_delayed_transfer`, `push_delayed_transfer` and `delete_delayed_transfer`.
+operations, as `first_delayed_transfer_at_head`, `push_delayed_transfer` and `delete_delayed_transfer`.
 
 | Operation | Who calls it | What it does |
 |---|---|---|
 | `push_delayed(release_time, row)` | A transfer that waits (4.1) | Takes the next sequence number, writes the row |
-| `first_delayed(from)` | The release phase, a template | The first row at or after the key `from`, with its key; from the lowest key it is the first row of the table. The key lets the overlay step past rows its own block deleted |
+| `first_delayed(from)` | The release phase, a template | The first row at or after the key `from`, with its key; from the lowest key it is the first row of the table. The key lets the release phase step past the rows it read before |
 | `delete_delayed(key)` | The release phase | Deletes the row |
 | Reschedule | The release phase | `delete_delayed`, then `push_delayed` with the later time |
 
-The ordered read is the one new kind of read. The overlay merges the rows its block, and the blocks before it
-that are still in memory, have written and deleted with what storage returns.
+The ordered read is the one new kind of read. Only the release phase makes it, before any other write of its
+block to the queue. It reads the queue at the head, without the rows its own block wrote: it goes on from the
+last key it read, so it comes to no row it deleted, and a row it reschedules is due after the block's time,
+where it stops. An interval's blocks, which stay in memory until the interval is written, are read as the head.
 
 ### 2.3 Complexity
 

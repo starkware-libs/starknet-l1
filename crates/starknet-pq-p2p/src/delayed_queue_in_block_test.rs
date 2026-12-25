@@ -57,25 +57,6 @@ fn head_with(
     storage
 }
 
-/// Every row of the queue as the block sees it, from its head: each read starts at the
-/// successor of the key read before.
-fn rows_in_order(
-    queue: &DelayedQueueInBlock,
-    storage: &MemoryStorage,
-) -> Vec<(DelayedTransferKey, DelayedTransfer)> {
-    let mut rows = Vec::new();
-    let mut from = Some(LEAST_KEY);
-    while let Some(key) = from {
-        let Some((found_key, delayed_transfer)) = queue.first_at_or_after(key, storage) else {
-            break;
-        };
-        assert!(found_key >= key, "{found_key:?} is below {key:?}");
-        rows.push((found_key, delayed_transfer));
-        from = found_key.successor();
-    }
-    rows
-}
-
 /// What the block wrote, each row as it is now and as it was at the head, in key order.
 fn written_in_key_order(queue: DelayedQueueInBlock) -> Vec<(StateRow, StateRow)> {
     let mut written: Vec<(StateRow, StateRow)> = queue.into_written().collect();
@@ -84,51 +65,13 @@ fn written_in_key_order(queue: DelayedQueueInBlock) -> Vec<(StateRow, StateRow)>
 }
 
 #[test]
-fn test_a_queue_in_a_block_that_wrote_nothing_reads_as_the_head_s_and_has_written_nothing() {
-    let rows = [
-        (key(120, 1), transfer(1)),
-        (key(120, 2), transfer(2)),
-        (key(180, 0), transfer(3)),
-    ];
-    let storage = head_with(&rows, 3);
-    let queue = DelayedQueueInBlock::new();
-    assert_eq!(rows_in_order(&queue, &storage), rows);
-    // A key that holds a row gives that row, a key between two rows gives the next, and a
-    // key above the last gives none.
-    assert_eq!(
-        queue.first_at_or_after(key(120, 2), &storage),
-        Some(rows[1].clone())
-    );
-    assert_eq!(
-        queue.first_at_or_after(key(120, 3), &storage),
-        Some(rows[2].clone())
-    );
-    assert_eq!(queue.first_at_or_after(key(180, 1), &storage), None);
-    assert_eq!(written_in_key_order(queue), vec![]);
-
-    let empty_head = MemoryStorage::new();
-    let queue = DelayedQueueInBlock::new();
-    assert_eq!(queue.first_at_or_after(LEAST_KEY, &empty_head), None);
-}
-
-#[test]
-fn test_a_row_put_in_takes_the_next_sequence_number_and_reads_in_key_order_among_the_head_s() {
+fn test_a_row_put_in_takes_the_next_sequence_number_and_leaves_the_head_as_it_was() {
     let storage = head_with(&[(key(120, 0), transfer(1)), (key(180, 1), transfer(2))], 2);
     let mut queue = DelayedQueueInBlock::new();
     // Between the head's rows, before them, and after one of the same release time.
     assert_eq!(queue.push(150, transfer(3), &storage), Ok(key(150, 2)));
     assert_eq!(queue.push(100, transfer(4), &storage), Ok(key(100, 3)));
     assert_eq!(queue.push(180, transfer(5), &storage), Ok(key(180, 4)));
-    assert_eq!(
-        rows_in_order(&queue, &storage),
-        vec![
-            (key(100, 3), transfer(4)),
-            (key(120, 0), transfer(1)),
-            (key(150, 2), transfer(3)),
-            (key(180, 1), transfer(2)),
-            (key(180, 4), transfer(5)),
-        ]
-    );
     // The head is as it was: nothing reaches the storage from the block.
     assert_eq!(storage.next_delayed_sequence_number(), 2);
     assert_eq!(
@@ -157,7 +100,7 @@ fn test_a_row_put_in_takes_the_next_sequence_number_and_reads_in_key_order_among
 }
 
 #[test]
-fn test_a_deleted_row_is_stepped_past_whether_the_head_held_it_or_the_block_put_it_in() {
+fn test_a_deleted_row_is_absent_whether_the_head_held_it_or_the_block_put_it_in() {
     let storage = head_with(
         &[
             (key(120, 0), transfer(1)),
@@ -168,27 +111,10 @@ fn test_a_deleted_row_is_stepped_past_whether_the_head_held_it_or_the_block_put_
     );
     let mut queue = DelayedQueueInBlock::new();
     assert_eq!(queue.push(150, transfer(4), &storage), Ok(key(150, 3)));
-    // The front of the queue, which the head holds, then the row the block put in.
-    assert_eq!(queue.delete(key(120, 0), &storage), Ok(()));
-    assert_eq!(
-        queue.first_at_or_after(LEAST_KEY, &storage),
-        Some((key(120, 1), transfer(2)))
-    );
-    assert_eq!(queue.delete(key(150, 3), &storage), Ok(()));
-    assert_eq!(
-        rows_in_order(&queue, &storage),
-        vec![(key(120, 1), transfer(2)), (key(180, 2), transfer(3))]
-    );
-    // A read from a deleted key gives the row after it.
-    assert_eq!(
-        queue.first_at_or_after(key(150, 3), &storage),
-        Some((key(180, 2), transfer(3)))
-    );
-    // With every row deleted, the queue is empty from any key.
-    assert_eq!(queue.delete(key(120, 1), &storage), Ok(()));
-    assert_eq!(queue.delete(key(180, 2), &storage), Ok(()));
-    assert_eq!(queue.first_at_or_after(LEAST_KEY, &storage), None);
-    assert_eq!(rows_in_order(&queue, &storage), vec![]);
+    // The rows the head holds, and the one the block put in.
+    for deleted_key in [key(120, 0), key(150, 3), key(120, 1), key(180, 2)] {
+        assert_eq!(queue.delete(deleted_key, &storage), Ok(()));
+    }
     // A row the head held is absent now and was there at the head; the one the block put in
     // and deleted is absent on both sides. A sequence number that was taken stays taken.
     assert_eq!(
@@ -226,19 +152,11 @@ fn test_a_rollback_takes_back_the_rows_put_in_and_deleted_and_the_sequence_numbe
     assert_eq!(queue.push(100, transfer(3), &storage), Ok(key(100, 2)));
     assert_eq!(queue.delete(key(120, 0), &storage), Ok(()));
     assert_eq!(queue.delete(key(150, 1), &storage), Ok(()));
-    assert_eq!(
-        rows_in_order(&queue, &storage),
-        vec![(key(100, 2), transfer(3))]
-    );
     queue.rollback();
+    // The row it put in is gone.
     assert_eq!(
-        rows_in_order(&queue, &storage),
-        vec![(key(120, 0), transfer(1)), (key(150, 1), transfer(2))]
-    );
-    // The key whose row was rolled back reads as the head's queue has it: with no row.
-    assert_eq!(
-        queue.first_at_or_after(key(100, 2), &storage),
-        Some((key(120, 0), transfer(1)))
+        queue.delete(key(100, 2), &storage),
+        Err(DelayedQueueError::NoRow(key(100, 2)))
     );
     // The sequence number the failed transaction took is the next one again.
     assert_eq!(queue.push(100, transfer(4), &storage), Ok(key(100, 2)));
@@ -265,10 +183,6 @@ fn test_a_rollback_with_no_checkpoint_takes_back_every_write_of_the_queue() {
     assert_eq!(queue.push(150, transfer(2), &storage), Ok(key(150, 1)));
     assert_eq!(queue.delete(key(120, 0), &storage), Ok(()));
     queue.rollback();
-    assert_eq!(
-        rows_in_order(&queue, &storage),
-        vec![(key(120, 0), transfer(1))]
-    );
     assert_eq!(written_in_key_order(queue), vec![]);
 }
 
@@ -288,10 +202,6 @@ fn test_the_last_sequence_number_is_taken_and_a_row_after_it_is_refused() {
     );
     // The refused row wrote nothing: the queue holds the first alone, and the counter is
     // where the first left it.
-    assert_eq!(
-        rows_in_order(&queue, &storage),
-        vec![(key(120, u64::MAX - 1), transfer(1))]
-    );
     assert_eq!(
         written_in_key_order(queue),
         vec![
@@ -326,10 +236,6 @@ fn test_a_row_under_the_key_a_new_row_would_take_is_refused_and_nothing_is_writt
         queue.push(120, transfer(2), &storage),
         Err(DelayedQueueError::KeyInUse(key(120, 5)))
     );
-    assert_eq!(
-        rows_in_order(&queue, &storage),
-        vec![(key(120, 5), transfer(1))]
-    );
     assert_eq!(written_in_key_order(queue), vec![]);
 }
 
@@ -344,10 +250,6 @@ fn test_deleting_a_row_the_queue_does_not_hold_is_refused_and_nothing_is_written
             Err(DelayedQueueError::NoRow(absent_key))
         );
     }
-    assert_eq!(
-        rows_in_order(&queue, &storage),
-        vec![(key(120, 0), transfer(1))]
-    );
     // A row is deleted once.
     assert_eq!(queue.delete(key(120, 0), &storage), Ok(()));
     assert_eq!(
@@ -456,12 +358,12 @@ struct QueueModel {
 }
 
 proptest! {
-    /// Model: after every step of a block (rows put in, rows deleted, checkpoints and
-    /// rollbacks) the queue in the block reads, from every key around its rows, as a plain
-    /// ordered map given the same steps. Committed, the block's rows leave the storage
-    /// holding that map; the rows as they were at the head then put the storage back.
+    /// Model: a block's steps (rows put in, rows deleted, checkpoints and rollbacks) give the
+    /// keys and the errors that a plain ordered map gives for the same steps. Committed, the
+    /// block's rows leave the storage holding that map; the rows as they were at the head then
+    /// put the storage back.
     #[test]
-    fn test_the_queue_in_a_block_reads_as_an_ordered_map_and_its_rows_commit_and_undo(
+    fn test_the_queue_in_a_block_is_written_as_an_ordered_map_and_its_rows_commit_and_undo(
         head_rows in generated_head_rows(),
         steps in proptest::collection::vec(generated_step(), 0..24),
     ) {
@@ -512,31 +414,6 @@ proptest! {
                     queue.rollback();
                     model = model_at_checkpoint.clone();
                 }
-            }
-            // The whole queue in order, and the read from every key that could tell the two
-            // apart: each row's key, the key after it, and the first key of each release
-            // time.
-            prop_assert_eq!(
-                rows_in_order(&queue, &storage),
-                model.rows.clone().into_iter().collect::<Vec<_>>()
-            );
-            let keys_to_read_from = model
-                .rows
-                .keys()
-                .flat_map(|key| [Some(*key), key.successor()])
-                .flatten()
-                .chain(RELEASE_TIMES.map(|release_time| key(release_time, 0)));
-            for from in keys_to_read_from {
-                prop_assert_eq!(
-                    queue.first_at_or_after(from, &storage),
-                    model
-                        .rows
-                        .range(from..)
-                        .next()
-                        .map(|(key, delayed_transfer)| (*key, delayed_transfer.clone())),
-                    "the first row from {:?}",
-                    from
-                );
             }
         }
 

@@ -53,12 +53,6 @@ impl<K: Copy + Eq + Hash, V: Clone> TableInBlock<K, V> {
         self.at_head.entry(key).or_insert_with(read_at_head)
     }
 
-    /// The row under `key` if the block has written it, as it is now; `None` for a row the
-    /// block has not written, or whose writes were all rolled back.
-    pub(crate) fn written(&self, key: &K) -> Option<&V> {
-        self.written.get(key)
-    }
-
     /// Writes `value` under `key`. The row's value at the head is what the undo record keeps:
     /// for a row the block has neither read nor written, `read_at_head` gives it first.
     pub(crate) fn write(&mut self, key: K, value: V, read_at_head: impl FnOnce() -> V) {
@@ -99,8 +93,8 @@ impl<K: Copy + Eq + Hash, V: Clone> TableInBlock<K, V> {
 }
 
 /// The state a block executes against: one [`TableInBlock`] per state table that is read by
-/// key, and the queue of delayed transfers, which is also read in key order. Account records
-/// are read through the executor's cache, the other tables from the storage.
+/// key, and the writes to the queue of delayed transfers. Account records are read through the
+/// executor's cache, the other tables from the storage.
 pub(crate) struct BlockState<'a, S> {
     executor: &'a Executor,
     storage: &'a S,
@@ -230,18 +224,16 @@ impl<'a, S: StateStorage> BlockState<'a, S> {
     }
 }
 
-/// The queue of delayed transfers (`docs/agents/ACCOUNT_TX_DESIGN.md`, 2.2), as the block sees
-/// it now.
+/// The queue of delayed transfers (`docs/agents/ACCOUNT_TX_DESIGN.md`, 2.2).
 impl<S: StateStorage> BlockState<'_, S> {
-    /// The first row of the queue at or after `from`, with its key: the row of the least key
-    /// that is not below `from`. `None` when the queue holds no row there. The head of the
-    /// queue is the first row at or after the least key; a reader that walks the queue passes
-    /// the successor of the key it read last ([`DelayedTransferKey::successor`]).
-    pub(crate) fn first_delayed_transfer(
+    /// The first row at or after `from` of the queue at the head, with its key, whatever the
+    /// block wrote since. `None` when that queue holds no row there. Only the release phase
+    /// reads the queue in order, and it comes to no row that its own block wrote.
+    pub(crate) fn first_delayed_transfer_at_head(
         &self,
         from: DelayedTransferKey,
     ) -> Option<(DelayedTransferKey, DelayedTransfer)> {
-        self.delayed_queue.first_at_or_after(from, self.storage)
+        self.storage.first_delayed_transfer(from)
     }
 
     /// Puts `delayed_transfer` in the queue, to be released at `release_time`, a timestamp in

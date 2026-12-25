@@ -38,12 +38,12 @@ pub(crate) fn run_release_phase(
     check_block_timestamp(now)?;
     let mut budget = params.delay_params.block_release_gas_limit();
     let mut releases = Vec::new();
-    // The walk passes the successor of the key it read last, so it steps over the rows it
-    // deleted without reading them again. A row it reschedules is written above `now`, where
-    // the walk stops.
+    // The phase is the first to write to the queue in a block, and the walk needs none of its
+    // writes: it passes the successor of the key it read last, so it comes to no row it
+    // deleted, and a row it reschedules is written above `now`, where the walk stops.
     let mut next_key = Some(LEAST_KEY);
     while let Some((key, delayed_transfer)) =
-        next_key.and_then(|from| state.first_delayed_transfer(from))
+        next_key.and_then(|from| state.first_delayed_transfer_at_head(from))
     {
         if key.release_time > now {
             break;

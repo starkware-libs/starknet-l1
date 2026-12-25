@@ -214,10 +214,6 @@ fn test_a_block_state_holds_the_queue_under_the_checkpoints_of_the_tables_and_gi
         ],
     );
     let mut state = BlockState::new(&executor, &storage);
-    assert_eq!(
-        state.first_delayed_transfer(key(0, 0)),
-        Some((key(120, 0), queued_transfer(address(1))))
-    );
 
     // A transaction puts a transfer in ahead of the head's and writes an account.
     assert_eq!(
@@ -229,10 +225,6 @@ fn test_a_block_state_holds_the_queue_under_the_checkpoints_of_the_tables_and_gi
         ..AccountRecord::default()
     };
     state.set_account(address(2), funded.clone());
-    assert_eq!(
-        state.first_delayed_transfer(key(0, 0)),
-        Some((key(60, 1), queued_transfer(address(2))))
-    );
 
     // A transaction that fails is taken back in the queue as in the tables: the row it
     // deleted is back, the one it put in is gone, and its sequence number is free again.
@@ -244,21 +236,14 @@ fn test_a_block_state_holds_the_queue_under_the_checkpoints_of_the_tables_and_gi
         Ok(key(180, 2))
     );
     state.set_account(address(2), AccountRecord::default());
+    // The read in key order is of the head's queue, whatever the block wrote.
     assert_eq!(
-        state.first_delayed_transfer(key(0, 0)),
-        Some((key(180, 2), queued_transfer(address(3))))
-    );
-    state.rollback();
-    assert_eq!(state.account(address(2)), funded);
-    assert_eq!(
-        state.first_delayed_transfer(key(0, 0)),
-        Some((key(60, 1), queued_transfer(address(2))))
-    );
-    assert_eq!(
-        state.first_delayed_transfer(key(60, 2)),
+        state.first_delayed_transfer_at_head(key(0, 0)),
         Some((key(120, 0), queued_transfer(address(1))))
     );
-    assert_eq!(state.first_delayed_transfer(key(120, 1)), None);
+    assert_eq!(state.first_delayed_transfer_at_head(key(120, 1)), None);
+    state.rollback();
+    assert_eq!(state.account(address(2)), funded);
     // A write the queue refuses changes nothing.
     assert_eq!(
         state.delete_delayed_transfer(key(180, 2)),

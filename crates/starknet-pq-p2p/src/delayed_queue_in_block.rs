@@ -1,12 +1,5 @@
-//! The queue of delayed transfers as a block sees it while it executes
-//! (`docs/agents/ACCOUNT_TX_DESIGN.md`, 2.2): the head's queue, with the rows the block has put
-//! in it and deleted from it so far.
-//!
-//! The other state tables are read by key alone. The queue is also read in key order, so its
-//! reads merge the rows the block wrote with the rows the storage holds, and step past the
-//! ones the block deleted.
-
-use std::collections::BTreeSet;
+//! The rows a block has put in the queue of delayed transfers and deleted from it while it
+//! executes (`docs/agents/ACCOUNT_TX_DESIGN.md`, 2.2), over the head's queue.
 
 use crate::block_state::TableInBlock;
 use crate::storage::{DelayedTransfer, DelayedTransferKey, StateRow, StateStorage};
@@ -52,15 +45,11 @@ impl core::fmt::Display for DelayedQueueError {
 
 impl std::error::Error for DelayedQueueError {}
 
-/// The queue of delayed transfers and its counter as a block sees them while it executes.
+/// What a block wrote to the queue of delayed transfers and to its counter while it executes.
 #[derive(Debug)]
 pub(crate) struct DelayedQueueInBlock {
     /// The rows the block read by key or wrote; `None` is a row that is absent.
     rows: TableInBlock<DelayedTransferKey, Option<DelayedTransfer>>,
-    /// Every key the block wrote a row under, in key order. A key stays here when its write
-    /// is rolled back, so this is a superset of the keys `rows` holds as written: a reader
-    /// asks `rows` whether the key is written now.
-    written_keys: BTreeSet<DelayedTransferKey>,
     /// The sequence number the next row takes, under the one key of its table.
     next_sequence_number: TableInBlock<(), u64>,
 }
@@ -70,51 +59,7 @@ impl DelayedQueueInBlock {
     pub(crate) fn new() -> Self {
         Self {
             rows: TableInBlock::new(),
-            written_keys: BTreeSet::new(),
             next_sequence_number: TableInBlock::new(),
-        }
-    }
-
-    /// The first row of the queue at or after `from`, with its key, as the block sees the
-    /// queue now: the row of the least key that is not below `from`. `None` when the queue
-    /// holds no row there. `storage` holds the head's state.
-    ///
-    /// A reader that walks the queue passes the successor of the key it read last
-    /// ([`DelayedTransferKey::successor`]): the read then steps over the rows the block
-    /// deleted below that key without reading them again.
-    pub(crate) fn first_at_or_after(
-        &self,
-        from: DelayedTransferKey,
-        storage: &impl StateStorage,
-    ) -> Option<(DelayedTransferKey, DelayedTransfer)> {
-        // The first row the block wrote that is there now. A key the block deleted, or one
-        // whose write was rolled back, is passed over.
-        let first_written = self.written_keys.range(from..).find_map(|key| {
-            let delayed_transfer = self.rows.written(key)?.as_ref()?;
-            Some((*key, delayed_transfer.clone()))
-        });
-        // The first row of the head's queue that the block has not written: a row it wrote
-        // reads as the block wrote it, above.
-        let mut next_from = Some(from);
-        let first_at_head = loop {
-            let Some(from_at_head) = next_from else {
-                break None;
-            };
-            match storage.first_delayed_transfer(from_at_head) {
-                None => break None,
-                Some((key, _)) if self.rows.written(&key).is_some() => {
-                    next_from = key.successor();
-                }
-                Some(row) => break Some(row),
-            }
-        };
-        match (first_written, first_at_head) {
-            (Some(written), Some(at_head)) => Some(if written.0 < at_head.0 {
-                written
-            } else {
-                at_head
-            }),
-            (written, at_head) => written.or(at_head),
         }
     }
 
@@ -153,7 +98,6 @@ impl DelayedQueueInBlock {
             });
         self.rows
             .write(key, Some(delayed_transfer), || row_at_head(storage, key));
-        self.written_keys.insert(key);
         Ok(key)
     }
 
@@ -170,7 +114,6 @@ impl DelayedQueueInBlock {
             return Err(DelayedQueueError::NoRow(key));
         }
         self.rows.write(key, None, || row_at_head(storage, key));
-        self.written_keys.insert(key);
         Ok(())
     }
 
