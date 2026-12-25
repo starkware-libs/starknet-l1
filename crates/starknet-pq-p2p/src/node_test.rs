@@ -51,6 +51,8 @@ use crate::transfer_status::{
 use crate::tx_list_entry::test_support::{entry_of_hash, keys};
 use crate::tx_list_entry::{TxListEntry, listed_tx_hashes};
 use crate::units::PingNonce;
+use crate::upgrades::Upgrade;
+use crate::upgrades::test_support::{SECOND_UPGRADE, TWO_UPGRADES};
 use starknet_pq_pow::aux_pow::AuxPow;
 use starknet_pq_pow::aux_pow::{
     AUX_POW_CHAIN_ID, BITCOIN_HEADER_BYTES, CoinbaseError, Sha256dHash,
@@ -5624,6 +5626,99 @@ fn header_violations_disconnect_the_relayer() {
         let actions = announce(&mut node, peer, &block);
         assert_eq!(disconnects(&actions), vec![(peer, reason)]);
         assert!(node.pending().is_empty());
+    }
+}
+
+/// A config of [`TWO_UPGRADES`].
+pub(super) fn upgraded(mut config: NodeConfig) -> NodeConfig {
+    config.upgrades = TWO_UPGRADES;
+    config
+}
+
+/// `node`'s head moves through empty blocks, each with the ID of its height, up to `height`.
+fn extend_to(node: &mut TestNode, peer: PeerId, height: Height) {
+    while node.head().height < height {
+        let head = node.head();
+        let next_height = head.height + 1;
+        let next_header = BlockHeader {
+            upgrade_id: node.config().upgrades.at(next_height).id,
+            reward_address: address(PRODUCER),
+            timestamp: NOW + next_height.0,
+            ..header(head.hash, next_height.0)
+        };
+        let block = relayed(next_header, vec![]);
+        announce(node, peer, &block);
+        assert_eq!(node.head().hash, block.hash());
+    }
+}
+
+#[test]
+fn a_block_of_another_upgrade_costs_3_points_whatever_else_is_wrong() {
+    let mut node = node_with(upgraded(config()));
+    let peer = pool_peer(&mut node, 1);
+    extend_to(&mut node, peer, SECOND_UPGRADE.height.minus(1).unwrap());
+    let base_block = block_on(node.head().hash, &[], 1);
+    // Wrong in every check. The ID is that of the stated height, but the parent's height decides.
+    let block = RelayedBlock {
+        header: BlockHeader {
+            upgrade_id: Upgrade::LAUNCH.id,
+            difficulty_target: CompactTarget::from_bits(0x1d00_ffff).unwrap(),
+            height: Height(1),
+            timestamp: 0,
+            ..base_block.header
+        },
+        aux_pow: base_block.aux_pow,
+        tx_list: (0..9u8)
+            .map(|byte| entry_of_hash(TxHash::from([byte; 32])))
+            .collect(),
+    };
+    let actions = announce(&mut node, peer, &block);
+    assert_eq!(
+        disconnects(&actions),
+        vec![(
+            peer,
+            DisconnectReason::WrongUpgradeId {
+                theirs: Upgrade::LAUNCH.id
+            }
+        )]
+    );
+    assert_eq!(node.score(ip(1), NOW), 3);
+
+    let next_peer = pool_peer(&mut node, 2);
+    extend_to(&mut node, next_peer, SECOND_UPGRADE.height);
+}
+
+#[test]
+fn a_child_of_the_highest_height_is_refused_for_its_height() {
+    let node = node_with(upgraded(config()));
+    let block = block_on(node.head().hash, &[], 1);
+    let genesis = node.block_view(node.head().hash).unwrap();
+    // The block's ID is that of no height this far up, but its parent can have no child at all.
+    let parent = StoredHeader {
+        height: Height(u64::MAX),
+        ..genesis
+    };
+    assert_eq!(
+        node.check_header(&block.header, &block.aux_pow, &parent, &|_| None),
+        Err(HeaderRefusal::Violation(DisconnectReason::WrongHeight))
+    );
+}
+
+#[test]
+fn the_template_on_the_last_old_block_carries_the_new_id() {
+    let mut node = node_with(with_producer(upgraded(config())));
+    let peer = pool_peer(&mut node, 1);
+    let last_old_height = SECOND_UPGRADE.height.minus(1).unwrap();
+    for (head_height, expected_id) in [
+        (last_old_height.minus(1).unwrap(), Upgrade::LAUNCH.id),
+        (last_old_height, SECOND_UPGRADE.id),
+    ] {
+        extend_to(&mut node, peer, head_height);
+        let header = node
+            .request_template(NOW + 1)
+            .unwrap()
+            .header(address(PRODUCER));
+        assert_eq!(header.upgrade_id, expected_id, "on {head_height}");
     }
 }
 

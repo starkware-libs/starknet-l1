@@ -6,6 +6,7 @@ use starknet_pq_p2p::retention::Retention;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{ChainId, ProtocolVersion};
+use starknet_pq_p2p::upgrades::Upgrades;
 use starknet_pq_pow::compact_target::CompactTarget;
 
 pub(super) const NETWORK: ChainId = ChainId::from_static("DEV_7");
@@ -14,6 +15,7 @@ pub(super) fn default_node_config() -> NodeConfig {
     NodeConfig {
         chain_id: NETWORK,
         relay_txs: true,
+        upgrades: Upgrades::LAUNCH_ALONE,
         min_version: ProtocolVersion::V1,
         max_version: ProtocolVersion::V1,
         genesis: GenesisParams {

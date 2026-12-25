@@ -557,7 +557,7 @@ block's budget, so a burst of due payments can keep later requests waiting.
   reschedules has the empty-list root. Both drop reasons produce the same tag.
 - A node rejects a block whose commitment disagrees with the final outcomes it derives.
   The header cannot distinguish a difference confined to schedules or drop reasons.
-- The block hash covers the header, so it covers the field. `BlockHeader::ENCODED_BYTES` is 156.
+- The block hash covers the header, so it covers the field. `BlockHeader::ENCODED_BYTES` is 160.
 - A path proves that an outcome is in the list, and nothing about its position: the header does not carry
   the number of leaves.
 

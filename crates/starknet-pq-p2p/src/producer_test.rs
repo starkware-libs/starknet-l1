@@ -2,6 +2,7 @@ use super::*;
 use crate::hash::{BlockHash, Digest};
 use crate::merkle::tx_list_root;
 use crate::tx_list_entry::test_support::entry_of_hash;
+use crate::upgrades::Upgrade;
 use starknet_pq_pow::compact_target::CompactTarget;
 use starknet_pq_pow::work::Work;
 
@@ -28,6 +29,10 @@ fn parent_head() -> ChainHead {
 }
 
 fn shared(tx_list: Vec<TxListEntry>, gas: u64) -> SharedTemplate {
+    shared_on(parent_head(), tx_list, gas)
+}
+
+fn shared_on(parent: ChainHead, tx_list: Vec<TxListEntry>, gas: u64) -> SharedTemplate {
     let content = BlockContent {
         gas_used: GasAmount(gas),
         tx_list_commitment: tx_list_root(&tx_list),
@@ -35,7 +40,8 @@ fn shared(tx_list: Vec<TxListEntry>, gas: u64) -> SharedTemplate {
         fees: Amount(110),
     };
     SharedTemplate::new(
-        parent_head(),
+        parent,
+        Upgrades::LAUNCH_ALONE,
         CompactTarget::from_bits(0x1d00_ffff).unwrap(),
         TIMESTAMP,
         tx_list,
@@ -85,6 +91,16 @@ fn selection_breaks_ties_by_hash_and_skips_gas_overflow() {
         select_transactions(vec![], GasAmount(100), 8),
         (vec![], GasAmount(0))
     );
+}
+
+#[test]
+#[should_panic(expected = "a head's height is at most its timestamp")]
+fn no_template_extends_a_head_of_the_highest_height() {
+    let highest_head = ChainHead {
+        height: Height(u64::MAX),
+        ..parent_head()
+    };
+    shared_on(highest_head, vec![], 0);
 }
 
 #[test]
@@ -153,6 +169,7 @@ fn headers_of_one_shared_part_differ_only_in_what_the_caller_names() {
     assert_eq!(
         first,
         BlockHeader {
+            upgrade_id: Upgrade::LAUNCH.id,
             parent_hash: BlockHash::from([1; 32]),
             height: Height(42),
             tx_list_commitment: tx_list_root(&entries(&[2, 1])),

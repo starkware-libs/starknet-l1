@@ -6,6 +6,8 @@ use super::test_support::config;
 use super::*;
 use crate::candidate_book::CandidateCap;
 use crate::transaction::test_support::address;
+use crate::upgrades::test_support::TWO_UPGRADES;
+use crate::upgrades::{Upgrade, UpgradeId};
 
 #[test]
 fn default_test_config_is_valid() {
@@ -212,6 +214,7 @@ fn test_genesis_header_carries_the_config_digest_and_the_genesis_params() {
     assert_eq!(
         config.genesis_header(),
         BlockHeader {
+            upgrade_id: Upgrade::LAUNCH.id,
             parent_hash: BlockHash::default(),
             height: Height::GENESIS,
             tx_list_commitment: tx_list_root(&[]),
@@ -224,11 +227,18 @@ fn test_genesis_header_carries_the_config_digest_and_the_genesis_params() {
     );
 }
 
+/// The upgrades of a network whose launch has another ID.
+const OTHER_LAUNCH: Upgrades = Upgrades::new(&[Upgrade {
+    id: UpgradeId([1, 2, 3, 4]),
+    ..Upgrade::LAUNCH
+}]);
+
 #[test]
 fn test_genesis_hash_differs_for_every_change_to_state_or_rules() {
     let base = config_with_two_accounts_and_two_schemes();
-    let changes: [fn(&mut NodeConfig); 12] = [
+    let changes: [fn(&mut NodeConfig); 13] = [
         |_| {},
+        |config| config.upgrades = OTHER_LAUNCH,
         |config| config.chain_id = ChainId::DEVNET,
         |config| config.genesis_accounts[0].1 = Amount(6),
         |config| config.genesis_accounts[0].0 = address(3),
@@ -252,6 +262,13 @@ fn test_genesis_hash_differs_for_every_change_to_state_or_rules() {
         })
         .collect();
     assert_eq!(genesis_hashes.len(), changes.len());
+}
+
+#[test]
+fn a_later_upgrade_does_not_change_the_genesis_hash() {
+    let mut upgraded_config = config();
+    upgraded_config.upgrades = TWO_UPGRADES;
+    assert_eq!(upgraded_config.genesis_header(), config().genesis_header());
 }
 
 #[test]

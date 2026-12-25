@@ -29,6 +29,7 @@ use starknet_pq_p2p::transfer_status::{TransferEffect, TransferStatusEntry};
 use starknet_pq_p2p::tx_execution::{ExecutionParams, Signers};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_p2p::units::{ConnectionNonce, PeerId, ProtocolVersion};
+use starknet_pq_p2p::upgrades::{Upgrade, Upgrades};
 use starknet_pq_pow::bitcoin_job::BitcoinJob;
 use starknet_pq_pow::compact_target::CompactTarget;
 use starknet_pq_pow::work::Work;
@@ -213,6 +214,7 @@ pub(crate) fn transaction(sender: u8, nonce: u64) -> Transaction {
 /// A block on `parent_hash`; `salt` tells siblings apart, through the reward address.
 pub(crate) fn block(parent_hash: BlockHash, height: u64, salt: u8) -> (BlockHash, StoredHeader) {
     let header = BlockHeader {
+        upgrade_id: Upgrade::LAUNCH.id,
         parent_hash,
         height: Height(height),
         tx_list_commitment: Digest::default(),
@@ -1059,6 +1061,7 @@ fn node<S: Storage>(storage: S) -> Node<S, FixedTargetRules> {
     let config = NodeConfig {
         chain_id: ChainId::DEVNET,
         relay_txs: true,
+        upgrades: Upgrades::LAUNCH_ALONE,
         min_version: ProtocolVersion::V1,
         max_version: ProtocolVersion::V1,
         genesis: GenesisParams {
@@ -2035,6 +2038,7 @@ fn blocks_applied_then_reverted_leave_the_accounts_table_byte_for_byte_as_it_was
                 })
                 .collect();
             let mut header = BlockHeader {
+                upgrade_id: Upgrade::LAUNCH.id,
                 parent_hash,
                 // One above the last applied block: a block that fails is not on the chain.
                 height: Height(u64::try_from(applied.len()).unwrap() + 1),

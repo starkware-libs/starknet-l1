@@ -1,8 +1,12 @@
-use starknet_pq_ledger_core::{Delay, GasAmount, LedgerHash, LedgerHasher, PolicyRef, Triplet};
+use starknet_pq_ledger_core::{
+    Delay, GasAmount, Height, LedgerHash, LedgerHasher, PolicyRef, Triplet,
+};
 use starknet_pq_p2p::merkle::tx_list_root;
 use starknet_pq_p2p::pruning::PRUNE_TXS_PER_BATCH;
+use starknet_pq_p2p::upgrades::{Upgrade, UpgradeId};
 
 use super::*;
+use crate::testnet_preset::TESTNET_PARAMS;
 use starknet_pq_pow::compact_target::CompactTarget;
 use starknet_pq_pow::work::Work;
 
@@ -31,6 +35,17 @@ fn the_default_pruning_batch_keeps_up_with_full_blocks_at_the_default_interval()
         ),
         Ok(PruneBatchTxs::DEFAULT)
     );
+}
+
+#[test]
+fn each_network_has_exactly_these_upgrades() {
+    // An ID and a height that a network has passed never change: both are written out here.
+    const LAUNCH_ALONE: Upgrades = Upgrades::new(&[Upgrade {
+        id: UpgradeId([0xc4, 0x27, 0xae, 0xf6]),
+        height: Height(0),
+    }]);
+    assert_eq!(DEVNET_PARAMS.upgrades, LAUNCH_ALONE);
+    assert_eq!(TESTNET_PARAMS.upgrades, LAUNCH_ALONE);
 }
 
 fn compact(bits: u32) -> CompactTarget {

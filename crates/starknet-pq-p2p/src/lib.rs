@@ -61,3 +61,4 @@ pub mod transfer_status;
 pub mod tx_execution;
 pub mod tx_list_entry;
 pub mod units;
+pub mod upgrades;

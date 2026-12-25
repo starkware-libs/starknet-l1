@@ -8,6 +8,7 @@ use starknet_pq_ledger_core::{Amount, BLOCK_GAS_LIMIT, MAX_TXS_PER_BLOCK};
 use starknet_pq_p2p::hash::{Address, BlockHash, Digest};
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::units::ChainId;
+use starknet_pq_p2p::upgrades::Upgrades;
 
 use crate::chain_params::{
     ChainParams, DEFAULT_BLOCK_INTERVAL_SECS, DEFAULT_DELAY_PARAMS, DEFAULT_FEE_PARAMS,
@@ -40,6 +41,7 @@ impl NetworkChoice {
 /// The testnet's parameters.
 pub const TESTNET_PARAMS: ChainParams = ChainParams {
     chain_id: ChainId::TESTNET,
+    upgrades: Upgrades::LAUNCH_ALONE,
     // A placeholder, to be replaced by the launch time with [`TESTNET_GENESIS_HASH`] before the
     // testnet starts: the difficulty counts the blocks due since it, so a network that starts on
     // a time long past mines at almost no difficulty.
@@ -80,8 +82,8 @@ pub const TESTNET_GENESIS_ACCOUNTS: [(Address, Amount); 2] = [
 
 /// The hash of the testnet's genesis header.
 pub const TESTNET_GENESIS_HASH: BlockHash = BlockHash(Digest([
-    0xe6, 0x8e, 0xfa, 0xab, 0xfe, 0x25, 0x78, 0x2d, 0x6f, 0xce, 0x66, 0xd8, 0x1e, 0x30, 0x09, 0xb2,
-    0x42, 0x26, 0x88, 0xe6, 0xbf, 0xd4, 0x23, 0xfd, 0x46, 0xad, 0x47, 0x3b, 0x9b, 0x36, 0x41, 0x1c,
+    0x68, 0x11, 0x59, 0x64, 0x76, 0xb9, 0xa2, 0xbf, 0xac, 0xc7, 0xc2, 0x99, 0x2d, 0xe4, 0x2f, 0x08,
+    0x06, 0x3f, 0xe6, 0xf6, 0x16, 0x5d, 0x98, 0x68, 0x38, 0xca, 0xfa, 0x61, 0x61, 0xe2, 0x50, 0xc3,
 ]));
 
 /// Checks the genesis hash a node's settings give against the one it expects.
@@ -97,8 +99,8 @@ pub fn check_genesis_hash(expected: BlockHash, actual: BlockHash) -> Result<(), 
 }
 
 /// A node asked to join the testnet with parameters other than [`TESTNET_PARAMS`]. The genesis
-/// hash alone would not refuse them all: it does not cover the block interval or the
-/// difficulty adjustment.
+/// hash alone would not refuse them all: it does not cover the block interval, the difficulty
+/// adjustment or a later upgrade.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NotTestnetParams;
 

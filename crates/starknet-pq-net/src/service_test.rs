@@ -5,6 +5,7 @@ use starknet_pq_p2p::peer_score::INVALID_DATA_POINTS;
 use starknet_pq_p2p::release_outcome::release_commitment;
 use starknet_pq_p2p::rules::FixedTargetRules;
 use starknet_pq_p2p::storage::{BlockStatus, MemoryStorage, PruneFloors, PruneLeftover, WriteOp};
+use starknet_pq_p2p::upgrades::Upgrade;
 use starknet_pq_pow::compact_target::CompactTarget;
 use tokio::io::AsyncWriteExt;
 
@@ -22,6 +23,7 @@ const SETTLE: Duration = Duration::from_millis(100);
 /// An empty block at `height` on `parent_hash`, stamped `timestamp`.
 fn empty_block(parent_hash: BlockHash, height: Height, timestamp: u64) -> BlockHeader {
     BlockHeader {
+        upgrade_id: Upgrade::LAUNCH.id,
         parent_hash,
         height,
         tx_list_commitment: tx_list_root(&[]),

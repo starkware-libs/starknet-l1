@@ -23,6 +23,7 @@ use crate::retention::Retention;
 use crate::scheme_set::SchemeSet;
 use crate::tx_execution::ExecutionParams;
 use crate::units::{ChainId, ProtocolVersion};
+use crate::upgrades::Upgrades;
 
 /// Block-production settings; `None` for a node that produces no blocks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +55,8 @@ pub struct NodeConfig {
     /// Whether this node keeps a transaction pool and wants transaction announcements (design
     /// §2.0, `relay_txs`). A producer sets it.
     pub relay_txs: bool,
+    /// The rules of each height (design item 38).
+    pub upgrades: Upgrades,
     /// The lowest and highest protocol versions this node speaks.
     pub min_version: ProtocolVersion,
     pub max_version: ProtocolVersion,
@@ -175,11 +178,11 @@ impl NodeConfig {
 
     /// The digest the genesis header carries in place of a reward address: `H(`
     /// [`GENESIS_CONFIG_TAG`]`, config)` over what every node of the network must agree on
-    /// besides the header's own fields and the caller's `ConsensusRules`. The preimage is, in
-    /// the canonical encoding: `chain_id`; `genesis_accounts` as a `u32` count, then each
-    /// address and its balance as a `u128`, in the list's order; `signature_schemes` as a
-    /// `u32` count, then each scheme's tag in tag order; `block_gas_limit`; `fee_params`; `delay_params`;
-    /// and `max_txs_per_block` as a `u64`.
+    /// besides the header's own fields, the upgrades and the caller's `ConsensusRules`. The
+    /// preimage is, in the canonical encoding: `chain_id`; `genesis_accounts` as a `u32` count,
+    /// then each address and its balance as a `u128`, in the list's order; `signature_schemes`
+    /// as a `u32` count, then each scheme's tag in tag order; `block_gas_limit`; `fee_params`;
+    /// `delay_params`; and `max_txs_per_block` as a `u64`.
     pub fn genesis_config_digest(&self) -> Digest {
         let mut preimage = self.chain_id.encode();
         encode_len(self.genesis_accounts.len(), &mut preimage);
@@ -202,9 +205,10 @@ impl NodeConfig {
     /// no transactions and no reward, so its `reward_address` holds
     /// [`Self::genesis_config_digest`] instead: two networks that differ in a field the digest
     /// covers differ in their genesis hash. Networks that differ only in their `ConsensusRules`
-    /// can share one.
+    /// or in a later upgrade can share one.
     pub fn genesis_header(&self) -> BlockHeader {
         BlockHeader {
+            upgrade_id: self.upgrades.at(Height::GENESIS).id,
             parent_hash: BlockHash::default(),
             height: Height::GENESIS,
             tx_list_commitment: tx_list_root(&[]),

@@ -27,7 +27,7 @@ use crate::node::interval_sync::{
 };
 use crate::node::node_test::{
     FUNDS, NOW, TestNode, announce, balance, block_on, connect_with_work, deliver, deliver_listed,
-    disconnects, funded, messages_to, node_with, pool_peer, with_producer,
+    disconnects, funded, messages_to, node_with, pool_peer, upgraded, with_producer,
 };
 use crate::node::{
     Action, AuxProofRefusal, DisconnectReason, ExtendProvenChainError, ProvenEndProof,
@@ -49,6 +49,7 @@ use crate::transaction::test_support::{
 use crate::transfer_status::{DelayedState, DelayedStatus, TransferStatusEntry};
 use crate::tx_list_entry::TxListEntry;
 use crate::units::{ChainId, Height, PeerId};
+use crate::upgrades::Upgrade;
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_authorization_proof::{CHECKPOINT_ENTRIES, ProofBytes, ProofOutput};
 
@@ -1123,6 +1124,25 @@ fn a_peer_that_lists_nothing_gives_way_to_the_next_and_signatures_come_once_none
     assert_eq!(syncer.head().hash, hashes[0]);
     assert_eq!(syncer.metrics().intervals_declined, 2);
     assert_eq!(syncer.metrics().intervals_faulted, 0);
+}
+
+#[test]
+fn an_interval_with_a_header_of_another_upgrade_disconnects_its_peer() {
+    let (mut lister, _, _) = lister_proven_to_block_3();
+    // The syncing node follows a second upgrade from block 3 on. The lister's blocks do not.
+    let syncer = node_with(upgraded(funded(&FUNDED_ACCOUNTS)));
+    let (mut syncer, first) = meet_lister(syncer, &lister);
+    let exchange = exchange(&mut syncer, &mut lister, first);
+    assert_eq!(
+        exchange.disconnected,
+        vec![(
+            LISTER,
+            DisconnectReason::WrongUpgradeId {
+                theirs: Upgrade::LAUNCH.id
+            }
+        )]
+    );
+    assert_eq!(syncer.head().height, Height::GENESIS);
 }
 
 #[test]

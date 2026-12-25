@@ -23,6 +23,7 @@ use starknet_pq_p2p::retention::Retention;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{ChainId, ProtocolVersion};
+use starknet_pq_p2p::upgrades::Upgrades;
 use starknet_pq_pow::compact_target::{CompactTarget, FULL_TARGET_BYTES, FullTarget};
 
 use crate::devnet_rules::DevnetRules;
@@ -123,6 +124,9 @@ const REBUILDS_PER_BLOCK_INTERVAL: u64 = 4;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChainParams {
     pub chain_id: ChainId,
+    /// The network's upgrades. No command-line flag sets them: a node with another height for
+    /// one leaves the network there.
+    pub upgrades: Upgrades,
     /// The genesis header's timestamp, in seconds since the Unix epoch, at most
     /// [`MAX_BLOCK_TIMESTAMP`](starknet_pq_ledger_core::MAX_BLOCK_TIMESTAMP): when the network
     /// starts, which the difficulty adjustment counts its schedule from. Every block is stamped
@@ -271,6 +275,7 @@ impl ChainParams {
         NodeConfig {
             chain_id: self.chain_id,
             relay_txs,
+            upgrades: self.upgrades,
             min_version: PROTOCOL_VERSION,
             max_version: PROTOCOL_VERSION,
             genesis: self.genesis_params(),
@@ -328,6 +333,7 @@ impl ChainParams {
 /// inclusion and release gas limits, and transaction slot count.
 pub const DEVNET_PARAMS: ChainParams = ChainParams {
     chain_id: ChainId::DEVNET,
+    upgrades: Upgrades::LAUNCH_ALONE,
     genesis_timestamp: DEFAULT_GENESIS_TIMESTAMP,
     // Expected hashes per block at the start. About 20 seconds for three miners of 600,000
     // SHA-256d hashes per second each.
@@ -523,7 +529,8 @@ pub fn reward_address(producer_id: u64) -> Address {
 /// price bounds, the delay parameters and the block limits ([`NodeConfig::genesis_header`]), and
 /// `difficulty_adjustment`, the rule the targets of its blocks follow, if it has one, which the
 /// genesis hash does not cover. A data directory is bound to it, so a later run with other
-/// parameters is refused instead of continuing a chain it cannot extend.
+/// parameters is refused instead of continuing a chain it cannot extend. The upgrades after the
+/// first are left out, so a release that adds one continues the chain.
 pub fn network_params(
     config: &NodeConfig,
     difficulty_adjustment: Option<DifficultyAdjustment>,

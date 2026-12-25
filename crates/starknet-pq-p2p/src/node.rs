@@ -51,6 +51,7 @@ use crate::transfer_status::{self, DelayedStatus, DelayedStatusError};
 use crate::tx_execution::TxFailure;
 use crate::tx_list_entry::TxListEntry;
 use crate::units::{ChainId, ConnectionNonce, Height, PeerId, ProtocolVersion};
+use crate::upgrades::UpgradeId;
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
 use starknet_pq_pow::aux_pow::AuxPowError;
@@ -120,6 +121,11 @@ pub enum DisconnectReason {
     },
     NoCommonVersion {
         theirs: ProtocolVersion,
+    },
+    /// A header without the ID of the upgrade in force at its height: the peer follows other
+    /// rules from an upgrade on (design item 38).
+    WrongUpgradeId {
+        theirs: UpgradeId,
     },
     MessageBeforeHandshake,
     DuplicateHandshake,
@@ -191,6 +197,7 @@ impl DisconnectReason {
             | Self::SendQueueStalled
             | Self::WrongNetwork { .. }
             | Self::NoCommonVersion { .. }
+            | Self::WrongUpgradeId { .. }
             | Self::UnknownLocator => DISCONNECT_POINTS,
             Self::MalformedMessage
             | Self::InvalidAuthorization
@@ -1558,15 +1565,6 @@ fn touched_address(row: &StateRow) -> Option<Address> {
         | StateRow::Watcher(address, _) => Some(*address),
         StateRow::DelayedTransfer(..) | StateRow::DelayedSequence(_) => None,
     }
-}
-
-/// A header's height is its parent's plus one (design §6.1), so the height a header states is
-/// its place in the chain.
-fn check_height(header: &BlockHeader, parent: &StoredHeader) -> Result<(), HeaderRefusal> {
-    if parent.height.0.checked_add(1) != Some(header.height.0) {
-        return Err(HeaderRefusal::Violation(DisconnectReason::WrongHeight));
-    }
-    Ok(())
 }
 
 /// Timestamps strictly increase along a chain, so the chain's time never goes back and a

@@ -413,6 +413,34 @@ through them (`Executor::apply_block`, item 34):
     says where it is in the chain, and so that a rule keyed on a height can be checked on one header. A
     header at another height is refused (4.5 step 3). A node builds its
     genesis header from its config at height 0 (6.6), so no config gives it another.
+38. **An upgrade changes the rules at a height, and every header names the upgrade it follows** (decided
+    2026-12-22). A network's upgrades are a list in its code (`starknet_pq_p2p::upgrades::Upgrades`): each has
+    an ID of four random bytes and the first height under its rules, and the first is in force from genesis. A
+    block at height `h` follows the last upgrade whose height is at most `h`. `upgrade_id` is the first field of
+    the header, and a header with another ID than its height's is refused before any other rule is applied to it
+    (4.5 step 3). So nodes that disagree on an upgrade part at its height, and each side tells the other's blocks
+    from invalid data, as long as it can decode the message and has the header's parent. A message in an encoding
+    it cannot read is malformed to it (4.8). The devnet and the testnet have the launch rules alone. No
+    command-line flag sets a height, because a node with a height of its own leaves the network there.
+
+    The genesis header carries the first ID. Neither it nor the genesis config digest names a later upgrade
+    (6.6), so a release that adds one keeps the network and its data directories. A rule that an upgrade changes
+    moves into the list's entries with that upgrade. The difficulty target and the block reward stay in
+    `ConsensusRules`, whose methods read a header and its height. The proof format cannot follow the list, since
+    one chain proof spans many heights (8.11).
+
+    Rules for whoever adds an upgrade. The code checks only that the first is in
+    force from genesis, that the heights increase and that no ID repeats:
+    - It gets a new random ID. Until a block carries that ID, a release may remove the upgrade, or replace it by
+      one with a later height and a new ID. After that it is never changed or removed.
+    - If a signed transaction would mean or cost something else under it, or the chain of the old rules may live
+      on with coins of value, it also raises the transaction version. The version is then checked by height both
+      ways: the new one is refused below the upgrade's height, and the old one from it on.
+    - Below its height, the new release refuses what an older one cannot decode or would refuse, such as a new
+      action. Otherwise the chain splits before that height.
+    - If it narrows the price bounds or raises the transaction version, it first settles what happens to
+      transactions signed long before they are sent, such as a bridge's releases: one that can no longer be
+      included holds up every later nonce of its account.
 
 The `Storage` trait has in-memory and on-disk implementations. The ledger crate
 (`starknet-pq-ledger-core`) defines transactions, signatures, account records and gas.
@@ -1252,10 +1280,8 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
 ### 3.5 Receiving `Headers`
 
 1. The first header must link to a block we know (the fork point), and each next header to the previous one. Each
-   must pass the header checks of a relayed block (4.5 step 3): the target its ancestors prescribe, its AuxPoW as
-   that target's worth of work (6.1), the height after its parent's (item 37), and a timestamp after its
-   parent's and within the bound (6.3). Otherwise → drop, disconnect.
-   The AuxPoW is kept with the queued header and becomes the block's.
+   must pass the upgrade, work, height and timestamp checks of a relayed block (4.5 step 3). Otherwise → drop,
+   disconnect. The AuxPoW is kept with the queued header and becomes the block's.
 2. Store the headers. We now know the peer's chain and its total work, before downloading any transaction.
 3. The reply was full (= maximum count) → `GetHeaders` again, with a locator built from the **last header received**,
    so the peer continues from there. Repeat until a reply is shorter than the maximum: we've reached the peer's head.
@@ -1394,6 +1420,7 @@ A block is valid when every rule below holds. The rules split by what they read:
 
 | Rule | Reads | Level |
 |---|---|---|
+| **Upgrade**: `upgrade_id` is the ID of the upgrade in force at the parent header's height plus one (item 38) | parent header | stateless |
 | **Work**: the target is the one the difficulty adjustment prescribes, and the header meets it | ancestor headers | stateless |
 | **Commitment**: the Merkle root of the transaction list (each transaction hash with its signer-list digest, item 35) equals the header's `tx_list_commitment`; no hash twice | header + list | stateless |
 | **Transaction count**. The list holds at most `max_txs_per_block` entries. | network limit and list length | stateless |
@@ -1676,11 +1703,13 @@ Steps in the agreed order (2.5), with the local work.
 3. **Parent marked invalid** → the block is invalid too: Ignore, no penalty (the peer may not know).
    **Cheap header checks**, no transaction needed. A failure of any of these → protocol violation (4.8), since an
    honest relayer makes the same checks before forwarding:
-   - **Transaction count** must satisfy `len(tx_list) ≤ max_txs_per_block` independently of gas (4.1).
+   - **Upgrade**: the ID of the parent header's height plus one (item 38). It comes first, since a block of
+     another upgrade is judged by other rules, and a peer that follows them is no attacker: 3 points, not 16 (4.8);
    - **Work** rule: the target its ancestors prescribe, and the AuxPoW as that target's worth of work on this
      header (6.1). A block is never marked invalid for its AuxPoW: the hash does not cover it (item 23);
    - **height**: the parent header's plus one (item 37);
    - **timestamp**: greater than the parent header's and at most `MAX_BLOCK_TIMESTAMP` (6.3);
+   - **Transaction count** must satisfy `len(tx_list) ≤ max_txs_per_block` independently of gas (4.1);
    - **Commitment** rule, including no hash twice. It is the last of these: it hashes the whole list, and none
      of the checks before it reads the entries (the size check takes only their count), so a peer pays for the
      proof of work before the node hashes its list.
@@ -1880,7 +1909,7 @@ The actions:
 | Malformed or oversized message; a message before the `Handshake`, or a second one | 16 | *policy* |
 | `ProvenRanges` or `RangeDigests` asked for that does not hold | 16 | *policy* |
 | Transaction failing a stateless admission check (4.4 step 2) | 16 | *policy* |
-| Wrong network, no common version, or no locator entry on our chain | 3 | *policy* |
+| Wrong network, no common version, a header with the ID of another upgrade, or no locator entry on our chain | 3 | *policy* |
 | No `Headers` or `BlockTxHashes` reply within `request_timeout` of the request | 3 | *policy* (3.7) |
 | No `Handshake` within `request_timeout` of the connection | 3 | *policy* (2.1) |
 | A send queue the peer does not read | 3 | *policy* |
@@ -2426,6 +2455,7 @@ AuxPoW; magic bytes are required, where Namecoin still accepts a coinbase withou
 
 | Field | Source |
 |---|---|
+| `upgrade_id` | the ID of the upgrade in force at `height` (item 38) |
 | `parent_hash` | the current head (always fully validated), never a pending or side-branch block |
 | `height` | the head's height plus one (item 37) |
 | `tx_list_commitment` | Merkle root of the ordered transaction list. Each leaf hashes the 32-byte `tx_hash` followed by the 32-byte `signer_keys_hash` under `SNPQ/TX-LIST/LEAF/v0` (item 35). |
@@ -2443,7 +2473,7 @@ Hash each pair of child digests left to right under `SNPQ/TX-LIST/NODE/v0` and c
 an unpaired digest up unchanged. An empty list hashes the empty byte string under
 `SNPQ/TX-LIST/EMPTY/v0`.
 
-The 156-byte header commits to final releases through `release_commitment`. It has no state
+The 160-byte header commits to final releases through `release_commitment`. It has no state
 root. A difference confined to reschedules or drop reasons cannot be detected from
 the header alone.
 
@@ -2623,8 +2653,9 @@ genesis accounts as a `u32` count, then each address and its balance as a `u128`
 enabled signature schemes as a `u32` count, then each tag in tag order, the block gas limit,
 `min_price` and `max_price` as little-endian `u128` values, the block release gas limit,
 and the most transactions per block as a `u64`. Nodes that differ on any of those fields have
-different genesis hashes and no common block (3.3). The digest omits the difficulty adjustment rule
-and block subsidy. The genesis header binds its timestamp and the starting target.
+different genesis hashes and no common block (3.3). The digest omits the upgrades (item 38), the difficulty
+adjustment rule and block subsidy. The genesis header binds the ID of the first upgrade, its timestamp and the
+starting target.
 A devnet also binds the difficulty adjustment to its data directory.
 
 **The testnet preset.** A node of `starknet-pq-devnet`, or of a process built on it, joins the testnet unless it

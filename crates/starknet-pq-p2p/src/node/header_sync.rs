@@ -12,12 +12,10 @@ use crate::pending::BlockOrigin;
 use crate::rules::ConsensusRules;
 use crate::storage::{BlockStatus, Storage, StoredHeader};
 use crate::tx_list_entry::TxListEntry;
-use crate::units::PeerId;
+use crate::units::{Height, PeerId};
 use starknet_pq_pow::aux_pow::{AUX_POW_CHAIN_ID, AuxPow};
 
-use crate::node::{
-    BlockOutcome, DisconnectReason, HeaderRefusal, Node, check_height, check_timestamp,
-};
+use crate::node::{BlockOutcome, DisconnectReason, HeaderRefusal, Node, check_timestamp};
 
 impl<S: Storage, R: ConsensusRules> Node<S, R> {
     pub(super) fn request_headers(&mut self, peer: PeerId, now: u64) {
@@ -102,8 +100,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.send(peer, Message::BlockTxHashes(reply));
     }
 
-    /// Applies the same target, proof of work, height and timestamp rules to relayed
-    /// blocks and synced headers. A failed AuxPoW does not invalidate the block.
+    /// Applies the same upgrade, target, proof of work, height and timestamp rules to relayed
+    /// blocks and synced headers. The upgrade comes first, since the other checks follow its
+    /// rules, and goes by the parent's height, since the header's own is checked later. A
+    /// failed AuxPoW does not invalidate the block.
     /// Returns [`HeaderRefusal::UnknownAncestor`] only if the other checks pass.
     pub(super) fn check_header(
         &self,
@@ -112,6 +112,16 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         parent: &StoredHeader,
         ancestor: &dyn Fn(BlockHash) -> Option<StoredHeader>,
     ) -> Result<(), HeaderRefusal> {
+        // A header's height is its parent's plus one (design §6.1), so the height a header
+        // states is its place in the chain.
+        let wrong_height = HeaderRefusal::Violation(DisconnectReason::WrongHeight);
+        let child_height = parent.height.0.checked_add(1).map(Height);
+        let height = child_height.ok_or(wrong_height)?;
+        if header.upgrade_id != self.config.upgrades.at(height).id {
+            return Err(HeaderRefusal::Violation(DisconnectReason::WrongUpgradeId {
+                theirs: header.upgrade_id,
+            }));
+        }
         let target_check = self.check_target(header, parent, ancestor);
         if let Err(HeaderRefusal::Violation(_)) = target_check {
             return target_check;
@@ -124,7 +134,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 DisconnectReason::InvalidProofOfWork,
             ));
         }
-        check_height(header, parent)?;
+        if header.height != height {
+            return Err(wrong_height);
+        }
         check_timestamp(header, parent)?;
         target_check
     }
@@ -153,9 +165,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// Design §3.5 steps 1–3: the headers must chain from a block we know, and each must
-    /// pass [`Self::check_header`]: the prescribed target, the proof of work against it and a timestamp after its parent's. They are queued
-    /// until their transaction lists are fetched (step 4). A header stamped too far ahead of
-    /// the clock ends the listing there, with no penalty (design §6.3).
+    /// pass [`Self::check_header`]. They are queued until their transaction lists are fetched
+    /// (step 4). A header stamped too far ahead of the clock ends the listing there, with no
+    /// penalty (design §6.3).
     pub(super) fn on_headers(&mut self, peer: PeerId, headers: Vec<HeaderWithAuxPow>, now: u64) {
         if self.on_interval_headers(peer, &headers, now) {
             return;

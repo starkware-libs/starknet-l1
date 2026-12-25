@@ -2,6 +2,7 @@ use serde_json::json;
 use starknet_pq_ledger_core::{Amount, GasAmount};
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::units::Height;
+use starknet_pq_p2p::upgrades::Upgrade;
 use starknet_pq_pow::aux_pow::AuxPowError;
 use starknet_pq_pow::compact_target::CompactTarget;
 use starknet_pq_pow::submitted_aux_pow::SubmittedAuxPowError;
@@ -27,6 +28,7 @@ fn candidate(credit: u128, difficulty_target: CompactTarget) -> AddressCandidate
     AddressCandidate {
         block_hash: BlockHash(counting_digest()),
         header: BlockHeader {
+            upgrade_id: Upgrade::LAUNCH.id,
             parent_hash: BlockHash(Digest([0xab; DIGEST_BYTES])),
             height: Height(1),
             tx_list_commitment: Digest([1; DIGEST_BYTES]),

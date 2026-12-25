@@ -10,6 +10,7 @@ use crate::pool::TxPool;
 use crate::storage::ChainHead;
 use crate::tx_list_entry::TxListEntry;
 use crate::units::Height;
+use crate::upgrades::{UpgradeId, Upgrades};
 use starknet_pq_pow::compact_target::CompactTarget;
 
 /// The next block a producer wants mined: the header, and the transaction list the header's
@@ -98,6 +99,8 @@ pub(crate) struct TemplateCandidate {
 pub struct SharedTemplate {
     /// The height of the block: one above its parent's.
     pub height: Height,
+    /// The upgrade in force at `height`.
+    pub upgrade_id: UpgradeId,
     /// The head the block extends.
     pub parent_hash: BlockHash,
     /// When the block is stamped, in seconds since the Unix epoch.
@@ -117,16 +120,26 @@ impl SharedTemplate {
     /// The shared part of the templates on `parent` stamped `timestamp`, in seconds since the
     /// Unix epoch, that hold `tx_list`, in this order, whose `content` is that of `parent`,
     /// `tx_list` and `timestamp`: computed, or taken from the block last worked out for the
-    /// same parent and selection at the same timestamp ([`BuiltBlock::block_for`]).
-    pub fn new(
+    /// same parent and selection at the same timestamp ([`BuiltBlock::block_for`]). `upgrades`
+    /// are the network's.
+    ///
+    /// # Panics
+    ///
+    /// `parent` is at height `u64::MAX`, which no chain reaches.
+    pub(crate) fn new(
         parent: ChainHead,
+        upgrades: Upgrades,
         difficulty_target: CompactTarget,
         timestamp: u64,
         tx_list: Vec<TxListEntry>,
         content: BlockContent,
     ) -> Self {
+        let child_height = parent.height.0.checked_add(1).map(Height);
+        let height = child_height
+            .expect("a head's height is at most its timestamp, which is under `u64::MAX`");
         Self {
-            height: parent.height + 1,
+            height,
+            upgrade_id: upgrades.at(height).id,
             parent_hash: parent.hash,
             timestamp,
             tx_list,
@@ -138,6 +151,7 @@ impl SharedTemplate {
     /// The header of the candidate that pays `reward_address`.
     pub fn header(&self, reward_address: Address) -> BlockHeader {
         BlockHeader {
+            upgrade_id: self.upgrade_id,
             parent_hash: self.parent_hash,
             height: self.height,
             tx_list_commitment: self.content.tx_list_commitment,

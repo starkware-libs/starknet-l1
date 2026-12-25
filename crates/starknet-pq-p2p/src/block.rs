@@ -2,6 +2,7 @@
 
 use crate::hash::{Address, BlockHash, Digest};
 use crate::tx_list_entry::TxListEntry;
+use crate::upgrades::UpgradeId;
 use starknet_pq_ledger_core::domain_tags::BLOCK_HASH_TAG;
 use starknet_pq_ledger_core::hash_encoded;
 use starknet_pq_ledger_core::{
@@ -18,6 +19,8 @@ pub const MAX_TXS_PER_BLOCK_WIRE: usize = 8_192;
 /// the final outcomes for delayed transfers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BlockHeader {
+    /// The upgrade in force at the header's height ([`crate::upgrades::Upgrades::at`]).
+    pub upgrade_id: UpgradeId,
     pub parent_hash: BlockHash,
     /// The number of blocks between this one and genesis, which is at height 0: the parent's
     /// height plus one (design §6.1). The block hash covers it, so a header states its own
@@ -41,7 +44,7 @@ pub struct BlockHeader {
 
 impl BlockHeader {
     /// Encoded size, in bytes.
-    pub const ENCODED_BYTES: usize = 32 + 8 + 32 + 32 + 8 + 32 + 8 + 4;
+    pub const ENCODED_BYTES: usize = UpgradeId::BYTES + 32 + 8 + 32 + 32 + 8 + 32 + 8 + 4;
 
     /// The block hash: `H(BLOCK_HASH_TAG, encoding)`. It does not cover the AuxPoW, so a block is
     /// the same block under any AuxPoW.
@@ -52,20 +55,33 @@ impl BlockHeader {
 
 impl Encode for BlockHeader {
     fn encode_to(&self, out: &mut Vec<u8>) {
-        self.parent_hash.encode_to(out);
-        self.height.encode_to(out);
-        self.tx_list_commitment.encode_to(out);
-        self.release_commitment.encode_to(out);
-        self.gas_used.encode_to(out);
-        self.reward_address.encode_to(out);
-        self.timestamp.encode_to(out);
-        self.difficulty_target.encode_to(out);
+        let Self {
+            upgrade_id,
+            parent_hash,
+            height,
+            tx_list_commitment,
+            release_commitment,
+            gas_used,
+            reward_address,
+            timestamp,
+            difficulty_target,
+        } = self;
+        upgrade_id.encode_to(out);
+        parent_hash.encode_to(out);
+        height.encode_to(out);
+        tx_list_commitment.encode_to(out);
+        release_commitment.encode_to(out);
+        gas_used.encode_to(out);
+        reward_address.encode_to(out);
+        timestamp.encode_to(out);
+        difficulty_target.encode_to(out);
     }
 }
 
 impl Decode for BlockHeader {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
+            upgrade_id: UpgradeId::decode_from(reader)?,
             parent_hash: BlockHash::decode_from(reader)?,
             height: Height::decode_from(reader)?,
             tx_list_commitment: Digest::decode_from(reader)?,

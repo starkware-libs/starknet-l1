@@ -6,6 +6,7 @@ use starknet_pq_p2p::authorization_record::{KeyBits, SignerKeys};
 use starknet_pq_p2p::hash::{Address, TxHash};
 use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
+use starknet_pq_p2p::upgrades::Upgrade;
 use starknet_pq_pow::compact_target::CompactTarget;
 
 use super::*;
@@ -17,6 +18,7 @@ use crate::generated_state_rows::{
 fn stored_header(status: BlockStatus) -> StoredHeader {
     StoredHeader {
         header: BlockHeader {
+            upgrade_id: Upgrade::LAUNCH.id,
             parent_hash: BlockHash::from([7; 32]),
             height: Height(3),
             tx_list_commitment: Digest([8; 32]),

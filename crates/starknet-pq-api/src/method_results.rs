@@ -1,13 +1,16 @@
 //! What the methods return, as JSON: field names in snake case, hashes and addresses as hex,
 //! every integer wider than 32 bits as a decimal string.
 
-use serde::Serialize;
+use std::fmt::Display;
+
+use serde::{Serialize, Serializer};
 use starknet_pq_ledger_core::{
     Amount, Delay, Digest, Encode, GasAmount, Nonce, PublicKey, to_prefixed_hex,
 };
 use starknet_pq_net::service::{
     AccountAtHead, BlockContents, BlockParts, HeadWithHeader, TxStatus,
 };
+use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::chain::{ForkBlock, Forks};
 use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::release_outcome::{FinalRelease, ReleaseOutcome, outcomes_of};
@@ -16,6 +19,7 @@ use starknet_pq_p2p::transaction::TxBody;
 use starknet_pq_p2p::transfer_status::{DelayedState, DelayedStatus, DropReason, TransferEffect};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_p2p::units::Height;
+use starknet_pq_p2p::upgrades::UpgradeId;
 
 use starknet_pq_pow::aux_pow::AuxPow;
 use starknet_pq_pow::compact_target::CompactTarget;
@@ -447,11 +451,19 @@ impl From<FinalRelease> for ReleaseResult {
     }
 }
 
+/// Writes `value` as the string of its `Display`.
+fn as_displayed<S: Serializer>(value: &impl Display, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(value)
+}
+
 /// The result of `spq_getBlock`: the header and the transaction list.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct BlockResult {
     pub hash: BlockHash,
     pub height: Height,
+    /// The ID of the upgrade whose rules the block follows: `0x` and eight hex digits.
+    #[serde(serialize_with = "as_displayed")]
+    pub upgrade_id: UpgradeId,
     pub parent_hash: BlockHash,
     /// The block's timestamp, in seconds since the Unix epoch.
     pub timestamp: DecimalU64,
@@ -491,17 +503,28 @@ pub struct BlockResult {
 impl BlockResult {
     /// `block` as the node read it, with the `parts` that were asked for.
     pub fn new(block: &BlockContents, parts: BlockParts) -> Self {
-        let header = &block.stored.header;
+        let BlockHeader {
+            upgrade_id,
+            parent_hash,
+            height,
+            tx_list_commitment,
+            release_commitment,
+            gas_used,
+            reward_address,
+            timestamp,
+            difficulty_target,
+        } = block.stored.header;
         Self {
             hash: block.hash,
-            height: block.stored.height,
-            parent_hash: header.parent_hash,
-            timestamp: DecimalU64(header.timestamp),
-            gas_used: header.gas_used,
-            reward_address: header.reward_address,
-            tx_list_commitment: header.tx_list_commitment,
-            release_commitment: header.release_commitment,
-            difficulty_target: header.difficulty_target,
+            height,
+            upgrade_id,
+            parent_hash,
+            timestamp: DecimalU64(timestamp),
+            gas_used,
+            reward_address,
+            tx_list_commitment,
+            release_commitment,
+            difficulty_target,
             tx_entries: block
                 .tx_list
                 .iter()

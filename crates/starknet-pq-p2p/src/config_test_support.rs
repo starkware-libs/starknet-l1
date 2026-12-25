@@ -21,6 +21,7 @@ pub(crate) fn config() -> NodeConfig {
     NodeConfig {
         chain_id: ChainId::DEVNET,
         relay_txs: true,
+        upgrades: Upgrades::LAUNCH_ALONE,
         min_version: ProtocolVersion::V1,
         max_version: ProtocolVersion::V1,
         // Stamped before the clock of the tests, so that a block stamped at it is valid.

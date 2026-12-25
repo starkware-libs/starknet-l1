@@ -9,6 +9,7 @@ use crate::producer::BlockContent;
 use crate::storage::ChainHead;
 use crate::tx_list_entry::test_support::entry_of_hash;
 use crate::units::Height;
+use crate::upgrades::Upgrades;
 use starknet_pq_pow::work::Work;
 
 /// When [`template`]'s blocks are stamped.
@@ -36,6 +37,7 @@ fn template_at(tx_byte: u8, timestamp: u64) -> Arc<SharedTemplate> {
     };
     Arc::new(SharedTemplate::new(
         parent,
+        Upgrades::LAUNCH_ALONE,
         CompactTarget::from_bits(0x1d00_ffff).unwrap(),
         timestamp,
         tx_list,

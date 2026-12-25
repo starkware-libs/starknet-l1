@@ -3,6 +3,7 @@ use std::num::NonZeroU64;
 
 use starknet_pq_p2p::storage::BlockStatus;
 use starknet_pq_p2p::units::Height;
+use starknet_pq_p2p::upgrades::Upgrade;
 use starknet_pq_pow::compact_target::CompactTarget;
 use starknet_pq_pow::work::Work;
 
@@ -31,6 +32,7 @@ fn rules(difficulty_adjustment: Option<DifficultyAdjustment>) -> DevnetRules {
 fn stored(height: u64, target: CompactTarget) -> StoredHeader {
     StoredHeader {
         header: BlockHeader {
+            upgrade_id: Upgrade::LAUNCH.id,
             parent_hash: BlockHash::from([u8::try_from(height).unwrap(); 32]),
             height: Height(height),
             tx_list_commitment: starknet_pq_p2p::hash::Digest::default(),

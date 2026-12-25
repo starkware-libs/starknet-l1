@@ -53,18 +53,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             self.mark_invalid(block_hash);
             return BlockOutcome::Rejected;
         }
-        // Cheap header checks; any failure is a protocol violation. Those that do not read the
-        // hashes come first (the size check takes only their count), the proof of work among them.
-        if block.tx_list.len() > self.config.max_txs_per_block {
-            self.disconnect(
-                peer,
-                DisconnectReason::TooManyTxs {
-                    count: block.tx_list.len(),
-                },
-                now,
-            );
-            return BlockOutcome::Rejected;
-        }
+        // A violation in the header or in its list disconnects the peer. The header comes first:
+        // its upgrade says which rules the list follows.
         let header_check = self.check_header(&header, &block.aux_pow, &parent, &|hash| {
             self.block_view(hash)
         });
@@ -79,6 +69,16 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             Err(HeaderRefusal::UnknownAncestor) => {
                 return self.unknown_parent(peer, origin, now);
             }
+        }
+        if block.tx_list.len() > self.config.max_txs_per_block {
+            self.disconnect(
+                peer,
+                DisconnectReason::TooManyTxs {
+                    count: block.tx_list.len(),
+                },
+                now,
+            );
+            return BlockOutcome::Rejected;
         }
         // The list itself is read only now: hashing it and looking for a repeated hash grow with
         // the block, and until here the header could have cost its sender nothing.

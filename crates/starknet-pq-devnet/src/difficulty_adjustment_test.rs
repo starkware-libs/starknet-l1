@@ -3,6 +3,7 @@ use starknet_pq_ledger_core::{GasAmount, MAX_BLOCK_TIMESTAMP};
 use starknet_pq_p2p::hash::{Address, BlockHash, Digest};
 use starknet_pq_p2p::release_outcome::release_commitment;
 use starknet_pq_p2p::units::Height;
+use starknet_pq_p2p::upgrades::Upgrade;
 
 use super::*;
 
@@ -28,6 +29,7 @@ fn start_target() -> CompactTarget {
 /// give, and it must not matter.
 fn parent(height: u64, timestamp: u64) -> BlockHeader {
     BlockHeader {
+        upgrade_id: Upgrade::LAUNCH.id,
         parent_hash: BlockHash::default(),
         height: Height(height),
         tx_list_commitment: Digest::default(),

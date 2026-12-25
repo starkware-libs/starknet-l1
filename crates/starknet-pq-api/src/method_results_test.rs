@@ -21,6 +21,7 @@ use starknet_pq_p2p::storage::{BlockStatus, StoredHeader};
 use starknet_pq_p2p::transaction::{Action, Amount, Nonce, Transfer, Transfers, TxBody};
 use starknet_pq_p2p::transfer_status::DelayedStatusError;
 use starknet_pq_p2p::units::Height;
+use starknet_pq_p2p::upgrades::{Upgrade, UpgradeId};
 use starknet_pq_pow::bitcoin_job::BitcoinJob;
 use starknet_pq_pow::compact_target::CompactTarget;
 use starknet_pq_pow::work::Work;
@@ -46,6 +47,7 @@ fn head(height: u64) -> ChainHead {
 
 fn header() -> BlockHeader {
     BlockHeader {
+        upgrade_id: Upgrade::LAUNCH.id,
         parent_hash: BlockHash(Digest([1; 32])),
         height: Height(7),
         tx_list_commitment: Digest([2; 32]),
@@ -437,6 +439,7 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
     let without = json!({
         "hash": hex_of(0xbb),
         "height": "12",
+        "upgrade_id": "0xc427aef6",
         "parent_hash": hex_of(1),
         "timestamp": "1764750000",
         "gas_used": "52048",
@@ -954,12 +957,14 @@ fn assert_raw_form_hashes_to_the_decoded_one(result: &Value) {
 
 fn any_header() -> impl Strategy<Value = BlockHeader> {
     (
+        any::<[u8; 4]>(),
         any::<[[u8; 32]; 4]>(),
         any::<[u64; 3]>(),
         prop_oneof![Just(CompactTarget::EASIEST), Just(CompactTarget::HARDEST)],
     )
         .prop_map(
             |(
+                upgrade_id,
                 [
                     parent_hash,
                     tx_list_commitment,
@@ -969,6 +974,7 @@ fn any_header() -> impl Strategy<Value = BlockHeader> {
                 [height, gas, timestamp],
                 difficulty_target,
             )| BlockHeader {
+                upgrade_id: UpgradeId(upgrade_id),
                 parent_hash: BlockHash(Digest(parent_hash)),
                 height: Height(height),
                 tx_list_commitment: Digest(tx_list_commitment),
@@ -1239,6 +1245,7 @@ fn block_contents(tx_list: Vec<TxListEntry>) -> BlockContents {
         hash: BlockHash(Digest([0xbb; 32])),
         stored: StoredHeader {
             header: BlockHeader {
+                height: Height(12),
                 release_commitment: Digest([4; 32]),
                 ..header()
             },

@@ -1,6 +1,7 @@
 use super::*;
 use crate::merkle::tx_list_root;
 use crate::release_outcome::release_commitment;
+use crate::upgrades::Upgrade;
 use starknet_pq_pow::bitcoin_job::BitcoinJob;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, MutexGuard};
@@ -28,6 +29,7 @@ pub(crate) fn header(parent_hash: BlockHash, salt: u64) -> BlockHeader {
         .copied()
         .unwrap_or(Height::GENESIS);
     BlockHeader {
+        upgrade_id: Upgrade::LAUNCH.id,
         parent_hash,
         height: parent_height + 1,
         tx_list_commitment: tx_list_root(&[]),

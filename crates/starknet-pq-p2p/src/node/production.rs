@@ -431,6 +431,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 let (built_block, failed) = self.template_block(producer, tx_hashes, timestamp)?;
                 let shared = Arc::new(SharedTemplate::new(
                     head,
+                    self.config.upgrades,
                     target,
                     timestamp,
                     built_block.tx_list.clone(),

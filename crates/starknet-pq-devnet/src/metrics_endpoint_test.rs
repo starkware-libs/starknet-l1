@@ -12,6 +12,7 @@ use starknet_pq_p2p::pruning::PruneMetrics;
 use starknet_pq_p2p::refusal_counts::RefusalCounts;
 use starknet_pq_p2p::transaction::{Amount, SignatureScheme};
 use starknet_pq_p2p::units::Height;
+use starknet_pq_p2p::upgrades::Upgrade;
 use starknet_pq_pow::compact_target::CompactTarget;
 use starknet_pq_producer::chain_watch::BLOCK_INTERVAL_BOUNDS_MS;
 use starknet_pq_producer::runner::Status;
@@ -336,6 +337,7 @@ fn message_samples() -> Vec<String> {
 
 fn head_header() -> BlockHeader {
     BlockHeader {
+        upgrade_id: Upgrade::LAUNCH.id,
         parent_hash: BlockHash::default(),
         height: Height(1),
         tx_list_commitment: Digest::default(),

@@ -6,14 +6,20 @@ use starknet_pq_pow::compact_target::CompactTarget;
 use super::test_support::{aux_pow, aux_pow_with_extra_nonce, header, with_aux_pow};
 use super::*;
 use crate::tx_list_entry::test_support::arb_entry_keys;
+use crate::upgrades::Upgrade;
+use crate::upgrades::test_support::SECOND_UPGRADE;
 
 #[test]
 fn header_encoding_has_fixed_size_and_hash_covers_every_field() {
     let base = header(BlockHash::default(), 0);
-    assert_eq!(BlockHeader::ENCODED_BYTES, 156);
+    assert_eq!(BlockHeader::ENCODED_BYTES, 160);
     assert_eq!(base.encode().len(), BlockHeader::ENCODED_BYTES);
     assert_eq!(decode_exact::<BlockHeader>(&base.encode()), Ok(base));
     let variants = [
+        BlockHeader {
+            upgrade_id: SECOND_UPGRADE.id,
+            ..base
+        },
         BlockHeader {
             gas_used: GasAmount(1),
             ..base
@@ -55,6 +61,7 @@ fn header_encoding_has_fixed_size_and_hash_covers_every_field() {
 #[test]
 fn test_header_encoding_and_hash_are_pinned_to_exact_bytes() {
     let block_header = BlockHeader {
+        upgrade_id: Upgrade::LAUNCH.id,
         parent_hash: BlockHash::from([0x11; 32]),
         height: Height(0x3132_3334_3536_3738),
         tx_list_commitment: Digest([0x22; 32]),
@@ -65,7 +72,7 @@ fn test_header_encoding_and_hash_are_pinned_to_exact_bytes() {
         difficulty_target: CompactTarget::from_bits(0x1d00_ffff).unwrap(),
     };
     // Fields in order, integers little-endian.
-    let mut expected = Vec::new();
+    let mut expected = vec![0xc4, 0x27, 0xae, 0xf6];
     expected.extend([0x11; 32]);
     expected.extend([0x38, 0x37, 0x36, 0x35, 0x34, 0x33, 0x32, 0x31]);
     expected.extend([0x22; 32]);
@@ -77,14 +84,13 @@ fn test_header_encoding_and_hash_are_pinned_to_exact_bytes() {
     // these four bytes before the nonce.
     expected.extend([0xff, 0xff, 0x00, 0x1d]);
     assert_eq!(block_header.encode(), expected);
-    assert_eq!(expected.len(), 156);
-    assert_eq!(BlockHeader::ENCODED_BYTES, 156);
     assert_eq!(
+        // From `ledger_hash` in `docs/transaction_vectors.py`, over the bytes above.
         block_header.hash(),
         BlockHash::from([
-            0xf1, 0x7a, 0x91, 0xa6, 0xdc, 0x80, 0x81, 0x53, 0x4c, 0x20, 0x4e, 0x3b, 0x05, 0x03,
-            0x13, 0x34, 0xe4, 0x66, 0x4b, 0x27, 0x2c, 0xf9, 0x53, 0x0f, 0x58, 0xf1, 0x76, 0xd5,
-            0x92, 0x38, 0x40, 0x2b
+            0x4a, 0x31, 0x40, 0xff, 0x98, 0x0c, 0xc6, 0x1c, 0x36, 0x1a, 0xd8, 0xae, 0x2a, 0xd5,
+            0xaa, 0x79, 0x63, 0xd3, 0xc4, 0x7f, 0xa2, 0xec, 0x49, 0x5e, 0xd9, 0xfd, 0x67, 0xef,
+            0x6c, 0xad, 0x27, 0x71
         ])
     );
 }
@@ -207,6 +213,7 @@ fn a_header_with_a_target_out_of_range_or_not_canonical_does_not_decode() {
 proptest! {
     #[test]
     fn test_header_round_trips_with_every_field(
+        upgrade_id in any::<[u8; 4]>(),
         parent_hash in any::<[u8; 32]>(),
         height in any::<u64>(),
         tx_list_commitment in any::<[u8; 32]>(),
@@ -217,6 +224,7 @@ proptest! {
         difficulty_target in compact_target(),
     ) {
         let block_header = BlockHeader {
+            upgrade_id: UpgradeId(upgrade_id),
             parent_hash: BlockHash::from(parent_hash),
             height: Height(height),
             tx_list_commitment: Digest(tx_list_commitment),

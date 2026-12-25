@@ -6,6 +6,7 @@ use proptest::prelude::*;
 use proptest::sample::Index;
 use starknet_pq_p2p::hash::Digest;
 use starknet_pq_p2p::storage::BlockStatus;
+use starknet_pq_p2p::upgrades::Upgrade;
 use starknet_pq_pow::work::Work;
 
 use super::*;
@@ -16,6 +17,7 @@ struct Headers(HashMap<BlockHash, StoredHeader>);
 impl Headers {
     fn genesis() -> (Self, BlockHeader) {
         let genesis = BlockHeader {
+            upgrade_id: Upgrade::LAUNCH.id,
             parent_hash: BlockHash::default(),
             height: Height::GENESIS,
             tx_list_commitment: Digest::default(),
