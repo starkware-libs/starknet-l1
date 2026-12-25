@@ -87,7 +87,12 @@ fn snapshot(head_header: Option<BlockHeader>) -> MetricsSnapshot {
             intervals_declined: 25,
             intervals_faulted: 26,
             intervals_abandoned: 27,
-            prune: PruneMetrics::default(),
+            prune: PruneMetrics {
+                num_batches: 28,
+                num_blocks: 29,
+                num_txs: 31,
+                lag_blocks: 32,
+            },
         },
         blocks_dropped: 14,
         chain_gas: 987_654,
@@ -393,6 +398,15 @@ fn a_node_exposes_every_figure_under_its_own_name() {
     .map(str::to_string)
     .to_vec();
     expected.extend(message_samples());
+    expected.extend(
+        [
+            "spq_prune_batches_total 28",
+            "spq_prune_blocks_total 29",
+            "spq_prune_txs_total 31",
+            "spq_prune_lag_blocks 32",
+        ]
+        .map(str::to_string),
+    );
     assert_eq!(samples(&exposition), expected);
 }
 
@@ -465,9 +479,9 @@ fn every_metric_has_a_help_and_a_type_line_before_its_samples() {
         assert!(index > first_sample, "{name} has no sample");
         num_metrics += 1;
     }
-    // 33 of every process, 10 new with the chain's and the messages', and 4 of the proofs and
-    // the interval syncs.
-    assert_eq!(num_metrics, 33 + 10 + 4);
+    // 33 of every process, 10 new with the chain's and the messages', 4 of the proofs and
+    // the interval syncs, and 4 of the pruning.
+    assert_eq!(num_metrics, 33 + 10 + 4 + 4);
 }
 
 #[test]

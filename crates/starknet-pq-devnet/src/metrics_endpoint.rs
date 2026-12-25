@@ -747,6 +747,30 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
         );
     }
 
+    let prune = &node.prune;
+    out.counter(
+        "spq_prune_batches_total",
+        "Pruning batches that deleted something.",
+        prune.num_batches,
+    );
+    out.counter(
+        "spq_prune_blocks_total",
+        "Blocks a pruning batch started on: pruned of their undo record, or of their list of \
+         transactions, whose rows go in that batch and those after it.",
+        prune.num_blocks,
+    );
+    out.counter(
+        "spq_prune_txs_total",
+        "Transactions whose body pruning deleted.",
+        prune.num_txs,
+    );
+    out.gauge(
+        "spq_prune_lag_blocks",
+        "Blocks past a cut-off of the retention that the last pruning batch left for the next, \
+         the one it stopped inside included.",
+        prune.lag_blocks,
+    );
+
     out.0
 }
 
