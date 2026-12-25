@@ -13,7 +13,9 @@ const watchedAddress = "0x" + "ab".repeat(32);
 let txVersions = [1];
 /** The schemes the fake node accepts, as it names them. */
 let networkSchemes = ["slh_blake2s_128s"];
-/** The scheme of each seed key `FundedKeysFailWorker` was asked to load, in order. */
+/** The schemes the fake node answers are unsafe in its next block. */
+let unsafeSchemes: string[] = [];
+/** The scheme of each seed key `FundedKeysFailWorker` or `BytesKeysWorker` was asked to load, in order. */
 let seedSchemesLoaded: string[] = [];
 /** Whether the fake node answers spq_getBlock with its blocks, a minute apart. */
 let servesBlocks = false;
@@ -83,8 +85,10 @@ let keysInForce: Record<string, string[]> = {};
 let transferOwnerThresholds: Record<string, number> = {};
 /** The scheme of the keys `keysInForce` names, as the node names it. */
 let schemeInForce = "slh_blake2s_128s";
+/** The backup beside each key `keysInForce` names; `null` for none. */
+let backupInForce: { scheme: string; public_key: string } | null = null;
 /** The wire IDs of the schemes the test worker makes keys of. */
-const SCHEME_TYPES: Record<string, number> = { "SLH-BLAKE2s-128s": 2, "SLH-BLAKE2s-128f": 3 };
+const SCHEME_TYPES: Record<string, number> = { "SLH-DSA-SHA2-128s": 1, "SLH-BLAKE2s-128s": 2, "SLH-BLAKE2s-128f": 3 };
 const delayedHash = "0x" + "88".repeat(32);
 const RECOVERY_PUBLIC_KEY = "0x" + "0e".repeat(32);
 
@@ -250,6 +254,7 @@ class BytesKeysWorker extends FundedKeysWorker {
     const seed = message.key.seed ?? "";
     const publicKey = "0x" + seed.slice(2, 66);
     const scheme = message.key.scheme ?? "SLH-BLAKE2s-128s";
+    seedSchemesLoaded.push(scheme);
     const answer = seed.length !== 2 + 96
       ? { id: message.id, ok: false, error: "the seed is not 48 bytes" }
       : {
@@ -264,11 +269,11 @@ class BytesKeysWorker extends FundedKeysWorker {
 }
 
 /**
- * A node at height 10 whose account reads fail while `accountsDown` is set, and which answers
- * the network read only once `networkGate` resolves.
+ * A node at height 10 whose account and network reads fail while `accountsDown` and `networkDown`
+ * are set, and which answers the network read only once `networkGate` resolves.
  */
 function fakeNode(networkGate: Promise<void> = Promise.resolve()) {
-  const node = { accountsDown: true, accountReads: 0, statusReads: 0, blockReads: 0, blockReadsInFlight: 0, mostBlockReadsInFlight: 0 };
+  const node = { accountsDown: true, networkDown: false, networkReads: 0, accountReads: 0, statusReads: 0, blockReads: 0, blockReadsInFlight: 0, mostBlockReadsInFlight: 0 };
   const fetchImpl = (async (_url: string | URL | Request, init?: RequestInit) => {
     const calls = [JSON.parse(String(init?.body))].flat() as {
       id: number;
@@ -276,6 +281,8 @@ function fakeNode(networkGate: Promise<void> = Promise.resolve()) {
       params?: Record<string, unknown>;
     }[];
     if (calls.some((call) => call.method === "spq_getNetwork")) {
+      node.networkReads += 1;
+      if (node.networkDown) throw new TypeError("Failed to fetch");
       await networkGate;
     }
     const readsBlocks = calls.some((call) => call.method === "spq_getBlock");
@@ -315,6 +322,7 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
         chain_id: "SNL1_DEVNET",
         genesis_hash: "0x" + "11".repeat(32),
         schemes: networkSchemes,
+        unsafe_schemes: unsafeSchemes,
         tx_versions: txVersions,
         block_interval_seconds: "60",
         max_future_timestamp_seconds: "60",
@@ -343,7 +351,7 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
             ...policy,
             ...(keysInForce[String(params?.address)] === undefined
               ? {}
-              : { keys: keysInForce[String(params?.address)]!.map((public_key) => [{ scheme: schemeInForce, public_key }, null]) }),
+              : { keys: keysInForce[String(params?.address)]!.map((public_key) => [{ scheme: schemeInForce, public_key }, backupInForce]) }),
             transfer_triplets: [
               { ...row, owner_threshold: transferOwnerThresholds[String(params?.address)] ?? row.owner_threshold },
             ],
@@ -394,6 +402,8 @@ describe("WalletApp", () => {
     window.localStorage.clear();
     txVersions = [1];
     networkSchemes = ["slh_blake2s_128s"];
+    unsafeSchemes = [];
+    backupInForce = null;
     seedSchemesLoaded = [];
     servesBlocks = false;
     blocksDown = false;
@@ -523,6 +533,33 @@ describe("WalletApp", () => {
     await act(() => vi.advanceTimersByTimeAsync(5_000));
     await screen.findByText("0.00000000000025 STRK");
     expect(node.accountReads).toBe(2);
+    expect(screen.queryByText("Cannot read the node: Failed to fetch")).toBeNull();
+  });
+
+  it("shows a new head and its balances when the network read fails, and reads the network again at the next poll", async () => {
+    const network = `spq-demo-wallet:SNL1_DEVNET:${"0x" + "11".repeat(32)}`;
+    window.localStorage.setItem(`${network}:watched`, JSON.stringify([{ address: watchedAddress, label: "" }]));
+    const { node, fetchImpl } = fakeNode();
+    node.accountsDown = false;
+    vi.stubGlobal("fetch", fetchImpl);
+    render(<WalletApp />);
+    await screen.findByText("0.00000000000025 STRK");
+    expect(node.networkReads).toBe(1);
+
+    node.networkDown = true;
+    chainHead += 1;
+    headHash = "0x" + chainHead.toString(16).padStart(64, "0");
+    accountBalance = "260000";
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await screen.findByText("Cannot read the node: Failed to fetch");
+    await screen.findByText("Block 11 is unavailable.");
+    await screen.findByText("0.00000000000026 STRK");
+    expect(node.networkReads).toBe(2);
+
+    // The head has not moved, and the next poll reads the network all the same.
+    node.networkDown = false;
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    expect(node.networkReads).toBe(3);
     expect(screen.queryByText("Cannot read the node: Failed to fetch")).toBeNull();
   });
 
@@ -1101,6 +1138,28 @@ describe("WalletApp", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull());
   });
 
+  it("asks for a new review of an alert once the unsafe schemes changed", async () => {
+    const [tower] = storeBrowserAccounts();
+    window.localStorage.setItem(
+      `spq-demo-wallet:SNL1_DEVNET:${"0x" + "11".repeat(32)}:choice`,
+      JSON.stringify({ kind: "own", address: tower }),
+    );
+    const { node, fetchImpl } = fakeNode();
+    node.accountsDown = false;
+    vi.stubGlobal("fetch", fetchImpl);
+    towers = new Set([tower]);
+    render(<WalletApp />);
+    const alertButton = await screen.findByRole("button", { name: "Alert" });
+    await waitFor(() => expect(alertButton).toHaveProperty("disabled", false));
+    fireEvent.click(alertButton);
+    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    const confirmButton = await screen.findByRole("button", { name: "Confirm" });
+    unsafeSchemes = ["slh_blake2s_128s"];
+    fireEvent.click(confirmButton);
+    expect(await screen.findByText("The network’s unsafe signature schemes changed. Start a new review.")).toBeTruthy();
+    expect(signRequests).toEqual([]);
+  });
+
   it("does not show a guardian based on the stored account index", async () => {
     window.localStorage.setItem(
       `spq-demo-wallet:SNL1_DEVNET:${"0x" + "11".repeat(32)}:choice`,
@@ -1228,6 +1287,52 @@ describe("WalletApp", () => {
       },
     });
     expect(signRequests[0]).not.toHaveProperty("request.sender");
+  });
+
+  it("signs with the backup of a key once its first scheme is unsafe, and loads no key again while the list stays", async () => {
+    const [mine] = storeBrowserAccounts();
+    const network = `spq-demo-wallet:SNL1_DEVNET:${"0x" + "11".repeat(32)}`;
+    const backup = { address: mine, scheme: "SLH-DSA-SHA2-128s", seed: "0x" + "0b".repeat(48), createdAt: 2 };
+    window.localStorage.setItem(`${network}:choice`, JSON.stringify({ kind: "own", address: mine }));
+    window.localStorage.setItem(`${network}:replacement-keys`, JSON.stringify([backup]));
+    networkSchemes = ["slh_dsa_sha2_128s", "slh_blake2s_128s"];
+    keysInForce = { [mine]: [mine] };
+    backupInForce = { scheme: "slh_dsa_sha2_128s", public_key: "0x" + "0b".repeat(32) };
+    const { node, fetchImpl } = fakeNode();
+    node.accountsDown = false;
+    vi.stubGlobal("fetch", fetchImpl);
+    const nextHead = async () => {
+      chainHead += 1;
+      headHash = "0x" + chainHead.toString(16).padStart(64, "0");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+    };
+    const { container } = render(<WalletApp />);
+    await waitFor(() => expect(container.querySelector(".account-name")?.textContent).toBe("My account 1"));
+    await nextHead();
+    expect(screen.queryByText("A replacement, made in this browser")).toBeNull();
+
+    // The keys the wallet holds stay, even where storage does not keep them.
+    window.localStorage.clear();
+    unsafeSchemes = ["slh_blake2s_128s"];
+    await nextHead();
+    expect(await screen.findByText("A replacement, made in this browser")).toBeTruthy();
+
+    const loadedBefore = [...seedSchemesLoaded];
+    await nextHead();
+    expect(node.networkReads).toBe(4);
+    expect(seedSchemesLoaded).toEqual(loadedBefore);
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    fireEvent.change(screen.getByLabelText("To"), { target: { value: "0x" + "0c".repeat(32) } });
+    fireEvent.change(screen.getByLabelText("Amount (STRK)"), { target: { value: "0.000000000000000001" } });
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(signRequests).toHaveLength(1));
+    expect(signRequests[0]).toMatchObject({
+      signers: { owners: [{ kind: "seed", scheme: backup.scheme, seed: backup.seed }], guardians: [] },
+    });
   });
 
   it("names the scheme of a replacement key of another scheme once the policy in force names it", async () => {

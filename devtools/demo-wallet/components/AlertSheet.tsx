@@ -5,7 +5,7 @@ import { errorText } from "@/lib/errorText";
 import { useState } from "react";
 
 import { type ActiveAccount, withSender } from "@/lib/accounts";
-import { type SigningPlan, prepareSigning } from "@/lib/guardian";
+import { type GuardianWallet, type SigningPlan, prepareSigning } from "@/lib/guardian";
 import { formatAmount, formatCount } from "@/lib/amounts";
 import {
   ALERT_FAULTS,
@@ -30,6 +30,7 @@ import { FaultPicker } from "./FaultPicker";
 import { NodeAnswer } from "./NodeAnswer";
 
 interface AlertSheetProps {
+  guardians?: GuardianWallet | undefined;
   api: NodeApi;
   signer: SignerClient;
   chainId: string;

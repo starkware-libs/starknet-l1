@@ -10,7 +10,7 @@
 import { STRK_DECIMALS } from "./amounts";
 import { CHAIN_WINDOW } from "./chain";
 import { DELAY_SECONDS } from "./duration";
-import { networkSchemes, schemeTag } from "./networkSchemes.mjs";
+import { networkSchemes, schemeName, schemeTag } from "./networkSchemes.mjs";
 import type { PolicyView, KeySlot, Triplet } from "./signer/protocol";
 
 /** The node API's URL: dev-01's endpoint in a deployment, a local devnet's by default. */
@@ -39,6 +39,8 @@ export interface NetworkInfo {
   genesisHash: string;
   /** All enabled schemes, in the order used to derive funded accounts. */
   schemes: [string, ...string[]];
+  /** The schemes that are unsafe in the block after the head: a key signs with another of its slots, if it has one. */
+  unsafeSchemes: string[];
   /** The transaction versions the node accepts, in strictly increasing order. */
   txVersions: number[];
   /** The block interval the network targets, in seconds. */
@@ -907,6 +909,17 @@ function parseTxVersions(value: unknown): number[] {
   });
 }
 
+/** The ledger has four signature schemes. */
+const MAX_UNSAFE_SCHEMES = 4;
+
+function parseUnsafeSchemes(value: unknown): string[] {
+  return cappedList(value, "unsafe schemes", MAX_UNSAFE_SCHEMES, (each) => {
+    const name = schemeName(schemeTag(each) ?? 0);
+    if (name === undefined) throw new NodeApiError(-32603, "the node names an unknown unsafe scheme", each);
+    return name;
+  });
+}
+
 export function parseNetwork(value: unknown): NetworkInfo {
   const record = asRecord(value, "network");
   const txVersions = parseTxVersions(field(record, "txVersions"));
@@ -928,6 +941,7 @@ export function parseNetwork(value: unknown): NetworkInfo {
     chainId,
     genesisHash: asHex(field(record, "genesisHash"), "genesis hash"),
     schemes,
+    unsafeSchemes: parseUnsafeSchemes(field(record, "unsafeSchemes")),
     txVersions,
     blockIntervalSeconds: asDecimalNumber(field(record, "blockIntervalSeconds"), "block interval"),
     maxFutureTimestampSeconds: asDecimalNumber(field(record, "maxFutureTimestampSeconds"), "future timestamp bound"),

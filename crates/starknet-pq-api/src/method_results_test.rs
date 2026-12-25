@@ -30,7 +30,7 @@ use super::*;
 use crate::api_error::Role;
 use crate::api_server::ApiLimits;
 use crate::hex_param::from_hex;
-use crate::network_info::{API_VERSION, NetworkInfo};
+use crate::network_info::{API_VERSION, NetworkInfo, NetworkResult};
 use crate::policy_state_result::PendingChangeResult;
 
 fn hex_of(byte: u8) -> String {
@@ -1107,18 +1107,21 @@ const WIDE_FIELDS: [&str; 22] = [
 
 #[test]
 fn test_no_result_writes_an_integer_wider_than_32_bits_as_a_json_number() {
-    let network = NetworkInfo {
-        api_version: API_VERSION,
-        chain_id: ChainId::from_static("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
-        genesis_hash: BlockHash(Digest([1; 32])),
-        schemes: vec![SignatureScheme::SlhBlake2s128s],
-        tx_versions: &[1],
-        block_interval_seconds: DecimalU64(60),
-        max_future_timestamp_seconds: DecimalU64(7_200),
-        funded_accounts: Some(DecimalU64(8)),
-        node_commit: None,
-        fee_params: FeeParams::new(GasPrice(1), GasPrice(u128::MAX)).unwrap(),
-        delay_params: DelayParams::new(GasAmount(u64::MAX)).unwrap(),
+    let network = NetworkResult {
+        unsafe_schemes: &[SignatureScheme::SlhDsaSha2_128s],
+        info: NetworkInfo {
+            api_version: API_VERSION,
+            chain_id: ChainId::from_static("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+            genesis_hash: BlockHash(Digest([1; 32])),
+            schemes: vec![SignatureScheme::SlhBlake2s128s],
+            tx_versions: &[1],
+            block_interval_seconds: DecimalU64(60),
+            max_future_timestamp_seconds: DecimalU64(7_200),
+            funded_accounts: Some(DecimalU64(8)),
+            node_commit: None,
+            fee_params: FeeParams::new(GasPrice(1), GasPrice(u128::MAX)).unwrap(),
+            delay_params: DelayParams::new(GasAmount(u64::MAX)).unwrap(),
+        },
     };
     let head_result = HeadResult::from(HeadWithHeader {
         head: head(7),

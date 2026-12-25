@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ActiveAccount, KeyRef, ReplacementKey } from "@/lib/accounts";
-import { type FeeParams, NodeApi, parseAccount } from "@/lib/nodeApi";
+import { type FeeParams, NodeApi, parseAccount, parseNetwork } from "@/lib/nodeApi";
 import type { SentTransaction } from "@/lib/sentLog";
 import type { ActionPreview, KeyInfo, SignedAction } from "@/lib/signer/protocol";
 import type { SignerClient } from "@/lib/signer/signerClient";
@@ -32,6 +32,12 @@ const guarded: ActiveAccount = {
 };
 const OTHER_SCHEME = "SLH-BLAKE2s-128f";
 const PARAMS: FeeParams = { minPrice: "1", maxPrice: "10" };
+/** The network as the node writes it. */
+const networkJson = {
+  api_version: "1", chain_id: "SNL1_DEVNET", genesis_hash: ME, schemes: ["slh_blake2s_128s"], unsafe_schemes: [],
+  tx_versions: [1], block_interval_seconds: "2", max_future_timestamp_seconds: "60", funded_accounts: "512",
+  node_commit: null, fee_params: { min_price: PARAMS.minPrice, max_price: PARAMS.maxPrice },
+};
 const newKey: KeyInfo = {
   address: "0x" + "cc".repeat(32),
   publicKey: NEW_PUBLIC_KEY,
@@ -99,6 +105,7 @@ function node(account: unknown, error?: { code: number; message: string }, edgeR
       return new Response("Forbidden", { status: 403 });
     }
     const answers = calls.map((call) => {
+      if (call.method === "spq_getNetwork") return { jsonrpc: "2.0", id: call.id, result: networkJson };
       if (call.method === "spq_getHead") {
         return { jsonrpc: "2.0", id: call.id, result: { hash: "0x" + "22".repeat(32), height: "119", timestamp: "1050" } };
       }
@@ -153,11 +160,7 @@ function renderSheet(
       api={api}
       guardians={options.external ? {
         api, signer,
-        network: {
-          apiVersion: "1", chainId: "SNL1_DEVNET", genesisHash: ME, schemes: [scheme], txVersions: [1],
-          blockIntervalSeconds: 2, maxFutureTimestampSeconds: 60, fundedAccounts: 512,
-          feeParams: PARAMS, nodeCommit: undefined,
-        },
+        network: parseNetwork(networkJson),
         resolve: async () => ({ address: GUARDIAN, label: "External", keys: [], threshold: 1 }),
       } : undefined}
       signer={signer}

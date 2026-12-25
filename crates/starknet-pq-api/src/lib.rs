@@ -22,7 +22,7 @@
 //! - [`method_params`] and [`method_results`]: what they take and return, as JSON; an
 //!   account's policy is [`policy_state_result`]'s.
 //! - [`api_error`]: the errors, one code per reason the node refuses a transaction.
-//! - [`network_info`]: what `spq_getNetwork` answers, which the process supplies.
+//! - [`network_info`]: what `spq_getNetwork` answers, most of which the process supplies.
 //! - [`http_layer`]: the paths, the health check and the CORS headers in front of the methods.
 //! - [`body_deadline`]: the time a request's body has to arrive.
 //! - [`path_rules`]: which methods each JSON-RPC path serves.

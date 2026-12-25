@@ -731,6 +731,7 @@ describe("SendSheet on an account with a guardian", () => {
     fireEvent.change(screen.getByLabelText("Transfer rule"), { target: { value: "1" } });
     fillAndReview();
     fireEvent.click(await screen.findByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(signAction).toHaveBeenCalledTimes(1));
     const request = previewAction.mock.calls[0]?.[1];
     expect(request).toMatchObject({ signingMode: "owner", action: { tripletIndex: 1 } });
     expect(signAction).toHaveBeenCalledWith(guarded.key, request, { owners: [guarded.key], guardians: [] });

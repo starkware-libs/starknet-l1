@@ -349,16 +349,18 @@ through them (`Executor::apply_block`, item 34):
       the interval since the last signing job started.
     - **Wallet.** The development wallet follows the active policy at the head.
       It selects the transfer row and the required logical keys for each role.
-      On the devnet it uses the first enabled slot of each key. Policy changes
+      It signs with the slot of each key that the next block asks for, by
+      `unsafe_schemes` below, and reads the list again at each new head. Policy changes
       and guardian-only recovery can give each new key a primary and a backup
       from different hash families. The backup does not add an owner.
       With checks on, the wallet waits for a pending change to activate before
       submitting outgoing transfers. After rollback the wallet reads the
       restored policy before selecting keys.
     - **Signature schemes.** `spq_getNetwork.schemes` lists the enabled
-      scheme names in ascending wire order. Even a single scheme is a list. The
-      network reports no preference or safety flags. Funded accounts cycle
-      through the list, using their index within a scheme for key derivation.
+      scheme names in ascending wire order. Even a single scheme is a list.
+      `unsafe_schemes` lists those that are unsafe in the block after the head
+      (item 38). Funded accounts cycle through `schemes`, using their index
+      within a scheme for key derivation.
     - **API.** `spq_getNetwork.tx_versions` lists accepted versions, currently
       `[1]`. `spq_getBlock` returns ordered transaction entries. With the default
       network parameters, a full block with decoded bodies, raw encodings and

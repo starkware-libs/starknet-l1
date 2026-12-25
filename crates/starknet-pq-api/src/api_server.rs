@@ -16,6 +16,7 @@ use jsonrpsee::server::{
     serve_with_graceful_shutdown,
 };
 use starknet_pq_net::service::NodeHandle;
+use starknet_pq_p2p::upgrades::Upgrades;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, watch};
@@ -119,8 +120,9 @@ impl ApiServer {
     }
 }
 
-/// Serves the API on `listener`: the methods on `node`, `spq_getNetwork` answering `network`,
-/// within `limits`. Must be called on a tokio runtime, which the server runs on.
+/// Serves the API on `listener`: the methods on `node`, `spq_getNetwork` answering `network`
+/// and the rules of the next block under `upgrades`, the node's own, within `limits`. Must be
+/// called on a tokio runtime, which the server runs on.
 ///
 /// # Errors
 ///
@@ -130,6 +132,7 @@ pub fn serve(
     listener: TcpListener,
     node: NodeHandle,
     network: NetworkInfo,
+    upgrades: Upgrades,
     limits: ApiLimits,
 ) -> io::Result<ApiServer> {
     if limits.idle_timeout.is_zero() {
@@ -146,6 +149,7 @@ pub fn serve(
     let methods = Methods::from(rpc_module(
         node.clone(),
         network,
+        upgrades,
         limits.max_signature_checks,
         Arc::clone(&counters),
     )?);

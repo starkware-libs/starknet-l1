@@ -336,7 +336,7 @@ describe("PolicySheet", () => {
     const guardians: GuardianWallet = {
       api: props.api, signer: props.signer,
       network: {
-        apiVersion: "1", chainId: "SNL1_DEVNET", genesisHash: ME, schemes: [scheme], txVersions: [1],
+        apiVersion: "1", chainId: "SNL1_DEVNET", genesisHash: ME, schemes: [scheme], unsafeSchemes: [], txVersions: [1],
         blockIntervalSeconds: 20, maxFutureTimestampSeconds: 60, fundedAccounts: 2,
         feeParams: PARAMS, nodeCommit: undefined,
       },

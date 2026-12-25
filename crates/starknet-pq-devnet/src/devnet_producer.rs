@@ -209,6 +209,7 @@ impl DevnetProducer {
             listener,
             self.handle().clone(),
             api_network_info(params, &self.genesis_accounts),
+            params.upgrades,
             limits,
         )
     }
@@ -526,8 +527,8 @@ pub const NODE_COMMIT: Option<&str> = option_env!("SPQ_NODE_COMMIT");
 
 const TX_VERSIONS: &[u8] = &[TransactionVersion::V1.number()];
 
-/// What the API's `spq_getNetwork` answers for the devnet `params` describe, whose genesis
-/// funds `genesis_accounts`.
+/// The fixed part of what the API's `spq_getNetwork` answers for the devnet `params` describe,
+/// whose genesis funds `genesis_accounts`.
 pub fn api_network_info(
     params: &ChainParams,
     genesis_accounts: &[(Address, Amount)],

@@ -1,5 +1,5 @@
-//! What `spq_getNetwork` answers: facts about the network and the build that do not change
-//! while the process runs, which the process supplies when it starts the API.
+//! What `spq_getNetwork` answers: what the process supplies when it starts the API, and the
+//! rules of the next block, which an upgrade can change (design item 38).
 
 use serde::Serialize;
 use starknet_pq_ledger_core::{ChainId, DelayParams, FeeParams, SignatureScheme};
@@ -14,6 +14,15 @@ use crate::decimal_u64::DecimalU64;
 pub const API_VERSION: &str = "0.1.0";
 
 /// The answer of `spq_getNetwork`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct NetworkResult {
+    #[serde(flatten)]
+    pub(crate) info: NetworkInfo,
+    /// `Upgrade::unsafe_schemes` of the upgrade in force in the block after the head.
+    pub(crate) unsafe_schemes: &'static [SignatureScheme],
+}
+
+/// The part of the answer that does not change while the process runs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct NetworkInfo {
     /// [`API_VERSION`].

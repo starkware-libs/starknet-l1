@@ -226,10 +226,11 @@ export function WalletApp() {
         : ownAccounts.find((a) => a.address === address)?.label ?? fallback ?? shortAddress(address),
     [fundedLabels, ownAccounts],
   );
+  // Depends on the chain alone: a change of the unsafe schemes must not read storage again.
   const storeKey = useCallback(
     (name: string) =>
       network === undefined ? undefined : networkKey(network.chainId, network.genesisHash, name),
-    [network],
+    [network?.chainId, network?.genesisHash],
   );
 
   // The signer worker lives as long as the page.
@@ -361,7 +362,7 @@ export function WalletApp() {
             loadedKeys.push({ key: seedKey, info: await signer.loadKey(seedKey) });
           }
           const signingKeys = loadedKeys.filter(({ info }) =>
-            signsFor(network.schemes, next.address, policy, { ...info, keyHash: info.address }));
+            signsFor(network, next.address, policy, { ...info, keyHash: info.address }));
           const [first] = signingKeys;
           if (first !== undefined) {
             // The account's own key signs first; a replacement may be of another scheme than it.
@@ -729,9 +730,10 @@ export function WalletApp() {
 
   // Every read behind the tracked balances and statuses goes through the poll, one at a time, so
   // those reads never overlap and the last one applied is the newest. (The sheets read the node
-  // for their own forms; they write none of this state.) The accounts are read again until a read succeeds at the
-  // current head, not only when the head moves. A changed account, watch entry or fork requests
-  // an immediate read. `readRequestsServed` counts the requests a read covered.
+  // for their own forms; they write none of this state.) The accounts and the network are read
+  // again until both reads succeed at the current head, not only when the head moves. A changed
+  // account, watch entry or fork requests an immediate read. `readRequestsServed` counts the
+  // requests a read covered.
   const polling = useRef(false);
   const refreshedHead = useRef<string | undefined>(undefined);
   const readRequests = useRef(0);
@@ -743,9 +745,6 @@ export function WalletApp() {
       let readAgain = true;
       while (readAgain) {
         readAgain = false;
-        if (latest.current.network === undefined) {
-          setNetwork(await api.network());
-        }
         const nextHead = await api.head();
         const before = polledHead.current;
         const changed = nextHead.hash !== before?.hash;
@@ -787,8 +786,14 @@ export function WalletApp() {
           }
         });
         const requests = readRequests.current;
-        if (nextHead.hash !== refreshedHead.current || requests !== readRequestsServed.current || rechecks.current.size > 0) {
+        const isUnreadHead = nextHead.hash !== refreshedHead.current;
+        if (isUnreadHead || requests !== readRequestsServed.current || rechecks.current.size > 0) {
           await refreshAccounts();
+          if (isUnreadHead) {
+            // Only the unsafe schemes can change. A new object would load every key again.
+            const nextNetwork = await api.network();
+            if (latest.current.network?.unsafeSchemes.join() !== nextNetwork.unsafeSchemes.join()) setNetwork(nextNetwork);
+          }
           refreshedHead.current = nextHead.hash;
           readRequestsServed.current = requests;
           // An ask made during this read is served now, not at the next tick.
@@ -1477,6 +1482,7 @@ export function WalletApp() {
         signer !== undefined &&
         network !== undefined && (
           <AlertSheet
+            guardians={guardians}
             timestamp={head.timestamp}
             // Another account starts a sheet of its own, so a review never signs as an account it did not show.
             key={active.address}

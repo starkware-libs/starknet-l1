@@ -39,7 +39,8 @@ use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::{
     Action, Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers, TxBody,
 };
-use starknet_pq_p2p::units::ChainId;
+use starknet_pq_p2p::units::{ChainId, Height};
+use starknet_pq_p2p::upgrades::{Upgrade, UpgradeId, Upgrades};
 use starknet_pq_pow::aux_pow::{AUX_POW_CHAIN_ID, AuxPow};
 use starknet_pq_producer::runner::RunError;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -369,6 +370,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "delay_params": {
                 "block_release_gas_limit": BLOCK_GAS_LIMIT.0.to_string(),
             },
+            "unsafe_schemes": [],
         })
     );
     assert_eq!(
@@ -1620,6 +1622,50 @@ async fn a_process_serves_the_api_where_its_configuration_says_and_stops_it_with
     // The run ends at its deadline, and the API with it.
     process.await.unwrap().unwrap();
     assert!(TcpStream::connect(api).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_unsafe_schemes_are_those_of_the_next_block() {
+    const UPGRADES: Upgrades = Upgrades::new(&[
+        Upgrade::LAUNCH,
+        Upgrade {
+            id: UpgradeId([1; 4]),
+            height: Height(1),
+            unsafe_schemes: &[SignatureScheme::SlhDsaSha2_128s],
+            ..Upgrade::LAUNCH
+        },
+        Upgrade {
+            id: UpgradeId([2; 4]),
+            height: Height(2),
+            ..Upgrade::LAUNCH
+        },
+    ]);
+    let params = ChainParams {
+        upgrades: UPGRADES,
+        ..PARAMS
+    };
+    let producer = launch(&DevnetConfig {
+        params,
+        ..config(vec![], true)
+    })
+    .await
+    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api = producer.serve_api(&params, listener).unwrap();
+    // No miner runs yet, so the head is genesis.
+    let network = result(api.local_addr(), "spq_getNetwork", json!({})).await;
+    assert_eq!(network["unsafe_schemes"], json!(["slh_dsa_sha2_128s"]));
+
+    // From block 1 on, the next block follows the last upgrade, which lists none.
+    let miner = LocalMiner::launch(&producer, reward_address(1))
+        .await
+        .unwrap();
+    wait_for("the unsafe schemes to follow the head", || async {
+        let network = result(api.local_addr(), "spq_getNetwork", json!({})).await;
+        (network["unsafe_schemes"] == json!([])).then_some(())
+    })
+    .await;
+    miner.shutdown().await;
 }
 
 #[tokio::test]

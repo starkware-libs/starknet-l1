@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ActiveAccount, KeyRef, ReplacementKey } from "./accounts";
-import { guardianWallet, prepareSigning, reviewRequest } from "./guardian";
+import { guardianWallet, prepareSigning, reviewRequest, signsFor } from "./guardian";
 import { type AccountState, type NetworkInfo, type NodeApi, initialPolicy, withOwnerKey } from "./nodeApi";
 import { type ActionRequest, paymentAction, type TransactionView } from "./signer/protocol";
 import type { SignerClient } from "./signer/signerClient";
@@ -12,6 +12,7 @@ const network: NetworkInfo = {
   chainId: "SNL1_DEVNET",
   genesisHash: hex("44"),
   schemes: [scheme],
+  unsafeSchemes: [],
   apiVersion: "1",
   txVersions: [1],
   blockIntervalSeconds: 10,
@@ -68,6 +69,7 @@ function fixture() {
   const api = {
     account: async (a: string) => (a === me.address ? sender : role),
     accounts: async (addresses: string[]) => new Map(addresses.map((a) => [a, account(a)])),
+    network: async () => network,
   } as NodeApi;
   const tx = {
     ...request,
@@ -219,6 +221,16 @@ describe("guardian approval", () => {
     await expect(plan()).rejects.toThrow("Too few keys are enabled");
   });
 
+  it("signs with the first safe slot of a key, and with its first while both are unsafe", () => {
+    const firstKey = { scheme: "SLH-DSA-SHA2-128f", publicKey: hex("66"), keyHash: hex("01") };
+    const secondKey = { scheme, publicKey: hex("55"), keyHash: hex("02") };
+    const slots = [{ schemeType: 4, publicKey: firstKey.publicKey }, { schemeType: 2, publicKey: secondKey.publicKey }];
+    const signs = (key: typeof firstKey, unsafeSchemes: string[]) =>
+      signsFor({ schemes: [scheme, firstKey.scheme], unsafeSchemes }, address, { ...storedPolicy(), keys: [{ slots }] }, key);
+    expect(signs(secondKey, [firstKey.scheme])).toBe(true);
+    expect(signs(firstKey, [firstKey.scheme, scheme])).toBe(true);
+  });
+
   it("only accepts the first enabled slot of a logical key", async () => {
     const { guardians, sender, signer, role } = fixture();
     const first = "SLH-DSA-SHA2-128s";
@@ -244,6 +256,21 @@ describe("guardian approval", () => {
     role.policyState.inForce = withOwnerKey(initialPolicy(), { schemeType: 2, publicKey: hex("88") });
     await expect(review.sign()).rejects.toThrow("guardian key changed");
     expect(signAction).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks for a new review once the unsafe schemes changed", async () => {
+    const { api, guardians, signer, sender, signAction, plan, tx } = fixture();
+    const wallet = { ...guardians, resolve: () => guardians.resolve(address, 506) };
+    const localPlan = await prepareSigning({ me, signer, guardians: wallet }, sender, request);
+    const ownerPlan = await prepareSigning({ me, signer, guardians }, sender, { ...request, signingMode: "owner" });
+    const externalPlan = await plan();
+    api.network = async () => ({ ...network, unsafeSchemes: [scheme] });
+    // The guardian approved with a key that the reviewed list does not select.
+    tx.guardianSigners = [{ ...sig, keyHash: hex("33") }];
+    for (const review of [localPlan, ownerPlan, externalPlan]) {
+      await expect(review.sign("0x02")).rejects.toThrow("unsafe signature schemes changed. Start a new review.");
+    }
+    expect(signAction).not.toHaveBeenCalled();
   });
 
   it.each(["1", "10"])("previews an unsigned request at the inclusive price limit (%s)", async (price) => {

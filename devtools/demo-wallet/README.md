@@ -140,7 +140,9 @@ signing keys. Otherwise fees stay pending. It recalculates after verifying the a
   rotated one, up to the twelve a policy holds. Choose one enabled **Primary signature scheme**
   and an optional **Backup scheme** for all new keys. Recovery offers the same choices. Each
   new owner gets a fresh primary and, if selected, a fresh backup from a different hash family.
-  A backup counts toward the same owner and signs only when selected by the network.
+  A backup counts toward the same owner. When the network enables both schemes, the backup signs
+  only if the primary's is listed as unsafe in the next block and its own is not. When it enables
+  one of them, that one signs.
   Inactive schemes can be stored for later use. Existing keys keep their schemes. With
   more than one key the rules and the watcher threshold offer values up to the number of keys, and
   the guardian threshold up to six of them. Once the change takes effect the wallet signs with the

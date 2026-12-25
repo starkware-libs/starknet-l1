@@ -76,6 +76,7 @@ const network = {
   chain_id: "SNL1_DEVNET",
   genesis_hash: hash,
   schemes: ["slh_blake2s_128s"],
+  unsafe_schemes: [],
   tx_versions: [1],
   block_interval_seconds: "60",
   max_future_timestamp_seconds: "60",
@@ -91,6 +92,7 @@ describe("response formats in docs/API.md", () => {
       chainId: "SNL1_DEVNET",
       genesisHash: hash,
       schemes: ["SLH-BLAKE2s-128s"],
+      unsafeSchemes: [],
       txVersions: [1],
       blockIntervalSeconds: 60,
       maxFutureTimestampSeconds: 60,
@@ -119,6 +121,19 @@ describe("response formats in docs/API.md", () => {
       expect(() => parseNetwork({ ...network, schemes, scheme: "SLH-BLAKE2s-128s" })).toThrow(
         "expected supported signature scheme names in increasing wire order",
       );
+    }
+  });
+
+  it("requires a list of known unsafe schemes, which may be ones the network does not enable", () => {
+    const unsafe_schemes = ["slh_dsa_sha2_128s", "slh_blake2s_128s", "slh_blake2s_128f", "slh_dsa_sha2_128f"];
+    expect(parseNetwork({ ...network, unsafe_schemes }).unsafeSchemes).toEqual([
+      "SLH-DSA-SHA2-128s", "SLH-BLAKE2s-128s", "SLH-BLAKE2s-128f", "SLH-DSA-SHA2-128f",
+    ]);
+    expect(() => parseNetwork({ ...network, unsafe_schemes: [...unsafe_schemes, "slh_dsa_sha2_128s"] })).toThrow(
+      "the node lists 5 unsafe schemes, above the 4 it may",
+    );
+    for (const refusedList of [undefined, ["slh_blake2s_256s"]]) {
+      expect(() => parseNetwork({ ...network, unsafe_schemes: refusedList })).toThrow(/unsafe scheme/);
     }
   });
 

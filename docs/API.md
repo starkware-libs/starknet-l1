@@ -58,10 +58,14 @@ Use `chain_id` when signing. Check `genesis_hash` to identify the expected genes
 | `genesis_hash` | Hash of the genesis block |
 | `api_version`, `node_commit` | API version string and build commit (null if unavailable) |
 | `schemes`, `tx_versions` | Enabled signature schemes in wire order and accepted transaction versions (`[1]`) |
+| `unsafe_schemes` | Signature schemes that should no longer sign, in the block after the head. Usually empty. Read it again at each new head. |
 | `block_interval_seconds`, `max_future_timestamp_seconds` | Target block interval and maximum timestamp lead over the node's clock |
 | `funded_accounts` | Count of funded genesis accounts as a decimal string, or null when unavailable |
 | `fee_params.min_price`, `fee_params.max_price` | Inclusive bounds in base units per gas. Alerts have no upper bound. |
 | `delay_params.block_release_gas_limit` | Separate gas budget for processing delayed transfers in each block |
+
+Sign with a key's first enabled slot whose scheme is not in `unsafe_schemes`, or with its first
+enabled slot if all are. The node refuses a signature by another slot with `WRONG_SIGNATURE_SCHEME`.
 
 Scheme order is `slh_dsa_sha2_128s`, `slh_blake2s_128s`, `slh_blake2s_128f`, `slh_dsa_sha2_128f`.
 With `k` enabled schemes, index `i` of scheme `j` in the returned list is funded when

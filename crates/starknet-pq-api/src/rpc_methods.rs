@@ -18,6 +18,7 @@ use starknet_pq_p2p::node::{Refusal, SubmitOutcome};
 use starknet_pq_p2p::storage::ChainHead;
 use starknet_pq_p2p::transaction::{MAX_TRANSACTION_BYTES, Transaction};
 use starknet_pq_p2p::tx_execution::TxFailure;
+use starknet_pq_p2p::upgrades::Upgrades;
 use tokio::sync::Semaphore;
 use tracing::debug;
 
@@ -31,7 +32,7 @@ use crate::method_params::{
 use crate::method_results::{
     AccountResult, BlockResult, ForksResult, HeadResult, StatusName, SubmitResult, TxStatusResult,
 };
-use crate::network_info::NetworkInfo;
+use crate::network_info::{NetworkInfo, NetworkResult};
 
 /// The network's parameters and the build.
 pub const GET_NETWORK: &str = "spq_getNetwork";
@@ -52,15 +53,16 @@ pub(crate) const GET_BLOCK: &str = "spq_getBlock";
 pub struct ApiContext {
     node: NodeHandle,
     network: NetworkInfo,
+    upgrades: Upgrades,
     /// One permit per signature being verified: a submission waits for one, so submissions
     /// cannot take every core.
     signature_checks: Arc<Semaphore>,
     counters: Arc<ApiCounters>,
 }
 
-/// The API's methods on `node`, answering `spq_getNetwork` with `network` and verifying at
-/// most `max_signature_checks` submitted signatures at once. The calls are counted in
-/// `counters`.
+/// The API's methods on `node`, answering `spq_getNetwork` with `network` and the rules of the
+/// next block under `upgrades`, the node's own, and verifying at most `max_signature_checks`
+/// submitted signatures at once. The calls are counted in `counters`.
 ///
 /// # Errors
 ///
@@ -68,12 +70,14 @@ pub struct ApiContext {
 pub fn rpc_module(
     node: NodeHandle,
     network: NetworkInfo,
+    upgrades: Upgrades,
     max_signature_checks: usize,
     counters: Arc<ApiCounters>,
 ) -> io::Result<RpcModule<ApiContext>> {
     let mut module = RpcModule::new(ApiContext {
         node,
         network,
+        upgrades,
         signature_checks: Arc::new(concurrency_limit(
             "max_signature_checks",
             max_signature_checks,
@@ -90,7 +94,7 @@ fn register_methods(module: &mut RpcModule<ApiContext>) -> Result<(), RegisterMe
         ApiMethod::GetNetwork,
         |context, params| async move {
             params.parse::<Option<NoParams>>()?;
-            Ok(context.network.clone())
+            Ok(get_network(&context).await?)
         },
     )?;
     register_method(module, ApiMethod::GetHead, |context, params| async move {
@@ -167,6 +171,14 @@ fn check_pinned(at: Option<DigestParam>, head: ChainHead) -> Result<(), ApiError
         Some(at) if at.block_hash() != head.hash => Err(ApiError::HeadMoved { head: head.into() }),
         _ => Ok(()),
     }
+}
+
+async fn get_network(context: &ApiContext) -> Result<NetworkResult, ApiError> {
+    let next_height = context.node.head().await?.next_height();
+    Ok(NetworkResult {
+        info: context.network.clone(),
+        unsafe_schemes: context.upgrades.at(next_height).unsafe_schemes,
+    })
 }
 
 async fn get_head(context: &ApiContext) -> Result<HeadResult, ApiError> {
