@@ -1,5 +1,6 @@
 use starknet_pq_ledger_core::{Delay, GasAmount, LedgerHash, LedgerHasher, PolicyRef, Triplet};
 use starknet_pq_p2p::merkle::tx_list_root;
+use starknet_pq_p2p::pruning::PRUNE_TXS_PER_BATCH;
 
 use super::*;
 use starknet_pq_pow::compact_target::CompactTarget;
@@ -18,6 +19,18 @@ fn params(chain_id: ChainId, difficulty: u64) -> ChainParams {
         difficulty_half_life_blocks: None,
         ..DEVNET_PARAMS
     }
+}
+
+#[test]
+fn the_default_pruning_batch_keeps_up_with_full_blocks_at_the_default_interval() {
+    assert_eq!(
+        PruneBatchTxs::new(
+            PRUNE_TXS_PER_BATCH,
+            DEVNET_PARAMS.max_txs_per_block,
+            DEVNET_PARAMS.block_interval_secs
+        ),
+        Ok(PruneBatchTxs::DEFAULT)
+    );
 }
 
 fn compact(bits: u32) -> CompactTarget {

@@ -17,7 +17,9 @@ use crate::hash::{Address, BlockHash, Digest};
 use crate::merkle::tx_list_root;
 use crate::message::MAX_HEADERS_PER_MESSAGE;
 use crate::pool::PoolLimits;
+use crate::pruning::{PruneBatchTxs, min_prune_batch_txs};
 use crate::release_outcome::release_commitment;
+use crate::retention::Retention;
 use crate::scheme_set::SchemeSet;
 use crate::tx_execution::ExecutionParams;
 use crate::units::{ChainId, ProtocolVersion};
@@ -150,6 +152,14 @@ pub struct NodeConfig {
     /// one's proof, with their digests (design §8.5). `None` for a node that keeps every
     /// checkpoint.
     pub checkpoint_cap: Option<CheckpointCap>,
+    /// What the node keeps of the blocks behind its head. A node that deletes bodies must
+    /// have no proof verifier: its proven chain would read the lists of blocks it pruned.
+    /// The node does not prune yet: it checks this and the batch below, and reads neither.
+    pub retention: Retention,
+    /// The most transactions one batch of the pruning pass takes, a batch a tick. A node that
+    /// prunes by depth needs at least what its chain's full blocks add each second
+    /// ([`min_prune_batch_txs`]); a node that does not never reads it.
+    pub prune_batch_txs: PruneBatchTxs,
 }
 
 impl NodeConfig {
@@ -268,6 +278,14 @@ impl NodeConfig {
                 return Err(ConfigError::Zero { what });
             }
         }
+        // After the check that the block interval is positive.
+        let min = min_prune_batch_txs(self.max_txs_per_block, self.block_interval_secs);
+        if self.retention.prunes_by_depth() && self.prune_batch_txs.get() < min {
+            return Err(ConfigError::PruneBatchTxs {
+                value: self.prune_batch_txs.get(),
+                min,
+            });
+        }
         if let Some(producer) = &self.producer
             && producer.rebuild_interval_secs == 0
         {
@@ -312,6 +330,11 @@ pub enum ConfigError {
     GenesisTimestamp { timestamp: u64 },
     /// A value that must be positive is zero (`what` names it).
     Zero { what: &'static str },
+    /// `prune_batch_txs` of a node that prunes by depth is below `min`, what the chain's full
+    /// blocks add each second ([`min_prune_batch_txs`]): a node that deletes bodies would
+    /// fall behind without end. One that deletes undo records alone would keep up with less,
+    /// and is held to the same bound.
+    PruneBatchTxs { value: usize, min: usize },
 }
 
 impl fmt::Display for ConfigError {
@@ -339,6 +362,11 @@ impl fmt::Display for ConfigError {
                  may carry"
             ),
             Self::Zero { what } => write!(formatter, "{what} must be positive"),
+            Self::PruneBatchTxs { value, min } => write!(
+                formatter,
+                "prune_batch_txs {value} must be at least {min}, the transactions the chain's \
+                 full blocks add each second"
+            ),
         }
     }
 }

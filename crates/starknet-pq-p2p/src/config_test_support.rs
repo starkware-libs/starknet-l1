@@ -1,6 +1,8 @@
 use starknet_pq_ledger_core::{BLOCK_GAS_LIMIT, GasPrice};
 
 use super::*;
+use crate::pruning::PruneBatchTxs;
+use crate::retention::Retention;
 use crate::transaction::test_support::TEST_SCHEME;
 
 pub(crate) const MAX_PRICE: u128 = 1_000;
@@ -58,5 +60,7 @@ pub(crate) fn config() -> NodeConfig {
         producer: None,
         replace_proven_signatures: false,
         checkpoint_cap: None,
+        retention: Retention::unpruned(),
+        prune_batch_txs: PruneBatchTxs::DEFAULT,
     }
 }

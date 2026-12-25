@@ -2,6 +2,8 @@ use std::ops::Range;
 
 use proptest::prelude::*;
 
+use starknet_pq_ledger_core::MAX_TXS_PER_BLOCK;
+
 use super::test_support::{StoredChain, tx_hash_at};
 use super::*;
 use crate::hash::TxHash;
@@ -763,4 +765,94 @@ proptest! {
         );
         prop_assert_eq!(in_batches, at_once);
     }
+}
+
+#[test]
+fn a_full_block_goes_in_as_many_batches_as_the_default_bound_needs_and_none_is_larger() {
+    // Under a head at 2 that keeps one block, the full block at height 1 may go.
+    let stored_chain = || StoredChain::new(&[MAX_TXS_PER_BLOCK, 0]);
+    let mut chain = stored_chain();
+    let retention = Retention::pruned(1);
+    let mut plans = Vec::new();
+    loop {
+        let plan = prune(&mut chain, &retention, PruneBatchTxs::DEFAULT.get());
+        if plan.ops.is_empty() {
+            break;
+        }
+        plans.push(plan);
+    }
+
+    assert_eq!(plans.len(), MAX_TXS_PER_BLOCK.div_ceil(PRUNE_TXS_PER_BATCH));
+    let bound = u64::try_from(PRUNE_TXS_PER_BATCH).unwrap();
+    assert!(plans.iter().all(|plan| plan.num_txs <= bound));
+    assert_eq!(
+        plans.iter().map(|plan| plan.num_txs).sum::<u64>(),
+        u64::try_from(MAX_TXS_PER_BLOCK).unwrap()
+    );
+    // The block counts once, and is in the lag until its last batch.
+    assert_eq!(plans.iter().map(|plan| plan.num_blocks).sum::<u64>(), 1);
+    let (last, earlier) = plans.split_last().unwrap();
+    assert!(earlier.iter().all(|plan| plan.lag_blocks == 1));
+    assert_eq!(last.lag_blocks, 0);
+
+    let mut at_once = stored_chain();
+    prune(&mut at_once, &retention, UNBOUNDED);
+    assert_eq!(chain, at_once);
+    assert_eq!(chain.txs_with_row(), Vec::<TxHash>::new());
+}
+
+#[test]
+fn the_fewest_transactions_of_a_batch_are_what_full_blocks_add_a_second_rounded_up() {
+    assert_eq!(min_prune_batch_txs(4_096, 20), 205);
+    assert_eq!(min_prune_batch_txs(4_096, 1), 4_096);
+    assert_eq!(min_prune_batch_txs(4_000, 20), 200);
+    assert_eq!(min_prune_batch_txs(8, 10), 1);
+    assert_eq!(min_prune_batch_txs(8, u64::MAX), 1);
+    // A batch takes a transaction at least.
+    assert_eq!(min_prune_batch_txs(0, 10), 1);
+}
+
+#[test]
+fn the_bound_of_a_node_given_none_is_the_default_or_what_full_blocks_add_if_more() {
+    assert_eq!(
+        PruneBatchTxs::default_for(4_096, 20),
+        PruneBatchTxs::DEFAULT
+    );
+    assert_eq!(PruneBatchTxs::default_for(384, 1), PruneBatchTxs::DEFAULT);
+    assert_eq!(PruneBatchTxs::default_for(385, 1).get(), 385);
+    assert_eq!(PruneBatchTxs::default_for(4_096, 1).get(), 4_096);
+}
+
+#[test]
+fn a_batch_bound_below_what_the_chain_adds_a_second_is_refused() {
+    assert_eq!(
+        PruneBatchTxs::new(205, 4_096, 20).map(PruneBatchTxs::get),
+        Ok(205)
+    );
+    assert_eq!(
+        PruneBatchTxs::new(204, 4_096, 20),
+        Err(PruneBatchError {
+            num_txs: 204,
+            min: 205
+        })
+    );
+    assert_eq!(PruneBatchTxs::new(1, 8, 10).map(PruneBatchTxs::get), Ok(1));
+    assert_eq!(
+        PruneBatchTxs::new(0, 8, 10),
+        Err(PruneBatchError { num_txs: 0, min: 1 })
+    );
+    assert_eq!(
+        PruneBatchTxs::new(usize::MAX, 4_096, 20).map(PruneBatchTxs::get),
+        Ok(usize::MAX)
+    );
+    assert_eq!(PruneBatchTxs::DEFAULT.get(), PRUNE_TXS_PER_BATCH);
+    assert_eq!(
+        PruneBatchError {
+            num_txs: 204,
+            min: 205
+        }
+        .to_string(),
+        "a pruning batch of 204 transactions is below the 205 that this chain's full blocks \
+         add each second"
+    );
 }

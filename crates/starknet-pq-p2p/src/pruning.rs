@@ -13,12 +13,114 @@
 //! writes within one event, so that nothing comes between.
 
 use std::collections::HashMap;
+use std::fmt;
 
 use crate::hash::BlockHash;
 use crate::retention::{BlocksKept, Retention};
 use crate::storage::{PruneFloors, PruneLeftover, Storage, WriteOp};
 use crate::tx_list_entry::TxListEntry;
 use crate::units::Height;
+
+/// The bound of a batch of a node that is given none, in transactions. A node on redb deletes a
+/// transaction in about 0.27 ms (measured on a development network), so a full batch holds
+/// its loop for about a tenth of a second. A batch a tick is then 384 transactions a second,
+/// 1.9 times what a chain adds whose blocks hold up to 4,096 transactions and come 20 seconds
+/// apart, about 205 a second.
+pub const PRUNE_TXS_PER_BATCH: usize = 384;
+
+/// The bound of a batch of the pruning pass (`max_txs` of [`prune_plan`]). The node prunes
+/// one batch a tick, so it is both the most transactions one batch holds the node's loop for
+/// and the most the node deletes a second.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PruneBatchTxs(usize);
+
+impl PruneBatchTxs {
+    /// The bound of a node that is given none ([`PRUNE_TXS_PER_BATCH`]). It is not checked
+    /// against a chain: a node checks it against its own when it prunes
+    /// (`NodeConfig::validate`).
+    pub const DEFAULT: Self = Self(PRUNE_TXS_PER_BATCH);
+
+    /// A bound of `num_txs` transactions on a chain whose blocks hold up to
+    /// `max_txs_per_block` transactions and come `block_interval_secs` apart.
+    ///
+    /// # Errors
+    ///
+    /// [`PruneBatchError`] when `num_txs` is below [`min_prune_batch_txs`] of that chain: a
+    /// node that deletes bodies with such a bound would fall behind full blocks without end.
+    /// The rule is one for every retention: a node that deletes undo records alone would keep
+    /// up with less, and is held to the same bound. That refuses 0 on every chain.
+    ///
+    /// # Panics
+    ///
+    /// If `block_interval_secs` is 0.
+    pub fn new(
+        num_txs: usize,
+        max_txs_per_block: usize,
+        block_interval_secs: u64,
+    ) -> Result<Self, PruneBatchError> {
+        let min = min_prune_batch_txs(max_txs_per_block, block_interval_secs);
+        if num_txs < min {
+            return Err(PruneBatchError { num_txs, min });
+        }
+        Ok(Self(num_txs))
+    }
+
+    /// The bound of a node that is given none on a chain whose blocks hold up to
+    /// `max_txs_per_block` transactions and come `block_interval_secs` apart:
+    /// [`PRUNE_TXS_PER_BATCH`], or [`min_prune_batch_txs`] of that chain where that is more,
+    /// as on a development network of short block intervals.
+    ///
+    /// # Panics
+    ///
+    /// If `block_interval_secs` is 0.
+    pub fn default_for(max_txs_per_block: usize, block_interval_secs: u64) -> Self {
+        Self(PRUNE_TXS_PER_BATCH.max(min_prune_batch_txs(max_txs_per_block, block_interval_secs)))
+    }
+
+    /// The bound, in transactions.
+    pub const fn get(self) -> usize {
+        self.0
+    }
+}
+
+/// The fewest transactions a batch a second must take to keep up with a chain whose blocks
+/// hold up to `max_txs_per_block` transactions and come `block_interval_secs` apart: what full
+/// blocks add each second, rounded up, and at least 1.
+///
+/// # Panics
+///
+/// If `block_interval_secs` is 0.
+pub fn min_prune_batch_txs(max_txs_per_block: usize, block_interval_secs: u64) -> usize {
+    let txs_per_sec = u64::try_from(max_txs_per_block)
+        .expect("a usize fits a u64")
+        .div_ceil(block_interval_secs);
+    // At least 1 is the rule: a batch of none would never end.
+    usize::try_from(txs_per_sec)
+        .expect("no more than `max_txs_per_block`, a usize")
+        .max(1)
+}
+
+/// A bound of a pruning batch below what the chain's full blocks add each second.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PruneBatchError {
+    /// The bound asked for, in transactions.
+    pub num_txs: usize,
+    /// The fewest the chain allows ([`min_prune_batch_txs`]).
+    pub min: usize,
+}
+
+impl fmt::Display for PruneBatchError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { num_txs, min } = self;
+        write!(
+            formatter,
+            "a pruning batch of {num_txs} transactions is below the {min} that this chain's \
+             full blocks add each second"
+        )
+    }
+}
+
+impl std::error::Error for PruneBatchError {}
 
 /// One batch of pruning.
 #[derive(Debug, Default, PartialEq, Eq)]

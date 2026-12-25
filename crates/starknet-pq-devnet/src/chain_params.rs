@@ -18,6 +18,8 @@ use starknet_pq_p2p::candidate_book::CandidateCap;
 use starknet_pq_p2p::config::{GenesisParams, NodeConfig, ProducerConfig};
 use starknet_pq_p2p::hash::{Address, DomainTag};
 use starknet_pq_p2p::pool::PoolLimits;
+use starknet_pq_p2p::pruning::PruneBatchTxs;
+use starknet_pq_p2p::retention::Retention;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{ChainId, ProtocolVersion};
@@ -305,6 +307,8 @@ impl ChainParams {
             producer,
             replace_proven_signatures: false,
             checkpoint_cap: None,
+            retention: Retention::unpruned(),
+            prune_batch_txs: PruneBatchTxs::DEFAULT,
         }
     }
 

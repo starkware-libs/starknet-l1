@@ -31,6 +31,37 @@ fn the_execution_params_match_the_config() {
 }
 
 #[test]
+fn a_node_that_prunes_needs_a_batch_that_keeps_up_with_its_chain_s_full_blocks() {
+    // Blocks of up to 40 transactions every 10 seconds add 4 a second.
+    let on_chain = |retention: Retention, num_txs: usize| {
+        let mut config = config();
+        config.max_txs_per_block = 40;
+        config.block_interval_secs = 10;
+        config.retention = retention;
+        // A bound built for a chain that adds fewer.
+        config.prune_batch_txs = PruneBatchTxs::new(num_txs, 1, 10).unwrap();
+        config.validate()
+    };
+    assert_eq!(on_chain(Retention::pruned(2), 4), Ok(()));
+    assert_eq!(
+        on_chain(Retention::pruned(2), 3),
+        Err(ConfigError::PruneBatchTxs { value: 3, min: 4 })
+    );
+    assert_eq!(
+        on_chain(Retention::archive(2), 3),
+        Err(ConfigError::PruneBatchTxs { value: 3, min: 4 })
+    );
+    // A node that deletes nothing by depth never reads its bound.
+    assert_eq!(on_chain(Retention::unpruned(), 3), Ok(()));
+    assert_eq!(on_chain(Retention::full_archive(), 3), Ok(()));
+    assert_eq!(
+        ConfigError::PruneBatchTxs { value: 3, min: 4 }.to_string(),
+        "prune_batch_txs 3 must be at least 4, the transactions the chain's full blocks add \
+         each second"
+    );
+}
+
+#[test]
 fn invalid_configs_are_named() {
     let mut too_many = config();
     too_many.max_txs_per_block = MAX_TXS_PER_BLOCK_WIRE + 1;
@@ -79,6 +110,16 @@ fn invalid_configs_are_named() {
         zero.validate(),
         Err(ConfigError::Zero {
             what: "request_timeout_secs"
+        })
+    );
+    // On a node that prunes by depth too, whose batch bound is checked by dividing by it.
+    let mut zero_interval = config();
+    zero_interval.block_interval_secs = 0;
+    zero_interval.retention = Retention::pruned(2);
+    assert_eq!(
+        zero_interval.validate(),
+        Err(ConfigError::Zero {
+            what: "block_interval_secs"
         })
     );
     for (what, set_to_zero) in [

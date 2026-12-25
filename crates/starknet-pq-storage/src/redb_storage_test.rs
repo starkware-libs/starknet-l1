@@ -20,7 +20,7 @@ use starknet_pq_p2p::node::{Action as NodeAction, Node};
 use starknet_pq_p2p::peer::Direction;
 use starknet_pq_p2p::pool::PoolLimits;
 use starknet_pq_p2p::proven_range::ProvenRange;
-use starknet_pq_p2p::pruning::prune_plan;
+use starknet_pq_p2p::pruning::{PruneBatchTxs, prune_plan};
 use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use starknet_pq_p2p::retention::Retention;
 use starknet_pq_p2p::rules::FixedTargetRules;
@@ -1096,6 +1096,8 @@ fn node<S: Storage>(storage: S) -> Node<S, FixedTargetRules> {
         producer: None,
         replace_proven_signatures: false,
         checkpoint_cap: None,
+        retention: Retention::unpruned(),
+        prune_batch_txs: PruneBatchTxs::DEFAULT,
     };
     let rules = FixedTargetRules {
         target: CompactTarget::EASIEST,
