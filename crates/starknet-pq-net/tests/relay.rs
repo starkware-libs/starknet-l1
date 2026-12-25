@@ -27,7 +27,7 @@ use starknet_pq_net::service::{
     AccountAtHead, BlockContents, BlockParts, BlockReadError, BlockSelector, HeadWithHeader,
     NodeEvent, NodeHandle, ServiceConfig, SyncState, TxStatus, start,
 };
-use starknet_pq_net::transport::{NoSessionAuth, dial};
+use starknet_pq_net::transport::dial;
 use starknet_pq_net::verification_stats::SchemeVerification;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::candidate_book::CandidateCap;
@@ -114,7 +114,7 @@ async fn serve(node: Node<MemoryStorage, FixedTargetRules>) -> NodeHandle {
     let listen: SocketAddr = "127.0.0.1:0".parse().unwrap();
     let mut config = ServiceConfig::new(NETWORK, Some(listen));
     config.tick_interval = Duration::from_millis(50);
-    let (handle, _task) = start(node, config, NoSessionAuth).await.unwrap();
+    let (handle, _task) = start(node, config).await.unwrap();
     handle
 }
 
@@ -138,7 +138,7 @@ fn payment_body(nonce: u64, price: u128, to: Address, amount: u128) -> TxBody {
 
 /// `body` signed by the funded account.
 fn signed(body: TxBody) -> Transaction {
-    let owner = PAYER.authorize_tx(&body.tx_hash(NETWORK)).unwrap();
+    let owner = PAYER.authorize_tx(&body.tx_hash(NETWORK));
     Transaction {
         body,
         authorization: RoleLists::from_single_signers(Some(owner), None),
@@ -431,10 +431,9 @@ async fn other_network_peers_are_dropped_after_the_handshake() {
     stranger_config.chain_id = ChainId::from_static("DEV_8");
     let stranger = Node::new(stranger_config, MemoryStorage::new(), rules(), now).unwrap();
     // The stranger speaks on our transport chain ID but claims another in its handshake.
-    let (stranger_handle, _task) =
-        start(stranger, ServiceConfig::new(NETWORK, None), NoSessionAuth)
-            .await
-            .unwrap();
+    let (stranger_handle, _task) = start(stranger, ServiceConfig::new(NETWORK, None))
+        .await
+        .unwrap();
     let mut events = node.subscribe();
     stranger_handle
         .add_candidate(node.local_addr().unwrap())

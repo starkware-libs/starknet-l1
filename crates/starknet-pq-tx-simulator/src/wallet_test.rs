@@ -529,11 +529,11 @@ fn a_payment_prepared_and_signed_apart_is_recorded_only_when_handed_back() {
     // Nothing is recorded while it is being signed.
     assert!(wallet.is_idle(0));
     assert_eq!(wallet.stats().sent, 0);
-    let signed = unsigned.sign().unwrap();
-    assert_eq!(signed.nonce, Nonce(0));
-    assert_eq!(body_of(&signed.transaction).nonce, Nonce(0));
-    assert_roles(&signed.transaction, Some(1), None);
-    wallet.record_sent(0, signed.clone(), 1_000);
+    let signed_order = unsigned.sign();
+    assert_eq!(signed_order.nonce, Nonce(0));
+    assert_eq!(body_of(&signed_order.transaction).nonce, Nonce(0));
+    assert_roles(&signed_order.transaction, Some(1), None);
+    wallet.record_sent(0, signed_order.clone(), 1_000);
     assert!(!wallet.is_idle(0));
     assert_eq!(wallet.stats().sent, 1);
     assert_eq!(
@@ -542,7 +542,7 @@ fn a_payment_prepared_and_signed_apart_is_recorded_only_when_handed_back() {
     );
     assert_eq!(
         wallet.due_rebroadcasts(1_030),
-        vec![(0, signed.transaction)]
+        vec![(0, signed_order.transaction)]
     );
 }
 
@@ -1139,12 +1139,7 @@ fn first() -> TripletIndex {
     TripletIndex::new(0).unwrap()
 }
 fn signed(wallet: &Wallet, index: usize, order: impl Into<Order>) -> Transaction {
-    wallet
-        .prepare(index, order)
-        .unwrap()
-        .sign()
-        .unwrap()
-        .transaction
+    wallet.prepare(index, order).unwrap().sign().transaction
 }
 fn assert_roles(tx: &Transaction, owner: Option<u8>, guardian: Option<u8>) {
     let public = |seed| key(seed).public_key().clone();

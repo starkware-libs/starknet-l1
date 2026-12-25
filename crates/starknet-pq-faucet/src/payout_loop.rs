@@ -5,8 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use starknet_pq_ledger_core::{
-    Action, Address, Amount, BlockHash, SigningError, Transaction, TxHash, UNIT_DECIMALS,
-    to_prefixed_hex,
+    Action, Address, Amount, BlockHash, Transaction, TxHash, UNIT_DECIMALS, to_prefixed_hex,
 };
 use tokio::sync::{Mutex, watch};
 use tokio::time::{Instant, MissedTickBehavior};
@@ -116,7 +115,7 @@ impl PayoutLoop {
         }
         self.log_low_balance(balance);
         loop {
-            match self.next_step(head).await? {
+            match self.next_step(head).await {
                 NextStep::Wait => return Ok(()),
                 NextStep::Submit(transaction) => {
                     self.submit(&transaction, head.hash).await;
@@ -133,10 +132,10 @@ impl PayoutLoop {
 
     /// The payer's next step. It may sign, which keeps a thread busy, so it runs beside the async
     /// tasks. The requests that arrive meanwhile wait for the desk.
-    async fn next_step(&self, head: FaucetHead) -> Result<NextStep, RoundFailure> {
+    async fn next_step(&self, head: FaucetHead) -> NextStep {
         let desk = Arc::clone(&self.desk);
         match tokio::task::spawn_blocking(move || desk.blocking_lock().next_step(head)).await {
-            Ok(step) => step.map_err(|error| RoundFailure::Stop(PayoutLoopError::Signing(error))),
+            Ok(step) => step,
             // The panic goes on here and ends the process. A blocking task is not cancelled once it
             // runs, so there is no other error.
             Err(error) => std::panic::resume_unwind(error.into_panic()),
@@ -241,7 +240,6 @@ pub enum PayoutLoopError {
     /// The node is on another chain than when the faucet started: what the faucet holds of its
     /// payouts is not true there.
     OtherChain,
-    Signing(SigningError),
 }
 
 impl fmt::Display for PayoutLoopError {
@@ -250,7 +248,6 @@ impl fmt::Display for PayoutLoopError {
             Self::OtherChain => {
                 formatter.write_str("the node is on another chain than when the faucet started")
             }
-            Self::Signing(error) => write!(formatter, "payouts could not be signed: {error}"),
         }
     }
 }

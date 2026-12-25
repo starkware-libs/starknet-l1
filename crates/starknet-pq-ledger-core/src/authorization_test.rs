@@ -129,7 +129,6 @@ fn test_the_tag_of_the_removed_scheme_is_rejected() {
     // A signed authorization of a scheme that stays, with its tag set to the removed one.
     let mut bytes = key(SLH_BLAKE2S, 1)
         .authorize_tx(&TxHash(Digest([0x41; 32])))
-        .expect("signs")
         .encode();
     assert_eq!(bytes[0], 2);
     bytes[0] = 0;
@@ -206,9 +205,7 @@ fn test_slh_blake2s_key_is_slh_keygen_over_blake2s_and_signs_the_pure_message() 
         [[3; 16], pk_root].concat().as_slice()
     );
     // Pure signing: 0x00, the context's length and the context, then the transaction hash.
-    let authorization = signing_key
-        .authorize_tx(&TxHash(Digest([0x42; 32])))
-        .expect("signs");
+    let authorization = signing_key.authorize_tx(&TxHash(Digest([0x42; 32])));
     let message = [
         [0u8, 24].as_slice(),
         b"SNPQ/TX-AUTHORIZATION/v0",
@@ -271,9 +268,7 @@ fn test_from_seed_checks_the_seed_length_of_the_scheme() {
 fn test_tx_authorizations_sign_the_hash_under_their_context() {
     for scheme in SignatureScheme::ALL {
         let signing_key = key(scheme, 1);
-        let tx_authorization = signing_key
-            .authorize_tx(&TxHash(Digest([0x42; 32])))
-            .expect("signs");
+        let tx_authorization = signing_key.authorize_tx(&TxHash(Digest([0x42; 32])));
         assert_eq!(tx_authorization.scheme(), scheme);
         assert_eq!(tx_authorization.public_key(), signing_key.public_key());
         assert!(
@@ -383,7 +378,7 @@ fn test_keys_addresses_and_authorizations_of_fixed_seeds_are_pinned() {
             SignatureScheme::ALL.into_iter().zip(expected_of_schemes)
         {
             let signing_key = SigningKey::from_seed(scheme, &seed).expect("48 bytes");
-            let authorization = signing_key.authorize_tx(&tx_hash).expect("signs");
+            let authorization = signing_key.authorize_tx(&tx_hash);
             let case = format!("{scheme}, seed from {seed_start:#04x}");
             assert_eq!(
                 lower_hex(signing_key.public_key().as_bytes()),
@@ -411,7 +406,7 @@ fn test_tampered_signature_is_invalid() {
     for scheme in SignatureScheme::ALL {
         let signing_key = key(scheme, 1);
         let tx_hash = TxHash(Digest([0x49; 32]));
-        let authorization = signing_key.authorize_tx(&tx_hash).expect("signs");
+        let authorization = signing_key.authorize_tx(&tx_hash);
         // SLH-DSA's randomizer R, which is any 16 bytes.
         let tampered = with_signature_bytes(&authorization, |bytes| bytes[0] ^= 1);
         assert!(!tampered.is_valid_signature(&tx_hash), "{scheme}");
@@ -425,7 +420,7 @@ fn test_all_ones_is_a_signature_of_nothing() {
     for scheme in SignatureScheme::ALL {
         let signing_key = key(scheme, 1);
         let tx_hash = TxHash(Digest([0x4a; 32]));
-        let authorization = signing_key.authorize_tx(&tx_hash).expect("signs");
+        let authorization = signing_key.authorize_tx(&tx_hash);
         let all_ones = with_signature_bytes(&authorization, |bytes| bytes.fill(0xff));
         assert!(!all_ones.is_valid_signature(&tx_hash), "{scheme}");
     }
@@ -481,9 +476,7 @@ fn test_authorization_encodes_as_the_tag_the_key_then_the_signature_and_round_tr
         (SLH_BLAKE2S_128F, 3, 1 + 32 + 17_088),
         (SLH_DSA_128F, 4, 1 + 32 + 17_088),
     ] {
-        let authorization = key(scheme, 1)
-            .authorize_tx(&TxHash(Digest([0x4b; 32])))
-            .expect("signs");
+        let authorization = key(scheme, 1).authorize_tx(&TxHash(Digest([0x4b; 32])));
         let mut expected = vec![tag];
         expected.extend(authorization.public_key().as_bytes());
         expected.extend(authorization.signature().as_bytes());

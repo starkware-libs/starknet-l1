@@ -3,8 +3,8 @@ use std::collections::btree_map::{Entry, OccupiedEntry};
 use std::sync::Arc;
 
 use starknet_pq_ledger_core::{
-    Action, Address, BlockHash, ChainId, GasPrice, Nonce, RoleLists, SigningError, SigningKey,
-    Transaction, TransactionVersion, Transfer, Transfers, TripletIndex, TxBody, TxHash,
+    Action, Address, BlockHash, ChainId, GasPrice, Nonce, RoleLists, SigningKey, Transaction,
+    TransactionVersion, Transfer, Transfers, TripletIndex, TxBody, TxHash,
 };
 
 use crate::{PAYOUT, PayoutQueue};
@@ -104,15 +104,7 @@ impl Payer {
     /// answered, it gives none of them again there and comes to [`NextStep::Wait`].
     ///
     /// It signs when it starts a new batch, which takes a moment: call it off the async runtime.
-    ///
-    /// # Errors
-    ///
-    /// [`SigningError`] if signing a new batch fails. Its payouts stay queued.
-    pub fn next_step(
-        &mut self,
-        head: FaucetHead,
-        queue: &mut PayoutQueue,
-    ) -> Result<NextStep, SigningError> {
+    pub fn next_step(&mut self, head: FaucetHead, queue: &mut PayoutQueue) -> NextStep {
         let open_step = |tx_hash, nonce| {
             Some(OpenStep {
                 tx_hash,
@@ -133,26 +125,26 @@ impl Payer {
         if let Some((&nonce, batch)) = unchecked_batch {
             let tx_hash = batch.tx_hash;
             self.open_step = open_step(tx_hash, nonce);
-            return Ok(NextStep::CheckInclusion { tx_hash });
+            return NextStep::CheckInclusion { tx_hash };
         }
         if let Some(batch) = self.kept_batches.get_mut(&head.nonce) {
             if batch.answered_at == Some(head.hash) {
-                return Ok(NextStep::Wait);
+                return NextStep::Wait;
             }
             batch.is_offered_again = true;
             self.open_step = open_step(batch.tx_hash, head.nonce);
-            return Ok(NextStep::Submit(Arc::clone(&batch.transaction)));
+            return NextStep::Submit(Arc::clone(&batch.transaction));
         }
         let addresses = queue.next_batch();
         if addresses.is_empty() || self.refused_at == Some(head.hash) {
-            return Ok(NextStep::Wait);
+            return NextStep::Wait;
         }
-        let batch = self.sign_batch(&addresses, head.nonce)?;
+        let batch = self.sign_batch(&addresses, head.nonce);
         queue.mark_sent(&addresses, batch.tx_hash, head.nonce);
         self.open_step = open_step(batch.tx_hash, head.nonce);
         let transaction = Arc::clone(&batch.transaction);
         self.kept_batches.insert(head.nonce, batch);
-        Ok(NextStep::Submit(transaction))
+        NextStep::Submit(transaction)
     }
 
     /// Records the node's answer to the [`NextStep::Submit`] of the transaction `tx_hash`, given
@@ -226,7 +218,7 @@ impl Payer {
     }
 
     /// A transaction with `nonce` that pays each of `addresses`, which are in ascending order.
-    fn sign_batch(&self, addresses: &[Address], nonce: Nonce) -> Result<KeptBatch, SigningError> {
+    fn sign_batch(&self, addresses: &[Address], nonce: Nonce) -> KeptBatch {
         let transfers = addresses
             .iter()
             .map(|&recipient| Transfer {
@@ -247,8 +239,8 @@ impl Payer {
             metadata: None,
         };
         let tx_hash = body.tx_hash(self.chain_id);
-        let owner = self.key.authorize_tx(&tx_hash)?;
-        Ok(KeptBatch {
+        let owner = self.key.authorize_tx(&tx_hash);
+        KeptBatch {
             transaction: Arc::new(Transaction {
                 body,
                 authorization: RoleLists::from_single_signers(Some(owner), None),
@@ -256,7 +248,7 @@ impl Payer {
             tx_hash,
             answered_at: None,
             is_offered_again: false,
-        })
+        }
     }
 }
 

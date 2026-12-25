@@ -46,7 +46,7 @@ fn authorization_by(signer: u8, tx_hash: TxHash) -> Authorization {
         return authorization.clone();
     }
     // Signed outside the lock, so tests of one process sign in parallel.
-    let authorization = signing_key(signer).authorize_tx(&tx_hash).unwrap();
+    let authorization = signing_key(signer).authorize_tx(&tx_hash);
     AUTHORIZATIONS
         .lock()
         .expect("no test panics holding the table")

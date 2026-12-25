@@ -47,14 +47,8 @@ fn signatures(count: usize) -> Vec<TxSignature> {
     let mut generator = FakeTxGenerator::with_scheme(31, SignatureScheme::SlhBlake2s128s);
     (0..count)
         .map(|_| {
-            TxSignature::of_transaction(
-                FAKE_NETWORK,
-                &generator
-                    .action_transaction()
-                    .expect("a fake signs")
-                    .transaction,
-            )
-            .expect("the owner signs alone")
+            TxSignature::of_transaction(FAKE_NETWORK, &generator.action_transaction().transaction)
+                .expect("the owner signs alone")
         })
         .collect()
 }
@@ -343,14 +337,8 @@ async fn test_a_connection_end_cancels_the_job_it_carried() {
     // Any signatures do: nothing proves them here.
     let mut generator = FakeTxGenerator::with_scheme(32, SignatureScheme::SlhBlake2s128s);
     let range = vec![
-        TxSignature::of_transaction(
-            FAKE_NETWORK,
-            &generator
-                .action_transaction()
-                .expect("a fake signs")
-                .transaction,
-        )
-        .expect("the owner signs alone"),
+        TxSignature::of_transaction(FAKE_NETWORK, &generator.action_transaction().transaction)
+            .expect("the owner signs alone"),
     ];
     let prove = ProverMessage::Prove {
         job: JobId(7),

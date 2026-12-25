@@ -7,11 +7,8 @@ use crate::tx_signature::TxSignature;
 
 fn signature(scheme: SignatureScheme) -> TxSignature {
     let mut generator = FakeTxGenerator::with_scheme(21, scheme);
-    TxSignature::of_transaction(
-        FAKE_NETWORK,
-        &generator.action_transaction().expect("signs").transaction,
-    )
-    .expect("the owner signs alone")
+    TxSignature::of_transaction(FAKE_NETWORK, &generator.action_transaction().transaction)
+        .expect("the owner signs alone")
 }
 
 #[test]
@@ -21,9 +18,8 @@ fn test_the_entry_is_the_transaction_hash_with_the_hash_and_scheme_of_the_key_th
     let body = generator.tx_body(&sender);
     let tx_hash = body.tx_hash(FAKE_NETWORK);
     // Signed by a key that is not the sender's: the entry names the key that signed.
-    let signature =
-        TxSignature::of_transaction(FAKE_NETWORK, &signer.sign_action(body).expect("signs"))
-            .expect("the owner signs alone");
+    let signature = TxSignature::of_transaction(FAKE_NETWORK, &signer.sign_action(body))
+        .expect("the owner signs alone");
     assert_eq!(
         signature.entry(),
         TaggedAuthorizationEntry {
@@ -47,7 +43,7 @@ fn test_a_transaction_with_one_signature_gives_it_and_one_both_sign_gives_none()
     let body = generator.tx_body(&owner);
     let tx_hash = body.tx_hash(FAKE_NETWORK);
     // The guardian's alone is the transaction's one signature, as the owner's alone is.
-    let guardian_alone = guardian.sign_as_guardian(body.clone()).expect("signs");
+    let guardian_alone = guardian.sign_as_guardian(body.clone());
     assert_eq!(
         TxSignature::of_transaction(FAKE_NETWORK, &guardian_alone)
             .map(|signature| signature.entry()),
@@ -60,7 +56,7 @@ fn test_a_transaction_with_one_signature_gives_it_and_one_both_sign_gives_none()
         })
     );
     // Both sign: two signatures, so there is no one signature to give.
-    let both = owner.co_sign_action(body, &guardian).expect("signs");
+    let both = owner.co_sign_action(body, &guardian);
     assert_eq!(TxSignature::of_transaction(FAKE_NETWORK, &both), None);
 }
 

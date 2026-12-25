@@ -1377,9 +1377,7 @@ fn a_transaction_outside_the_networks_limits_disconnects_its_sender() {
         sender: key.address(),
         ..body(1, 0, 2, 2, 100)
     };
-    let owner = key
-        .authorize_tx(&other_scheme_body.tx_hash(TEST_NETWORK))
-        .unwrap();
+    let owner = key.authorize_tx(&other_scheme_body.tx_hash(TEST_NETWORK));
     let other_scheme = Transaction {
         body: other_scheme_body,
         authorization: RoleLists::from_single_signers(Some(owner), None),
@@ -1453,9 +1451,7 @@ fn a_network_of_two_schemes_admits_both_and_puts_them_in_one_block() {
         sender: sha2_key.address(),
         ..body(1, 0, 2, 3, 100)
     };
-    let sha2_owner = sha2_key
-        .authorize_tx(&sha2_body.tx_hash(TEST_NETWORK))
-        .unwrap();
+    let sha2_owner = sha2_key.authorize_tx(&sha2_body.tx_hash(TEST_NETWORK));
     let sha2_tx = Transaction {
         body: sha2_body,
         authorization: RoleLists::from_single_signers(Some(sha2_owner), None),
@@ -5045,8 +5041,8 @@ fn test_resubmission_keeps_the_original_copy_when_the_new_authorization_does_not
     let larger = Transaction {
         body: original.body.clone(),
         authorization: RoleLists::from_single_signers(
-            Some(signing_key(1).authorize_tx(&hash).unwrap()),
-            Some(signing_key(2).authorize_tx(&hash).unwrap()),
+            Some(signing_key(1).authorize_tx(&hash)),
+            Some(signing_key(2).authorize_tx(&hash)),
         ),
     };
     assert_eq!(
@@ -5073,8 +5069,8 @@ fn test_resubmission_replaces_stale_guardian_signatures() {
     let co_signed = |guardian| Transaction {
         body: transfer.clone(),
         authorization: RoleLists::from_single_signers(
-            Some(signing_key(1).authorize_tx(&hash).unwrap()),
-            Some(signing_key(guardian).authorize_tx(&hash).unwrap()),
+            Some(signing_key(1).authorize_tx(&hash)),
+            Some(signing_key(guardian).authorize_tx(&hash)),
         ),
     };
     let original = co_signed(2);
@@ -10492,16 +10488,14 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
 
     // The guardian spends once before co-signing.
     let guardian_transfers = generator.transfers();
-    let guardian_first = guardian
-        .sign_action(priced(generator.tx_body_with(
-            &guardian,
-            Nonce(0),
-            TxAction::Transfer {
-                triplet_index: first_row(),
-                transfers: guardian_transfers,
-            },
-        )))
-        .expect("signs");
+    let guardian_first = guardian.sign_action(priced(generator.tx_body_with(
+        &guardian,
+        Nonce(0),
+        TxAction::Transfer {
+            triplet_index: first_row(),
+            transfers: guardian_transfers,
+        },
+    )));
     deliver(&mut node, peer, &guardian_first);
     let guardian_block = requested_block(&mut node, NOW + 1);
     assert_eq!(
@@ -10513,19 +10507,17 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
     // The guarded account's first transaction: a transfer, which the guardian co-signs and
     // which waits.
     let transfers = generator.transfers();
-    let delayed = owner
-        .co_sign_action(
-            priced(generator.tx_body_with(
-                &owner,
-                Nonce(0),
-                TxAction::Transfer {
-                    triplet_index: first_row(),
-                    transfers: transfers.clone(),
-                },
-            )),
-            &guardian,
-        )
-        .expect("signs");
+    let delayed = owner.co_sign_action(
+        priced(generator.tx_body_with(
+            &owner,
+            Nonce(0),
+            TxAction::Transfer {
+                triplet_index: first_row(),
+                transfers: transfers.clone(),
+            },
+        )),
+        &guardian,
+    );
     deliver(&mut node, peer, &delayed);
     assert!(node.pool().contains(delayed.tx_hash(FAKE_NETWORK)));
     let request_block = requested_block(&mut node, NOW + 2);

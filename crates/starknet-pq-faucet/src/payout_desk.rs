@@ -1,4 +1,4 @@
-use starknet_pq_ledger_core::{Address, BlockHash, SigningError, TxHash};
+use starknet_pq_ledger_core::{Address, BlockHash, TxHash};
 
 use crate::client_address::ClientAddress;
 use crate::{
@@ -60,7 +60,7 @@ impl PayoutDesk {
     }
 
     /// [`Payer::next_step`]. Signs, so call it off the async runtime.
-    pub(crate) fn next_step(&mut self, head: FaucetHead) -> Result<NextStep, SigningError> {
+    pub(crate) fn next_step(&mut self, head: FaucetHead) -> NextStep {
         self.payer.next_step(head, &mut self.queue)
     }
 

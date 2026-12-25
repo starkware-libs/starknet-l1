@@ -69,12 +69,10 @@ fn prove(
     let mut generator = FakeTxGenerator::with_scheme(SEED, scheme);
     let signatures = (0..num_signatures)
         .map(|_| {
-            generator.action_transaction().map(|fake| {
-                TxSignature::of_transaction(FAKE_NETWORK, &fake.transaction)
-                    .expect("the owner signs alone")
-            })
+            TxSignature::of_transaction(FAKE_NETWORK, &generator.action_transaction().transaction)
+                .expect("the owner signs alone")
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Vec<_>>();
     let start = Instant::now();
     let prover = AuthorizationProver::new(&config)?;
     let setup_time = start.elapsed();

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use starknet_pq_net::framing::{read_message, write_message};
 use starknet_pq_net::service::{NodeHandle, ServiceConfig, start};
-use starknet_pq_net::transport::{NoSessionAuth, dial};
+use starknet_pq_net::transport::dial;
 use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::message::{Handshake, Message};
 use starknet_pq_p2p::node::Node;
@@ -40,7 +40,7 @@ pub(super) async fn spawn_node(configure: impl FnOnce(&mut ServiceConfig)) -> No
     let mut config = ServiceConfig::new(NETWORK, Some(listen));
     config.tick_interval = Duration::from_millis(20);
     configure(&mut config);
-    let (handle, _task) = start(node, config, NoSessionAuth).await.unwrap();
+    let (handle, _task) = start(node, config).await.unwrap();
     handle
 }
 

@@ -4,8 +4,8 @@ use core::fmt;
 
 use crate::FAKE_NETWORK;
 use starknet_pq_ledger_core::{
-    AccountPolicy, Address, RoleLists, SchemeLengthError, SignatureScheme, SigningError,
-    SigningKey, Transaction, TxBody,
+    AccountPolicy, Address, RoleLists, SchemeLengthError, SignatureScheme, SigningKey, Transaction,
+    TxBody,
 };
 
 /// A fake signing key and the policy a test can install for it.
@@ -54,36 +54,32 @@ impl FakeAccount {
     }
 
     /// Signs `body` as the sole owner, even if it names another sender.
-    pub fn sign_action(&self, body: TxBody) -> Result<Transaction, SigningError> {
-        let owner = self.signing_key.authorize_tx(&body.tx_hash(FAKE_NETWORK))?;
-        Ok(Transaction {
+    pub fn sign_action(&self, body: TxBody) -> Transaction {
+        let owner = self.signing_key.authorize_tx(&body.tx_hash(FAKE_NETWORK));
+        Transaction {
             body,
             authorization: RoleLists::from_single_signers(Some(owner), None),
-        })
+        }
     }
 
     /// Sign with one key in each role on the fake network.
-    pub fn co_sign_action(
-        &self,
-        body: TxBody,
-        guardian: &FakeAccount,
-    ) -> Result<Transaction, SigningError> {
+    pub fn co_sign_action(&self, body: TxBody, guardian: &FakeAccount) -> Transaction {
         let digest = body.tx_hash(FAKE_NETWORK);
-        let owner = self.signing_key.authorize_tx(&digest)?;
-        let guardian = guardian.signing_key.authorize_tx(&digest)?;
-        Ok(Transaction {
+        let owner = self.signing_key.authorize_tx(&digest);
+        let guardian = guardian.signing_key.authorize_tx(&digest);
+        Transaction {
             body,
             authorization: RoleLists::from_single_signers(Some(owner), Some(guardian)),
-        })
+        }
     }
 
     /// Sign the guardian role alone on the fake network.
-    pub fn sign_as_guardian(&self, body: TxBody) -> Result<Transaction, SigningError> {
-        let guardian = self.signing_key.authorize_tx(&body.tx_hash(FAKE_NETWORK))?;
-        Ok(Transaction {
+    pub fn sign_as_guardian(&self, body: TxBody) -> Transaction {
+        let guardian = self.signing_key.authorize_tx(&body.tx_hash(FAKE_NETWORK));
+        Transaction {
             body,
             authorization: RoleLists::from_single_signers(None, Some(guardian)),
-        })
+        }
     }
 }
 

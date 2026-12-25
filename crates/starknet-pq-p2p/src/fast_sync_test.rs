@@ -687,8 +687,8 @@ pub(crate) fn node_on_blocks_with_a_guarded_account() -> (TestNode, Vec<BlockHas
     let co_signed = Transaction {
         body: guarded_body,
         authorization: RoleLists::from_single_signers(
-            Some(signing_key(8).authorize_tx(&tx_hash).expect("a signature")),
-            Some(signing_key(9).authorize_tx(&tx_hash).expect("a signature")),
+            Some(signing_key(8).authorize_tx(&tx_hash)),
+            Some(signing_key(9).authorize_tx(&tx_hash)),
         ),
     };
     let txs = vec![

@@ -351,8 +351,7 @@ fn payment(payer: &FundedAccounts, nonce: u64) -> Transaction {
     };
     let owner = payer
         .key(PAYER)
-        .authorize_tx(&body.tx_hash(PARAMS.chain_id))
-        .unwrap();
+        .authorize_tx(&body.tx_hash(PARAMS.chain_id));
     Transaction {
         body,
         authorization: RoleLists::from_single_signers(Some(owner), None),

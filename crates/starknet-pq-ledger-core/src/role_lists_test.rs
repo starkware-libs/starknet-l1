@@ -7,12 +7,8 @@ use crate::{
 #[test]
 fn test_every_entry_signs_the_same_hash_and_the_commitment_keeps_both_roles() {
     let hash = TxHash::from([7; 32]);
-    let sender = SigningKey::slh_blake2s_128f(&[1; 48])
-        .authorize_tx(&hash)
-        .unwrap();
-    let guardian = SigningKey::slh_dsa_sha2_128f(&[2; 48])
-        .authorize_tx(&hash)
-        .unwrap();
+    let sender = SigningKey::slh_blake2s_128f(&[1; 48]).authorize_tx(&hash);
+    let guardian = SigningKey::slh_dsa_sha2_128f(&[2; 48]).authorize_tx(&hash);
     let signed = lists(vec![sender.clone()], vec![sender.clone(), guardian.clone()]).unwrap();
     let enabled = SchemeSet::new(&SignatureScheme::ALL).unwrap();
     assert_eq!(signed.verify_signatures(&hash, enabled), Ok(()));
@@ -60,9 +56,7 @@ fn test_every_entry_signs_the_same_hash_and_the_commitment_keeps_both_roles() {
         decode_exact::<RoleLists<PublicKey>>(&signers.encode()),
         Ok(signers)
     );
-    let wrong = SigningKey::slh_dsa_sha2_128f(&[2; 48])
-        .authorize_tx(&TxHash::from([8; 32]))
-        .unwrap();
+    let wrong = SigningKey::slh_dsa_sha2_128f(&[2; 48]).authorize_tx(&TxHash::from([8; 32]));
     let invalid = lists(vec![sender.clone()], vec![sender, wrong]).unwrap();
     assert_eq!(
         invalid.verify_signatures(&hash, enabled),

@@ -10,7 +10,6 @@ use tokio::io::AsyncWriteExt;
 
 use super::*;
 use crate::framing::write_message;
-use crate::transport::NoSessionAuth;
 
 #[path = "../tests/common/test_config.rs"]
 mod test_config;
@@ -643,10 +642,7 @@ async fn a_peer_is_stalled_when_its_send_queue_is_full_not_when_its_writer_has_e
 /// The service of a node started on `storage`, with no task running it.
 async fn service_on(
     storage: MemoryStorage,
-) -> (
-    Service<MemoryStorage, FixedTargetRules, NoSessionAuth>,
-    NodeHandle,
-) {
+) -> (Service<MemoryStorage, FixedTargetRules>, NodeHandle) {
     let rules = FixedTargetRules {
         target: CompactTarget::EASIEST,
         reward: Amount(1),
@@ -654,7 +650,7 @@ async fn service_on(
     let config = test_config::default_node_config();
     let node = Node::new(config, storage, rules, now_secs()).unwrap();
     let config = ServiceConfig::new(test_config::NETWORK, None);
-    build(node, config, NoSessionAuth).await.unwrap()
+    build(node, config).await.unwrap()
 }
 
 #[tokio::test]

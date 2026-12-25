@@ -684,12 +684,8 @@ fn co_signed(guardian: u8) -> Transaction {
     Transaction {
         body: co_signed_body,
         authorization: RoleLists::from_single_signers(
-            Some(signing_key(5).authorize_tx(&tx_hash).expect("a signature")),
-            Some(
-                signing_key(guardian)
-                    .authorize_tx(&tx_hash)
-                    .expect("a signature"),
-            ),
+            Some(signing_key(5).authorize_tx(&tx_hash)),
+            Some(signing_key(guardian).authorize_tx(&tx_hash)),
         ),
     }
 }

@@ -53,7 +53,7 @@ fn next_submission(
     head: FaucetHead,
     queue: &mut PayoutQueue,
 ) -> Arc<Transaction> {
-    match payer.next_step(head, queue).unwrap() {
+    match payer.next_step(head, queue) {
         NextStep::Submit(transaction) => transaction,
         step => panic!("expected a submission, got {step:?}"),
     }
@@ -69,9 +69,9 @@ fn check(
 ) {
     assert_eq!(
         payer.next_step(head, queue),
-        Ok(NextStep::CheckInclusion {
+        NextStep::CheckInclusion {
             tx_hash: transaction.tx_hash(CHAIN_ID),
-        })
+        }
     );
     payer.inclusion_checked(transaction.tx_hash(CHAIN_ID), depth, head.hash, queue);
 }
@@ -139,7 +139,7 @@ fn one_transaction_per_block() {
     assert!(authorization.is_valid_signature(&first.tx_hash(CHAIN_ID)));
     assert_eq!(queue.state(&address(16)), sent(&first));
     answer(&mut payer, &first, SubmitAnswer::Accepted, 1, &mut queue);
-    assert_eq!(payer.next_step(head(1, 0), &mut queue), Ok(NextStep::Wait));
+    assert_eq!(payer.next_step(head(1, 0), &mut queue), NextStep::Wait);
     assert_eq!(queue.state(&address(17)), Some(PayoutState::Queued));
 
     check(&mut payer, &first, Some(1), head(2, 1), &mut queue);
@@ -176,10 +176,7 @@ fn an_unconfirmed_submission_is_never_signed_again() {
             block,
             &mut queue,
         );
-        assert_eq!(
-            payer.next_step(head(block, 0), &mut queue),
-            Ok(NextStep::Wait)
-        );
+        assert_eq!(payer.next_step(head(block, 0), &mut queue), NextStep::Wait);
         queue
             .request(address(1 + u16::try_from(block).unwrap()), 0)
             .unwrap();
@@ -208,7 +205,7 @@ fn a_new_head_at_the_same_height_is_checked_again() {
     let (mut payer, mut queue) = payer_and_queue([1]);
     let first = next_submission(&mut payer, head(1, 0), &mut queue);
     check(&mut payer, &first, Some(1), head(2, 1), &mut queue);
-    assert_eq!(payer.next_step(head(2, 1), &mut queue), Ok(NextStep::Wait));
+    assert_eq!(payer.next_step(head(2, 1), &mut queue), NextStep::Wait);
 
     // Another block 2, which another transaction of the account is in.
     check(&mut payer, &first, None, head(3, 1), &mut queue);
@@ -235,7 +232,7 @@ fn a_refused_new_batch_is_queued_again_and_waits_for_the_next_head() {
     answer(&mut payer, &first, SubmitAnswer::Refused, 1, &mut queue);
 
     assert_eq!(queue.state(&address(1)), Some(PayoutState::Queued));
-    assert_eq!(payer.next_step(head(1, 0), &mut queue), Ok(NextStep::Wait));
+    assert_eq!(payer.next_step(head(1, 0), &mut queue), NextStep::Wait);
     queue.request(address(2), 0).unwrap();
     let second = next_submission(&mut payer, head(2, 0), &mut queue);
     assert_eq!(paid_addresses(&second), [address(1), address(2)]);
@@ -251,7 +248,7 @@ fn a_refused_resend_is_kept() {
     answer(&mut payer, &first, SubmitAnswer::Refused, 1, &mut queue);
 
     assert_eq!(queue.state(&address(1)), sent(&first));
-    assert_eq!(payer.next_step(head(1, 0), &mut queue), Ok(NextStep::Wait));
+    assert_eq!(payer.next_step(head(1, 0), &mut queue), NextStep::Wait);
     assert_eq!(next_submission(&mut payer, head(2, 0), &mut queue), first);
 }
 
@@ -273,10 +270,10 @@ fn a_batch_is_forgotten_at_depth_100() {
     let first = next_submission(&mut payer, head(1, 0), &mut queue);
 
     check(&mut payer, &first, Some(99), head(2, 1), &mut queue);
-    assert_eq!(payer.next_step(head(2, 1), &mut queue), Ok(NextStep::Wait));
+    assert_eq!(payer.next_step(head(2, 1), &mut queue), NextStep::Wait);
     check(&mut payer, &first, Some(100), head(3, 1), &mut queue);
 
-    assert_eq!(payer.next_step(head(4, 1), &mut queue), Ok(NextStep::Wait));
+    assert_eq!(payer.next_step(head(4, 1), &mut queue), NextStep::Wait);
     assert!(payer.kept_batches.is_empty());
     assert_eq!(queue.state(&address(1)), included(&first));
 }
@@ -319,7 +316,7 @@ fn an_answer_after_the_batch_was_forgotten_changes_nothing() {
     answer(&mut payer, &first, SubmitAnswer::Refused, 1, &mut queue);
 
     assert_eq!(queue.state(&address(1)), included(&first));
-    assert_eq!(payer.next_step(head(2, 1), &mut queue), Ok(NextStep::Wait));
+    assert_eq!(payer.next_step(head(2, 1), &mut queue), NextStep::Wait);
 }
 
 #[test]
@@ -360,8 +357,8 @@ fn a_late_check_from_an_older_head_is_ignored() {
         let step = NextStep::CheckInclusion {
             tx_hash: first_hash,
         };
-        assert_eq!(payer.next_step(head(2, 1), &mut queue), Ok(step.clone()));
-        assert_eq!(payer.next_step(head(3, 1), &mut queue), Ok(step));
+        assert_eq!(payer.next_step(head(2, 1), &mut queue), step);
+        assert_eq!(payer.next_step(head(3, 1), &mut queue), step);
 
         payer.inclusion_checked(first_hash, late_depth, block_hash(2), &mut queue);
 
@@ -379,12 +376,12 @@ fn a_late_check_is_ignored_while_the_payer_waits() {
     let first_hash = first.tx_hash(CHAIN_ID);
     assert_eq!(
         payer.next_step(head(2, 2), &mut queue),
-        Ok(NextStep::CheckInclusion {
+        NextStep::CheckInclusion {
             tx_hash: first_hash
-        })
+        }
     );
     // A reorg frees both nonces, and the batch is valid again after one at nonce 0.
-    assert_eq!(payer.next_step(head(3, 0), &mut queue), Ok(NextStep::Wait));
+    assert_eq!(payer.next_step(head(3, 0), &mut queue), NextStep::Wait);
 
     payer.inclusion_checked(first_hash, None, block_hash(2), &mut queue);
 
@@ -631,7 +628,7 @@ impl Caller {
             self.answered_steps.clear();
         }
         for fate in fates {
-            let (step_id, answer) = match self.payer.next_step(head, &mut self.queue).unwrap() {
+            let (step_id, answer) = match self.payer.next_step(head, &mut self.queue) {
                 NextStep::Wait => return Ok(()),
                 NextStep::Submit(transaction) => {
                     prop_assert_eq!(transaction.nonce(), head.nonce);

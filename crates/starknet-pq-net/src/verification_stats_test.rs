@@ -76,7 +76,6 @@ fn signatures_count_only_where_nothing_else_took_the_time() {
 fn signed(scheme: SignatureScheme) -> Transaction {
     FakeTxGenerator::with_scheme(7, scheme)
         .action_transaction()
-        .unwrap()
         .transaction
 }
 

@@ -51,6 +51,11 @@ use crate::transaction::{KeyHash, TxHash};
 /// Context string of a transaction authorization, whose message is the transaction hash.
 pub const TX_AUTHORIZATION_CONTEXT: &[u8] = b"SNPQ/TX-AUTHORIZATION/v0";
 
+const _: () = assert!(
+    TX_AUTHORIZATION_CONTEXT.len() <= 255,
+    "FIPS 205 caps a context string at 255 bytes"
+);
+
 /// A signature scheme the default policy verifies. Encoded as a one-byte tag: 1 for
 /// SLH-DSA-SHA2-128s, 2 for SLH-BLAKE2s-128s, 3 for SLH-BLAKE2s-128f, 4 for SLH-DSA-SHA2-128f.
 /// Tag 0 was a scheme since removed, and is not given to another: an encoding that carries it
@@ -416,30 +421,21 @@ impl Authorization {
     /// key against the account's policy ([`Self::public_key`]).
     #[must_use]
     pub fn is_valid_signature(&self, tx_hash: &TxHash) -> bool {
-        self.is_valid_signature_on(tx_hash.as_bytes(), TX_AUTHORIZATION_CONTEXT)
-    }
-
-    fn is_valid_signature_on(&self, message: &[u8], context: &[u8]) -> bool {
+        let message = tx_hash.as_bytes();
         let key_bytes = self.public_key.as_bytes();
         let signature_bytes = self.signature.as_bytes();
         match self.scheme() {
-            SignatureScheme::SlhDsaSha2_128s => is_valid_slh_dsa_signature::<Sha2_128s>(
-                key_bytes,
-                signature_bytes,
-                message,
-                context,
-            ),
-            SignatureScheme::SlhDsaSha2_128f => is_valid_slh_dsa_signature::<Sha2_128f>(
-                key_bytes,
-                signature_bytes,
-                message,
-                context,
-            ),
+            SignatureScheme::SlhDsaSha2_128s => {
+                is_valid_slh_dsa_signature::<Sha2_128s>(key_bytes, signature_bytes, message)
+            }
+            SignatureScheme::SlhDsaSha2_128f => {
+                is_valid_slh_dsa_signature::<Sha2_128f>(key_bytes, signature_bytes, message)
+            }
             scheme @ (SignatureScheme::SlhBlake2s128s | SignatureScheme::SlhBlake2s128f) => {
                 let params = slh_blake2s_params(scheme);
                 let (pk_seed, pk_root) = key_bytes.split_at(slh::N);
-                let message =
-                    slh::pure_message(context, message).expect("both contexts are under 256 bytes");
+                let message = slh::pure_message(TX_AUTHORIZATION_CONTEXT, message)
+                    .expect("the context is asserted to be at most 255 bytes");
                 slh::verify_internal::<Blake2sSlh>(
                     params,
                     &message,
@@ -498,19 +494,6 @@ impl fmt::Display for SchemeMismatch {
 }
 
 impl std::error::Error for SchemeMismatch {}
-
-/// Signing failed. The `slh-dsa` crate refuses a context string over 255 bytes; the contexts
-/// signed here are constants under that, so no key of any scheme reports it today.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SigningError;
-
-impl fmt::Display for SigningError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "signing found no signature")
-    }
-}
-
-impl std::error::Error for SigningError {}
 
 /// The secret key of one scheme.
 enum SchemeSigningKey {
@@ -641,30 +624,24 @@ impl SigningKey {
 
     /// An authorization of the transaction with hash `tx_hash`: a signature on it under
     /// [`TX_AUTHORIZATION_CONTEXT`].
-    pub fn authorize_tx(&self, tx_hash: &TxHash) -> Result<Authorization, SigningError> {
-        self.authorize(tx_hash.as_bytes(), TX_AUTHORIZATION_CONTEXT)
-    }
-
-    fn authorize(&self, message: &[u8], context: &[u8]) -> Result<Authorization, SigningError> {
+    pub fn authorize_tx(&self, tx_hash: &TxHash) -> Authorization {
+        let message = tx_hash.as_bytes();
         let signature_bytes = match &self.secret_key {
-            SchemeSigningKey::SlhDsaSha2_128s(secret_key) => {
-                sign_slh_dsa(secret_key, message, context)?
-            }
-            SchemeSigningKey::SlhDsaSha2_128f(secret_key) => {
-                sign_slh_dsa(secret_key, message, context)?
-            }
+            SchemeSigningKey::SlhDsaSha2_128s(secret_key) => sign_slh_dsa(secret_key, message),
+            SchemeSigningKey::SlhDsaSha2_128f(secret_key) => sign_slh_dsa(secret_key, message),
             // Deterministic: opt_rand is PK.seed (FIPS 205 Algorithm 22).
             SchemeSigningKey::SlhBlake2s(secret_key) => slh::sign_internal::<Blake2sSlh>(
                 slh_blake2s_params(self.scheme()),
-                &slh::pure_message(context, message).expect("both contexts are under 256 bytes"),
+                &slh::pure_message(TX_AUTHORIZATION_CONTEXT, message)
+                    .expect("the context is asserted to be at most 255 bytes"),
                 secret_key,
                 &secret_key.pk_seed,
             ),
         };
         let signature = Signature::new(self.scheme(), &signature_bytes)
             .expect("each scheme encodes signatures at its signature size");
-        Ok(Authorization::new(self.public_key.clone(), signature)
-            .expect("the key and the signature are of this key's scheme"))
+        Authorization::new(self.public_key.clone(), signature)
+            .expect("the key and the signature are of this key's scheme")
     }
 }
 
@@ -691,36 +668,32 @@ const fn slh_blake2s_params(scheme: SignatureScheme) -> &'static slh::Params {
     }
 }
 
-/// Whether an `slh-dsa` signature of parameter set `P` verifies on `message` under `context`.
-/// Both lengths are already the scheme's: the constructors and the decoders check them.
+/// Whether an `slh-dsa` signature of parameter set `P` verifies on `message` under
+/// [`TX_AUTHORIZATION_CONTEXT`]. The lengths of `key_bytes` and `signature_bytes` are already the
+/// scheme's: the constructors and the decoders check them.
 fn is_valid_slh_dsa_signature<P: ParameterSet>(
     key_bytes: &[u8],
     signature_bytes: &[u8],
     message: &[u8],
-    context: &[u8],
 ) -> bool {
     let verifying_key = slh_dsa::VerifyingKey::<P>::try_from(key_bytes)
         .expect("a PublicKey has its scheme's key size");
     // The crate's decoder refuses only another length, which `Signature` rules out.
     slh_dsa::Signature::<P>::try_from(signature_bytes).is_ok_and(|signature| {
         verifying_key
-            .try_verify_with_context(message, context, &signature)
+            .try_verify_with_context(message, TX_AUTHORIZATION_CONTEXT, &signature)
             .is_ok()
     })
 }
 
-/// Signs `message` under `context` with an `slh-dsa` key, deterministically: no `opt_rand`, so
-/// the crate uses `PK.seed` (FIPS 205 Algorithm 22).
-fn sign_slh_dsa<P: ParameterSet>(
-    secret_key: &slh_dsa::SigningKey<P>,
-    message: &[u8],
-    context: &[u8],
-) -> Result<Vec<u8>, SigningError> {
-    Ok(secret_key
-        .try_sign_with_context(message, context, None)
-        .map_err(|_| SigningError)?
+/// Signs `message` under [`TX_AUTHORIZATION_CONTEXT`] with an `slh-dsa` key, deterministically: no
+/// `opt_rand`, so the crate uses `PK.seed` (FIPS 205 Algorithm 22).
+fn sign_slh_dsa<P: ParameterSet>(secret_key: &slh_dsa::SigningKey<P>, message: &[u8]) -> Vec<u8> {
+    secret_key
+        .try_sign_with_context(message, TX_AUTHORIZATION_CONTEXT, None)
+        .expect("the crate refuses only a context over 255 bytes, which the assertion rules out")
         .to_bytes()
-        .to_vec())
+        .to_vec()
 }
 
 #[cfg(test)]

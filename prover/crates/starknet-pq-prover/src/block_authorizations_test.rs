@@ -35,25 +35,17 @@ fn test_only_transactions_signed_wholly_under_the_proven_schemes_are_covered() {
     let sha2 = account(SignatureScheme::SlhDsaSha2_128s, 3);
     let blake2s_fast = account(SignatureScheme::SlhBlake2s128f, 4);
 
-    let owner_alone = blake2s.sign_action(generator.tx_body(&blake2s)).unwrap();
-    let sha2_alone = sha2.sign_action(generator.tx_body(&sha2)).unwrap();
+    let owner_alone = blake2s.sign_action(generator.tx_body(&blake2s));
+    let sha2_alone = sha2.sign_action(generator.tx_body(&sha2));
     // A proven family at another parameter set is another scheme, which the proofs do not cover.
-    let other_parameter_set = blake2s_fast
-        .sign_action(generator.tx_body(&blake2s_fast))
-        .unwrap();
+    let other_parameter_set = blake2s_fast.sign_action(generator.tx_body(&blake2s_fast));
     // An owner of a proven scheme with a guardian of the other proven scheme: both signatures
     // are covered, each in its scheme's subtree.
-    let mixed_proven_signers = blake2s
-        .co_sign_action(generator.tx_body(&blake2s), &sha2)
-        .unwrap();
+    let mixed_proven_signers = blake2s.co_sign_action(generator.tx_body(&blake2s), &sha2);
     // An owner of a proven scheme with a guardian of an unproven one: one signature the proof
     // cannot cover leaves the whole transaction uncovered.
-    let mixed_with_unproven = blake2s
-        .co_sign_action(generator.tx_body(&blake2s), &blake2s_fast)
-        .unwrap();
-    let co_signed = blake2s
-        .co_sign_action(generator.tx_body(&blake2s), &blake2s_guardian)
-        .unwrap();
+    let mixed_with_unproven = blake2s.co_sign_action(generator.tx_body(&blake2s), &blake2s_fast);
+    let co_signed = blake2s.co_sign_action(generator.tx_body(&blake2s), &blake2s_guardian);
     let transactions = [
         owner_alone.clone(),
         sha2_alone.clone(),
@@ -143,7 +135,7 @@ fn test_every_signature_of_a_transaction_several_keys_sign_in_each_role_is_cover
     let authorizations = |signers: &[FakeAccount]| {
         signers
             .iter()
-            .map(|signer| signer.signing_key().authorize_tx(&tx_hash).unwrap())
+            .map(|signer| signer.signing_key().authorize_tx(&tx_hash))
             .collect()
     };
     let transaction = Transaction {
@@ -193,9 +185,7 @@ fn test_every_signature_of_a_transaction_several_keys_sign_in_each_role_is_cover
 fn test_a_block_of_no_proven_signature_has_records_and_no_signature() {
     let mut generator = FakeTxGenerator::new(2);
     let sha2_fast = account(SignatureScheme::SlhDsaSha2_128f, 5);
-    let transaction = sha2_fast
-        .sign_action(generator.tx_body(&sha2_fast))
-        .unwrap();
+    let transaction = sha2_fast.sign_action(generator.tx_body(&sha2_fast));
     let owner_only_signer_keys = SignerKeys {
         owner_keys: KeyBits::from_bits(0b1).unwrap(),
         custody_keys: KeyBits::from_bits(0).unwrap(),

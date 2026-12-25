@@ -2,8 +2,8 @@
 
 use starknet_pq_ledger_core::{
     AccountPolicy, AccountRecord, Action, Address, Amount, ChainId, GasPrice, Nonce,
-    SignatureScheme, SigningError, Transaction, TransactionVersion, Transfer, Transfers,
-    TripletIndex, TxBody, action_max_cost, inclusion_gas::upper_bound_with_signers,
+    SignatureScheme, Transaction, TransactionVersion, Transfer, Transfers, TripletIndex, TxBody,
+    action_max_cost, inclusion_gas::upper_bound_with_signers,
 };
 
 use crate::fake_account::FakeAccount;
@@ -120,17 +120,17 @@ impl FakeTxGenerator {
 
     /// An action of the account design from a fresh account, signed by it, with the record
     /// and the policy a state must hold of its sender.
-    pub fn action_transaction(&mut self) -> Result<FakeAction, SigningError> {
+    pub fn action_transaction(&mut self) -> FakeAction {
         let account = self.account();
         let body = self.tx_body(&account);
-        let transaction = account.sign_action(body)?;
+        let transaction = account.sign_action(body);
         let sender_record =
             funded_action_record(&transaction).expect("fake amounts are far too small to overflow");
-        Ok(FakeAction {
+        FakeAction {
             transaction,
             sender_record,
             sender_policy: account.policy().clone(),
-        })
+        }
     }
 }
 

@@ -112,15 +112,3 @@ async fn both_ends_limit_the_unsent_data_in_the_kernel() {
         assert!(link.stream.nodelay().unwrap());
     }
 }
-
-#[tokio::test]
-async fn no_session_auth_accepts_everyone() {
-    let listener = listener().await;
-    let addr = listener.local_addr().unwrap();
-    let (dialed, _) = tokio::join!(dial(addr, NETWORK, TIMEOUT), accept(&listener, TIMEOUT));
-    let mut dialed = dialed.unwrap();
-    NoSessionAuth
-        .authenticate(&mut dialed.stream, Direction::Outbound)
-        .await
-        .unwrap();
-}

@@ -222,7 +222,6 @@ fn test_a_proof_pushed_as_transactions_arrive_is_the_same_proof_and_another_conf
         FAKE_NETWORK,
         &FakeTxGenerator::with_scheme(12, SignatureScheme::SlhDsaSha2_128f)
             .action_transaction()
-            .expect("signs")
             .transaction,
     )
     .expect("the owner signs alone");
@@ -428,11 +427,8 @@ fn signed_with(scheme: SignatureScheme, count: usize) -> Vec<TxSignature> {
     let mut generator = FakeTxGenerator::with_scheme(11, scheme);
     (0..count)
         .map(|_| {
-            TxSignature::of_transaction(
-                FAKE_NETWORK,
-                &generator.action_transaction().expect("signs").transaction,
-            )
-            .expect("the owner signs alone")
+            TxSignature::of_transaction(FAKE_NETWORK, &generator.action_transaction().transaction)
+                .expect("the owner signs alone")
         })
         .collect()
 }
@@ -456,7 +452,7 @@ fn test_the_committed_proof_vector_is_the_proof_of_its_signatures() {
         .into_iter()
         .map(|(tx_hash, key)| TxSignature {
             tx_hash,
-            authorization: key.authorize_tx(&tx_hash).expect("the fake key signs"),
+            authorization: key.authorize_tx(&tx_hash),
         })
         .collect();
     let proof = AuthorizationProver::new(&format.config())

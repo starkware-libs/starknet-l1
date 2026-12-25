@@ -117,9 +117,7 @@ fn test_transfer_id_binds_the_network_and_triplet_but_the_body_omits_the_network
         "17d6d8f93206541b447ad4f2c6361c4a288a6380ffe96f9d342a81a639b7da6a"
     );
 
-    let signature = SigningKey::slh_blake2s_128f(&[1; 48])
-        .authorize_tx(&id)
-        .unwrap();
+    let signature = SigningKey::slh_blake2s_128f(&[1; 48]).authorize_tx(&id);
     let transaction = Transaction {
         body: payment,
         authorization: RoleLists::new(list(vec![signature]), list(vec![])).unwrap(),
@@ -1045,9 +1043,7 @@ fn authorizations_of_vector<const MAX: u16>(
     tx_hash: &TxHash,
 ) -> BoundedVec<Authorization, MAX> {
     list_of_vector(signers, |signer| {
-        signing_key_of_vector(signer)
-            .authorize_tx(tx_hash)
-            .expect("a signature")
+        signing_key_of_vector(signer).authorize_tx(tx_hash)
     })
 }
 

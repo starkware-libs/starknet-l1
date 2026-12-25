@@ -117,9 +117,7 @@ fn test_any_key_s_signature_holds_under_its_own_hash_and_under_no_other() {
     let mut generator = FakeTxGenerator::with_scheme(9, SignatureScheme::SlhBlake2s128s);
     let sender = generator.account();
     let signer = generator.account();
-    let transaction = signer
-        .sign_action(generator.tx_body(&sender))
-        .expect("signs");
+    let transaction = signer.sign_action(generator.tx_body(&sender));
     let witness = AuthorizationWitness::of(&signature_of(&transaction));
     assert_eq!(
         witness.key_hash,
@@ -287,7 +285,7 @@ fn signed_witnesses(scheme: LeafScheme, count: usize) -> Vec<AuthorizationWitnes
     let mut generator = FakeTxGenerator::with_scheme(5, scheme.scheme());
     (0..count)
         .map(|_| {
-            let fake = generator.action_transaction().expect("signs");
+            let fake = generator.action_transaction();
             AuthorizationWitness::of(&signature_of(&fake.transaction))
         })
         .collect()
@@ -296,7 +294,7 @@ fn signed_witnesses(scheme: LeafScheme, count: usize) -> Vec<AuthorizationWitnes
 /// A random action of `account`, signed by it.
 fn sign(account: &FakeAccount, generator: &mut FakeTxGenerator) -> Transaction {
     let body = generator.tx_body(account);
-    account.sign_action(body).expect("signs")
+    account.sign_action(body)
 }
 
 /// The one signature of `transaction`, which its owner signs alone.

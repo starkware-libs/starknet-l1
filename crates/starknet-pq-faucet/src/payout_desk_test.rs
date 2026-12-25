@@ -118,7 +118,7 @@ fn a_full_queue_does_not_count_against_the_client() {
         hash: BlockHash(Digest([1; 32])),
         nonce: Nonce(0),
     };
-    assert!(matches!(desk.next_step(head), Ok(NextStep::Submit(_))));
+    assert!(matches!(desk.next_step(head), NextStep::Submit(_)));
     assert_eq!(
         desk.request(address(max_queued + 1), late_client, NOW_SECS),
         Ok(PayoutState::Queued)
@@ -132,14 +132,14 @@ fn an_included_payout_is_forgotten_a_day_after_its_request() {
         hash: BlockHash(Digest([byte; 32])),
         nonce: Nonce(nonce),
     };
-    let Ok(NextStep::Submit(transaction)) = desk.next_step(head(1, 0)) else {
+    let NextStep::Submit(transaction) = desk.next_step(head(1, 0)) else {
         panic!("a queued payout is submitted");
     };
     let tx_hash = transaction.tx_hash(ChainId::DEVNET);
     desk.submitted(tx_hash, SubmitAnswer::Accepted, head(1, 0).hash);
     assert_eq!(
         desk.next_step(head(2, 1)),
-        Ok(NextStep::CheckInclusion { tx_hash })
+        NextStep::CheckInclusion { tx_hash }
     );
     desk.inclusion_checked(tx_hash, Some(1), head(2, 1).hash);
 

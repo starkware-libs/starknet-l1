@@ -571,7 +571,7 @@ Contents:
 | Item | What |
 |---|---|
 | Connection manager (small) | Keep ~8 outbound connections to the addresses given + an inbound cap; backoff after reth's design |
-| Session authentication | After the TLS handshake: hybrid signature (SLH-DSA + a classical signature) over the TLS session exporter. Open: what a peer's keys are checked against, since a node publishes no record |
+| Session authentication | Planned, with TLS; neither is built yet. After the TLS handshake: hybrid signature (SLH-DSA + a classical signature) over the TLS session exporter. Open: what a peer's keys are checked against, since a node publishes no record |
 | Bans | The node's policy, not a protocol rule (4.8): a bad-point score per IP, halved every minute; never for relaying a block that turns out invalid |
 
 There is no DNS seeder of our own. The address book and the `GetAddr`/`Addr` messages are Bitcoin's design (1.1,
@@ -584,9 +584,10 @@ Open:
 - Post-quantum scope of the network (1.3), including session authentication: its design. Its post-quantum
   signature is SLH-DSA (hash-only, like the rest of Starknet L1).
 - Inbound cap.
-- **Wallet connections.** A wallet is a full peer today: TLS, session authentication, a `Handshake` with head and
-  work. Each takes an inbound slot, so many wallets (or one party posing as many) can fill the slots that producers
-  need: a DoS risk, and an eclipse risk against the inbound cap. To decide: a separate slot class for peers with
+- **Wallet connections.** A wallet is a full peer today: the preamble (1.4), then a `Handshake` with head and
+  work. TLS and session authentication are planned, not built. Each wallet takes an inbound slot, so many
+  wallets (or one party posing as many) can fill the slots that producers need: a DoS risk, and an eclipse
+  risk against the inbound cap. To decide: a separate slot class for peers with
   `relay_txs` not set (its own cap, evicted first, no header sync served beyond what they ask), or a separate
   submission endpoint outside the peer protocol. The second exists: the JSON-RPC API (`starknet-pq-api`),
   whose clients are not peers and take no slot. Still open: whether the peers without a pool that remain
@@ -601,7 +602,7 @@ Open:
   hash function, not the network layer.
 - **Safety doesn't depend on the network.** Everything relayed is checked by the receiver: block headers by PoW, transactions by their signatures, nonces and balances by the node's own execution.
   A peer can't make a node accept anything false, and all relayed data is public.
-- **What we do make post-quantum:**
+- **What we plan to make post-quantum** (not built yet: a connection is plain TCP, 1.4):
   - key exchange: hybrid `X25519MLKEM768` (rustls with aws-lc-rs);
   - peer session authentication: our own hybrid PQ signature step (rustls offers no SLH-DSA signature).
 - **Worst case for an attacker on the network:** surround a node (eclipse), i.e. a
@@ -683,8 +684,8 @@ measured yet.
 IP that is banned, at most `max_inbound` (32) connections in all, at most `max_inbound_per_ip` (10) from one IP, and no
 limit per IP for a loopback address, so a development network on one machine is not held to it. An accepted connection
 holds its place from then until it closes, whether or not it completes its preamble, so the tasks that wait on strangers
-are at most the cap. A connection that fails its preamble or its session authentication frees the place at once; it is
-not scored, since there is no peer yet (4.8).
+are at most the cap. A connection that fails its preamble frees the place at once; it is not scored, since there is no
+peer yet (4.8).
 
 The manager refuses an inbound connection if the same remote IP and port already have a live
 connection or a dial in progress. An accepted inbound connection removes a queued dial only
@@ -759,7 +760,7 @@ validation, execution) is section 4.
 
 **Connection side**, ours, on our transport (one TCP connection, 1.4), once per peer:
 
-- `Handshake(version, chain_id, relay_txs, head, work, nonce)`, followed by session authentication (1.2).
+- `Handshake(version, chain_id, relay_txs, head, work, nonce)`. Session authentication (1.2) is to follow it, once it is built.
   - `version`: protocol version. Both sides use the highest version both support (versioned flow registry).
     The node speaks protocol 1. It disconnects a peer that offers no common version.
   - `chain_id`: the same 32-byte chain ID as the preamble. A mismatch → disconnect.
@@ -999,7 +1000,7 @@ Who sends what to whom in common situations. Notation:
 ```
 P1 ── Handshake(version, chain_id, relay_txs, head, work, nonce) ──▶ P2
 P2 ── Handshake(version, chain_id, relay_txs, head, work, nonce) ──▶ P1
-P1 ⇄ P2  session authentication (hybrid PQ signature, 1.2)
+P1 ⇄ P2  session authentication (hybrid PQ signature, 1.2; not built yet)
 [both: agree version → register that version's flows]
 [if P2's total work > ours → start sync, section 3]
 ```

@@ -121,16 +121,9 @@ impl Funding {
             metadata: None,
         };
         let hash = body.tx_hash(self.params.chain_id);
-        let signed = tokio::task::spawn_blocking(move || key.authorize_tx(&hash))
+        let owner = tokio::task::spawn_blocking(move || key.authorize_tx(&hash))
             .await
             .expect("devnet signer does not panic");
-        let owner = match signed {
-            Ok(owner) => owner,
-            Err(error) => {
-                warn!(target: "devnet::tx_simulator", %error, "funding signature failed");
-                return Ok(());
-            }
-        };
         let transaction = Transaction {
             body,
             authorization: RoleLists::from_single_signers(Some(owner), None),

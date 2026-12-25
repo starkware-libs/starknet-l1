@@ -11,7 +11,6 @@ use std::time::Duration;
 
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_net::service::{NodeEvent, NodeHandle, ServiceConfig, ServiceStopped, start};
-use starknet_pq_net::transport::NoSessionAuth;
 use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::config::NodeConfig;
 use starknet_pq_p2p::hash::{Address, BlockHash};
@@ -239,7 +238,7 @@ where
     });
     let chain_watch = Arc::new(Mutex::new(ChainWatch::from_main_chain(stored_chain)));
     let service_config = ServiceConfig::new(chain_id, Some(run.listen));
-    let (handle, service_task) = start(node, service_config, NoSessionAuth).await?;
+    let (handle, service_task) = start(node, service_config).await?;
     for peer in &run.peers {
         handle.add_static_peer(*peer).await?;
     }

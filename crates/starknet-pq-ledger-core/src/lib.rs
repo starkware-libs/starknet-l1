@@ -51,7 +51,7 @@ pub use account_policy::{
 pub use account_policy_state::{AccountPolicyState, CancelCount, PolicyInForce};
 pub use authorization::{
     Authorization, MAX_AUTHORIZATION_BYTES, PublicKey, SchemeLengthError, SchemeMismatch,
-    Signature, SignatureScheme, SigningError, SigningKey,
+    Signature, SignatureScheme, SigningKey,
 };
 pub use block_time::{MAX_BLOCK_TIMESTAMP, due, read_block_timestamp};
 pub use chain_id::{ChainId, InvalidChainIdError};

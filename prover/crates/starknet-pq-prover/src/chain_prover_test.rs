@@ -9,7 +9,6 @@ use std::time::Duration;
 use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
 use starknet_pq_devnet::chain_params::{ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS};
 use starknet_pq_net::service::{NodeHandle, ServiceConfig, start};
-use starknet_pq_net::transport::NoSessionAuth;
 use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::interval_size::IntervalSize;
@@ -87,13 +86,9 @@ async fn prover_on(rows: impl FnOnce(BlockHash) -> Vec<WriteOp>) -> ChainProver 
         .into_storage();
     storage.write(rows(genesis));
     let node = Node::new(config, storage, PARAMS.rules(), 0).unwrap();
-    let (handle, _service) = start(
-        node,
-        ServiceConfig::new(PARAMS.chain_id, None),
-        NoSessionAuth,
-    )
-    .await
-    .expect("a node with no listener starts");
+    let (handle, _service) = start(node, ServiceConfig::new(PARAMS.chain_id, None))
+        .await
+        .expect("a node with no listener starts");
     let pool = WorkerPool::listen(SocketAddr::from(([127, 0, 0, 1], 0)), FORMAT.tag())
         .await
         .expect("a free port");

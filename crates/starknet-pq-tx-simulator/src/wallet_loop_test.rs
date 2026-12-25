@@ -254,7 +254,6 @@ async fn test_a_refresh_changes_the_signing_key_and_invalidates_the_old_signatur
     assert_eq!(owner_of_payment(&wallet), Some(key_hash));
     let completion = driver.next_signature().await.unwrap().unwrap();
     assert_eq!(completion.account, 1);
-    completion.result.as_ref().unwrap();
     assert!(lock(&wallet).may_send(1));
     assert_eq!(lock(&wallet).record(1).nonce, completion.nonce);
     assert_eq!(driver.revalidate(completion, 2), None);
@@ -265,7 +264,6 @@ fn owner_of_payment(wallet: &SharedWallet) -> Option<KeyHash> {
     let unsigned = lock(wallet).prepare(1, payment()).unwrap();
     unsigned
         .sign()
-        .unwrap()
         .transaction
         .authorization
         .sender()
@@ -561,7 +559,6 @@ async fn test_parallel_signing_reserves_distinct_senders_until_collection() {
     let mut accepted = Vec::new();
     for _ in 0..3 {
         let completion = driver.next_signature().await.unwrap().unwrap();
-        completion.result.as_ref().unwrap();
         let account = completion.account;
         if let Some(signed) = driver.revalidate(completion, 2) {
             accepted.push((account, signed.nonce));
@@ -574,7 +571,6 @@ async fn test_parallel_signing_reserves_distinct_senders_until_collection() {
     assert!(driver.start_signing(&mut orders, 2));
     let completion = driver.next_signature().await.unwrap().unwrap();
     assert_eq!(completion.account, 0);
-    completion.result.as_ref().unwrap();
     assert_eq!(driver.revalidate(completion, 1), None);
     driver.next_account = 0;
     assert!(driver.start_signing(&mut orders, 2));

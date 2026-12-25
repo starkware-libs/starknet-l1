@@ -57,7 +57,7 @@ fn test_128f_accepts_a_native_signature_and_rejects_a_changed_final_path_node() 
 fn test_sha2_128s_matches_a_native_transaction_signature_and_rejects_a_changed_path() {
     let signer = SigningKey::slh_dsa_sha2_128s(&[1; 48]);
     let tx_hash = TxHash::from([7; 32]);
-    let authorization = signer.authorize_tx(&tx_hash).unwrap();
+    let authorization = signer.authorize_tx(&tx_hash);
     assert!(authorization.is_valid_signature(&tx_hash));
     let mut signature = native_words(WordOrder::BigEndian, authorization.signature().as_bytes());
     let message = slh_dsa::pure_message(TX_AUTHORIZATION_CONTEXT, tx_hash.as_bytes()).unwrap();

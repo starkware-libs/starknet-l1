@@ -17,14 +17,8 @@ fn signatures(count: usize) -> Vec<TxSignature> {
     let mut generator = FakeTxGenerator::with_scheme(7, SignatureScheme::SlhBlake2s128s);
     (0..count)
         .map(|_| {
-            TxSignature::of_transaction(
-                FAKE_NETWORK,
-                &generator
-                    .action_transaction()
-                    .expect("a fake signs")
-                    .transaction,
-            )
-            .expect("the owner signs alone")
+            TxSignature::of_transaction(FAKE_NETWORK, &generator.action_transaction().transaction)
+                .expect("the owner signs alone")
         })
         .collect()
 }

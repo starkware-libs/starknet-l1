@@ -16,8 +16,8 @@ use starknet_pq_ledger_core::transaction::{
 };
 use starknet_pq_ledger_core::{
     AccountPolicy, AccountRecord, Action, Address, Amount, ChainId, Delay, GasPrice, KeyHash,
-    Metadata, Nonce, PolicyRef, RoleLists, SigningError, SigningKey, TransactionVersion, Transfer,
-    Transfers, Triplet, TripletIndex, TxBody, TxHash, action_max_cost,
+    Metadata, Nonce, PolicyRef, RoleLists, SigningKey, TransactionVersion, Transfer, Transfers,
+    Triplet, TripletIndex, TxBody, TxHash, action_max_cost,
     inclusion_gas::upper_bound_with_signers,
 };
 use starknet_pq_metrics::histogram::Histogram;
@@ -144,8 +144,6 @@ pub enum OrderError {
     RecoveryOff,
     /// A threshold in the proposed policy cannot be met by the one recovery key.
     RecoveryThresholdAboveOne,
-    /// The scheme's signing failed.
-    Signing,
 }
 
 impl fmt::Display for OrderError {
@@ -207,18 +205,11 @@ impl fmt::Display for OrderError {
             ),
             Self::RecoveryThresholdAboveOne => formatter
                 .write_str("the replacement policy requires more than the one recovery key"),
-            Self::Signing => write!(formatter, "signing failed"),
         }
     }
 }
 
 impl std::error::Error for OrderError {}
-
-impl From<SigningError> for OrderError {
-    fn from(_: SigningError) -> Self {
-        Self::Signing
-    }
-}
 
 /// The wallet's settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -637,25 +628,19 @@ impl UnsignedOrder {
     }
 
     /// Signs the order with the keys selected for it.
-    ///
-    /// # Errors
-    ///
-    /// The scheme's signing failed.
-    pub fn sign(self) -> Result<SignedOrder, OrderError> {
+    pub fn sign(self) -> SignedOrder {
         let tx_hash = self.body.tx_hash(self.chain_id);
         let sign = |key: Arc<SigningKey>| key.authorize_tx(&tx_hash);
-        let authorization = RoleLists::from_single_signers(
-            self.owner.map(sign).transpose()?,
-            self.guardian.map(sign).transpose()?,
-        );
-        Ok(SignedOrder {
+        let authorization =
+            RoleLists::from_single_signers(self.owner.map(sign), self.guardian.map(sign));
+        SignedOrder {
             nonce: self.body.nonce,
             transaction: Transaction {
                 body: self.body,
                 authorization,
             },
             amounts: self.amounts,
-        })
+        }
     }
 }
 
@@ -930,16 +915,16 @@ impl Wallet {
     ///
     /// # Errors
     ///
-    /// As [`Self::prepare`], or signing failed.
+    /// As [`Self::prepare`].
     pub fn send(
         &mut self,
         account: usize,
         order: impl Into<Order>,
         now: u64,
     ) -> Result<Transaction, OrderError> {
-        let signed = self.prepare(account, order)?.sign()?;
-        let transaction = signed.transaction.clone();
-        self.record_sent(account, signed, now);
+        let signed_order = self.prepare(account, order)?.sign();
+        let transaction = signed_order.transaction.clone();
+        self.record_sent(account, signed_order, now);
         Ok(transaction)
     }
 

@@ -293,8 +293,7 @@ fn signed(devnet_accounts: &FundedAccounts, body: TxBody) -> Transaction {
 fn signed_by(devnet_accounts: &FundedAccounts, account: usize, body: TxBody) -> Transaction {
     let owner = devnet_accounts
         .key(account)
-        .authorize_tx(&body.tx_hash(PARAMS.chain_id))
-        .unwrap();
+        .authorize_tx(&body.tx_hash(PARAMS.chain_id));
     Transaction {
         body,
         authorization: RoleLists::from_single_signers(Some(owner), None),
@@ -595,11 +594,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     let wrong_scheme_body = transfer_body(&devnet_accounts, 0, recipient_address, AMOUNT);
     let wrong_scheme = Transaction {
         authorization: RoleLists::from_single_signers(
-            Some(
-                other_key
-                    .authorize_tx(&wrong_scheme_body.tx_hash(PARAMS.chain_id))
-                    .unwrap(),
-            ),
+            Some(other_key.authorize_tx(&wrong_scheme_body.tx_hash(PARAMS.chain_id))),
             None,
         ),
         body: wrong_scheme_body,
@@ -1423,7 +1418,7 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
         ..transfer_body(&devnet_accounts, 1, Address::from([0xac; 32]), AMOUNT)
     };
     let tx_hash = body.tx_hash(PARAMS.chain_id);
-    let sign = |account: usize| devnet_accounts.key(account).authorize_tx(&tx_hash).unwrap();
+    let sign = |account: usize| devnet_accounts.key(account).authorize_tx(&tx_hash);
     let transfer = Transaction {
         authorization: RoleLists::from_single_signers(
             Some(sign(DELAYED_PAYER)),

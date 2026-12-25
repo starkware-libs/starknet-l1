@@ -53,7 +53,7 @@ use crate::framing::{FrameError, encode_frame, read_message};
 use crate::message_stats::{MessageKindStats, MessageStats, NUM_MESSAGE_KINDS};
 use crate::peer_manager::{PeerManager, PeerManagerConfig};
 use crate::proof_check_stats::{ProofCheckCounts, ProofCheckStats};
-use crate::transport::{PeerLink, SessionAuthenticator, accept_peer, accept_stream, dial};
+use crate::transport::{PeerLink, accept_peer, accept_stream, dial};
 use crate::unix_clock::now_secs;
 use crate::verification_stats::{
     HandlingSnapshot, SchemeVerification, VerificationStats, num_signatures_verified, sole_scheme,
@@ -870,7 +870,7 @@ impl SendLoad {
 }
 
 enum LinkEvent {
-    /// A peer whose connection is established and authenticated.
+    /// A peer whose connection is established.
     Ready(PeerLink),
     DialFailed {
         addr: SocketAddr,
@@ -915,30 +915,26 @@ impl ConnectedPeer {
 }
 
 /// Starts the service around `node`; returns its handle and the task running it.
-pub async fn start<S, R, A>(
+pub async fn start<S, R>(
     node: Node<S, R>,
     config: ServiceConfig,
-    authenticator: A,
 ) -> io::Result<(NodeHandle, JoinHandle<()>)>
 where
     S: Storage + Send + 'static,
     R: ConsensusRules + Send + 'static,
-    A: SessionAuthenticator,
 {
-    let (service, handle) = build(node, config, authenticator).await?;
+    let (service, handle) = build(node, config).await?;
     Ok((handle, tokio::spawn(service.run())))
 }
 
 /// The service and its handle, with no task running it yet.
-async fn build<S, R, A>(
+async fn build<S, R>(
     node: Node<S, R>,
     config: ServiceConfig,
-    authenticator: A,
-) -> io::Result<(Service<S, R, A>, NodeHandle)>
+) -> io::Result<(Service<S, R>, NodeHandle)>
 where
     S: Storage + Send + 'static,
     R: ConsensusRules + Send + 'static,
-    A: SessionAuthenticator,
 {
     let listener = match config.listen {
         Some(listen) => Some(TcpListener::bind(listen).await?),
@@ -964,7 +960,6 @@ where
         node,
         config,
         manager,
-        authenticator: Arc::new(authenticator),
         next_peer_id: 1,
         peers: HashMap::new(),
         inbound_tx,
@@ -994,11 +989,10 @@ where
     Ok((service, handle))
 }
 
-struct Service<S, R, A> {
+struct Service<S, R> {
     node: Node<S, R>,
     config: ServiceConfig,
     manager: PeerManager,
-    authenticator: Arc<A>,
     next_peer_id: u64,
     peers: HashMap<PeerId, ConnectedPeer>,
     inbound_tx: mpsc::Sender<Inbound>,
@@ -1027,11 +1021,10 @@ struct Service<S, R, A> {
     address_book: AddressBook,
 }
 
-impl<S, R, A> Service<S, R, A>
+impl<S, R> Service<S, R>
 where
     S: Storage + Send + 'static,
     R: ConsensusRules + Send + 'static,
-    A: SessionAuthenticator,
 {
     async fn run(mut self) {
         let mut ticker = tokio::time::interval(self.config.tick_interval);
@@ -1337,23 +1330,10 @@ where
         for (addr, failures) in dials {
             let chain_id = self.config.chain_id;
             let timeout = self.config.dial_timeout;
-            let authenticator = Arc::clone(&self.authenticator);
             let links_tx = self.links_tx.clone();
             tokio::spawn(async move {
                 let event = match dial(addr, chain_id, timeout).await {
-                    Ok(mut link) => match authenticator
-                        .authenticate(&mut link.stream, Direction::Outbound)
-                        .await
-                    {
-                        Ok(()) => LinkEvent::Ready(link),
-                        Err(error) => {
-                            debug!(target: "net::service", %addr, %error, "session authentication failed");
-                            LinkEvent::DialFailed {
-                                addr,
-                                failures: failures + 1,
-                            }
-                        }
-                    },
+                    Ok(link) => LinkEvent::Ready(link),
                     Err(error) => {
                         debug!(target: "net::service", %addr, %error, "dial failed");
                         LinkEvent::DialFailed {
@@ -1379,20 +1359,10 @@ where
         }
         let chain_id = self.config.chain_id;
         let preamble_timeout = self.config.preamble_timeout;
-        let authenticator = Arc::clone(&self.authenticator);
         let links_tx = self.links_tx.clone();
         tokio::spawn(async move {
             let event = match accept_peer(stream, addr, chain_id, preamble_timeout).await {
-                Ok(mut link) => match authenticator
-                    .authenticate(&mut link.stream, Direction::Inbound)
-                    .await
-                {
-                    Ok(()) => LinkEvent::Ready(link),
-                    Err(error) => {
-                        debug!(target: "net::service", %addr, %error, "session authentication failed");
-                        LinkEvent::InboundFailed { addr }
-                    }
-                },
+                Ok(link) => LinkEvent::Ready(link),
                 Err(error) => {
                     debug!(target: "net::service", %addr, %error, "inbound refused at its preamble");
                     LinkEvent::InboundFailed { addr }
@@ -1424,8 +1394,7 @@ where
         }
     }
 
-    /// Spawns the tasks of an authenticated peer (a reader, a gate and a writer) and tells the
-    /// node.
+    /// Spawns the tasks of a connected peer (a reader, a gate and a writer) and tells the node.
     fn register(&mut self, link: PeerLink) {
         // The handshake's number must be one no peer can guess, so without the system's
         // random numbers there is no connection.

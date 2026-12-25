@@ -637,7 +637,7 @@ fn a_transaction_of_the_interval_whose_signature_does_not_verify_bans_its_peer_a
     let by_first_key = Transaction {
         body: account_body.clone(),
         authorization: RoleLists::from_single_signers(
-            Some(signing_key(5).authorize_tx(&tx_hash).expect("a signature")),
+            Some(signing_key(5).authorize_tx(&tx_hash)),
             None,
         ),
     };
@@ -668,11 +668,7 @@ fn a_transaction_of_the_interval_whose_signature_does_not_verify_bans_its_peer_a
     let forged = Transaction {
         body: account_body,
         authorization: RoleLists::from_single_signers(
-            Some(
-                signing_key(5)
-                    .authorize_tx(&other.tx_hash(TEST_NETWORK))
-                    .expect("a signature"),
-            ),
+            Some(signing_key(5).authorize_tx(&other.tx_hash(TEST_NETWORK))),
             None,
         ),
     };

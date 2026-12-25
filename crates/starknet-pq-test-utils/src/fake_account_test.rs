@@ -49,7 +49,7 @@ fn test_signed_action_is_authorized_for_its_sender() {
     let account = account();
     for nonce in [0, 1] {
         let body = tx_body(account.address(), nonce);
-        let transaction = account.sign_action(body.clone()).expect("signs");
+        let transaction = account.sign_action(body.clone());
         assert_eq!(transaction.body, body);
         assert_eq!(
             transaction.authorization.sender()[0].public_key(),
@@ -72,7 +72,7 @@ fn test_signature_valid_for_another_sender_is_unauthorized() {
     let other = another();
     let enabled = SchemeSet::single(owner.scheme());
     for nonce in [0, 1] {
-        let tx = owner.sign_action(tx_body(other.address(), nonce)).unwrap();
+        let tx = owner.sign_action(tx_body(other.address(), nonce));
         assert_eq!(
             tx.authorization
                 .verify_signatures(&tx.tx_hash(FAKE_NETWORK), enabled),
@@ -96,7 +96,7 @@ fn test_co_signatures_and_recovery_keep_the_roles_separate() {
     let owner = account();
     let guardian = another();
     let body = tx_body(owner.address(), 0);
-    let both = owner.co_sign_action(body.clone(), &guardian).unwrap();
+    let both = owner.co_sign_action(body.clone(), &guardian);
     assert_eq!(both.body, body);
     assert_eq!(
         both.authorization.sender()[0].public_key(),
@@ -109,7 +109,7 @@ fn test_co_signatures_and_recovery_keep_the_roles_separate() {
         },
         ..body
     };
-    let recovery = guardian.sign_as_guardian(change.clone()).unwrap();
+    let recovery = guardian.sign_as_guardian(change.clone());
     assert_eq!(recovery.body, change);
     assert!(recovery.authorization.sender().is_empty());
     for tx in [both, recovery] {

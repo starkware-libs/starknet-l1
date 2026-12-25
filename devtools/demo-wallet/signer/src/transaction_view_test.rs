@@ -47,7 +47,7 @@ fn signed_payment(nonce: u64) -> (Vec<u8>, String) {
 
 /// `body` signed by `key` alone, as the owner: its raw bytes and its hash.
 fn signed_body(body: TxBody, key: &SigningKey) -> (Vec<u8>, String) {
-    let owner = key.authorize_tx(&body.tx_hash(NETWORK)).unwrap();
+    let owner = key.authorize_tx(&body.tx_hash(NETWORK));
     let hash = to_hex(body.tx_hash(NETWORK).as_bytes());
     let raw = Transaction {
         body,
@@ -222,10 +222,7 @@ fn test_signature_verification_leaves_key_membership_to_state() {
 #[test]
 fn test_import_reports_the_duplicate_guardian_position() {
     let body = payment_body(7);
-    let approval = account()
-        .signing_key()
-        .authorize_tx(&body.tx_hash(NETWORK))
-        .unwrap();
+    let approval = account().signing_key().authorize_tx(&body.tx_hash(NETWORK));
     let raw = [
         body.encode(),
         vec![0, 2],

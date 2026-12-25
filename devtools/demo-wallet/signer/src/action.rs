@@ -11,8 +11,8 @@ use starknet_pq_ledger_core::transaction::{
 use starknet_pq_ledger_core::{
     Action, Address, Amount, BalanceError, BoundedVec, ChainId, Delay, Encode, GasPrice,
     MAX_GUARDIAN_SIGNATURES, MAX_LOGICAL_KEYS, Metadata, Nonce, OverCapError, PolicyRef, PublicKey,
-    RoleListError, RoleLists, SigningError, SigningKey, TransactionVersion, Transfer, Transfers,
-    TripletIndex, TxBody, balance_after, decode_exact, inclusion_gas, num_new_recipients,
+    RoleListError, RoleLists, SigningKey, TransactionVersion, Transfer, Transfers, TripletIndex,
+    TxBody, balance_after, decode_exact, inclusion_gas, num_new_recipients,
 };
 
 use crate::decimal_amount::{AmountError, parse_amount};
@@ -178,8 +178,6 @@ pub enum ActionError {
     TooManySignatures { role: SignerRole },
     /// The list of `role` already holds this key's signature.
     DuplicateSigner { role: SignerRole },
-    /// The key could not sign.
-    Signing,
 }
 
 impl fmt::Display for ActionError {
@@ -236,18 +234,11 @@ impl fmt::Display for ActionError {
             }
             Self::Signers(error) => error.fmt(formatter),
             Self::Reads(error) => error.fmt(formatter),
-            Self::Signing => write!(formatter, "the key could not sign"),
         }
     }
 }
 
 impl std::error::Error for ActionError {}
-
-impl From<SigningError> for ActionError {
-    fn from(_: SigningError) -> Self {
-        Self::Signing
-    }
-}
 
 /// The body of the action `request` asks for. The sender is the request's, or else the
 /// signing account at `own_address`.
@@ -607,9 +598,9 @@ pub fn unsigned_transaction(body: TxBody) -> Transaction {
 ///
 /// # Errors
 ///
-/// [`ActionError::TooManySignatures`] when the list of `role` is full,
+/// [`ActionError::TooManySignatures`] when the list of `role` is full, and
 /// [`ActionError::DuplicateSigner`] when it already holds this key (found before the key
-/// signs), and [`ActionError::Signing`] when the key cannot sign.
+/// signs).
 pub fn add_signature(
     transaction: Transaction,
     chain_id: ChainId,
@@ -633,7 +624,7 @@ pub fn add_signature(
     else {
         return Err(ActionError::DuplicateSigner { role });
     };
-    list.insert(position, key.authorize_tx(&body.tx_hash(chain_id))?);
+    list.insert(position, key.authorize_tx(&body.tx_hash(chain_id)));
     let authorization = RoleLists::new(
         BoundedVec::new(sender).expect(
             "the owner list: as the transaction held it, or below its cap before one was added",

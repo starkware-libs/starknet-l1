@@ -3,10 +3,7 @@ use starknet_pq_ledger_core::{DecodeError, Encode, decode_exact};
 use starknet_pq_ledger_core::{LedgerHash, LedgerHasher, hash_pair};
 
 use super::*;
-use crate::block::BlockHeader;
-use crate::block::test_support::header;
-use crate::hash::BlockHash;
-use crate::merkle::{SiblingSide, tx_list_root};
+use crate::merkle::tx_list_root;
 use crate::tx_list_entry::test_support::entry_of_hash;
 
 fn tx_hash(byte: u8) -> TxHash {
@@ -219,60 +216,4 @@ fn test_the_commitment_covers_the_order_and_number_of_outcomes() {
     let mut repeated = outcomes.clone();
     repeated.push(outcomes[4]);
     assert_ne!(release_commitment(&repeated), root);
-}
-
-#[test]
-fn test_a_path_verifies_its_outcome_under_its_header_alone() {
-    let outcomes = five_outcomes();
-    let block_header = BlockHeader {
-        release_commitment: release_commitment(&outcomes),
-        ..header(BlockHash::default(), 0)
-    };
-    // A header of another block: one whose release phase examined no row.
-    let other_header = header(BlockHash::default(), 0);
-    for (outcome_index, outcome) in outcomes.iter().enumerate() {
-        let path = ReleasePath::of(&outcomes, outcome_index).unwrap();
-        assert!(path.verifies(outcome, block_header.release_commitment));
-        // The same path proves no other outcome: neither another transfer, nor another
-        // effect of this one.
-        let other_outcome = outcomes[(outcome_index + 1) % outcomes.len()];
-        assert!(!path.verifies(&other_outcome, block_header.release_commitment));
-        let other_effect = FinalRelease {
-            outcome: match outcome.outcome {
-                ReleaseOutcome::Released => ReleaseOutcome::Dropped,
-                ReleaseOutcome::Dropped => ReleaseOutcome::Released,
-            },
-            ..*outcome
-        };
-        assert!(!path.verifies(&other_effect, block_header.release_commitment));
-        // Nor this outcome under another header.
-        assert!(!path.verifies(outcome, other_header.release_commitment));
-    }
-    assert_eq!(ReleasePath::of(&outcomes, 5), None);
-    assert_eq!(ReleasePath::of(&[], 0), None);
-}
-
-#[test]
-fn test_a_path_holds_one_sibling_per_pairing_and_none_for_a_node_carried_up() {
-    let outcomes = five_outcomes();
-    let leaves: Vec<Digest> = outcomes.iter().map(leaf).collect();
-    let sibling = |side, digest| PathSibling { side, digest };
-    assert_eq!(
-        ReleasePath::of(&outcomes, 1).unwrap().siblings,
-        vec![
-            sibling(SiblingSide::Left, leaves[0]),
-            sibling(SiblingSide::Right, node(leaves[2], leaves[3])),
-            sibling(SiblingSide::Right, leaves[4]),
-        ]
-    );
-    // The last of five is carried up twice, and paired once, at the top.
-    assert_eq!(
-        ReleasePath::of(&outcomes, 4).unwrap().siblings,
-        vec![sibling(
-            SiblingSide::Left,
-            node(node(leaves[0], leaves[1]), node(leaves[2], leaves[3])),
-        )]
-    );
-    // The one outcome of a list of one is the root: its path is empty.
-    assert_eq!(ReleasePath::of(&outcomes[..1], 0).unwrap().siblings, vec![]);
 }

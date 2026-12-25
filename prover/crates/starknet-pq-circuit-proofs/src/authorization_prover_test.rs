@@ -90,11 +90,8 @@ fn test_two_keys_may_sign_one_transaction() {
     let (first, second) = (generator.account(), generator.account());
     let body = generator.tx_body(&first);
     let signatures = [&first, &second].map(|account| {
-        TxSignature::of_transaction(
-            FAKE_NETWORK,
-            &account.sign_action(body.clone()).expect("signs"),
-        )
-        .expect("the owner signs alone")
+        TxSignature::of_transaction(FAKE_NETWORK, &account.sign_action(body.clone()))
+            .expect("the owner signs alone")
     });
     assert_eq!(check_signatures(&leaves(), &signatures), Ok(()));
     assert_eq!(signatures[0].tx_hash, signatures[1].tx_hash);
@@ -113,11 +110,8 @@ fn signed(scheme: SignatureScheme, count: usize) -> Vec<TxSignature> {
     let mut generator = FakeTxGenerator::with_scheme(3, scheme);
     (0..count)
         .map(|_| {
-            TxSignature::of_transaction(
-                FAKE_NETWORK,
-                &generator.action_transaction().expect("signs").transaction,
-            )
-            .expect("the owner signs alone")
+            TxSignature::of_transaction(FAKE_NETWORK, &generator.action_transaction().transaction)
+                .expect("the owner signs alone")
         })
         .collect()
 }

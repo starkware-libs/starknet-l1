@@ -16,7 +16,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use starknet_pq_ledger_core::Amount;
 use starknet_pq_net::service::{NodeHandle, ServiceConfig, start};
-use starknet_pq_net::transport::NoSessionAuth;
 use starknet_pq_p2p::node::Node;
 use starknet_pq_p2p::rules::FixedTargetRules;
 use starknet_pq_p2p::storage::{MemoryStorage, Storage, WriteOp};
@@ -63,7 +62,7 @@ async fn start_listening_with_localhost_scored(
     let node = Node::new(default_node_config(), storage, rules, now_secs()).unwrap();
     let mut config = ServiceConfig::new(NETWORK, listen);
     config.tick_interval = TICK_INTERVAL;
-    let (handle, _service_task) = start(node, config, NoSessionAuth).await.unwrap();
+    let (handle, _service_task) = start(node, config).await.unwrap();
     handle
 }
 

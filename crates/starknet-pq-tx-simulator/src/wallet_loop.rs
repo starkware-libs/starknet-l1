@@ -76,7 +76,7 @@ pub struct SigningResult {
     account: usize,
     nonce: Nonce,
     order: Order,
-    result: Result<SignedOrder, OrderError>,
+    signed_order: SignedOrder,
     elapsed: Duration,
 }
 
@@ -189,12 +189,12 @@ impl WalletLoop {
         self.reserved.insert(account);
         self.signing.spawn_blocking(move || {
             let started = Instant::now();
-            let result = unsigned.sign();
+            let signed_order = unsigned.sign();
             SigningResult {
                 account,
                 nonce,
                 order,
-                result,
+                signed_order,
                 elapsed: started.elapsed(),
             }
         });
@@ -202,22 +202,20 @@ impl WalletLoop {
     }
 
     /// Returns `Ok(None)` when no signing job is in flight or awaiting collection.
-    /// Cancel-safe. Collecting releases the sender even on a pause, disconnect or failed signature.
+    /// Cancel-safe. Collecting releases the sender even on a pause or disconnect.
     pub async fn next_signature(&mut self) -> Result<Option<SigningResult>, ServiceStopped> {
         let Some(job) = self.signing.join_next().await else {
             return Ok(None);
         };
         let completion = job.map_err(|_| ServiceStopped)?;
         self.reserved.remove(&completion.account);
-        if completion.result.is_ok() {
-            lock(&self.wallet).record_signing(completion.elapsed);
-        }
+        lock(&self.wallet).record_signing(completion.elapsed);
         Ok(Some(completion))
     }
 
     /// After refresh, discard work invalidated by a new head or a smaller active set.
     fn revalidate(
-        &mut self,
+        &self,
         completion: SigningResult,
         num_ready_accounts: usize,
     ) -> Option<SignedOrder> {
@@ -225,21 +223,13 @@ impl WalletLoop {
             account,
             nonce,
             order,
-            result,
+            signed_order,
             ..
         } = completion;
         if num_ready_accounts < 2 || account >= num_ready_accounts {
             warn!(target: "wallet", account, num_ready_accounts, "discarding signing result: active accounts changed");
             return None;
         }
-        let signed = match result {
-            Ok(signed) => signed,
-            Err(error) => {
-                self.failed_at[account] = Some(nonce);
-                warn!(target: "wallet", account, %error, "order not sent");
-                return None;
-            }
-        };
         let wallet = lock(&self.wallet);
         if !wallet.may_send(account) {
             warn!(target: "wallet", account, ?nonce, "discarding signing result: sender no longer eligible");
@@ -257,11 +247,11 @@ impl WalletLoop {
                 return None;
             }
         };
-        if !current.matches(&signed.transaction) {
+        if !current.matches(&signed_order.transaction) {
             warn!(target: "wallet", account, ?nonce, "discarding signing result: transaction or signing keys changed");
             return None;
         }
-        Some(signed)
+        Some(signed_order)
     }
 
     /// Submit a collected result before selecting another sender.
@@ -272,16 +262,16 @@ impl WalletLoop {
         num_ready_accounts: usize,
     ) -> Result<(), ServiceStopped> {
         let account = completion.account;
-        let Some(signed) = self.revalidate(completion, num_ready_accounts) else {
+        let Some(signed_order) = self.revalidate(completion, num_ready_accounts) else {
             return Ok(());
         };
         let wallet = &self.wallet;
-        let transaction = signed.transaction.clone();
+        let transaction = signed_order.transaction.clone();
         let tx_hash = transaction.tx_hash(lock(wallet).chain_id());
-        let tx_nonce = signed.nonce;
+        let tx_nonce = signed_order.nonce;
         // Sent now, not at the start of the round: signing and the announcements before
         // it took time that is not this transaction's wait for a block.
-        lock(wallet).record_sent(account, signed, now_secs());
+        lock(wallet).record_sent(account, signed_order, now_secs());
         match announce(handle, self.routing, account, tx_hash, transaction).await? {
             outcome if node_holds(outcome) => {
                 debug!(target: "wallet", account, %tx_hash, ?outcome, "transaction sent");

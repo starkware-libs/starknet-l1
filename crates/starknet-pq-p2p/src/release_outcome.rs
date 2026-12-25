@@ -6,7 +6,7 @@ use starknet_pq_ledger_core::domain_tags::{RELEASE_EMPTY_TAG, RELEASE_LEAF_TAG, 
 use starknet_pq_ledger_core::{Decode, DecodeError, Encode, Reader};
 
 use crate::hash::{Digest, TxHash};
-use crate::merkle::{ListTags, PathSibling, list_path, list_root, root_of_path};
+use crate::merkle::{ListTags, list_root};
 
 const RELEASE_TAGS: ListTags = ListTags {
     leaf: RELEASE_LEAF_TAG,
@@ -159,33 +159,6 @@ pub fn outcomes_of(entries: &[ReleaseListEntry]) -> Vec<FinalRelease> {
 /// root of the empty list.
 pub fn release_commitment(outcomes: &[FinalRelease]) -> Digest {
     list_root(outcomes.iter().map(Encode::encode), RELEASE_TAGS)
-}
-
-/// A proof that one outcome is among those a header's `release_commitment` commits to. It
-/// says nothing about the outcome's position: a header does not carry the number of outcomes.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct ReleasePath {
-    /// The sibling of each node from the outcome's leaf up to the root, lowest first.
-    pub siblings: Vec<PathSibling>,
-}
-
-impl ReleasePath {
-    /// The path of the outcome at `outcome_index` of `outcomes`; `None` when `outcomes` has
-    /// none there.
-    pub fn of(outcomes: &[FinalRelease], outcome_index: usize) -> Option<Self> {
-        list_path(
-            outcomes.iter().map(Encode::encode),
-            outcome_index,
-            RELEASE_TAGS,
-        )
-        .map(|siblings| Self { siblings })
-    }
-
-    /// Whether the path shows `outcome` to be among the outcomes that `release_commitment`,
-    /// the field of a header, commits to.
-    pub fn verifies(&self, outcome: &FinalRelease, release_commitment: Digest) -> bool {
-        root_of_path(&outcome.encode(), &self.siblings, RELEASE_TAGS) == release_commitment
-    }
 }
 
 #[cfg(test)]

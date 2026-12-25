@@ -2,14 +2,13 @@
 //! The acceptor enforces a timeout. Messages arrive in queue order (see [`crate::framing`]).
 //! Linux also limits unsent socket data to reduce delays on slow links.
 //!
-//! The protocol handshake follows [`SessionAuthenticator`]. The only current implementation,
-//! [`NoSessionAuth`], provides no authentication.
+//! The protocol handshake follows the preamble. Nothing authenticates the session yet (design
+//! §1.2): a peer is whoever holds the connection.
 
 use core::fmt;
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
-use std::pin::Pin;
 use std::time::Duration;
 
 use starknet_pq_p2p::peer::Direction;
@@ -67,31 +66,6 @@ impl From<io::Error> for TransportError {
 impl From<FrameError> for TransportError {
     fn from(error: FrameError) -> Self {
         Self::Frame(error)
-    }
-}
-
-/// Authenticates a peer on its connection, before the protocol handshake.
-pub trait SessionAuthenticator: Send + Sync + 'static {
-    /// Runs the authentication exchange; an error drops the peer.
-    fn authenticate<'a>(
-        &'a self,
-        stream: &'a mut TcpStream,
-        direction: Direction,
-    ) -> Pin<Box<dyn Future<Output = io::Result<()>> + Send + 'a>>;
-}
-
-/// No session authentication: peers are whoever holds the connection. For development
-/// networks until the post-quantum session authentication (design §1.2) is decided.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct NoSessionAuth;
-
-impl SessionAuthenticator for NoSessionAuth {
-    fn authenticate<'a>(
-        &'a self,
-        _stream: &'a mut TcpStream,
-        _direction: Direction,
-    ) -> Pin<Box<dyn Future<Output = io::Result<()>> + Send + 'a>> {
-        Box::pin(async { Ok(()) })
     }
 }
 

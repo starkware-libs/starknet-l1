@@ -78,7 +78,7 @@ async fn a_payout_is_queued_then_sent_then_included() {
         hash: BlockHash(Digest([byte; 32])),
         nonce: Nonce(nonce),
     };
-    let Ok(NextStep::Submit(transaction)) = desk.lock().await.next_step(head(1, 0)) else {
+    let NextStep::Submit(transaction) = desk.lock().await.next_step(head(1, 0)) else {
         panic!("a queued payout is submitted");
     };
     let tx_hash = transaction.tx_hash(CHAIN_ID);
@@ -90,7 +90,7 @@ async fn a_payout_is_queued_then_sent_then_included() {
     {
         let mut desk = desk.lock().await;
         desk.submitted(tx_hash, SubmitAnswer::Accepted, head(1, 0).hash);
-        desk.next_step(head(2, 1)).unwrap();
+        desk.next_step(head(2, 1));
         desk.inclusion_checked(tx_hash, Some(1), head(2, 1).hash);
     }
     let included = json!({"state": "included", "hash": hash, "nonce": "0"});

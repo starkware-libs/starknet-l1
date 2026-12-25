@@ -12,7 +12,7 @@ fn test_generated_transactions_are_authorized_and_funded_exactly() {
     let mut generator = FakeTxGenerator::new(8);
 
     for _ in 0..5 {
-        let fake = generator.action_transaction().expect("signs");
+        let fake = generator.action_transaction();
         let body = &fake.transaction.body;
         assert_eq!(body.check(SchemeSet::single(generator.scheme())), Ok(()));
         assert_eq!(
@@ -41,7 +41,7 @@ fn test_generated_transactions_are_authorized_and_funded_exactly() {
         proposed_policy: owner.policy().clone(),
     };
     let body = generator.tx_body_with(&owner, Nonce(0), action);
-    let tx = owner.sign_action(body).unwrap();
+    let tx = owner.sign_action(body);
     let gas = upper_bound_with_signers(&tx.body, &tx.authorization);
     assert_eq!(
         Some(funded_action_record(&tx).unwrap().balance),
@@ -54,7 +54,7 @@ fn test_accounts_sign_with_the_generators_scheme() {
     for scheme in SignatureScheme::ALL {
         let mut generator = FakeTxGenerator::with_scheme(8, scheme);
         assert_eq!(generator.scheme(), scheme);
-        let fake = generator.action_transaction().expect("signs");
+        let fake = generator.action_transaction();
         let tx = fake.transaction;
         assert_eq!(tx.authorization.sender()[0].public_key().scheme(), scheme);
         assert_eq!(
@@ -118,14 +118,7 @@ fn test_every_transaction_comes_from_a_fresh_account() {
     let mut generator = FakeTxGenerator::new(8);
     // Three signed actions have three senders.
     let mut senders: HashSet<Address> = (0..3)
-        .map(|_| {
-            generator
-                .action_transaction()
-                .expect("signs")
-                .transaction
-                .body
-                .sender
-        })
+        .map(|_| generator.action_transaction().transaction.body.sender)
         .collect();
     assert_eq!(senders.len(), 3);
     // An action's sender is the generator's next account, and the accounts do not repeat:
@@ -138,10 +131,10 @@ fn test_every_transaction_comes_from_a_fresh_account() {
 fn test_same_seed_reproduces_and_another_seed_differs() {
     let sequence = || {
         let mut generator = FakeTxGenerator::new(8);
-        std::array::from_fn::<_, 3, _>(|_| generator.action_transaction().expect("signs"))
+        std::array::from_fn::<_, 3, _>(|_| generator.action_transaction())
     };
     let first = sequence();
-    let other = FakeTxGenerator::new(9).action_transaction().expect("signs");
+    let other = FakeTxGenerator::new(9).action_transaction();
     assert_eq!(first, sequence());
     assert_ne!(
         first[0].transaction.body.sender,
@@ -154,14 +147,10 @@ fn test_funded_record_is_none_when_the_cost_overflows() {
     let mut generator = FakeTxGenerator::new(8);
     let account = generator.account();
     let mut body = generator.tx_body(&account);
-    let record =
-        funded_action_record(&account.sign_action(body.clone()).unwrap()).expect("small amounts");
+    let record = funded_action_record(&account.sign_action(body.clone())).expect("small amounts");
     assert_eq!(record.nonce, body.nonce);
     body.price = GasPrice(u128::MAX);
-    assert_eq!(
-        funded_action_record(&account.sign_action(body.clone()).unwrap()),
-        None
-    );
+    assert_eq!(funded_action_record(&account.sign_action(body)), None);
 }
 
 #[test]
@@ -189,7 +178,7 @@ fn test_a_guarded_account_with_watchtowers_sends_a_co_signed_transfer_funded_exa
         transfers: generator.transfers(),
     };
     let body = generator.tx_body_with(&owner, Nonce(0), action);
-    let both = owner.co_sign_action(body.clone(), &guardian).unwrap();
+    let both = owner.co_sign_action(body.clone(), &guardian);
     assert_eq!(
         both.authorization.verify_signatures(
             &both.tx_hash(FAKE_NETWORK),
@@ -200,7 +189,7 @@ fn test_a_guarded_account_with_watchtowers_sends_a_co_signed_transfer_funded_exa
     let co_signed = funded_action_record(&both).unwrap();
     let gas = upper_bound_with_signers(&body, &both.authorization);
     assert_eq!(Some(co_signed.balance), action_max_cost(&body, gas));
-    let alone = funded_action_record(&owner.sign_action(body).unwrap()).unwrap();
+    let alone = funded_action_record(&owner.sign_action(body)).unwrap();
     assert!(co_signed.balance > alone.balance);
 }
 
@@ -243,7 +232,7 @@ fn test_a_tx_body_with_a_chosen_action_keeps_it_and_draws_the_rest_in_range() {
             level: Delay::TwoHours,
         },
     );
-    let signed = watchtower.sign_action(alert).expect("signs");
+    let signed = watchtower.sign_action(alert);
     assert_eq!(
         signed.authorization.sender()[0].public_key().address(),
         watchtower.address()
