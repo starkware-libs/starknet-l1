@@ -1,6 +1,7 @@
 //! A producer on disk that keeps its newest blocks alone prunes the rest while it produces:
 //! its figures say exactly which blocks and transactions went, a pruned block's transactions
-//! are gone while its header is served, the newest blocks read whole, and its API says of a
+//! are gone while its header is served, a transaction's status says from which height the
+//! producer still has transactions, the newest blocks read whole, and its API says of a
 //! pruned block that it is pruned (`BLOCK_PRUNED`), which is no failure of the node. It keeps
 //! producing, and a second run on the same data directory keeps the head and prunes the blocks
 //! that come after it, from where the first run got. A second node, which prunes nothing,
@@ -33,7 +34,7 @@ use starknet_pq_json_rpc_client::json_rpc_endpoint::JsonRpcEndpoint;
 use starknet_pq_ledger_core::{Encode as _, RoleLists, TokenId, TransactionVersion, TripletIndex};
 use starknet_pq_miner::aux_rpc_client::AuxRpcClient;
 use starknet_pq_miner::hashing_thread::{AuxWork, ExtraNonceRun, HashingThread, StepOutcome};
-use starknet_pq_net::service::{BlockParts, BlockReadError, BlockSelector};
+use starknet_pq_net::service::{BlockParts, BlockReadError, BlockSelector, TxStatus};
 use starknet_pq_p2p::hash::{BlockHash, TxHash};
 use starknet_pq_p2p::node::{SubmitOutcome, TxInclusion};
 use starknet_pq_p2p::pruning::{PruneBatchTxs, PruneMetrics};
@@ -397,6 +398,12 @@ async fn assert_serves_the_newest_blocks_alone(
 ) {
     let handle = producer.handle();
     assert_eq!(handle.head().await.unwrap(), chain.head());
+    let status_of = |inclusion| TxStatus {
+        head: chain.head(),
+        txs_kept_from_height: last_pruned.plus(1),
+        inclusion,
+        delayed: Ok(None),
+    };
     for height in (1..=chain.head().height.0).map(Height) {
         let block_hash = chain.hash_at(height);
         assert_eq!(
@@ -436,8 +443,11 @@ async fn assert_serves_the_newest_blocks_alone(
                 "the API's answer for the pruned block at {height:?}"
             );
             for tx_hash in payments {
-                let status = handle.tx_status(tx_hash).await.unwrap();
-                assert_eq!(status.inclusion, None, "pruned at {height:?}");
+                assert_eq!(
+                    handle.tx_status(tx_hash).await.unwrap(),
+                    status_of(None),
+                    "pruned at {height:?}"
+                );
                 assert!(!handle.has_tx(tx_hash).await.unwrap());
             }
         } else {
@@ -474,14 +484,13 @@ async fn assert_serves_the_newest_blocks_alone(
                 json!(format!("0x{block_hash}"))
             );
             for (position, tx_hash) in (0u32..).zip(payments) {
-                let status = handle.tx_status(tx_hash).await.unwrap();
                 assert_eq!(
-                    status.inclusion,
-                    Some(TxInclusion {
+                    handle.tx_status(tx_hash).await.unwrap(),
+                    status_of(Some(TxInclusion {
                         block_hash,
                         height,
                         position
-                    })
+                    }))
                 );
             }
         }
@@ -489,8 +498,8 @@ async fn assert_serves_the_newest_blocks_alone(
 }
 
 /// Waits until `follower`, which prunes nothing, is on `chain`'s head, and checks that it
-/// holds the transactions of every block, those `producer` deleted included, and the payer's
-/// account as the producer has it.
+/// holds the transactions of every block, those `producer` deleted included, says so of each
+/// payment's status, and has the payer's account as the producer has it.
 async fn assert_follows_and_keeps_everything(
     follower: &DevnetProducer,
     producer: &DevnetProducer,
@@ -515,6 +524,21 @@ async fn assert_follows_and_keeps_everything(
                 .collect::<Vec<_>>(),
             chain.payments_at(height)
         );
+        for (position, tx_hash) in (0u32..).zip(chain.payments_at(height)) {
+            assert_eq!(
+                follower.handle().tx_status(tx_hash).await.unwrap(),
+                TxStatus {
+                    head: chain.head(),
+                    txs_kept_from_height: Height(1),
+                    inclusion: Some(TxInclusion {
+                        block_hash: chain.hash_at(height),
+                        height,
+                        position,
+                    }),
+                    delayed: Ok(None),
+                }
+            );
+        }
     }
     let address = payer.address(PAYER);
     let record = producer.handle().account(address).await.unwrap();

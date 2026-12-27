@@ -155,6 +155,14 @@ pub struct HeadWithHeader {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TxStatus {
     pub head: ChainHead,
+    /// The lowest height whose transactions the node still holds (`PruneFloors::bodies`), 1 on
+    /// a node that pruned none: genesis has no transactions. Without an `inclusion` the
+    /// transaction is in no block of the current chain from this height up, and may be in one
+    /// below it.
+    pub txs_kept_from_height: Height,
+    /// `None` when no block of the current chain that the node holds the transactions of
+    /// includes it. While the pruning pass is inside a block, its transactions that no batch
+    /// got to yet are still included, below `txs_kept_from_height`.
     pub inclusion: Option<TxInclusion>,
     /// For an included transaction, where the transfer it requested stands
     /// ([`Node::delayed_status`]); `Ok(None)` for one that requested no delayed transfer, and
@@ -1120,6 +1128,7 @@ where
         };
         TxStatus {
             head: self.node.head(),
+            txs_kept_from_height: self.node.storage().prune_floors().bodies,
             inclusion,
             delayed,
         }

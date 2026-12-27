@@ -595,6 +595,7 @@ async fn local_submissions_and_reads_use_the_canonical_head() {
         node.tx_status(first_hash).await.unwrap(),
         TxStatus {
             head: genesis_head,
+            txs_kept_from_height: Height(1),
             inclusion: None,
             delayed: Ok(None),
         }

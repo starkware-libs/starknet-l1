@@ -157,8 +157,15 @@ if needed. An updated authorization for the same hash must pass verification and
 
 ### spq_getTransactionStatus
 
-Returns `head` and `inclusion`. A null `inclusion` means the transaction is outside the
-current chain. Pool membership is unknown and `delayed` is omitted.
+Returns `head`, `txs_kept_from_height` and `inclusion`. `txs_kept_from_height` is the lowest
+height whose transactions the node still holds: `"1"` on a node that pruned none, since genesis
+has no transactions, and higher on one that did ([pruning by depth](DEVNET.md#pruning-by-depth)).
+
+A null `inclusion` means the transaction is in no block of the current chain from
+`txs_kept_from_height` up. It may be in an older block, which a node that keeps every body can
+tell. Pool membership is unknown and `delayed` is omitted. While the node is in the middle of
+pruning a block, some of that block's transactions are still reported as included, below
+`txs_kept_from_height`.
 
 An inclusion contains the block's `hash`, `height`, `depth` and the transaction's `position`.
 For an included transaction, `delayed` is null unless the transfer entered the queue.

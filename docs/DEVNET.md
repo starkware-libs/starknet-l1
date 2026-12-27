@@ -192,12 +192,14 @@ a tick, and `spq_prune_lag_blocks` says how far it has to go.
 
 A node no longer serves what it deleted: of a block whose bodies are gone it keeps the header,
 its API answers `spq_getBlock` with `BLOCK_PRUNED` (37), and it reports the block's
-transactions as not included. A peer that asks it for such a block is told it does not hold it,
-so a node cannot sync from genesis through pruned peers alone. A node cannot revert a block
-whose undo record it deleted: a chain with more work that forks off below the undo records it
-kept stops the node. A faucet follows each payout for 100 blocks and takes one the node reports
-as not included for unpaid, so its node must keep bodies for 100 blocks at least, as the default
-depth of 180 does, or it pays again a payout whose block was pruned.
+transactions as not included. `spq_getTransactionStatus` returns, as `txs_kept_from_height`, the
+lowest height whose transactions the node still holds, so a client can tell that a transaction
+reported as not included may be in an older block. A peer that asks it for such a block is told it
+does not hold it, so a node cannot sync from genesis through pruned peers alone. A node cannot
+revert a block whose undo record it deleted: a chain with more work that forks off below the undo
+records it kept stops the node. A faucet follows each payout for 100 blocks and takes one the node
+reports as not included for unpaid, so its node must keep bodies for 100 blocks at least, as the
+default depth of 180 does, or it pays again a payout whose block was pruned.
 
 In a pod (`deploy/k8s/entrypoint.sh`) the producer's node takes them from `RETENTION` (`pruned`,
 `archive` or `full-archive`), `FINALITY_DEPTH` and `PRUNE_BATCH_TXS`; a value the node would not

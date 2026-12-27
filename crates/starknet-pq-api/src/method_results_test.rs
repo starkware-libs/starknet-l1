@@ -240,13 +240,17 @@ fn status_reports_only_canonical_inclusion_at_the_observed_head() {
     let status = |inclusion| {
         let status = TxStatus {
             head: head(10),
+            txs_kept_from_height: Height(6),
             inclusion,
             delayed: Ok(None),
         };
         serde_json::to_value(TxStatusResult::new(TxHash(Digest([5; 32])), status).unwrap()).unwrap()
     };
     let head_ref = json!({"hash": hex_of(0xaa), "height": "10"});
-    assert_eq!(status(None), json!({"head": head_ref, "inclusion": null}));
+    assert_eq!(
+        status(None),
+        json!({"head": head_ref, "txs_kept_from_height": "6", "inclusion": null})
+    );
     for (height, depth) in [(10, "1"), (7, "4")] {
         assert_eq!(
             status(Some(TxInclusion {
@@ -256,6 +260,7 @@ fn status_reports_only_canonical_inclusion_at_the_observed_head() {
             })),
             json!({
                 "head": head_ref,
+                "txs_kept_from_height": "6",
                 "inclusion": {"hash": hex_of(6), "height": height.to_string(), "position": 2, "depth": depth},
                 "delayed": null,
             })
@@ -268,6 +273,7 @@ fn test_an_included_transfer_that_waits_shows_where_it_stands() {
     let delayed = |state| {
         let status = TxStatus {
             head: head(10),
+            txs_kept_from_height: Height(1),
             inclusion: Some(TxInclusion {
                 block_hash: BlockHash(Digest([6; 32])),
                 height: Height(7),
@@ -327,6 +333,7 @@ fn test_an_included_transfer_that_waits_shows_where_it_stands() {
 fn test_a_status_index_that_breaks_its_rules_is_a_broken_state() {
     let status = TxStatus {
         head: head(10),
+        txs_kept_from_height: Height(1),
         inclusion: Some(TxInclusion {
             block_hash: BlockHash(Digest([6; 32])),
             height: Height(7),
@@ -1084,7 +1091,7 @@ const NUMBER_FIELDS: [&str; 15] = [
 
 /// The fields wider than 32 bits that the results of this test hold, none of which is a
 /// number.
-const WIDE_FIELDS: [&str; 22] = [
+const WIDE_FIELDS: [&str; 23] = [
     "amount",
     "balance",
     "block_interval_seconds",
@@ -1107,6 +1114,7 @@ const WIDE_FIELDS: [&str; 22] = [
     "replacement_allowed_at",
     "requested_at",
     "timestamp",
+    "txs_kept_from_height",
 ];
 
 #[test]
@@ -1161,6 +1169,7 @@ fn test_no_result_writes_an_integer_wider_than_32_bits_as_a_json_number() {
     };
     let status = TxStatus {
         head: head(10),
+        txs_kept_from_height: Height(1),
         inclusion: Some(TxInclusion {
             block_hash: BlockHash(Digest([6; 32])),
             height: Height(7),

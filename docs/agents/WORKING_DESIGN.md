@@ -2431,7 +2431,10 @@ that does not wait for the proof, the signatures' number for one that does.
 peer's `GetBlockTxHashes` and `GetTxs` as for a block and transactions it does not hold, reports
 the transactions as not included, and its API answers `spq_getBlock` with `BLOCK_PRUNED`. A block
 the pass is inside is such a block; of its transactions, those no batch got to yet are still served
-by hash and reported as included, until their batch.
+by hash and reported as included, until their batch. Each answer of `spq_getTransactionStatus`
+carries the bodies' floor as `txs_kept_from_height`, read with the inclusion at one head: a
+transaction reported as not included is in no block of the current chain from that height up, and
+may be in one below it. It is 1 on a node that deleted no body.
 
 **Known limits.**
 

@@ -213,6 +213,9 @@ impl SubmitResult {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TxStatusResult {
     pub head: HeadRef,
+    /// The lowest height whose transactions the node still holds. A null `inclusion` says
+    /// nothing about the blocks below it.
+    pub txs_kept_from_height: Height,
     pub inclusion: Option<InclusionResult>,
     /// Delayed transfer status. Null for other included transactions and omitted before inclusion.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -226,22 +229,29 @@ impl TxStatusResult {
     ///
     /// Returns an internal error for inconsistent canonical status history.
     pub fn new(tx_hash: TxHash, status: TxStatus) -> Result<Self, ApiError> {
-        let head = status.head;
-        let delayed = status.delayed.map_err(|error| ApiError::Internal {
+        let TxStatus {
+            head,
+            txs_kept_from_height,
+            inclusion,
+            delayed,
+        } = status;
+        let delayed = delayed.map_err(|error| ApiError::Internal {
             reason: format!(
                 "the delayed transfer of {}: {error}",
                 to_prefixed_hex(tx_hash.as_bytes())
             ),
         })?;
-        let Some(entry) = status.inclusion else {
+        let Some(entry) = inclusion else {
             return Ok(Self {
                 head: head.into(),
+                txs_kept_from_height,
                 inclusion: None,
                 delayed: None,
             });
         };
         Ok(Self {
             head: head.into(),
+            txs_kept_from_height,
             inclusion: Some(InclusionResult {
                 block: ConfirmedBlock::new(entry.block_hash, entry.height, head)?,
                 position: entry.position,

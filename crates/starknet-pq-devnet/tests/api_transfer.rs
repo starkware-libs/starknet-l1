@@ -430,7 +430,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     assert_eq!(submit(api, &paid).await["result"], pooled);
     assert_eq!(
         result(api, "spq_getTransactionStatus", json!({"hash": paid_hash})).await,
-        json!({"head": genesis_head, "inclusion": null})
+        json!({"head": genesis_head, "txs_kept_from_height": "1", "inclusion": null})
     );
     assert_eq!(
         result(
@@ -665,6 +665,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         status,
         json!({
             "head": head_ref,
+            "txs_kept_from_height": "1",
             "inclusion": {
                 "hash": included["inclusion"]["hash"],
                 "height": included_height.to_string(),
@@ -894,7 +895,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             json!({"hash": to_prefixed_hex(&[0x55; 32])})
         )
         .await,
-        json!({"head": head_ref, "inclusion": null})
+        json!({"head": head_ref, "txs_kept_from_height": "1", "inclusion": null})
     );
 
     // --- A read pinned to a block that is no longer the head fails, and names the head.

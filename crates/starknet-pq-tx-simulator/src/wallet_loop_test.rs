@@ -408,6 +408,7 @@ impl NodeReads for ScriptedNode {
             .iter()
             .map(|tx_hash| TxStatus {
                 head: head(self.status_head),
+                txs_kept_from_height: Height(1),
                 inclusion: (Some(*tx_hash) != self.displaced).then_some(TxInclusion {
                     block_hash: self.status_head,
                     height: Height(1),
