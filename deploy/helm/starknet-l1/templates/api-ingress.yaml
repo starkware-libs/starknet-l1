@@ -17,10 +17,8 @@ spec:
     port: {{ .Values.ports.api }}
     checkIntervalSec: 10
     timeoutSec: 5
-  {{- with .Values.api.cloudArmorPolicy }}
   securityPolicy:
-    name: {{ . }}
-  {{- end }}
+    name: {{ required "api.cloudArmorPolicy is required with api.ingress.enabled: the API is never public without its firewall" .Values.api.cloudArmorPolicy | quote }}
 {{- if .Values.api.tls.enabled }}
 ---
 # With TLS, port 80 answers every request with a redirect to HTTPS, so the API is never served

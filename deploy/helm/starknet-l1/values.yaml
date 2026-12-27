@@ -158,8 +158,8 @@ api:
   # The name of a reserved GLOBAL static IP address of the project, which the Ingress's load
   # balancer takes. Required with api.ingress.enabled.
   globalStaticIPName: ""
-  # The name of a Cloud Armor policy of the project that the BackendConfig attaches. Empty:
-  # none.
+  # The name of a Cloud Armor policy of the project that throttles each client, which the
+  # BackendConfig attaches (README.md, "The API's firewall"). Required with api.ingress.enabled.
   cloudArmorPolicy: ""
   # HTTPS on the Ingress, from a Secret of the namespace holding the certificate. Off: plain
   # HTTP.

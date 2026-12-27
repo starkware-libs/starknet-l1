@@ -7,7 +7,7 @@ installed once in each, with a values file per cluster. In one cluster it deploy
 |---|---|
 | The block producer `producer.number` | A StatefulSet of one pod with its volume. Its P2P port is exposed to the other clusters by a Service of type LoadBalancer on `producer.p2pIP`, a reserved regional address. It serves the mining calls on `127.0.0.1` alone, to its pod. |
 | A miner on that producer (`miner.enabled`) | A second container in the producer's pod (`spq-miner`, no node), calling the producer's mining calls on `127.0.0.1` with the cookie the producer writes to its volume. Its blocks pay the producer's reward address unless `miner.rewardAddress` is set. |
-| The API | Served by the producer, behind a GKE Ingress (`api.ingress.enabled`) on the reserved global address `api.globalStaticIPName`, over plain HTTP unless `api.tls` is on. Its BackendConfig checks `GET /health` and attaches the Cloud Armor policy `api.cloudArmorPolicy` when set. |
+| The API | Served by the producer, behind a GKE Ingress (`api.ingress.enabled`) on the reserved global address `api.globalStaticIPName`, over plain HTTP unless `api.tls` is on. Its BackendConfig checks `GET /health` and attaches the Cloud Armor policy `api.cloudArmorPolicy`. See "The API's firewall". |
 | The transaction simulator (`simulator.enabled`) | A StatefulSet that funds and signs payments between its own workers. |
 | The prover, its workers and a syncer (`prover.enabled`, off by default) | As `deploy/k8s/prover`; `prover.workers.spot` puts the workers on spot machines. |
 | A faucet (`faucet.enabled`, off by default) | A Deployment of one pod, in a namespace of its own, that pays test STRK through this cluster's API, behind a GKE Ingress of its own over HTTPS only and a Cloud Armor policy. See "The faucet". |
@@ -28,9 +28,9 @@ Required, with no default. The render fails without them:
   `simulator`, `prover` and `faucet` when each is enabled. The syncer runs the `producer` image.
 - `producer.number`: 1 to `network.producers`, a different one in every cluster.
 - `producer.p2pIP`: the reserved regional address of this cluster's producer.
-- `api.globalStaticIPName`, while `api.ingress.enabled` is on, and `api.tls.secretName` with
-  `api.tls.enabled`. With `api.tls.clusterIssuer`, a cert-manager ClusterIssuer fills that Secret
-  for `api.tls.hosts`, which it then requires.
+- `api.globalStaticIPName` and `api.cloudArmorPolicy`, while `api.ingress.enabled` is on, and
+  `api.tls.secretName` with `api.tls.enabled`. With `api.tls.clusterIssuer`, a cert-manager
+  ClusterIssuer fills that Secret for `api.tls.hosts`, which it then requires.
 - `externalSecrets.store`, with `simulator.sourceKeySecret` or `faucet.enabled`.
 - `faucet.namespace`, `faucet.keySecret` and, under `faucet.ingress`, `globalStaticIPName`,
   `cloudArmorPolicy`, `host` and `tlsSecretName`, with `faucet.enabled`.
@@ -131,6 +131,17 @@ block is 180 blocks deep, and has no proof verifier (`docs/DEVNET.md`, "Pruning 
 `network.proofs` (`standard` or `insecure-test`) needs it: with a format and pruned producers
 their pods do not start. The prover (`prover.enabled`) needs a format named, and its pods do
 not start without one.
+
+## The API's firewall
+
+The chart gives the API a public address only behind a Cloud Armor policy, `api.cloudArmorPolicy`,
+which must exist first. Its rule throttles each client IP and answers 429 above the rate. An office
+can share one IP and a wallet polls, so leave room, such as 300 requests a minute. A rule on
+`request.path == '/v0/submit'` can limit submissions more tightly.
+
+The chart checks that a policy is named, not what its rules are. After the install, check that it
+is attached, as for the faucet's below, with the Ingress `<release>-api`. A cluster without a
+public API sets `api.ingress.enabled: false` and needs no policy.
 
 ## The faucet
 

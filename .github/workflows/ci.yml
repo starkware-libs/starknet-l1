@@ -376,6 +376,22 @@ jobs:
             exit 1
           fi
           grep -F 'network.chainId sets a rule of the network' "$RUNNER_TEMP/refused.txt"
+      - name: The API is public only behind its firewall
+        run: |
+          set -euo pipefail
+          grep -xF -A1 '  securityPolicy:' "$RUNNER_TEMP/rendered.yaml" | grep -xF '    name: "example-policy"'
+          if refusal=$(helm template spq "$CHART" -f "$CHART/values.example.yaml" \
+            --set api.cloudArmorPolicy= 2>&1 >/dev/null); then
+            echo "the chart renders a public API without a Cloud Armor policy" >&2
+            exit 1
+          fi
+          grep -F 'api.cloudArmorPolicy is required' <<<"$refusal"
+          helm template spq "$CHART" -f "$CHART/values.example.yaml" \
+            --set api.cloudArmorPolicy= --set api.ingress.enabled=false >"$RUNNER_TEMP/no-ingress.yaml"
+          if grep -xF 'kind: Ingress' "$RUNNER_TEMP/no-ingress.yaml"; then
+            echo "the chart renders an Ingress with api.ingress.enabled off" >&2
+            exit 1
+          fi
       # Without the annotations cert-manager neither makes nor renews the API's certificate.
       - name: The certificate's issuer reaches the Ingress only when set
         run: |
