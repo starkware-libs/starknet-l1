@@ -25,7 +25,6 @@ use starknet_pq_ledger_core::{
     AccountPolicyState, AccountRecord, Authorization, DIGEST_BYTES, DelayedTransfer,
     DelayedTransferKey, RoleLists, TxBody, WatcherState,
 };
-use starknet_pq_p2p::authorization_record::{AuthorizationRecord, SignerKeys};
 use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::proven_range::ProvenRange;
@@ -43,19 +42,17 @@ use tracing::error;
 use crate::connect_write_durations::ConnectWriteDurations;
 use crate::database::{Changes, Database, KeyedRow};
 use crate::table_names::{
-    ACCOUNT_POLICY_STATES, ACCOUNTS, AUX_POWS, BLOCK_RECORDS, BLOCK_RELEASES, BLOCK_SIGNER_KEYS,
-    BLOCK_TXS, BLOCK_UNDO, CHAIN_META, CHECKPOINTS, DELAYED_META, DELAYED_TRANSFERS, HEAD_KEY,
-    HEADERS, LATEST_CHAIN_PROOF_KEY, MAIN_CHAIN, NETWORK_PARAMS_KEY, NEXT_SEQUENCE_NUMBER_KEY,
-    PEER_SCORES, PROVEN_RANGES, PRUNE_FLOORS_KEY, PRUNE_LEFTOVER_KEY, TRANSFER_STATUS, TX_BLOCKS,
-    TX_BODIES, TXS, WATCHER_HISTORY,
+    ACCOUNT_POLICY_STATES, ACCOUNTS, AUX_POWS, BLOCK_RELEASES, BLOCK_TXS, BLOCK_UNDO, CHAIN_META,
+    CHAIN_PROOF_KEY, DELAYED_META, DELAYED_TRANSFERS, HEAD_KEY, HEADERS, MAIN_CHAIN,
+    NETWORK_PARAMS_KEY, NEXT_SEQUENCE_NUMBER_KEY, PEER_SCORES, PROVEN_RANGES, PRUNE_FLOORS_KEY,
+    PRUNE_LEFTOVER_KEY, TRANSFER_STATUS, TX_BLOCKS, TX_BODIES, TXS, WATCHER_HISTORY,
 };
 use crate::table_rows::{
-    decode_account, decode_block_records, decode_block_releases, decode_block_signer_keys,
-    decode_block_undo, decode_chain_head, decode_proven_mark, decode_prune_floors,
-    decode_prune_leftover, decode_stored_header, decode_tx_list, encode_account,
-    encode_authorization, encode_block_records, encode_block_releases, encode_block_signer_keys,
-    encode_block_undo, encode_chain_head, encode_prune_floors, encode_prune_leftover,
-    encode_stored_header, encode_tx_list, score_key,
+    decode_account, decode_block_releases, decode_block_undo, decode_chain_head,
+    decode_proven_mark, decode_prune_floors, decode_prune_leftover, decode_stored_header,
+    decode_tx_list, encode_account, encode_authorization, encode_block_releases, encode_block_undo,
+    encode_chain_head, encode_prune_floors, encode_prune_leftover, encode_stored_header,
+    encode_tx_list, score_key,
 };
 
 /// The bytes of a `transfer_status` key: a transaction hash and a block hash.
@@ -264,19 +261,6 @@ impl<D: Database> DiskStorage<D> {
                 WriteOp::DeleteBlockUndo { block_hash } => {
                     changes.remove(BLOCK_UNDO, block_hash.as_bytes());
                 }
-                WriteOp::PutBlockSignerKeys {
-                    block_hash,
-                    signer_keys,
-                } => {
-                    changes.insert(
-                        BLOCK_SIGNER_KEYS,
-                        block_hash.as_bytes(),
-                        encode_block_signer_keys(&signer_keys),
-                    );
-                }
-                WriteOp::DeleteBlockSignerKeys { block_hash } => {
-                    changes.remove(BLOCK_SIGNER_KEYS, block_hash.as_bytes());
-                }
                 WriteOp::PutBlockReleases {
                     block_hash,
                     releases,
@@ -319,34 +303,11 @@ impl<D: Database> DiskStorage<D> {
                 WriteOp::DeleteProvenRange { after } => {
                     changes.remove(PROVEN_RANGES, after.as_bytes());
                 }
-                WriteOp::PutBlockRecords {
-                    block_hash,
-                    records,
-                } => {
-                    changes.insert(
-                        BLOCK_RECORDS,
-                        block_hash.as_bytes(),
-                        encode_block_records(&records),
-                    );
-                }
-                WriteOp::DeleteBlockRecords { block_hash } => {
-                    changes.remove(BLOCK_RECORDS, block_hash.as_bytes());
-                }
-                WriteOp::PutCheckpoint { chain_proof } => {
-                    changes.insert(
-                        CHECKPOINTS,
-                        height_key(chain_proof.last_height),
-                        chain_proof.encode(),
-                    );
-                }
-                WriteOp::DeleteCheckpoint { last_height } => {
-                    changes.remove(CHECKPOINTS, height_key(last_height));
-                }
                 WriteOp::PutChainProof { chain_proof } => {
-                    changes.insert(CHAIN_META, LATEST_CHAIN_PROOF_KEY, chain_proof.encode());
+                    changes.insert(CHAIN_META, CHAIN_PROOF_KEY, chain_proof.encode());
                 }
                 WriteOp::DeleteChainProof => {
-                    changes.remove(CHAIN_META, LATEST_CHAIN_PROOF_KEY);
+                    changes.remove(CHAIN_META, CHAIN_PROOF_KEY);
                 }
                 WriteOp::PruneBlock {
                     block_hash,
@@ -653,14 +614,6 @@ impl<D: Database> Storage for DiskStorage<D> {
         self.row(BLOCK_UNDO, block_hash.as_bytes(), decode_block_undo)
     }
 
-    fn block_signer_keys(&self, block_hash: BlockHash) -> Option<Vec<SignerKeys>> {
-        self.row(
-            BLOCK_SIGNER_KEYS,
-            block_hash.as_bytes(),
-            decode_block_signer_keys,
-        )
-    }
-
     fn block_releases(&self, block_hash: BlockHash) -> Option<Vec<ReleaseListEntry>> {
         self.row(BLOCK_RELEASES, block_hash.as_bytes(), decode_block_releases)
     }
@@ -691,25 +644,6 @@ impl<D: Database> Storage for DiskStorage<D> {
         self.row(PROVEN_RANGES, after.as_bytes(), ProvenRange::decode_from)
     }
 
-    fn block_records(&self, block_hash: BlockHash) -> Option<Vec<AuthorizationRecord>> {
-        self.row(BLOCK_RECORDS, block_hash.as_bytes(), decode_block_records)
-    }
-
-    fn checkpoint(&self, last_height: Height) -> Option<ChainProof> {
-        self.row(
-            CHECKPOINTS,
-            height_key(last_height),
-            ChainProof::decode_from,
-        )
-    }
-
-    fn checkpoint_heights(&self) -> Vec<Height> {
-        let heights = self.database.keys(CHECKPOINTS, |height| {
-            Height(u64::from_be_bytes(fixed(CHECKPOINTS, height)))
-        });
-        or_abort(CHECKPOINTS, heights)
-    }
-
     fn prune_floors(&self) -> PruneFloors {
         // No row is the start, where a node that never pruned is: that is the rule, and no
         // substitute for a missing value.
@@ -722,7 +656,7 @@ impl<D: Database> Storage for DiskStorage<D> {
     }
 
     fn chain_proof(&self) -> Option<ChainProof> {
-        self.row(CHAIN_META, LATEST_CHAIN_PROOF_KEY, ChainProof::decode_from)
+        self.row(CHAIN_META, CHAIN_PROOF_KEY, ChainProof::decode_from)
     }
 }
 

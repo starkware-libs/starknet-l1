@@ -16,7 +16,6 @@ use starknet_pq_discovery::{
     AddressBook, AddressPolicy, AddressReport, BookKey, PeerAddress, SeenAddress,
 };
 use starknet_pq_ledger_core::SignatureScheme;
-use starknet_pq_p2p::authorization_record::SignerKeys;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::chain::{ChainIndex, ForkRange, Forks};
 use starknet_pq_p2p::chain_proof::ChainProof;
@@ -373,7 +372,6 @@ enum Command {
     PoolSize(oneshot::Sender<usize>),
     MainChainAt(Height, oneshot::Sender<Option<BlockHash>>),
     BlockTransactions(BlockHash, oneshot::Sender<Option<Vec<Transaction>>>),
-    BlockSignerKeys(BlockHash, oneshot::Sender<Option<Vec<SignerKeys>>>),
     SetProofVerifier(Box<dyn ProofVerifier + Send + Sync>),
     ProvenHead(oneshot::Sender<ProvenHead>),
     ChainProof(oneshot::Sender<Option<ChainProof>>),
@@ -667,18 +665,6 @@ impl NodeHandle {
             .await
     }
 
-    /// The keys that signed each transaction of a block of the current chain, in block order,
-    /// as bits under the policies in force at the transaction's point in the block (design
-    /// §8.2): what a prover makes the block's records of. `None` for a block that is not on
-    /// the current chain.
-    pub async fn block_signer_keys(
-        &self,
-        block_hash: BlockHash,
-    ) -> Result<Option<Vec<SignerKeys>>, ServiceStopped> {
-        self.ask(|reply| Command::BlockSignerKeys(block_hash, reply))
-            .await
-    }
-
     /// Gives the node the verifier of its network's proof format (design §8.8). Until then it
     /// extends its proven chain by no listing. The service verifies each proof on a thread
     /// of its own, so the verifier is shared between threads.
@@ -689,13 +675,12 @@ impl NodeHandle {
         self.tell(Command::SetProofVerifier(verifier)).await
     }
 
-    /// Where the node's proven chain ends, and how much of it lies past its last checkpoint
-    /// (design §8.4).
+    /// Where the node's proven chain ends (design §8.4).
     pub async fn proven_head(&self) -> Result<ProvenHead, ServiceStopped> {
         self.ask(Command::ProvenHead).await
     }
 
-    /// The node's latest chain proof, if it holds one (design §8.4): its bytes included,
+    /// The node's chain proof, if it holds one (design §8.4): its bytes included,
     /// about 1.2 MB under the standard format, so not for a caller that polls.
     pub async fn chain_proof(&self) -> Result<Option<ChainProof>, ServiceStopped> {
         self.ask(Command::ChainProof).await
@@ -707,12 +692,10 @@ impl NodeHandle {
         self.ask(Command::ProvenEndProof).await
     }
 
-    /// Takes the node's proven chain back to its last checkpoint
-    /// ([`Node::rewind_proven_chain_to_last_checkpoint`]), and returns where it then ends: for
+    /// Takes the node's proven chain back to the end of the chain proof it holds
+    /// ([`Node::rewind_proven_chain_to_held_proof`]), and returns where it then ends: for
     /// a prover that holds no chain proof at the proven chain's end.
-    pub async fn rewind_proven_chain_to_last_checkpoint(
-        &self,
-    ) -> Result<ProvenHead, ServiceStopped> {
+    pub async fn rewind_proven_chain_to_held_proof(&self) -> Result<ProvenHead, ServiceStopped> {
         self.ask(Command::RewindProvenChain).await
     }
 
@@ -1286,9 +1269,6 @@ where
             Command::BlockTransactions(block_hash, reply) => {
                 let _ = reply.send(self.node.block_transactions(block_hash));
             }
-            Command::BlockSignerKeys(block_hash, reply) => {
-                let _ = reply.send(self.node.storage().block_signer_keys(block_hash));
-            }
             Command::SetProofVerifier(verifier) => self.node.set_proof_verifier(verifier),
             Command::ProvenHead(reply) => {
                 let _ = reply.send(self.node.proven_head());
@@ -1300,7 +1280,7 @@ where
                 let _ = reply.send(self.node.proven_end_proof());
             }
             Command::RewindProvenChain(reply) => {
-                self.node.rewind_proven_chain_to_last_checkpoint();
+                self.node.rewind_proven_chain_to_held_proof();
                 let _ = reply.send(self.node.proven_head());
             }
             Command::ExtendProvenChain(after, listing, reply) => {

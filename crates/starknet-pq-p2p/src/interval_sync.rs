@@ -1,4 +1,4 @@
-//! Syncing one checkpoint interval from proofs (design §8.5, steps 1 to 6): a node that is
+//! Syncing one interval from proofs (design §8.5, steps 1 to 6): a node that is
 //! behind takes the blocks of a peer's next interval without the signatures of the
 //! transactions the proof covers. Part of [`Node`].
 //!
@@ -6,43 +6,42 @@
 //! From the listing it then fetches, from the same peer, the headers up to the listing's end,
 //! each block's transaction hashes, the covered transactions as bodies and the others whole. All
 //! of it is held in memory. Once it is complete the node executes the blocks on a copy of its
-//! state that lives in memory, derives the entries from what executing found and the records,
-//! folds them onto the output its proven chain ends with, and asks for the proof to be
-//! verified with the result, which is not done while the node handles an event
+//! state that lives in memory, derives the entries from the blocks' transaction lists, folds
+//! them onto the output its proven chain ends with, and asks for the proof to be verified with
+//! the result, which is not done while the node handles an event
 //! ([`crate::node::Action::VerifyProof`]). Only when it is told that the proof verifies is
-//! anything written: the blocks, their state, the records and the proof, in one write.
+//! anything written: the blocks, their state, the ranges and the proof, in one write.
 //!
-//! A peer whose next proof ends further than one reply of ranges reaches lists its first
+//! A peer whose chain proof ends further than one reply of ranges reaches lists its first
 //! ranges without it (design §8.5). The node then asks that peer for the digests of the ranges
 //! up to the proof and has the proof verified with them before it fetches a block; the ranges
 //! of this interval, and of those that follow under the same proof, are then checked against
 //! their digests, and each interval is written as soon as it is complete.
 //!
-//! One interval is synced at a time, from one peer: the peer that sent the records sent the
+//! One interval is synced at a time, from one peer: the peer that listed the ranges sent the
 //! proof, so a failure is that peer's.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::Hash;
-use std::iter::repeat_n;
 
-use crate::authorization_record::{AuthorizationRecord, NotTheSigners, check_record};
 use crate::block::HeaderWithAuxPow;
 use crate::executor::{Executor, SignedBody};
 use crate::hash::{Address, BlockHash, TxHash};
-use crate::interval_size::IntervalSize;
 use crate::merkle::tx_list_root;
 use crate::message::{
     BlockTxHashesReply, BodiesReply, GetHeaders, MAX_BLOCKS_PER_TX_HASHES_REQUEST,
     MAX_TX_HASHES_PER_REQUEST, Message,
 };
 use crate::node::fast_sync::{
-    DerivedRange, ExtendProvenChainError, RangeBlock, RangesProof, chain_proof_at_end, count_of,
-    listed_size, output_after,
+    ExtendProvenChainError, RangesProof, chain_proof_at_end, check_listed_entries,
+    count_interval_txs, count_of, derive_proven_range, output_after, proven_chain_writes,
 };
 use crate::node::{DisconnectReason, HeaderRefusal, Node, touched_address};
 use crate::peer::Peer;
 use crate::proof_check::ProofCheckId;
-use crate::proven_ranges_reply::{ListedRange, ProvenRangesReply};
+use crate::proof_coverage::is_covered;
+use crate::proven_range::ProvenRange;
+use crate::proven_ranges_reply::ProvenRangesReply;
 use crate::range_digests_reply::RangeDigestsReply;
 use crate::release_outcome::ReleaseListEntry;
 use crate::release_phase::LEAST_KEY;
@@ -59,10 +58,11 @@ use crate::units::PeerId;
 use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
 use starknet_pq_pow::aux_pow::AuxPow;
 
-/// Most blocks of one interval a node syncs from proofs. The entries bound an interval's
-/// transactions, and nothing bounds its blocks: empty ones add no entry. A node holds an
-/// interval's headers in memory until it verifies, so it takes no more than this; a longer
-/// interval is synced by its signatures. Provisional (design §8.11).
+/// Most blocks of one interval a node syncs from proofs. The caps on an interval's
+/// entries and transactions do not bound its blocks: empty ones add neither. A node holds an
+/// interval's headers in memory until it verifies, so it takes no more than this, and lists no
+/// more to a peer unless one range alone spans more; such an interval is synced by its
+/// signatures. Provisional (design §8.11).
 pub const MAX_INTERVAL_BLOCKS: usize = 16_384;
 
 /// How long the node waits for each reply of an interval's sync, the listing's included, in
@@ -89,8 +89,6 @@ struct IntervalBlock {
     /// The block's transaction list, once the peer sent it: each hash with the public keys of
     /// the block's copy.
     tx_list: Vec<TxListEntry>,
-    /// The record of each of them, from the listing.
-    records: Vec<AuthorizationRecord>,
 }
 
 /// What the node waits for from the peer.
@@ -98,8 +96,9 @@ struct IntervalBlock {
 enum Stage {
     /// The listing of the interval.
     Listing,
-    /// The digests of the ranges up to the peer's next proof, with that proof: the peer listed
-    /// the interval's ranges without a proof, and the node holds no proof ahead of it.
+    /// The digests of the ranges up to the end of the peer's chain proof, with that proof: the
+    /// peer listed the interval's ranges without a proof, and the node holds no proof ahead of
+    /// it.
     Digests,
     /// Nothing for now: the node waits to be told whether the proof the digests came with,
     /// which it asked to have verified under this name, verifies. The headers are asked for
@@ -127,9 +126,7 @@ struct IntervalCheck {
 /// What the node derived of a complete interval, the blocks executed: what it writes once the
 /// interval's ranges are known to be proven.
 struct DerivedInterval {
-    derived_ranges: Vec<DerivedRange>,
-    /// The size of the listing.
-    listed: IntervalSize,
+    derived_ranges: Vec<ProvenRange>,
     /// The writes of executing each block, in order, on the state the blocks before it
     /// reached.
     block_writes: Vec<Vec<WriteOp>>,
@@ -189,9 +186,10 @@ pub(crate) struct IntervalSync {
     stage: Stage,
     /// When the node stops waiting for what it asked last, in seconds since the Unix epoch.
     deadline: u64,
-    /// The ranges the peer listed, once it did: the interval. Those it listed without a proof
-    /// are cut to the ones the node's proof ahead covers before a block is fetched.
-    ranges: Vec<ListedRange>,
+    /// The last block of each range the peer listed, once it did: the interval. Those it listed
+    /// without a proof are cut to the ones the node's proof ahead covers before a block is
+    /// fetched.
+    range_ends: Vec<BlockHash>,
     /// The format and the bytes of the proof the peer listed the ranges with; `None` for
     /// ranges it listed without one, which the node takes under the proof ahead it holds of
     /// the peer.
@@ -203,9 +201,11 @@ pub(crate) struct IntervalSync {
     /// How many of `blocks`, from the first, have their transaction hashes.
     num_with_tx_hashes: usize,
     /// The range of the listing that the next block to get its transaction hashes belongs to,
-    /// by its index, and how many hashes the blocks of that range hold so far.
+    /// by its index.
     range_index: usize,
-    range_num_txs: usize,
+    /// How many transaction hashes the blocks hold so far, over all the ranges: at most
+    /// [`MAX_INTERVAL_TXS`](crate::interval_size::MAX_INTERVAL_TXS).
+    num_txs: u64,
     /// The blocks whose transaction hashes were asked for and not answered yet.
     tx_hashes_asked: Vec<BlockHash>,
     bodies: HashMap<TxHash, TxBody>,
@@ -230,7 +230,7 @@ impl IntervalSync {
 
     /// Where the listing ends; `None` before the peer listed the interval.
     fn end(&self) -> Option<BlockHash> {
-        self.ranges.last().map(|range| range.last)
+        self.range_ends.last().copied()
     }
 
     /// Whether every transaction of the interval is held.
@@ -438,13 +438,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             after,
             stage: Stage::Listing,
             deadline: interval_reply_deadline(now),
-            ranges: Vec::new(),
+            range_ends: Vec::new(),
             proof: None,
             blocks: Vec::new(),
             views: HashMap::new(),
             num_with_tx_hashes: 0,
             range_index: 0,
-            range_num_txs: 0,
+            num_txs: 0,
             tx_hashes_asked: Vec::new(),
             bodies: HashMap::new(),
             transactions: HashMap::new(),
@@ -588,7 +588,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             ProvenRangesReply::Nothing => Err(IntervalEnd::NotTaken),
             ProvenRangesReply::Ranges(listing) => self.take_interval_ranges(
                 &mut sync,
-                listing.ranges(),
+                listing.range_ends(),
                 Some((listing.format(), listing.proof())),
                 now,
             ),
@@ -604,16 +604,16 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// and the proof the listing carries, if any, and asks for what comes next. Under a proof
     /// ahead the node holds of the peer the digests say what the ranges are, so a proof the
     /// listing carries is not looked at. Otherwise that proof is the interval's, and ranges
-    /// without one wait for a proof ahead: the node asks for the digests up to the peer's
-    /// next proof.
+    /// without one wait for a proof ahead: the node asks for the digests up to the end
+    /// of the peer's chain proof.
     fn take_interval_ranges(
         &mut self,
         sync: &mut IntervalSync,
-        listed_ranges: &[ListedRange],
+        listed_ranges: &[BlockHash],
         proof: Option<(u8, &ProofBytes)>,
         now: u64,
     ) -> Result<(), IntervalEnd> {
-        sync.ranges = listed_ranges.to_vec();
+        sync.range_ends = listed_ranges.to_vec();
         if self.proof_ahead_from(sync.peer).is_some() {
             return self.ask_interval_headers_under_proof_ahead(sync, now);
         }
@@ -638,7 +638,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         Ok(())
     }
 
-    /// The reply to the request for the digests up to the peer's next proof, if `peer` owes
+    /// The reply to the request for the digests up to the peer's chain proof, if `peer` owes
     /// one to the interval's sync: `true` if the reply was the sync's. The node folds the
     /// digests onto the output its proven chain ends with and asks for the proof to be
     /// verified with the result.
@@ -699,9 +699,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// Goes on to the headers of the ranges the peer listed, taken under the proof ahead the
-    /// node holds of it: the first of them, as many as that proof covers. The peer lists to
-    /// the next proof it holds now, which may end past the one the node verified: it dropped
-    /// that one since (design §8.7). An interval the node holds no proof ahead for, since its
+    /// node holds of it: the first of them, as many as that proof covers. The peer lists up
+    /// to the chain proof it holds now, which may end past the one the node verified: it
+    /// advanced since. An interval the node holds no proof ahead for, since its
     /// proven chain moved, is not taken.
     fn ask_interval_headers_under_proof_ahead(
         &mut self,
@@ -711,7 +711,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let proof_ahead = self
             .proof_ahead_from(sync.peer)
             .ok_or(IntervalEnd::NotTaken)?;
-        sync.ranges.truncate(proof_ahead.num_ranges_left());
+        sync.range_ends.truncate(proof_ahead.num_ranges_left());
         sync.stage = Stage::Headers;
         self.ask_interval_headers(sync, now);
         Ok(())
@@ -796,7 +796,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 stored,
                 aux_pow: aux_pow.clone(),
                 tx_list: Vec::new(),
-                records: Vec::new(),
             });
             if block_hash == end {
                 sync.stage = Stage::TxHashes;
@@ -852,7 +851,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         reply: &BlockTxHashesReply,
         now: u64,
     ) -> Result<(), IntervalEnd> {
-        let ranges = &sync.ranges;
         let lists: HashMap<BlockHash, &Vec<TxListEntry>> = reply
             .blocks
             .iter()
@@ -875,30 +873,18 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             if !tx_list.iter().all(|entry| listed.insert(entry.tx_hash)) {
                 return Err(IntervalEnd::Fault(DisconnectReason::DuplicateTxHash));
             }
-            // The block's records are the next of its range's, one per transaction (design
-            // §8.5 step 2), and the range's last block takes the last of them: a listing
-            // with fewer or more is not of these blocks, and no more of them are held. A
-            // block past the last range's end belongs to none.
-            let range = ranges.get(sync.range_index).ok_or(IntervalEnd::NotTaken)?;
-            let ends_the_range = block_hash == range.last;
-            let range_num_txs = sync.range_num_txs + tx_list.len();
-            let records = range
-                .records
-                .get(sync.range_num_txs..range_num_txs)
-                .filter(|_| !ends_the_range || range_num_txs == range.records.len())
-                .ok_or(IntervalEnd::Fault(DisconnectReason::InvalidProvenRanges(
-                    ExtendProvenChainError::RecordCount {
-                        index: sync.range_index,
-                    },
-                )))?;
+            // A block past the last range's end belongs to none.
+            let range_end = *sync
+                .range_ends
+                .get(sync.range_index)
+                .ok_or(IntervalEnd::NotTaken)?;
+            sync.num_txs = count_interval_txs(sync.num_txs, tx_list.len()).map_err(|error| {
+                IntervalEnd::Fault(DisconnectReason::InvalidProvenRanges(error))
+            })?;
             block.tx_list.clone_from(tx_list);
-            block.records = records.to_vec();
             sync.num_with_tx_hashes += 1;
-            if ends_the_range {
+            if block_hash == range_end {
                 sync.range_index += 1;
-                sync.range_num_txs = 0;
-            } else {
-                sync.range_num_txs = range_num_txs;
             }
         }
         if sync.num_with_tx_hashes < sync.blocks.len() {
@@ -906,7 +892,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             return Ok(());
         }
         // A range that ends at none of the headers the peer served.
-        if sync.range_index < ranges.len() {
+        if sync.range_index < sync.range_ends.len() {
             return Err(IntervalEnd::NotTaken);
         }
         self.sort_interval_transactions(sync);
@@ -915,13 +901,21 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         Ok(())
     }
 
+    /// Whether a proof of the node's format covers the transaction `entry` lists. A node syncs
+    /// an interval only with a verifier.
+    fn is_covered(&self, entry: &TxListEntry) -> bool {
+        self.proof_verifier.as_deref().is_some_and(|verifier| {
+            is_covered(&entry.keys, |scheme| verifier.proves_scheme(scheme))
+        })
+    }
+
     /// Sorts the interval's transactions into those the node holds and those it asks for: a
     /// covered one as its body, another whole.
     fn sort_interval_transactions(&self, sync: &mut IntervalSync) {
         for block in &sync.blocks {
-            for (entry, record) in block.tx_list.iter().zip(&block.records) {
+            for entry in &block.tx_list {
                 let tx_hash = entry.tx_hash;
-                if *record == AuthorizationRecord::NotCovered {
+                if !self.is_covered(entry) {
                     // The node holds one only with a signature it verified, and it is the
                     // block's copy only when signed by the keys the entry names.
                     match self.held_copy(entry) {
@@ -1106,10 +1100,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let output = output_after(
             verifier,
             self.output_at_proven_end(verifier),
-            derived
-                .derived_ranges
-                .iter()
-                .map(|derived_range| derived_range.range.digest),
+            derived.derived_ranges.iter().map(|range| range.digest),
         );
         let check = self.ask_for_verdict(proof.clone(), output);
         sync.stage = Stage::Verdict;
@@ -1186,8 +1177,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// Design §8.5 steps 4 and 5, for a complete interval: executes the blocks on a copy of
-    /// the state in memory, and derives the ranges, with the digest of each, from what
-    /// executing found and the records. A block that breaks a rule, whatever the state or on
+    /// the state in memory, and derives the ranges, with the digest of each, from
+    /// the blocks' transaction lists. A block that breaks a rule, whatever the state or on
     /// it, ends the interval before any proof is looked at.
     fn derive_interval(&self, sync: &IntervalSync) -> Result<DerivedInterval, IntervalEnd> {
         let fault = |error| IntervalEnd::Fault(DisconnectReason::InvalidProvenRanges(error));
@@ -1201,10 +1192,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .as_deref()
             .ok_or(IntervalEnd::NotTaken)?;
         // Design §8.5 step 4: the blocks, executed in memory. Each transaction executes under
-        // the keys its block's list names, which the header commits to; a covered record must
-        // name the same keys, as bits under the policies in force at its point, which depend on
-        // the state before it. So the blocks are executed before the ranges are derived, and
-        // the state they reach is kept until the interval is written. Borrow the bodies so
+        // the keys its block's list names, which the header commits to. The state they reach is
+        // kept until the interval is written. Borrow the bodies so
         // the interval holds each only once while it waits for the verdict.
         let mut state = IntervalState::new(&self.storage);
         let mut executor = Executor::new(self.config.account_cache_size);
@@ -1219,23 +1208,22 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 return Err(IntervalEnd::NotTaken);
             }
             let mut signed_bodies = Vec::with_capacity(block.tx_list.len());
-            for (entry, record) in block.tx_list.iter().zip(&block.records) {
-                let body = match record {
-                    AuthorizationRecord::Covered { .. } => sync
-                        .bodies
+            for entry in &block.tx_list {
+                let body = if self.is_covered(entry) {
+                    sync.bodies
                         .get(&entry.tx_hash)
-                        .expect("a complete interval holds the body of every covered transaction"),
-                    AuthorizationRecord::NotCovered => {
-                        if sync.bodies.contains_key(&entry.tx_hash) {
-                            // The interval lists this transaction both covered and uncovered.
-                            return Err(IntervalEnd::NotTaken);
-                        }
-                        &sync
-                            .transactions
-                            .get(entry)
-                            .expect("a complete interval holds every uncovered transaction")
-                            .body
+                        .expect("a complete interval holds the body of every covered transaction")
+                } else {
+                    if sync.bodies.contains_key(&entry.tx_hash) {
+                        // The interval lists this transaction twice, under keys a proof covers
+                        // and under others.
+                        return Err(IntervalEnd::NotTaken);
                     }
+                    &sync
+                        .transactions
+                        .get(entry)
+                        .expect("a complete interval holds every uncovered transaction")
+                        .body
                 };
                 if self.check_includable(body).is_err() {
                     return Err(IntervalEnd::NotTaken);
@@ -1254,23 +1242,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     &signed_bodies,
                 )
                 .map_err(|_| IntervalEnd::NotTaken)?;
-            // A covered record that does not name the listed keys is the peer's: it is not
-            // the block's (design §8.5).
-            for ((entry, record), resolved) in block
-                .tx_list
-                .iter()
-                .zip(&block.records)
-                .zip(&applied.signers)
-            {
-                check_record(*record, resolved.signer_keys).map_err(
-                    |NotTheSigners { signer_keys }| {
-                        fault(ExtendProvenChainError::NotTheListedKeys {
-                            tx_hash: entry.tx_hash,
-                            signer_keys,
-                        })
-                    },
-                )?;
-            }
             state.add_block(&applied.writes);
             block_writes.push(applied.writes);
             block_releases.push(applied.releases);
@@ -1279,36 +1250,33 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         drop(state);
 
         // Step 5: the entries and the digests.
-        let mut derived_ranges = Vec::with_capacity(sync.ranges.len());
+        let mut derived_ranges = Vec::with_capacity(sync.range_ends.len());
         let mut range_start = sync.after;
         let mut num_blocks_before = 0;
-        for (index, range) in sync.ranges.iter().enumerate() {
+        for (index, &range_end) in sync.range_ends.iter().enumerate() {
             let num_blocks = 1 + sync.blocks[num_blocks_before..]
                 .iter()
-                .position(|block| block.block_hash == range.last)
+                .position(|block| block.block_hash == range_end)
                 .expect("every range ends at one of the interval's blocks");
             let range_blocks = num_blocks_before..num_blocks_before + num_blocks;
             let last = &sync.blocks[range_blocks.end - 1];
-            let derived = DerivedRange::derive(
+            let derived = derive_proven_range(
                 verifier,
                 index,
                 range_start,
                 (last.block_hash, last.stored.height),
-                sync.blocks[range_blocks].iter().map(|block| RangeBlock {
-                    block_hash: block.block_hash,
-                    tx_list: &block.tx_list,
-                    records: &block.records,
-                }),
+                sync.blocks[range_blocks]
+                    .iter()
+                    .map(|block| block.tx_list.as_slice()),
             )
             .map_err(fault)?;
             derived_ranges.push(derived);
-            range_start = range.last;
+            range_start = range_end;
             num_blocks_before += num_blocks;
         }
-        let listed = listed_size(&sync.ranges, &derived_ranges).map_err(fault)?;
+        check_listed_entries(&derived_ranges).map_err(fault)?;
         Ok(DerivedInterval {
             derived_ranges,
-            listed,
             block_writes,
             block_releases,
             signature_type_totals,
@@ -1319,7 +1287,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// Design §8.5 step 6, for an interval whose ranges `proof` covers, which is verified:
     /// in one write stores the blocks, their transactions, the state their execution reached
-    /// with each block's undo record, the records, the ranges and, if the proof ends at the
+    /// with each block's undo record, the ranges and, if the proof ends at the
     /// last of them, the proof. The node's head is then the interval's end. If the node's
     /// chain or proven chain moved since the interval was executed, nothing is written.
     fn commit_interval(
@@ -1331,7 +1299,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     ) -> Result<(), IntervalEnd> {
         let DerivedInterval {
             derived_ranges,
-            listed,
             block_writes,
             block_releases,
             signature_type_totals,
@@ -1350,54 +1317,42 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
         let (chain_proof, proof_ahead) = proof.into_parts();
 
-        // Each proven entry names the block its range starts after.
-        let range_starts = derived_ranges
-            .iter()
-            .flat_map(|derived| repeat_n(derived.range.after, derived.block_records.len()));
         let mut ops = Vec::new();
         let mut touched = Vec::new();
         let mut num_txs = 0;
-        for (block, (writes, range_start)) in sync
-            .blocks
-            .iter()
-            .zip(block_writes.into_iter().zip(range_starts))
-        {
+        for (block, writes) in sync.blocks.iter().zip(block_writes) {
+            // Each proven entry names the block its range starts after.
+            let range_index =
+                derived_ranges.partition_point(|range| range.last_height < block.stored.height);
+            let range_start = derived_ranges
+                .get(range_index)
+                .expect("every block of the interval is in one of its ranges")
+                .after;
             let mut transactions = Vec::with_capacity(block.tx_list.len());
-            for (entry, record) in block.tx_list.iter().zip(&block.records) {
+            for entry in &block.tx_list {
                 let tx_hash = entry.tx_hash;
-                let transaction = match record {
-                    AuthorizationRecord::NotCovered => {
-                        let transaction = sync.transactions.remove(entry).expect(
+                let transaction = if !self.is_covered(entry) {
+                    // No mark is ever written for an entry that a proof does not cover, so the
+                    // node holds this one with signatures or not at all.
+                    BlockTx::Signed {
+                        tx_hash,
+                        transaction: sync.transactions.remove(entry).expect(
                             "execution checks nonces, so each verified uncovered entry occurs once",
-                        );
-                        // A dropped range may have left a mark. The new range needs
-                        // the verified signatures to serve this uncovered entry.
-                        if self.storage.proven_by(entry).is_some() {
-                            ops.push(WriteOp::PutTx {
-                                tx_hash,
-                                transaction,
-                            });
-                            BlockTx::Stored(entry.clone())
-                        } else {
-                            BlockTx::Signed {
-                                tx_hash,
-                                transaction,
-                            }
-                        }
+                        ),
                     }
-                    AuthorizationRecord::Covered { .. } => match self.in_memory_copy(entry) {
-                        Some(copy) => BlockTx::Signed {
-                            tx_hash,
-                            transaction: copy.clone(),
-                        },
-                        None => BlockTx::Proven {
-                            entry: entry.clone(),
-                            body: sync.bodies.remove(&tx_hash).expect(
-                                "execution checks nonces, so each covered transaction occurs once",
-                            ),
-                            after: range_start,
-                        },
-                    },
+                } else if let Some(copy) = self.in_memory_copy(entry) {
+                    BlockTx::Signed {
+                        tx_hash,
+                        transaction: copy.clone(),
+                    }
+                } else {
+                    BlockTx::Proven {
+                        entry: entry.clone(),
+                        body: sync.bodies.remove(&tx_hash).expect(
+                            "execution checks nonces, so each covered transaction occurs once",
+                        ),
+                        after: range_start,
+                    }
                 };
                 transactions.push(transaction);
             }
@@ -1421,8 +1376,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             });
             num_txs += block.tx_list.len();
         }
-        let (proven_writes, proven_head) =
-            self.proven_chain_writes(derived_ranges, listed, chain_proof);
+        let (proven_writes, proven_head) = proven_chain_writes(derived_ranges, chain_proof);
         ops.extend(proven_writes);
         self.storage.write(ops);
 

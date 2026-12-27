@@ -6,7 +6,6 @@ use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
 use starknet_pq_ledger_core::{CancelCount, Delay, RoleLists};
 
 use super::*;
-use crate::authorization_record::{AuthorizationRecord, KeyBits};
 use crate::block::test_support::{aux_pow, header};
 use crate::chain_proof::ChainProof;
 use crate::proven_range::ProvenRange;
@@ -598,12 +597,13 @@ fn test_the_queue_of_delayed_transfers_reads_in_key_order_from_any_key() {
 }
 
 #[test]
-fn the_proven_chain_is_kept_by_range_start_block_and_checkpoint_height() {
+fn the_proven_chain_is_kept_by_range_start_block_with_one_chain_proof() {
     let (genesis_hash, first_hash) = (BlockHash::from([1; 32]), BlockHash::from([2; 32]));
     let range = ProvenRange {
         after: genesis_hash,
         last: first_hash,
         last_height: Height(5),
+        num_txs: 3,
         num_entries: 2,
         digest: ProofOutput([3; 32]),
     };
@@ -614,32 +614,12 @@ fn the_proven_chain_is_kept_by_range_start_block_and_checkpoint_height() {
         output: ProofOutput([byte; 32]),
         proof: ProofBytes::new(vec![byte; 8]).expect("under the cap"),
     };
-    let records = vec![
-        AuthorizationRecord::Covered {
-            owner_keys: KeyBits::from_bits(0b1).unwrap(),
-            custody_keys: KeyBits::NONE,
-        },
-        AuthorizationRecord::NotCovered,
-    ];
     let mut storage = MemoryStorage::new();
     assert_eq!(storage.proven_range(genesis_hash), None);
-    assert_eq!(storage.block_records(first_hash), None);
-    assert_eq!(storage.checkpoint_heights(), vec![]);
     assert_eq!(storage.chain_proof(), None);
 
     storage.write(vec![
         WriteOp::PutProvenRange { range },
-        WriteOp::PutBlockRecords {
-            block_hash: first_hash,
-            records: records.clone(),
-        },
-        // Written out of order: read back by height.
-        WriteOp::PutCheckpoint {
-            chain_proof: proof_at(9, 9),
-        },
-        WriteOp::PutCheckpoint {
-            chain_proof: proof_at(5, 5),
-        },
         WriteOp::PutChainProof {
             chain_proof: proof_at(9, 9),
         },
@@ -647,31 +627,19 @@ fn the_proven_chain_is_kept_by_range_start_block_and_checkpoint_height() {
     assert_eq!(storage.proven_range(genesis_hash), Some(range));
     // A range is keyed by the block before it, not by its last block.
     assert_eq!(storage.proven_range(first_hash), None);
-    assert_eq!(storage.block_records(first_hash), Some(records));
-    assert_eq!(storage.checkpoint_heights(), vec![Height(5), Height(9)]);
-    assert_eq!(storage.checkpoint(Height(5)), Some(proof_at(5, 5)));
-    assert_eq!(storage.checkpoint(Height(6)), None);
     assert_eq!(storage.chain_proof(), Some(proof_at(9, 9)));
 
-    // The latest chain proof is replaced; a checkpoint stays until it is deleted.
+    // The chain proof is replaced.
     storage.write(vec![
         WriteOp::PutChainProof {
             chain_proof: proof_at(12, 12),
         },
-        WriteOp::DeleteCheckpoint {
-            last_height: Height(9),
-        },
         WriteOp::DeleteProvenRange {
             after: genesis_hash,
         },
-        WriteOp::DeleteBlockRecords {
-            block_hash: first_hash,
-        },
     ]);
     assert_eq!(storage.chain_proof(), Some(proof_at(12, 12)));
-    assert_eq!(storage.checkpoint_heights(), vec![Height(5)]);
     assert_eq!(storage.proven_range(genesis_hash), None);
-    assert_eq!(storage.block_records(first_hash), None);
     storage.write(vec![WriteOp::DeleteChainProof]);
     assert_eq!(storage.chain_proof(), None);
 }

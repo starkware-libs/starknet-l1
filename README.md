@@ -50,7 +50,7 @@ for transfers. Account 5 also supports guardian recovery.
 | Transactions and fees | First-price bids per gas. The reward address receives the subsidy and all fees. | Price and capacity calibration. |
 | Signatures | Four hash-based schemes: SLH-DSA-SHA2 and SLH-BLAKE2s, each at the 128s and 128f parameters (SLH-BLAKE2s is our FIPS 205 implementation, checked against the official SHAKE vectors for both parameter sets, then instantiated with BLAKE2s, which has no official vectors and is not a NIST parameter set). A network accepts all four, and an account's keys may be of any of them. | Final choice of scheme. |
 | Accounts | Configurable owner and guardian thresholds, delayed transfers, policy replacement, guardian recovery, persistent watcher alerts and cancellation on the node. | Proof coverage for larger signer lists and more schemes. |
-| Authorization proofs | Recursive STARK proofs that a range of blocks is correctly signed, a prover that follows the chain, and proving workers that spread the work across machines. Fast sync from the prover's checkpoints. | Proofs of state. |
+| Authorization proofs | Recursive STARK proofs that a range of blocks is correctly signed, a prover that follows the chain, and proving workers that spread the work across machines. Fast sync from the prover's chain proof. | Proofs of state. |
 | STRK bridge | — | Not started. |
 | Operations | On-disk storage (RocksDB, or redb with a flag), devnet scripts, Kubernetes manifests, Prometheus metrics and a monitoring dashboard. | A user wallet and a block explorer. |
 

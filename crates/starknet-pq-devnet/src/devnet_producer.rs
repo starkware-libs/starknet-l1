@@ -19,7 +19,6 @@ use starknet_pq_api::node_build::NodeBuild;
 use starknet_pq_ledger_core::{Address, Amount, TransactionVersion};
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_net::unix_clock::now_secs;
-use starknet_pq_p2p::checkpoint_cap::CheckpointCap;
 use starknet_pq_p2p::config::NodeConfig;
 use starknet_pq_p2p::pruning::PruneBatchTxs;
 use starknet_pq_p2p::retention::{BlocksKept, Retention};
@@ -108,10 +107,6 @@ pub struct DevnetConfig {
     ///
     /// [`NodeConfig::replace_proven_signatures`]: starknet_pq_p2p::config::NodeConfig::replace_proven_signatures
     pub replace_proven_signatures: bool,
-    /// The node's [`NodeConfig::checkpoint_cap`].
-    ///
-    /// [`NodeConfig::checkpoint_cap`]: starknet_pq_p2p::config::NodeConfig::checkpoint_cap
-    pub checkpoint_cap: Option<CheckpointCap>,
     /// The node's [`NodeConfig::inbound_tx_wait_secs`].
     ///
     /// [`NodeConfig::inbound_tx_wait_secs`]: starknet_pq_p2p::config::NodeConfig::inbound_tx_wait_secs
@@ -338,7 +333,6 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
             .params
             .node_config(genesis_accounts.to_vec(), config.relay_txs, producer);
     node_config.replace_proven_signatures = config.replace_proven_signatures;
-    node_config.checkpoint_cap = config.checkpoint_cap;
     node_config.inbound_tx_wait_secs = config.inbound_tx_wait_secs;
     node_config.retention = config.retention;
     node_config.prune_batch_txs = config.prune_batch_txs;

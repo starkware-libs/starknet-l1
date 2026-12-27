@@ -102,17 +102,6 @@ impl Database for RedbDatabase {
         }))
     }
 
-    fn keys<T>(
-        &self,
-        table: &'static str,
-        mut read: impl FnMut(&[u8]) -> T,
-    ) -> Result<Vec<T>, redb::Error> {
-        self.table(table)
-            .iter()?
-            .map(|row| Ok(read(row?.0.value())))
-            .collect()
-    }
-
     fn commit(&mut self, changes: Changes, must_survive_a_crash: bool) -> Result<(), redb::Error> {
         // The snapshot would keep the pages that this write frees from being used again.
         self.tables.clear();

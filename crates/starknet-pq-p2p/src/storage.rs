@@ -19,7 +19,6 @@ pub use starknet_pq_ledger_core::{
 };
 use starknet_pq_ledger_core::{Action, Authorization, DIGEST_BYTES, RoleLists};
 
-use crate::authorization_record::{AuthorizationRecord, SignerKeys};
 use crate::block::BlockHeader;
 use crate::chain_proof::ChainProof;
 use crate::hash::{Address, BlockHash, TxHash};
@@ -280,15 +279,6 @@ pub enum WriteOp {
     /// Deletes `block_undo[block_hash]`, in the write that disconnects the block (design §5.3
     /// E5).
     DeleteBlockUndo { block_hash: BlockHash },
-    /// `block_signer_keys[block_hash] = signer_keys`, in the write that connects the block:
-    /// the keys that signed each of its transactions, in block order, as bits under the
-    /// policies in force at the transaction's point in the block (design §8.2).
-    PutBlockSignerKeys {
-        block_hash: BlockHash,
-        signer_keys: Vec<SignerKeys>,
-    },
-    /// Deletes `block_signer_keys[block_hash]`, in the write that disconnects the block.
-    DeleteBlockSignerKeys { block_hash: BlockHash },
     /// `block_releases[block_hash] = releases`, in the write that connects the block: each
     /// delayed transfer its release phase examined, in order, with its hash and local effect
     /// (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4). A local table, not state.
@@ -321,22 +311,9 @@ pub enum WriteOp {
     PutProvenRange { range: ProvenRange },
     /// Deletes `proven_ranges[after]`.
     DeleteProvenRange { after: BlockHash },
-    /// `block_records[block_hash] = records` (design §8.2): one record per transaction of the
-    /// block, in block order.
-    PutBlockRecords {
-        block_hash: BlockHash,
-        records: Vec<AuthorizationRecord>,
-    },
-    /// Deletes `block_records[block_hash]`.
-    DeleteBlockRecords { block_hash: BlockHash },
-    /// `checkpoints[chain_proof.last_height] = chain_proof` (design §8.4): a chain proof that
-    /// is kept. One a height: checkpoints end on the current chain.
-    PutCheckpoint { chain_proof: ChainProof },
-    /// Deletes `checkpoints[last_height]`.
-    DeleteCheckpoint { last_height: Height },
-    /// Stores the node's latest chain proof, in place of the one before (design §8.4).
+    /// Stores the node's chain proof, in place of the one before (design §8.4).
     PutChainProof { chain_proof: ChainProof },
-    /// Deletes the node's latest chain proof, if it holds one.
+    /// Deletes the node's chain proof, if it holds one.
     DeleteChainProof,
     /// Deletes what a node no longer keeps of a block of the current chain that is past a
     /// cut-off of its retention. A row that is not there is skipped. Losing a write of the
@@ -410,7 +387,7 @@ pub struct PruneLeftover {
 impl WriteOp {
     /// Whether this operation requires a persistent store to sync the whole batch.
     /// Only peer scores and the pruning pass can wait for a later sync. A disconnect drops the
-    /// affected ranges, records, checkpoints and chain proof, but proven marks stay with their
+    /// affected ranges and chain proof, but proven marks stay with their
     /// entries (§8.6).
     /// `PutTx` syncs restored signatures because the node has no recovery pass to fetch them
     /// again after a crash.
@@ -426,18 +403,12 @@ impl WriteOp {
             | Self::PutStateRow(_)
             | Self::PutBlockUndo { .. }
             | Self::DeleteBlockUndo { .. }
-            | Self::PutBlockSignerKeys { .. }
-            | Self::DeleteBlockSignerKeys { .. }
             | Self::PutBlockReleases { .. }
             | Self::DeleteBlockReleases { .. }
             | Self::PutTransferStatus { .. }
             | Self::DeleteTransferStatus { .. }
             | Self::PutProvenRange { .. }
             | Self::DeleteProvenRange { .. }
-            | Self::PutBlockRecords { .. }
-            | Self::DeleteBlockRecords { .. }
-            | Self::PutCheckpoint { .. }
-            | Self::DeleteCheckpoint { .. }
             | Self::PutChainProof { .. }
             | Self::DeleteChainProof => true,
             // Losing a pruning write loses nothing: the floors are in it, so the pass runs again.
@@ -604,11 +575,6 @@ pub trait Storage: StateStorage {
     /// The undo record of a block of the current chain; `None` for any other block.
     fn block_undo(&self, block_hash: BlockHash) -> Option<BlockUndo>;
 
-    /// The keys that signed each transaction of a block of the current chain above genesis,
-    /// in block order (design §8.2); `None` for genesis, which holds no transaction, and for
-    /// any other block.
-    fn block_signer_keys(&self, block_hash: BlockHash) -> Option<Vec<SignerKeys>>;
-
     /// Each delayed transfer the release phase of a block of the current chain above genesis
     /// examined, in order, including reschedules. The hash identifies the status row
     /// to delete on disconnect. Returns `None` for genesis and other branches.
@@ -625,17 +591,7 @@ pub trait Storage: StateStorage {
     /// The range of the proven chain that starts after the block `after` (design §8.4).
     fn proven_range(&self, after: BlockHash) -> Option<ProvenRange>;
 
-    /// The records of a block's transactions, in block order (design §8.2); `None` for a block
-    /// the node holds no records of.
-    fn block_records(&self, block_hash: BlockHash) -> Option<Vec<AuthorizationRecord>>;
-
-    /// The checkpoint that ends at height `last_height` (design §8.4).
-    fn checkpoint(&self, last_height: Height) -> Option<ChainProof>;
-
-    /// The heights every checkpoint ends at, increasing.
-    fn checkpoint_heights(&self) -> Vec<Height>;
-
-    /// The node's latest chain proof, if it holds one (design §8.4).
+    /// The node's chain proof, if it holds one (design §8.4).
     fn chain_proof(&self) -> Option<ChainProof>;
 
     /// How far the pruning pass got; the start for a node that never pruned.
@@ -653,8 +609,6 @@ pub struct MemoryStorage {
     tx_bodies: HashMap<TxHash, TxBody>,
     txs: BTreeMap<[u8; 2 * DIGEST_BYTES], StoredAuthorization>,
     proven_ranges: HashMap<BlockHash, ProvenRange>,
-    block_records: HashMap<BlockHash, Vec<AuthorizationRecord>>,
-    checkpoints: BTreeMap<Height, ChainProof>,
     chain_proof: Option<ChainProof>,
     headers: HashMap<BlockHash, StoredHeader>,
     aux_pows: HashMap<BlockHash, AuxPow>,
@@ -669,7 +623,6 @@ pub struct MemoryStorage {
     delayed_transfers: BTreeMap<DelayedTransferKey, DelayedTransfer>,
     next_delayed_sequence_number: u64,
     block_undo: HashMap<BlockHash, BlockUndo>,
-    block_signer_keys: HashMap<BlockHash, Vec<SignerKeys>>,
     block_releases: HashMap<BlockHash, Vec<ReleaseListEntry>>,
     transfer_status: BTreeMap<(TxHash, BlockHash), TransferStatusEntry>,
     peer_scores: HashMap<IpAddr, u8>,
@@ -886,15 +839,6 @@ impl Storage for MemoryStorage {
                 WriteOp::DeleteBlockUndo { block_hash } => {
                     self.block_undo.remove(&block_hash);
                 }
-                WriteOp::PutBlockSignerKeys {
-                    block_hash,
-                    signer_keys,
-                } => {
-                    self.block_signer_keys.insert(block_hash, signer_keys);
-                }
-                WriteOp::DeleteBlockSignerKeys { block_hash } => {
-                    self.block_signer_keys.remove(&block_hash);
-                }
                 WriteOp::PutBlockReleases {
                     block_hash,
                     releases,
@@ -928,22 +872,6 @@ impl Storage for MemoryStorage {
                 }
                 WriteOp::DeleteProvenRange { after } => {
                     self.proven_ranges.remove(&after);
-                }
-                WriteOp::PutBlockRecords {
-                    block_hash,
-                    records,
-                } => {
-                    self.block_records.insert(block_hash, records);
-                }
-                WriteOp::DeleteBlockRecords { block_hash } => {
-                    self.block_records.remove(&block_hash);
-                }
-                WriteOp::PutCheckpoint { chain_proof } => {
-                    self.checkpoints
-                        .insert(chain_proof.last_height, chain_proof);
-                }
-                WriteOp::DeleteCheckpoint { last_height } => {
-                    self.checkpoints.remove(&last_height);
                 }
                 WriteOp::PutChainProof { chain_proof } => {
                     self.chain_proof = Some(chain_proof);
@@ -1068,10 +996,6 @@ impl Storage for MemoryStorage {
         self.block_undo.get(&block_hash).cloned()
     }
 
-    fn block_signer_keys(&self, block_hash: BlockHash) -> Option<Vec<SignerKeys>> {
-        self.block_signer_keys.get(&block_hash).cloned()
-    }
-
     fn block_releases(&self, block_hash: BlockHash) -> Option<Vec<ReleaseListEntry>> {
         self.block_releases.get(&block_hash).cloned()
     }
@@ -1092,18 +1016,6 @@ impl Storage for MemoryStorage {
 
     fn proven_range(&self, after: BlockHash) -> Option<ProvenRange> {
         self.proven_ranges.get(&after).copied()
-    }
-
-    fn block_records(&self, block_hash: BlockHash) -> Option<Vec<AuthorizationRecord>> {
-        self.block_records.get(&block_hash).cloned()
-    }
-
-    fn checkpoint(&self, last_height: Height) -> Option<ChainProof> {
-        self.checkpoints.get(&last_height).cloned()
-    }
-
-    fn checkpoint_heights(&self) -> Vec<Height> {
-        self.checkpoints.keys().copied().collect()
     }
 
     fn chain_proof(&self) -> Option<ChainProof> {

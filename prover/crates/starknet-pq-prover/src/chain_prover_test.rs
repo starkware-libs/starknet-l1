@@ -11,7 +11,6 @@ use starknet_pq_devnet::chain_params::{ChainParams, DEFAULT_FEE_PARAMS, DEVNET_P
 use starknet_pq_net::service::{NodeHandle, ServiceConfig, start};
 use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::hash::BlockHash;
-use starknet_pq_p2p::interval_size::IntervalSize;
 use starknet_pq_p2p::node::{Node, ProvenEndProof, ProvenHead};
 use starknet_pq_p2p::proven_range::ProvenRange;
 use starknet_pq_p2p::storage::{MemoryStorage, Storage, WriteOp};
@@ -58,6 +57,7 @@ fn range(after: BlockHash, byte: u8, height: u64) -> WriteOp {
             after,
             last: block(byte),
             last_height: Height(height),
+            num_txs: 0,
             num_entries: 1,
             digest: ProofOutput([byte; 32]),
         },
@@ -156,7 +156,7 @@ async fn test_a_proof_the_node_holds_at_its_proven_end_replaces_the_window() {
 
 #[tokio::test]
 async fn test_a_proof_the_window_holds_at_the_proven_end_is_used_without_the_node_s() {
-    // The node's proven chain ends at a range with no chain proof and no checkpoint at its
+    // The node's proven chain ends at a range with no chain proof at its
     // end, as after a reorg; the window holds the proof there, and one of a range above it.
     let prover = prover_on(|genesis| vec![range(genesis, 5, 5)]).await;
     let end = (block(5), Height(5));
@@ -197,15 +197,15 @@ async fn test_a_proof_of_another_format_at_the_proven_end_stops_the_prover() {
 }
 
 #[tokio::test]
-async fn test_with_no_proof_at_the_proven_end_the_node_goes_back_to_its_last_checkpoint() {
-    // A checkpoint at height 3 and a range past it to height 5, with no chain proof at its
-    // end: what a reorg leaves, or a start after one.
-    let checkpoint = chain_proof(FORMAT.tag(), 3, 3);
-    let stored = checkpoint.clone();
+async fn test_with_no_proof_at_the_proven_end_the_node_goes_back_to_the_proof_it_holds() {
+    // The chain proof at height 3 and a range past it to height 5: what a node holds that took
+    // the range under a proof that ends past it, and lost that proof with its peer.
+    let held_proof = chain_proof(FORMAT.tag(), 3, 3);
+    let stored = held_proof.clone();
     let prover = prover_on(move |genesis| {
         vec![
             range(genesis, 3, 3),
-            WriteOp::PutCheckpoint {
+            WriteOp::PutChainProof {
                 chain_proof: stored,
             },
             range(block(3), 5, 5),
@@ -217,11 +217,6 @@ async fn test_with_no_proof_at_the_proven_end_the_node_goes_back_to_its_last_che
         ProvenHead {
             end: block(5),
             end_height: Height(5),
-            since_checkpoint: IntervalSize {
-                num_ranges: 1,
-                num_records: 0,
-                num_entries: 1,
-            },
         }
     );
 
@@ -235,16 +230,15 @@ async fn test_with_no_proof_at_the_proven_end_the_node_goes_back_to_its_last_che
             .await,
         Ok(false)
     );
-    // The node's proven chain ends at its checkpoint now.
+    // The node's proven chain ends at its chain proof now.
     assert_eq!(
         proven_head(&prover.handle).await,
         ProvenHead {
             end: block(3),
             end_height: Height(3),
-            since_checkpoint: IntervalSize::EMPTY,
         }
     );
-    // At the next look the prover reads the checkpoint's proof, and folds on from it.
+    // At the next look the prover reads that proof, and folds on from it.
     assert_eq!(
         prover
             .holds_chain_proof_at(&mut work, (block(3), Height(3)))
@@ -252,7 +246,7 @@ async fn test_with_no_proof_at_the_proven_end_the_node_goes_back_to_its_last_che
         Ok(true)
     );
     assert_eq!(work.chain_proofs.heights().count(), 1);
-    assert_eq!(work.chain_proofs.latest(), Some(&held(&checkpoint)));
+    assert_eq!(work.chain_proofs.latest(), Some(&held(&held_proof)));
 }
 
 #[tokio::test]
@@ -262,7 +256,7 @@ async fn test_under_a_proof_ahead_the_prover_gives_up_its_ranges_and_waits_witho
     let prover = prover_on(|genesis| {
         vec![
             range(genesis, 3, 3),
-            WriteOp::PutCheckpoint {
+            WriteOp::PutChainProof {
                 chain_proof: chain_proof(FORMAT.tag(), 3, 3),
             },
             range(block(3), 5, 5),
@@ -284,17 +278,12 @@ async fn test_under_a_proof_ahead_the_prover_gives_up_its_ranges_and_waits_witho
     assert!(work.open.is_none());
     assert!(work.waits_for_proof_ahead);
     assert_eq!(work.chain_proofs.latest(), None);
-    // The range past the checkpoint stays: the node's peers prove it, not this prover.
+    // The range past the chain proof stays: the node's peers prove it, not this prover.
     assert_eq!(
         proven_head(&prover.handle).await,
         ProvenHead {
             end: block(5),
             end_height: Height(5),
-            since_checkpoint: IntervalSize {
-                num_ranges: 1,
-                num_records: 0,
-                num_entries: 1,
-            },
         }
     );
 
@@ -311,7 +300,7 @@ async fn test_under_a_proof_ahead_the_prover_gives_up_its_ranges_and_waits_witho
 }
 
 #[tokio::test]
-async fn test_with_no_proof_and_no_checkpoint_the_node_goes_back_to_genesis() {
+async fn test_with_no_proof_the_node_goes_back_to_genesis() {
     let prover = prover_on(|genesis| vec![range(genesis, 5, 5)]).await;
     let genesis = PARAMS.genesis_header(Vec::new()).hash();
     let mut work = Work::default();
@@ -326,7 +315,6 @@ async fn test_with_no_proof_and_no_checkpoint_the_node_goes_back_to_genesis() {
         ProvenHead {
             end: genesis,
             end_height: Height::GENESIS,
-            since_checkpoint: IntervalSize::EMPTY,
         }
     );
     assert_eq!(

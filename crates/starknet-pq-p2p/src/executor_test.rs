@@ -1,13 +1,12 @@
 use proptest::prelude::*;
 use starknet_pq_ledger_core::{
-    AccountPolicy, AccountPolicyState, Action, BLOCK_GAS_LIMIT, BoundedVec, CancelCount, ChainId,
-    Delay, Digest, FeeParams, GasPrice, Height, LogicalKey, PreparationError, SignaturePosition,
-    SignerError, TransactionVersion, Triplet, TxBody, TxBodyError, num_new_recipients,
+    AccountPolicy, AccountPolicyState, Action, BLOCK_GAS_LIMIT, CancelCount, ChainId, Delay,
+    Digest, FeeParams, GasPrice, Height, PreparationError, SignaturePosition, SignerError,
+    TransactionVersion, TxBody, TxBodyError, num_new_recipients,
 };
 use std::collections::HashMap;
 
 use super::*;
-use crate::authorization_record::{KeyBits, SignerKeys};
 use crate::block::test_support::header;
 use crate::config::test_support::delay_params;
 use crate::hash::{BlockHash, TxHash};
@@ -229,25 +228,14 @@ fn apply_moves_amounts_and_credits_all_fees_and_the_reward() {
     let gas = gas_creating(0);
     let header = block(9, gas);
     let ops = apply(&mut executor, &storage, &header, &[tx]).unwrap();
-    // Three account rows, the undo record, the keys that signed (the one key of the sender's
-    // initial policy), and the list of releases: none, the queue is empty. The sender gets
-    // no policy row.
-    assert_eq!(ops.len(), 6);
+    // Three account rows, the undo record, and the list of releases: none, the queue is
+    // empty. The sender gets no policy row.
+    assert_eq!(ops.len(), 5);
     assert_eq!(
-        ops[5],
+        ops[4],
         WriteOp::PutBlockReleases {
             block_hash: header.hash(),
             releases: Vec::new(),
-        }
-    );
-    assert_eq!(
-        ops[4],
-        WriteOp::PutBlockSignerKeys {
-            block_hash: header.hash(),
-            signer_keys: vec![SignerKeys {
-                owner_keys: KeyBits::from_bits(0b1).unwrap(),
-                custody_keys: KeyBits::NONE,
-            }],
         }
     );
     assert_eq!(
@@ -279,61 +267,6 @@ fn apply_moves_amounts_and_credits_all_fees_and_the_reward() {
     // The table agrees with the cache.
     assert_eq!(*storage.account(address(1)).balance, FUNDS - 100 - 2 * gas);
     assert_eq!(*storage.account(address(9)).balance, REWARD + 2 * gas);
-}
-
-#[test]
-fn test_apply_records_a_bit_for_each_of_several_keys_that_signed() {
-    // Account 1 has a policy of four keys, any two of which sign a transfer.
-    let mut keys = [key(1), key(2), key(3), key(4)];
-    keys.sort();
-    let logical_keys = keys
-        .iter()
-        .map(|key| LogicalKey::new(key.clone(), None).unwrap())
-        .collect();
-    let two_of_four = Triplet::new(false, 2, Delay::Zero).unwrap();
-    let policy = AccountPolicy::new(
-        BoundedVec::new(logical_keys).unwrap(),
-        BoundedVec::new(vec![two_of_four]).unwrap(),
-        BoundedVec::new(vec![two_of_four]).unwrap(),
-        None,
-        BoundedVec::new(vec![]).unwrap(),
-        Some(1),
-        None,
-    )
-    .unwrap();
-    let mut storage = funded(&[(1, FUNDS)]);
-    storage.write(vec![WriteOp::PutStateRow(StateRow::AccountPolicyState(
-        address(1),
-        Some(configured(policy)),
-    ))]);
-    let mut executor = Executor::new(16);
-    // The second and the fourth key of the policy sign.
-    let tx = Tx {
-        body: body(1, 0, 2, 2, 100),
-        signers: Signers::new(
-            BoundedVec::new(vec![keys[1].clone(), keys[3].clone()]).unwrap(),
-            BoundedVec::new(vec![]).unwrap(),
-        )
-        .unwrap(),
-    };
-    let mut header = block(9, 0);
-    let Err(StateFailure::GasMismatch { found, .. }) =
-        apply(&mut executor, &storage, &header, std::slice::from_ref(&tx))
-    else {
-        panic!("a block that names no gas is refused with the gas it uses");
-    };
-    header.gas_used = found;
-    let ops = apply(&mut executor, &storage, &header, &[tx]).unwrap();
-    assert_eq!(
-        ops[ops.len() - 2],
-        WriteOp::PutBlockSignerKeys {
-            block_hash: header.hash(),
-            signer_keys: vec![SignerKeys {
-                owner_keys: KeyBits::from_bits(0b1010).unwrap(),
-                custody_keys: KeyBits::NONE,
-            }],
-        }
-    );
 }
 
 #[test]
@@ -882,22 +815,12 @@ fn apply_and_revert_need_the_execution_state_and_no_node_storage() {
             releases: Vec::new(),
         })
     );
-    assert_eq!(
-        ops.pop(),
-        Some(WriteOp::PutBlockSignerKeys {
-            block_hash: header.hash(),
-            signer_keys: vec![SignerKeys {
-                owner_keys: KeyBits::from_bits(0b1).unwrap(),
-                custody_keys: KeyBits::NONE,
-            }],
-        })
-    );
     let Some(WriteOp::PutBlockUndo { block_hash, undo }) = ops.pop() else {
-        panic!("the write before an applied block's signer keys is its undo record");
+        panic!("the write before an applied block's releases is its undo record");
     };
     assert_eq!(block_hash, header.hash());
     // Reverting takes the record and reads nothing: its writes are the record's rows, then
-    // the deletion of the record, of the block's signer keys and of its list of releases.
+    // the deletion of the record and of the block's list of releases.
     let mut expected: Vec<WriteOp> = undo
         .rows_before
         .iter()
@@ -905,7 +828,6 @@ fn apply_and_revert_need_the_execution_state_and_no_node_storage() {
         .map(WriteOp::PutStateRow)
         .collect();
     expected.push(WriteOp::DeleteBlockUndo { block_hash });
-    expected.push(WriteOp::DeleteBlockSignerKeys { block_hash });
     expected.push(WriteOp::DeleteBlockReleases { block_hash });
     // The block's one transaction has no entry in the status index: deleting it deletes
     // nothing, and the executor need not know.
@@ -938,8 +860,8 @@ fn the_undo_record_holds_a_row_once_however_many_times_the_block_wrote_it() {
         StateRow::Account(address(9), AccountRecord::default()),
     ];
     rows_before.sort_by_key(StateRow::key);
-    // Three state rows, the undo record, the keys that signed and the list of releases.
-    assert_eq!(ops.len(), 6);
+    // Three state rows, the undo record and the list of releases.
+    assert_eq!(ops.len(), 5);
     assert_eq!(
         ops[3],
         WriteOp::PutBlockUndo {
@@ -1125,8 +1047,7 @@ proptest::proptest! {
                 prop_assert_eq!(&generated_views(&executor, &storage), &generated_rows(&storage));
                 continue;
             };
-            // The last writes are the list of releases, none on an empty queue, and the keys
-            // that signed: each generated sender's one key.
+            // The last write is the list of releases: none on an empty queue.
             prop_assert_eq!(
                 ops.pop(),
                 Some(WriteOp::PutBlockReleases {
@@ -1134,21 +1055,8 @@ proptest::proptest! {
                     releases: Vec::new(),
                 })
             );
-            prop_assert_eq!(
-                ops.pop(),
-                Some(WriteOp::PutBlockSignerKeys {
-                    block_hash: header.hash(),
-                    signer_keys: vec![
-                        SignerKeys {
-                            owner_keys: KeyBits::from_bits(0b1).unwrap(),
-                            custody_keys: KeyBits::NONE,
-                        };
-                        txs.len()
-                    ],
-                })
-            );
             let Some(WriteOp::PutBlockUndo { block_hash, undo }) = ops.last().cloned() else {
-                panic!("the write before an applied block's signer keys is its undo record");
+                panic!("the write before an applied block's releases is its undo record");
             };
             prop_assert_eq!(block_hash, header.hash());
             let written: Vec<StateRow> = ops[..ops.len() - 1]
@@ -1246,7 +1154,6 @@ fn revert_writes_back_the_rows_of_every_state_table() {
     );
     let mut expected: Vec<WriteOp> = rows_before.into_iter().map(WriteOp::PutStateRow).collect();
     expected.push(WriteOp::DeleteBlockUndo { block_hash });
-    expected.push(WriteOp::DeleteBlockSignerKeys { block_hash });
     expected.push(WriteOp::DeleteBlockReleases { block_hash });
     expected.push(WriteOp::DeleteTransferStatus {
         tx_hash: delayed_hash,

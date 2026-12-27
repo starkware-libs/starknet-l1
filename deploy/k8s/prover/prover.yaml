@@ -2,7 +2,8 @@
 # proving workers prove ranges of it, folds each range's proof onto one chain proof, and serves
 # the result to the nodes that ask. A StatefulSet, so it keeps its name, by which its workers
 # dial it, and its volume, which holds its chain and its proven chain across restarts. Nothing
-# depends on it: without it the nodes verify every signature, as they do past the last proof.
+# depends on it: without it the nodes verify every signature, as they do past the
+# chain proof's end.
 apiVersion: v1
 kind: Service
 metadata:
@@ -81,8 +82,9 @@ spec:
           resources:
             # The prover proves nothing itself: it is a node that verifies each proof its
             # workers send, about half a second each on an n2 machine and 1.2 to 1.9 seconds on
-            # shared e2 cores, and holds in memory the chain proofs of the last REORG_DEPTH
-            # blocks, 1.2 MB each: at most about 115 MiB for 100. Expect it to use 400 to 700 MiB
+            # shared e2 cores, and holds in memory the chain proofs that end in the last
+            # REORG_DEPTH blocks, 1.2 MB each. None ends in the last RANGE_DEPTH, so at most
+            # about 115 MiB at the defaults, for the 100 blocks between. Expect it to use 400 to 700 MiB
             # and a few millicores between proofs.
             requests:
               cpu: "1"

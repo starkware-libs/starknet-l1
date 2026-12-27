@@ -1,7 +1,7 @@
 //! The reply to `GetRangeDigests` (design §8.5): the digest of each range of the proven chain
-//! from the asker's end to the replier's next checkpoint or its latest chain proof, and that
-//! proof. With it a node verifies a proof that ends further than one reply of ranges reaches,
-//! before it takes any of them.
+//! from the asker's end to the end of the replier's chain proof, and that proof. With it a node
+//! verifies a proof that ends further than one reply of ranges reaches, before it takes any of
+//! them.
 
 use core::fmt;
 
@@ -11,8 +11,8 @@ use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
 
 /// Most digests in one reply, one per range: 32 MiB of them. A node asks for the ranges
 /// under a proof only once it holds every digest up to the proof, so this is also the most
-/// ranges that may lie between the end of a node's proven chain and the next proof a peer
-/// holds for the node to extend that chain from the peer. Provisional (design §8.11).
+/// ranges that may lie between the end of a node's proven chain and the end of a peer's
+/// chain proof for the node to extend that chain from the peer. Provisional (design §8.11).
 pub const MAX_RANGE_DIGESTS_PER_REPLY: usize = 1 << 20;
 
 /// Why digests and a proof do not make a listing.
@@ -102,8 +102,8 @@ pub enum RangeDigestsReply {
     /// there on its current chain, no proof that ends past it, or more ranges up to that proof
     /// than one reply holds digests.
     Nothing,
-    /// The digest of each range from the block asked from to the replier's next checkpoint, or
-    /// to its latest chain proof if no checkpoint lies ahead, and that proof.
+    /// The digest of each range from the block asked from to the end of the replier's
+    /// chain proof, and that proof.
     Digests(DigestListing),
 }
 

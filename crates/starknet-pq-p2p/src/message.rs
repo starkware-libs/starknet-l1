@@ -5,9 +5,7 @@
 
 use crate::block::{BlockHeader, HeaderWithAuxPow, MAX_TXS_PER_BLOCK_WIRE, RelayedBlock};
 use crate::hash::{BlockHash, TxHash};
-use crate::proven_ranges_reply::{
-    MAX_PROVEN_RANGES_PER_REPLY, MAX_RECORDS_PER_REPLY, ProvenRangesReply,
-};
+use crate::proven_ranges_reply::{MAX_PROVEN_RANGES_PER_REPLY, ProvenRangesReply};
 use crate::range_digests_reply::{MAX_RANGE_DIGESTS_PER_REPLY, RangeDigestsReply};
 use crate::transaction::{MAX_TX_BODY_BYTES, Transaction, TxBody};
 use crate::tx_list_entry::TxListEntry;
@@ -261,8 +259,8 @@ pub enum Message {
     /// [`MAX_TX_HASHES_PER_REQUEST`] hashes.
     GetBodies(Vec<TxHash>),
     Bodies(BodiesReply),
-    /// The ranges of the replier's proven chain that start after this block, up to its next
-    /// checkpoint or its latest chain proof, with that proof (design §8.5).
+    /// The ranges of the replier's proven chain that start after this block, up to the
+    /// end of its chain proof, with that proof (design §8.5).
     GetProvenRanges(BlockHash),
     ProvenRanges(ProvenRangesReply),
     /// The copies of these transactions signed by the keys each entry names, as a block lists
@@ -271,7 +269,7 @@ pub enum Message {
     /// [`MAX_TX_HASHES_PER_REQUEST`] entries.
     GetListedTxs(Vec<TxListEntry>),
     /// The digest of each range of the replier's proven chain that starts after this block, up
-    /// to its next checkpoint or its latest chain proof, with that proof (design §8.5): for a
+    /// to the end of its chain proof, with that proof (design §8.5): for a
     /// node whose `ProvenRanges` reply came without a proof.
     GetRangeDigests(BlockHash),
     RangeDigests(RangeDigestsReply),
@@ -542,17 +540,10 @@ pub const MAX_BLOCK_ANNOUNCE_BYTES: usize = 1
 pub const MAX_BODIES_REPLY_BYTES: usize =
     1 + 4 + MAX_TX_HASHES_PER_REQUEST * MAX_TX_BODY_BYTES + 4 + MAX_TX_HASHES_PER_REQUEST * 32;
 
-/// Longest encoded `ProvenRanges` reply, in bytes: every range with its hash and its count,
-/// every record at its five bytes, the byte that says a proof follows, and a proof at the most
-/// bytes.
-pub const MAX_PROVEN_RANGES_REPLY_BYTES: usize = 1
-    + 4
-    + MAX_PROVEN_RANGES_PER_REPLY * (32 + 4)
-    + MAX_RECORDS_PER_REPLY * 5
-    + 1
-    + 1
-    + 4
-    + MAX_AUTHORIZATION_PROOF_BYTES;
+/// Longest encoded `ProvenRanges` reply, in bytes: every range's hash, the byte that says a
+/// proof follows, and a proof at the most bytes.
+pub const MAX_PROVEN_RANGES_REPLY_BYTES: usize =
+    1 + 4 + MAX_PROVEN_RANGES_PER_REPLY * 32 + 1 + 1 + 4 + MAX_AUTHORIZATION_PROOF_BYTES;
 
 /// Longest encoded `RangeDigests` reply, in bytes: every digest, and a proof at the most
 /// bytes; about 34 MB.

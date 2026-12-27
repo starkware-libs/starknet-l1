@@ -15,7 +15,6 @@ use tracing::subscriber::with_default;
 use tracing::{Event, Level, Subscriber, span};
 
 use super::*;
-use crate::authorization_record::{AuthorizationRecord, KeyBits, SignerKeys};
 use crate::block::test_support::{
     aux_pow, aux_pow_with_extra_nonce, header, relayed, with_aux_pow,
 };
@@ -3787,9 +3786,6 @@ impl Storage for CountingStorage {
     fn block_undo(&self, block_hash: BlockHash) -> Option<BlockUndo> {
         self.inner.block_undo(block_hash)
     }
-    fn block_signer_keys(&self, block_hash: BlockHash) -> Option<Vec<SignerKeys>> {
-        self.inner.block_signer_keys(block_hash)
-    }
     fn block_releases(&self, block_hash: BlockHash) -> Option<Vec<ReleaseListEntry>> {
         self.inner.block_releases(block_hash)
     }
@@ -3801,15 +3797,6 @@ impl Storage for CountingStorage {
     }
     fn proven_range(&self, after: BlockHash) -> Option<ProvenRange> {
         self.inner.proven_range(after)
-    }
-    fn block_records(&self, block_hash: BlockHash) -> Option<Vec<AuthorizationRecord>> {
-        self.inner.block_records(block_hash)
-    }
-    fn checkpoint(&self, last_height: Height) -> Option<ChainProof> {
-        self.inner.checkpoint(last_height)
-    }
-    fn checkpoint_heights(&self) -> Vec<Height> {
-        self.inner.checkpoint_heights()
     }
     fn chain_proof(&self) -> Option<ChainProof> {
         self.inner.chain_proof()
@@ -5710,7 +5697,7 @@ pub(super) fn backup_key_config() -> NodeConfig {
 
 /// The first key of accounts 1 and 3 on [`node_with_a_backup_key`], of a scheme that
 /// [`SECOND_UPGRADE`] flags as unsafe.
-fn first_key() -> SigningKey {
+pub(super) fn first_key() -> SigningKey {
     SigningKey::slh_dsa_sha2_128f(&[1; 48])
 }
 
@@ -10951,17 +10938,8 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
         vec![delayed.tx_hash(FAKE_NETWORK)]
     );
     let requested_at = request_block.header.timestamp;
-    let request_block_hash = announce_as_head(&mut node, peer, request_block);
+    announce_as_head(&mut node, peer, request_block);
     assert_eq!(node.metrics().state_invalid_blocks, 0);
-    // The block keeps the keys that signed it: the first of the account's and of the
-    // guardian's.
-    assert_eq!(
-        node.storage.block_signer_keys(request_block_hash),
-        Some(vec![SignerKeys {
-            owner_keys: KeyBits::from_bits(1).unwrap(),
-            custody_keys: KeyBits::from_bits(1).unwrap(),
-        }])
-    );
     let owner_balance = *node.account(owner_address).balance;
     for transfer in transfers.as_slice() {
         assert_eq!(*node.account(transfer.recipient).balance, 0);

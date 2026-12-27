@@ -11,7 +11,6 @@ use starknet_pq_ledger_core::{
     AccountPolicyState, AccountRecord, Amount, DELAYED_TRANSFER_KEY_BYTES, DelayedTransfer,
     DelayedTransferKey, MAX_LOGICAL_KEYS, Nonce, WatcherState, decode_exact,
 };
-use starknet_pq_p2p::authorization_record::{AuthorizationRecord, SignerKeys};
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::hash::{Address, BlockHash};
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
@@ -175,33 +174,6 @@ pub fn encode_tx_list(tx_list: &[TxListEntry]) -> Vec<u8> {
 pub fn decode_tx_list(reader: &mut Reader<'_>) -> Result<Vec<TxListEntry>, DecodeError> {
     // The row was written by this process from a validated block: the input bounds the count.
     decode_list(reader, "block transaction list", usize::MAX)
-}
-
-/// A `block_records` row: a `u32` count, then each record of the block, in block order.
-pub fn encode_block_records(records: &[AuthorizationRecord]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(4 + records.len() * 5);
-    encode_list(records, &mut out);
-    out
-}
-
-pub fn decode_block_records(
-    reader: &mut Reader<'_>,
-) -> Result<Vec<AuthorizationRecord>, DecodeError> {
-    // The row was written by this process for a validated block: the input bounds the count.
-    decode_list(reader, "block records", usize::MAX)
-}
-
-/// A `block_signer_keys` row: a `u32` count, then the keys that signed each transaction of
-/// the block, in block order, four bytes each.
-pub fn encode_block_signer_keys(signer_keys: &[SignerKeys]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(4 + signer_keys.len() * 4);
-    encode_list(signer_keys, &mut out);
-    out
-}
-
-pub fn decode_block_signer_keys(reader: &mut Reader<'_>) -> Result<Vec<SignerKeys>, DecodeError> {
-    // The row was written by this process for a block it executed: the input bounds the count.
-    decode_list(reader, "block signer keys", usize::MAX)
 }
 
 /// A u32 count followed by the hash and local effect of each transfer examined in order.

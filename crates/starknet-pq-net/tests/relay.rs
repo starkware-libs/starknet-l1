@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_authorization_proof::{ProofBytes, ProofOutput, TaggedAuthorizationEntry};
 use starknet_pq_ledger_core::{
-    GasAmount, GasPrice, RoleLists, SigningKey, TransactionVersion, TripletIndex,
+    GasAmount, GasPrice, RoleLists, SignatureScheme, SigningKey, TransactionVersion, TripletIndex,
     inclusion_gas::{self, InclusionGasContext},
 };
 use starknet_pq_net::framing::{read_message, write_message};
@@ -33,13 +33,12 @@ use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::candidate_book::CandidateCap;
 use starknet_pq_p2p::config::{NodeConfig, ProducerConfig};
 use starknet_pq_p2p::hash::{Address, BlockHash, Digest};
-use starknet_pq_p2p::interval_size::IntervalSize;
 use starknet_pq_p2p::message::{Channel, Handshake, MAX_TX_HASHES_PER_REQUEST, Message, TxsReply};
 use starknet_pq_p2p::node::{
     AuxProofRefusal, CandidateRefusal, ExtendProvenChainError, Node, PolicyStateAtHead,
     ProvenEndProof, ProvenHead, Refusal, SubmitOutcome,
 };
-use starknet_pq_p2p::proven_ranges_reply::{ListedRange, RangeListing};
+use starknet_pq_p2p::proven_ranges_reply::RangeListing;
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::rules::FixedTargetRules;
 use starknet_pq_p2p::storage::{AccountRecord, MemoryStorage, Storage, WriteOp};
@@ -716,6 +715,10 @@ impl ProofVerifier for RefusingVerifier {
         None
     }
 
+    fn proves_scheme(&self, _scheme: SignatureScheme) -> bool {
+        false
+    }
+
     fn fold_output(&self, chain_output: &ProofOutput, _range_digest: &ProofOutput) -> ProofOutput {
         *chain_output
     }
@@ -725,7 +728,7 @@ impl ProofVerifier for RefusingVerifier {
     }
 }
 
-/// A prover's entry points on the handle (design §8.4): the proven chain's end, the latest
+/// A prover's entry points on the handle (design §8.4): the proven chain's end, the
 /// chain proof, and a listing, which reaches the node's own check once it has a verifier.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_listing_given_to_the_handle_is_the_node_s_to_check_once_it_has_a_verifier() {
@@ -734,7 +737,6 @@ async fn a_listing_given_to_the_handle_is_the_node_s_to_check_once_it_has_a_veri
     let at_genesis = ProvenHead {
         end: genesis_hash,
         end_height: Height(0),
-        since_checkpoint: IntervalSize::EMPTY,
     };
     assert_eq!(node.proven_head().await.unwrap(), at_genesis);
     assert_eq!(node.chain_proof().await.unwrap(), None);
@@ -742,10 +744,7 @@ async fn a_listing_given_to_the_handle_is_the_node_s_to_check_once_it_has_a_veri
     let unknown_block = BlockHash::from([9; 32]);
     let listing = |format: u8| {
         RangeListing::new(
-            vec![ListedRange {
-                last: unknown_block,
-                records: vec![],
-            }],
+            vec![unknown_block],
             format,
             ProofBytes::new(vec![1; 8]).unwrap(),
         )
@@ -790,7 +789,7 @@ async fn a_listing_given_to_the_handle_is_the_node_s_to_check_once_it_has_a_veri
         ProvenEndProof::NotHeld
     );
     assert_eq!(
-        node.rewind_proven_chain_to_last_checkpoint().await.unwrap(),
+        node.rewind_proven_chain_to_held_proof().await.unwrap(),
         at_genesis
     );
 }
@@ -810,6 +809,10 @@ impl ProofVerifier for GatedVerifier {
 
     fn range_digest(&self, _entries: &[TaggedAuthorizationEntry]) -> Option<ProofOutput> {
         Some(ProofOutput([7; 32]))
+    }
+
+    fn proves_scheme(&self, _scheme: SignatureScheme) -> bool {
+        true
     }
 
     fn fold_output(&self, _chain_output: &ProofOutput, range_digest: &ProofOutput) -> ProofOutput {
@@ -843,15 +846,8 @@ async fn the_service_goes_on_while_a_proof_is_verified_and_the_listing_s_result_
     }))
     .await
     .unwrap();
-    let listing = RangeListing::new(
-        vec![ListedRange {
-            last: block_hash,
-            records: vec![],
-        }],
-        9,
-        ProofBytes::new(vec![1; 8]).unwrap(),
-    )
-    .unwrap();
+    let listing =
+        RangeListing::new(vec![block_hash], 9, ProofBytes::new(vec![1; 8]).unwrap()).unwrap();
 
     for (verifies, result, proven_end) in [
         (

@@ -34,16 +34,11 @@ pub(crate) const DELAYED_META: &str = "delayed_meta";
 pub(crate) const BLOCK_UNDO: &str = "block_undo";
 /// IP address, as text → its bad points, one byte.
 pub(crate) const PEER_SCORES: &str = "peer_scores";
-/// The rows under [`HEAD_KEY`], [`LATEST_CHAIN_PROOF_KEY`], [`NETWORK_PARAMS_KEY`],
+/// The rows under [`HEAD_KEY`], [`CHAIN_PROOF_KEY`], [`NETWORK_PARAMS_KEY`],
 /// [`PRUNE_FLOORS_KEY`], [`PRUNE_LEFTOVER_KEY`] and [`FORMAT_VERSION_KEY`].
 pub(crate) const CHAIN_META: &str = "chain_meta";
 /// `after` → the encoded range of the proven chain that starts after that block (design §8.4).
 pub(crate) const PROVEN_RANGES: &str = "proven_ranges";
-/// Block hash → the records of the block's transactions, in block order (design §8.2).
-pub(crate) const BLOCK_RECORDS: &str = "block_records";
-/// Block hash → the keys that signed each of the block's transactions
-/// (`table_rows::encode_block_signer_keys`), for a block of the current chain above genesis.
-pub(crate) const BLOCK_SIGNER_KEYS: &str = "block_signer_keys";
 /// Block hash → each row the block's release phase examined, with its hash and local effect
 /// (`table_rows::encode_block_releases`), for every block of the current chain above genesis. A local
 /// table, not state.
@@ -53,11 +48,9 @@ pub(crate) const BLOCK_RELEASES: &str = "block_releases";
 /// encodes, for every transfer that waits a block of the current chain requested or examined. The
 /// status index (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4): a local table, not state.
 pub(crate) const TRANSFER_STATUS: &str = "transfer_status";
-/// The height a checkpoint ends at (`u64`, big-endian) → the encoded chain proof (design §8.4).
-pub(crate) const CHECKPOINTS: &str = "checkpoints";
 
 /// Every table.
-pub(crate) const TABLES: [&str; 21] = [
+pub(crate) const TABLES: [&str; 18] = [
     TX_BODIES,
     TXS,
     HEADERS,
@@ -74,19 +67,16 @@ pub(crate) const TABLES: [&str; 21] = [
     PEER_SCORES,
     CHAIN_META,
     PROVEN_RANGES,
-    BLOCK_RECORDS,
-    BLOCK_SIGNER_KEYS,
     BLOCK_RELEASES,
     TRANSFER_STATUS,
-    CHECKPOINTS,
 ];
 
 /// The `delayed_meta` row of the sequence number that the next transfer put in the queue takes.
 pub(crate) const NEXT_SEQUENCE_NUMBER_KEY: &str = "next_sequence_number";
 pub(crate) const HEAD_KEY: &str = "head";
-/// The `chain_meta` row of the node's latest chain proof (design §8.4); absent while it holds
+/// The `chain_meta` row of the node's chain proof (design §8.4); absent while it holds
 /// none.
-pub(crate) const LATEST_CHAIN_PROOF_KEY: &str = "latest_chain_proof";
+pub(crate) const CHAIN_PROOF_KEY: &str = "chain_proof";
 pub(crate) const NETWORK_PARAMS_KEY: &str = "network_params";
 /// The `chain_meta` row of how far the pruning pass got (`table_rows::encode_prune_floors`);
 /// absent until a pass writes it, which reads as the start.

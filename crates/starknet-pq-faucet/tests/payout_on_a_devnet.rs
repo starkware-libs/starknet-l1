@@ -65,7 +65,6 @@ fn producer_config() -> DevnetConfig {
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
-        checkpoint_cap: None,
         retention: Retention::unpruned(),
         prune_batch_txs: PruneBatchTxs::DEFAULT,
     }

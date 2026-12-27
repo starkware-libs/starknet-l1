@@ -173,7 +173,7 @@ pub enum DisconnectReason {
     /// (design §3.7).
     SyncRequestTimedOut,
     /// A `ProvenRanges` or `RangeDigests` reply the node asked for that does not hold: its
-    /// ranges, records, digests or proof are not those of the node's own blocks (design §8.5
+    /// ranges, digests or proof are not those of the node's own blocks (design §8.5
     /// step 6).
     InvalidProvenRanges(ExtendProvenChainError),
     /// A `Headers` reply whose first header has an unknown parent or whose headers do not

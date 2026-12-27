@@ -3,11 +3,10 @@ use std::ffi::OsString;
 use starknet_pq_devnet::chain_params::{ChainParams, DEVNET_PARAMS};
 use starknet_pq_devnet::cli::{CliError, default_config};
 use starknet_pq_devnet::testnet_preset::NetworkChoice;
-use starknet_pq_p2p::checkpoint_cap::CheckpointCap;
 use starknet_pq_p2p::units::ChainId;
 use starknet_pq_proof_verifier::ProofFormat;
 
-use crate::chain_prover::{DEFAULT_RANGES_IN_FLIGHT, DEFAULT_REORG_DEPTH};
+use crate::chain_prover::DEFAULT_RANGES_IN_FLIGHT;
 use crate::cli::{ProverCliError, ProverCommand, parse_args};
 use crate::prover_process::ProveConfig;
 use crate::range_policy::RangePolicy;
@@ -109,7 +108,7 @@ fn default_prove_config() -> ProveConfig {
         policy: RangePolicy::DEFAULT,
         workers_listen: "127.0.0.1:9100".parse().unwrap(),
         max_ranges_in_flight: DEFAULT_RANGES_IN_FLIGHT,
-        reorg_depth: DEFAULT_REORG_DEPTH,
+        reorg_depth: 460,
         devnet,
     }
 }
@@ -161,6 +160,29 @@ fn test_a_prover_takes_its_own_flags_and_gives_the_rest_to_its_node() {
         Ok(ProverCommand::Prove(Box::new(expected)))
     );
     assert_eq!(parse(&["prove", "--help"]), Ok(ProverCommand::Help));
+}
+
+#[test]
+fn the_reorg_depth_follows_the_range_depth_unless_set() {
+    let mut expected = default_prove_config();
+    expected.policy.depth = 1_440;
+    expected.reorg_depth = 1_540;
+    let args = [
+        "prove",
+        "--workers-listen",
+        "127.0.0.1:9100",
+        "--range-depth",
+        "1440",
+    ];
+    assert_eq!(
+        parse(&args),
+        Ok(ProverCommand::Prove(Box::new(expected.clone())))
+    );
+    expected.reorg_depth = 7;
+    assert_eq!(
+        parse(&[&args[..], &["--reorg-depth", "7"]].concat()),
+        Ok(ProverCommand::Prove(Box::new(expected)))
+    );
 }
 
 #[test]
@@ -218,17 +240,6 @@ fn test_a_prover_does_not_mine_and_keeps_its_node_s_verifier() {
         parse(&[&["prove"][..], &listen, &["--no-proofs"]].concat()),
         Err(ProverCliError::NotForProve("--no-proofs".to_string()))
     );
-    // The one that drops old checkpoints is: a prover resumes from its node's last
-    // checkpoint, which a cap never takes.
-    match parse(&[&["prove"][..], &listen, &["--keep-checkpoints", "7"]].concat()) {
-        Ok(ProverCommand::Prove(config)) => {
-            assert_eq!(
-                config.devnet.checkpoint_cap.map(CheckpointCap::get),
-                Some(7)
-            );
-        }
-        other => panic!("a prover's config, got {other:?}"),
-    }
     // A flag the node does not know is the node's parser's to refuse.
     assert!(matches!(
         parse(&[&["prove"][..], &listen, &["--no-such-flag"]].concat()),

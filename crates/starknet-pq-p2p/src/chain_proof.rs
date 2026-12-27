@@ -1,5 +1,5 @@
 //! The chain proof as a node keeps it (design §8.4): one proof for every range from genesis to
-//! a range end. A checkpoint is a chain proof that is kept after later ones replace it.
+//! a range end. A node keeps one, and a later one takes its place.
 
 use starknet_pq_ledger_core::{Decode, DecodeError, Encode, Reader};
 

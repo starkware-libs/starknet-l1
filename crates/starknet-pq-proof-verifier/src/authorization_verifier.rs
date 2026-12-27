@@ -184,6 +184,11 @@ impl AuthorizationVerifier {
         self.verify_output(proof_bytes, &output)
     }
 
+    /// Whether the config has a leaf for signatures of `scheme`.
+    pub fn proves_scheme(&self, scheme: SignatureScheme) -> bool {
+        self.hashes.leaf_of(scheme).is_some()
+    }
+
     /// The public output of the proof of `entries`, grouped by scheme in the leaves' order and
     /// each group in its own order under its scheme's leaf, as [`Self::verify`] says: what it
     /// checks a proof against. `None` for an empty list, or one

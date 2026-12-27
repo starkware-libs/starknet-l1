@@ -1,7 +1,6 @@
 use super::*;
-use crate::authorization_record::{AuthorizationRecord, KeyBits};
 use crate::block::test_support::{header, relayed, with_aux_pow};
-use crate::proven_ranges_reply::{ListedRange, ListedRanges, RangeListing};
+use crate::proven_ranges_reply::{ListedRanges, RangeListing};
 use crate::range_digests_reply::DigestListing;
 use crate::transaction::test_support::transaction;
 use crate::tx_list_entry::test_support::keys;
@@ -93,33 +92,14 @@ fn every_message_round_trips() {
         Message::ProvenRanges(ProvenRangesReply::Nothing),
         Message::ProvenRanges(ProvenRangesReply::Ranges(
             RangeListing::new(
-                vec![
-                    ListedRange {
-                        last: BlockHash::from([19; 32]),
-                        records: vec![
-                            AuthorizationRecord::NotCovered,
-                            AuthorizationRecord::Covered {
-                                owner_keys: KeyBits::from_bits(0b11).unwrap(),
-                                custody_keys: KeyBits::from_bits(0b1).unwrap(),
-                            },
-                        ],
-                    },
-                    ListedRange {
-                        last: BlockHash::from([20; 32]),
-                        records: vec![],
-                    },
-                ],
+                vec![BlockHash::from([19; 32]), BlockHash::from([20; 32])],
                 255,
                 ProofBytes::new(vec![1, 2, 3]).expect("under the cap"),
             )
             .expect("a listing"),
         )),
         Message::ProvenRanges(ProvenRangesReply::WithoutProof(
-            ListedRanges::new(vec![ListedRange {
-                last: BlockHash::from([21; 32]),
-                records: vec![AuthorizationRecord::NotCovered],
-            }])
-            .expect("the ranges of a reply"),
+            ListedRanges::new(vec![BlockHash::from([21; 32])]).expect("the ranges of a reply"),
         )),
         Message::GetRangeDigests(BlockHash::from([22; 32])),
         Message::RangeDigests(RangeDigestsReply::Nothing),
@@ -597,7 +577,7 @@ fn a_proven_ranges_request_is_its_tag_and_a_block_hash_and_the_reply_fits_a_fram
     );
     assert_eq!(
         MAX_PROVEN_RANGES_REPLY_BYTES,
-        1 + 4 + 8_192 * 36 + 524_288 * 5 + 1 + 1 + 4 + 2_097_152
+        1 + 4 + 8_192 * 32 + 1 + 1 + 4 + 2_097_152
     );
 }
 

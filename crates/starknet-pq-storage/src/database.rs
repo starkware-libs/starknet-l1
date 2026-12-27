@@ -63,18 +63,6 @@ pub trait Database: Sized {
         end_key: Option<&[u8]>,
     ) -> Result<impl Iterator<Item = Result<KeyedRow, Self::Error>> + use<'_, Self>, Self::Error>;
 
-    /// What `read` makes of each key of `table`, in the order of the keys, without a read of the
-    /// rows' values.
-    ///
-    /// # Errors
-    ///
-    /// The database could not be read.
-    fn keys<T>(
-        &self,
-        table: &'static str,
-        read: impl FnMut(&[u8]) -> T,
-    ) -> Result<Vec<T>, Self::Error>;
-
     /// Applies `changes` whole or not at all, also across a crash. If `must_survive_a_crash`, the
     /// changes and all those committed before them are on disk when the call returns. Changes that
     /// need not survive one may be lost to it, but only with all those committed after them.

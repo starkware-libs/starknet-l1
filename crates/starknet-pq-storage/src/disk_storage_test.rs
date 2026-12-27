@@ -14,7 +14,6 @@ use starknet_pq_ledger_core::{
     DelayParams, Digest, FeeParams, GasAmount, GasPrice, LogicalKey, Nonce, PublicKey, RoleLists,
     Signature, SignatureScheme, TransactionVersion, Triplet, TripletIndex,
 };
-use starknet_pq_p2p::authorization_record::{AuthorizationRecord, KeyBits, SignerKeys};
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::chain::{ChainIndex, ChainRecoveryError};
 use starknet_pq_p2p::chain_proof::ChainProof;
@@ -344,11 +343,6 @@ pub(crate) fn writes() -> Vec<Vec<WriteOp>> {
                     BlockUndo { rows_before }
                 },
             },
-            // The keys that signed the first block's transactions: these stay.
-            WriteOp::PutBlockSignerKeys {
-                block_hash: first_hash,
-                signer_keys: vec![signer_keys(0b1, 0), signer_keys(0b1000_0001, 0b110)],
-            },
             // Preserve every local effect, including the new deadline.
             WriteOp::PutBlockReleases {
                 block_hash: first_hash,
@@ -400,10 +394,6 @@ pub(crate) fn writes() -> Vec<Vec<WriteOp>> {
                 block_hash: second_hash,
                 undo: BlockUndo::default(),
             },
-            WriteOp::PutBlockSignerKeys {
-                block_hash: second_hash,
-                signer_keys: vec![],
-            },
             WriteOp::PutBlockReleases {
                 block_hash: second_hash,
                 releases: vec![release(hash_b, ReleaseEffect::Released)],
@@ -419,9 +409,6 @@ pub(crate) fn writes() -> Vec<Vec<WriteOp>> {
                 new_head: head_of(first_hash, &first),
             },
             WriteOp::DeleteBlockUndo {
-                block_hash: second_hash,
-            },
-            WriteOp::DeleteBlockSignerKeys {
                 block_hash: second_hash,
             },
             WriteOp::DeleteBlockReleases {
@@ -507,13 +494,6 @@ fn release(tx_hash: TxHash, effect: ReleaseEffect) -> ReleaseListEntry {
     ReleaseListEntry { tx_hash, effect }
 }
 
-fn signer_keys(owner_bits: u16, custody_bits: u16) -> SignerKeys {
-    SignerKeys {
-        owner_keys: KeyBits::from_bits(owner_bits).unwrap(),
-        custody_keys: KeyBits::from_bits(custody_bits).unwrap(),
-    }
-}
-
 /// Everything the trait reads, in a comparable order.
 #[derive(Debug, PartialEq, Eq)]
 struct Contents {
@@ -525,9 +505,6 @@ struct Contents {
     blocks: Vec<BlockRows>,
     /// The undo record of every stored block, `None` for a block that has none.
     block_undos: Vec<Option<BlockUndo>>,
-    /// The keys that signed the transactions of every stored block, `None` for a block that
-    /// has none.
-    block_signer_keys: Vec<Option<Vec<SignerKeys>>>,
     /// The list of releases of every stored block, `None` for a block that has none.
     block_releases: Vec<Option<Vec<ReleaseListEntry>>>,
     /// The entries of the status index of each transaction of the script.
@@ -616,10 +593,6 @@ fn contents(storage: &impl Storage) -> Contents {
         .iter()
         .map(|block| storage.block_undo(block.block_hash))
         .collect();
-    let block_signer_keys = blocks
-        .iter()
-        .map(|block| storage.block_signer_keys(block.block_hash))
-        .collect();
     let block_releases = blocks
         .iter()
         .map(|block| storage.block_releases(block.block_hash))
@@ -644,7 +617,6 @@ fn contents(storage: &impl Storage) -> Contents {
         listed_bodies,
         blocks,
         block_undos,
-        block_signer_keys,
         block_releases,
         transfer_status,
         main_chain: (0..4)
@@ -679,13 +651,6 @@ fn chain_proof(last: BlockHash, last_height: u64, byte: u8) -> ChainProof {
     }
 }
 
-fn covered(owner_bits: u16, custody_bits: u16) -> AuthorizationRecord {
-    AuthorizationRecord::Covered {
-        owner_keys: KeyBits::from_bits(owner_bits).unwrap(),
-        custody_keys: KeyBits::from_bits(custody_bits).unwrap(),
-    }
-}
-
 /// The block hashes the proven-chain script uses, in chain order.
 fn proven_blocks() -> [BlockHash; 3] {
     let (genesis_hash, _) = block(BlockHash::default(), 0, 0);
@@ -694,8 +659,8 @@ fn proven_blocks() -> [BlockHash; 3] {
     [genesis_hash, first_hash, second_hash]
 }
 
-/// Writes that between them use every op of the proven chain (design §8.4): two ranges with
-/// their blocks' records, a checkpoint at each end, the latest chain proof stored, replaced,
+/// Writes that between them use every op of the proven chain (design §8.4): two ranges, the
+/// chain proof stored, replaced,
 /// deleted and stored again, and the second range dropped as a reorg drops it.
 pub(crate) fn proven_chain_writes() -> Vec<Vec<WriteOp>> {
     let [genesis_hash, first_hash, second_hash] = proven_blocks();
@@ -703,6 +668,7 @@ pub(crate) fn proven_chain_writes() -> Vec<Vec<WriteOp>> {
         after: genesis_hash,
         last: first_hash,
         last_height: Height(1),
+        num_txs: 4,
         num_entries: 3,
         digest: output(1),
     };
@@ -710,24 +676,14 @@ pub(crate) fn proven_chain_writes() -> Vec<Vec<WriteOp>> {
         after: first_hash,
         last: second_hash,
         last_height: Height(2),
+        num_txs: 0,
         num_entries: 0,
         digest: output(2),
     };
     vec![
-        // An interval commits in one write: its ranges, records and proofs.
+        // An interval commits in one write: its ranges and proofs.
         vec![
             WriteOp::PutProvenRange { range: first_range },
-            WriteOp::PutBlockRecords {
-                block_hash: first_hash,
-                records: vec![
-                    covered(0b1, 0),
-                    AuthorizationRecord::NotCovered,
-                    covered(0b11, 0b1),
-                ],
-            },
-            WriteOp::PutCheckpoint {
-                chain_proof: chain_proof(first_hash, 1, 11),
-            },
             WriteOp::PutChainProof {
                 chain_proof: chain_proof(first_hash, 1, 11),
             },
@@ -735,14 +691,6 @@ pub(crate) fn proven_chain_writes() -> Vec<Vec<WriteOp>> {
         vec![
             WriteOp::PutProvenRange {
                 range: second_range,
-            },
-            // A block without transactions has records all the same: none.
-            WriteOp::PutBlockRecords {
-                block_hash: second_hash,
-                records: vec![],
-            },
-            WriteOp::PutCheckpoint {
-                chain_proof: chain_proof(second_hash, 2, 12),
             },
             WriteOp::PutChainProof {
                 chain_proof: chain_proof(second_hash, 2, 12),
@@ -755,16 +703,9 @@ pub(crate) fn proven_chain_writes() -> Vec<Vec<WriteOp>> {
                 ..first_range
             },
         }],
-        // A reorg below the second range's end drops it, with what was kept at its end; the
-        // chain proof falls back to the checkpoint before.
+        // A reorg below the second range's end drops it, with the chain proof at its end.
         vec![
             WriteOp::DeleteProvenRange { after: first_hash },
-            WriteOp::DeleteBlockRecords {
-                block_hash: second_hash,
-            },
-            WriteOp::DeleteCheckpoint {
-                last_height: Height(2),
-            },
             WriteOp::DeleteChainProof,
             WriteOp::DeleteChainProof,
         ],
@@ -772,15 +713,7 @@ pub(crate) fn proven_chain_writes() -> Vec<Vec<WriteOp>> {
             chain_proof: chain_proof(first_hash, 1, 11),
         }],
         // Deleting what is not there changes nothing.
-        vec![
-            WriteOp::DeleteProvenRange { after: second_hash },
-            WriteOp::DeleteBlockRecords {
-                block_hash: genesis_hash,
-            },
-            WriteOp::DeleteCheckpoint {
-                last_height: Height(9),
-            },
-        ],
+        vec![WriteOp::DeleteProvenRange { after: second_hash }],
     ]
 }
 
@@ -788,9 +721,6 @@ pub(crate) fn proven_chain_writes() -> Vec<Vec<WriteOp>> {
 #[derive(Debug, PartialEq, Eq)]
 struct ProvenContents {
     ranges: Vec<Option<ProvenRange>>,
-    block_records: Vec<Option<Vec<AuthorizationRecord>>>,
-    checkpoint_heights: Vec<Height>,
-    checkpoints: Vec<Option<ChainProof>>,
     chain_proof: Option<ChainProof>,
 }
 
@@ -800,14 +730,6 @@ fn proven_contents(storage: &impl Storage) -> ProvenContents {
         ranges: blocks
             .iter()
             .map(|after| storage.proven_range(*after))
-            .collect(),
-        block_records: blocks
-            .iter()
-            .map(|block_hash| storage.block_records(*block_hash))
-            .collect(),
-        checkpoint_heights: storage.checkpoint_heights(),
-        checkpoints: (0..4)
-            .map(|height| storage.checkpoint(Height(height)))
             .collect(),
         chain_proof: storage.chain_proof(),
     }
@@ -819,7 +741,6 @@ fn the_proven_chain_reads_back_as_from_the_memory_storage_and_outlives_a_reopen<
     {
         let mut on_disk = open::<D>(&directory);
         assert_eq!(proven_contents(&on_disk), proven_contents(&in_memory));
-        assert_eq!(on_disk.checkpoint_heights(), vec![]);
         for (index, ops) in proven_chain_writes().into_iter().enumerate() {
             on_disk.write(ops.clone());
             in_memory.write(ops);
@@ -829,38 +750,21 @@ fn the_proven_chain_reads_back_as_from_the_memory_storage_and_outlives_a_reopen<
                 "after write {index}"
             );
             if index == 1 {
-                // Both ranges, their records and a checkpoint at each end, in height order.
-                assert_eq!(on_disk.checkpoint_heights(), vec![Height(1), Height(2)]);
                 assert_eq!(on_disk.chain_proof().unwrap().last_height, Height(2));
-                assert_eq!(on_disk.block_records(proven_blocks()[2]), Some(vec![]));
             }
         }
     }
-    // What the script leaves: the first range as written the second time, its block's records,
-    // its checkpoint, and the chain proof at it.
-    let [genesis_hash, first_hash, second_hash] = proven_blocks();
+    // What the script leaves: the first range as written the second time, and the
+    // chain proof at its end.
+    let [genesis_hash, first_hash, _] = proven_blocks();
     let reopened = open::<D>(&directory);
     assert_eq!(proven_contents(&reopened), proven_contents(&in_memory));
     let kept = reopened.proven_range(genesis_hash).unwrap();
     assert_eq!(
-        (kept.last, kept.num_entries, kept.digest),
-        (first_hash, 3, output(3))
+        (kept.last, kept.num_txs, kept.num_entries, kept.digest),
+        (first_hash, 4, 3, output(3))
     );
     assert_eq!(reopened.proven_range(first_hash), None);
-    assert_eq!(
-        reopened.block_records(first_hash),
-        Some(vec![
-            covered(0b1, 0),
-            AuthorizationRecord::NotCovered,
-            covered(0b11, 0b1)
-        ])
-    );
-    assert_eq!(reopened.block_records(second_hash), None);
-    assert_eq!(reopened.checkpoint_heights(), vec![Height(1)]);
-    assert_eq!(
-        reopened.checkpoint(Height(1)),
-        Some(chain_proof(first_hash, 1, 11))
-    );
     assert_eq!(reopened.chain_proof(), Some(chain_proof(first_hash, 1, 11)));
 }
 
@@ -1040,7 +944,6 @@ fn node<S: Storage>(storage: S) -> Node<S, FixedTargetRules> {
         known_inventory_size: 64,
         producer: None,
         replace_proven_signatures: false,
-        checkpoint_cap: None,
         retention: Retention::unpruned(),
         prune_batch_txs: PruneBatchTxs::DEFAULT,
     };
@@ -1786,17 +1689,6 @@ fn blocks_applied_then_reverted_leave_the_accounts_table_byte_for_byte_as_it_was
             block_hashes.push(header.hash());
             assert_same_state_and_undo_records(&on_disk, &in_memory, &block_hashes);
             proptest::prop_assert!(on_disk.block_undo(header.hash()).is_some());
-            // The keys that signed: each generated sender has one key, its first.
-            proptest::prop_assert_eq!(
-                on_disk.block_signer_keys(header.hash()),
-                Some(vec![
-                    SignerKeys {
-                        owner_keys: KeyBits::from_bits(0b1).unwrap(),
-                        custody_keys: KeyBits::NONE,
-                    };
-                    txs.len()
-                ])
-            );
             // The generated chain queues no transfer, so no release phase examines a row.
             proptest::prop_assert_eq!(on_disk.block_releases(header.hash()), Some(Vec::new()));
             applied.push((header, bytes_at_head));
@@ -1813,7 +1705,6 @@ fn blocks_applied_then_reverted_leave_the_accounts_table_byte_for_byte_as_it_was
             in_memory.write(ops);
             proptest::prop_assert_eq!(on_disk.table_rows(ACCOUNTS), bytes_before_block);
             proptest::prop_assert_eq!(on_disk.block_undo(header.hash()), None);
-            proptest::prop_assert_eq!(on_disk.block_signer_keys(header.hash()), None);
             proptest::prop_assert_eq!(on_disk.block_releases(header.hash()), None);
             assert_same_state_and_undo_records(&on_disk, &in_memory, &block_hashes);
         }
@@ -3203,23 +3094,25 @@ fn a_key_of_the_wrong_length_aborts_the_process() {
     let entry = listed_entry(&payment);
     if let Some(path) = env::var_os(DATABASE_PATH) {
         let storage = DiskStorage::<RocksDatabase>::open(&path).unwrap();
-        storage.checkpoint_heights();
+        let _ = storage.main_chain().count();
         storage.tx(entry.tx_hash);
         return;
     }
     let entry_key = entry.storage_key();
     let long_entry_key = [entry_key.as_slice(), &[0]].concat();
-    for (table, damaged_key) in [
-        (CHECKPOINTS, b"short".as_slice()),
-        (TXS, &entry_key[..entry_key.len() - 1]),
-        (TXS, &long_entry_key),
+    let authorization = payment.authorization.encode();
+    let block_hash = BlockHash::default().encode();
+    for (table, damaged_key, row) in [
+        (MAIN_CHAIN, b"short".as_slice(), &block_hash),
+        (TXS, &entry_key[..entry_key.len() - 1], &authorization),
+        (TXS, &long_entry_key, &authorization),
     ] {
         let directory = TempDir::new().unwrap();
         let mut storage = open::<RocksDatabase>(&directory);
         let mut changes = Changes::default();
         // The rows are whole, so only the key's length can end the reader.
         changes.insert(TX_BODIES, entry.tx_hash.as_bytes(), payment.body.encode());
-        changes.insert(table, damaged_key, payment.authorization.encode());
+        changes.insert(table, damaged_key, row.clone());
         storage.database.commit(changes, true).unwrap();
         drop(storage);
         assert_reader_aborts(&directory, DATABASE_PATH);
@@ -3313,27 +3206,22 @@ fn numbers_in_keys_are_big_endian_so_heights_are_read_in_order<D: Database>() {
     let height_keys = [[0, 0, 0, 0, 0, 0, 0, 1], [0, 0, 0, 0, 0, 0, 1, 0]];
     let blocks = heights.map(|height| block(BlockHash::default(), height, 0));
     for (block_hash, stored) in &blocks {
-        storage.write(vec![
-            WriteOp::PutCheckpoint {
-                chain_proof: chain_proof(*block_hash, stored.height.0, 1),
-            },
-            WriteOp::ConnectHead {
-                head: head_of(*block_hash, stored),
-            },
-        ]);
+        storage.write(vec![WriteOp::ConnectHead {
+            head: head_of(*block_hash, stored),
+        }]);
     }
-    assert_eq!(storage.checkpoint_heights(), heights.map(Height));
     assert_eq!(
         storage.main_chain().collect::<Vec<_>>(),
         blocks.map(|(block_hash, stored)| (stored.height, block_hash))
     );
-    for table in [CHECKPOINTS, MAIN_CHAIN] {
-        assert_eq!(
-            storage.database.keys(table, <[u8]>::to_vec).unwrap(),
-            height_keys.map(Vec::from),
-            "{table}"
-        );
-    }
+    assert_eq!(
+        storage
+            .table_rows(MAIN_CHAIN)
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect::<Vec<_>>(),
+        height_keys.map(Vec::from)
+    );
 
     let [first, second] = [transaction(1, 0), transaction(2, 0)];
     let second_hash = second.tx_hash(ChainId::DEVNET);
@@ -3348,7 +3236,7 @@ fn numbers_in_keys_are_big_endian_so_heights_are_read_in_order<D: Database>() {
         &[0, 0, 0, 1],
     ]
     .concat();
-    let keys = storage.database.keys(TX_BLOCKS, <[u8]>::to_vec).unwrap();
-    assert_eq!(keys.len(), 2);
-    assert!(keys.contains(&second_key));
+    let rows = storage.table_rows(TX_BLOCKS);
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().any(|(key, _)| *key == second_key));
 }

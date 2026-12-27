@@ -9,7 +9,7 @@
 //! prover's node told of it: the node switches to B and drops the range of A. The transaction
 //! simulator then pays on B, and the prover proves that range.
 //!
-//! The node holds no chain proof at the end its proven chain goes back to: the latest one
+//! The node holds no chain proof at the end its proven chain goes back to: its proof
 //! ended on A and went with it. Only the proof the prover kept there lets it go on without
 //! proving the first stretch again; had it none, it would take its node's proven chain back
 //! to genesis, which the test watches for.
@@ -85,7 +85,6 @@ fn config(peers: Vec<SocketAddr>, produce_blocks: bool) -> DevnetConfig {
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
-        checkpoint_cap: None,
         retention: Retention::unpruned(),
         prune_batch_txs: PruneBatchTxs::DEFAULT,
     }

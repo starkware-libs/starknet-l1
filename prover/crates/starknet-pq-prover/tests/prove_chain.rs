@@ -1,5 +1,5 @@
 //! A prover proves the authorizations of a devnet's chain and its node keeps the result: the
-//! ranges, the records and one chain proof, which the stable verifier accepts for the entries
+//! ranges and one chain proof, which the stable verifier accepts for the entries
 //! of the chain's transactions.
 //!
 //! The accounts take the four signature schemes in turn, of which the proofs cover two,
@@ -7,7 +7,7 @@
 //! transaction simulator sends a few payments from accounts of each and is then stopped, so the
 //! transactions are fixed while the chain goes on with empty blocks. The prover's node follows
 //! the chain, verifying signatures. A transaction with a signature of another scheme is not
-//! covered: its record says so, and the proofs hold no entry of it. The prover proves under the
+//! covered, and the proofs hold no entry of it. The prover proves under the
 //! insecure test format on one proving worker that connects to it over localhost: one range per
 //! block with a covered transaction (N = 1), each block taken once one block is above it (D = 1).
 //! Blocks without one close no range.
@@ -39,8 +39,7 @@ use starknet_pq_devnet::testnet_preset::NetworkChoice;
 use starknet_pq_ledger_core::Digest;
 use starknet_pq_net::service::{BlockParts, BlockSelector, NodeHandle};
 use starknet_pq_p2p::hash::BlockHash;
-use starknet_pq_p2p::interval_size::IntervalSize;
-use starknet_pq_p2p::node::{ProvenEndProof, ProvenHead};
+use starknet_pq_p2p::node::ProvenHead;
 use starknet_pq_p2p::pruning::PruneBatchTxs;
 use starknet_pq_p2p::retention::Retention;
 use starknet_pq_p2p::transaction::Transaction;
@@ -102,7 +101,6 @@ fn config(peers: Vec<SocketAddr>, produce_blocks: bool) -> DevnetConfig {
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
-        checkpoint_cap: None,
         retention: Retention::unpruned(),
         prune_batch_txs: PruneBatchTxs::DEFAULT,
     }
@@ -249,7 +247,6 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
     let node_addr = handle.local_addr().unwrap();
     let asking_node = launch(&DevnetConfig {
         replace_proven_signatures: true,
-        checkpoint_cap: None,
         retention: Retention::unpruned(),
         prune_batch_txs: PruneBatchTxs::DEFAULT,
         ..with_verifier(vec![producer_addr, node_addr])
@@ -312,8 +309,6 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
         .copied()
         .filter(|block| block.has_covered_tx())
         .collect();
-    let num_txs: usize = in_proven_chain.iter().map(|block| block.num_txs).sum();
-    let num_entries: usize = proven_blocks.iter().map(|block| block.entries.len()).sum();
     // The simulator's accounts take the schemes in turn, so the proven chain holds entries of
     // both proven schemes: each is covered, not only the one the proofs covered before.
     for scheme in PROVEN_SCHEMES {
@@ -383,19 +378,14 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
     )
     .await;
 
-    // One range per block with a covered transaction, whatever lies between them, one record
-    // per transaction, covered or not, and one entry per key that signed a covered one: two for
+    // One range per block with a covered transaction, whatever lies between them, every
+    // transaction counted, covered or not, and one entry per key that signed a covered one: two for
     // a transfer its guardian co-signs.
     assert_eq!(
         handle.proven_head().await.unwrap(),
         ProvenHead {
             end: last_proven,
             end_height: last_proven_height,
-            since_checkpoint: IntervalSize {
-                num_ranges: u64::try_from(proven_blocks.len()).unwrap(),
-                num_records: u64::try_from(num_txs).unwrap(),
-                num_entries: u64::try_from(num_entries).unwrap(),
-            },
         }
     );
     // The chain proof is one proof for all of them: the stable verifier accepts it for the
@@ -542,42 +532,11 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
     }
     late_node.shutdown().await;
 
-    // The node's proven chain is taken back to its last checkpoint, here genesis, as a
-    // prover does that holds no chain proof where its node's proven chain ends. This prover
-    // goes on from there, proves the ranges again, and ends with the same chain proof output.
-    let rewound = handle
-        .rewind_proven_chain_to_last_checkpoint()
-        .await
-        .unwrap();
-    assert_eq!(rewound.end, genesis_hash(&handle).await);
-    wait_for("the proven chain to reach the same end again", || async {
-        assert!(!prover.is_finished(), "the prover loop stopped");
-        assert!(!worker.is_finished(), "the proving worker stopped");
-        handle.proven_head().await.unwrap().end == last_proven
-    })
-    .await;
-    let ProvenEndProof::Held(again) = handle.proven_end_proof().await.unwrap() else {
-        panic!("a chain proof at the proven chain's end");
-    };
-    assert_eq!(again.output, chain_proof.output);
-    assert_eq!(
-        verifier.verify_output(again.proof.as_slice(), &output),
-        Ok(())
-    );
-
     prover.abort();
     worker.abort();
     node.shutdown().await;
     miner.shutdown().await;
     producer.shutdown().await;
-}
-
-async fn genesis_hash(handle: &NodeHandle) -> BlockHash {
-    handle
-        .main_chain_at(Height(0))
-        .await
-        .unwrap()
-        .expect("genesis")
 }
 
 /// A false worker of the test's format: it connects to the prover at `prover`, answers the

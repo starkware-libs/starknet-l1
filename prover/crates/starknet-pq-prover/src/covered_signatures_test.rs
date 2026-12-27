@@ -1,11 +1,10 @@
 use starknet_pq_authorization_proof::{AuthorizationEntry, TaggedAuthorizationEntry};
 use starknet_pq_circuit_proofs::TxSignature;
 use starknet_pq_ledger_core::{BoundedVec, PublicKey, RoleLists};
-use starknet_pq_p2p::authorization_record::{AuthorizationRecord, KeyBits, SignerKeys};
 use starknet_pq_p2p::transaction::{SignatureScheme, Transaction};
 use starknet_pq_test_utils::{FAKE_NETWORK, FakeAccount, FakeTxGenerator};
 
-use crate::block_authorizations::{BlockAuthorizations, block_authorizations};
+use crate::covered_signatures::covered_signatures;
 
 fn account(scheme: SignatureScheme, seed_byte: u8) -> FakeAccount {
     FakeAccount::from_seed(scheme, &vec![seed_byte; scheme.seed_bytes()]).unwrap()
@@ -55,51 +54,10 @@ fn test_only_transactions_signed_wholly_under_the_proven_schemes_are_covered() {
         co_signed.clone(),
     ];
 
-    let owner_keys = KeyBits::from_bits(0b1).unwrap();
-    let owner_only_signer_keys = SignerKeys {
-        owner_keys,
-        custody_keys: KeyBits::from_bits(0).unwrap(),
-    };
-    let with_guardian_signer_keys = SignerKeys {
-        owner_keys,
-        custody_keys: KeyBits::from_bits(0b1).unwrap(),
-    };
-    let block_signer_keys = [
-        owner_only_signer_keys,
-        owner_only_signer_keys,
-        owner_only_signer_keys,
-        with_guardian_signer_keys,
-        with_guardian_signer_keys,
-        with_guardian_signer_keys,
-    ];
-
-    let BlockAuthorizations {
-        records,
-        signatures,
-    } = block_authorizations(FAKE_NETWORK, &transactions, &block_signer_keys);
-    let covered_by_owner = AuthorizationRecord::Covered {
-        owner_keys,
-        custody_keys: KeyBits::from_bits(0).unwrap(),
-    };
-    let covered_with_guardian = AuthorizationRecord::Covered {
-        owner_keys,
-        custody_keys: KeyBits::from_bits(0b1).unwrap(),
-    };
-    assert_eq!(
-        records,
-        [
-            covered_by_owner,
-            covered_by_owner,
-            AuthorizationRecord::NotCovered,
-            covered_with_guardian,
-            AuthorizationRecord::NotCovered,
-            covered_with_guardian,
-        ]
-    );
     // The covered transactions' signatures in block order, and within one the owner's, then
     // the custodian's, each under its own scheme.
     assert_eq!(
-        signatures
+        covered_signatures(FAKE_NETWORK, &transactions)
             .iter()
             .map(TxSignature::entry)
             .collect::<Vec<_>>(),
@@ -146,30 +104,9 @@ fn test_every_signature_of_a_transaction_several_keys_sign_in_each_role_is_cover
         )
         .unwrap(),
     };
-    // Three of the account's keys and two of its guardian's, as execution found them.
-    let signer_keys = SignerKeys {
-        owner_keys: KeyBits::from_bits(0b1011).unwrap(),
-        custody_keys: KeyBits::from_bits(0b110).unwrap(),
-    };
-
-    let BlockAuthorizations {
-        records,
-        signatures,
-    } = block_authorizations(
-        FAKE_NETWORK,
-        std::slice::from_ref(&transaction),
-        &[signer_keys],
-    );
-    assert_eq!(
-        records,
-        [AuthorizationRecord::Covered {
-            owner_keys: signer_keys.owner_keys,
-            custody_keys: signer_keys.custody_keys,
-        }]
-    );
     // One signature per key: the owners' in list order, then the guardians'.
     assert_eq!(
-        signatures
+        covered_signatures(FAKE_NETWORK, std::slice::from_ref(&transaction))
             .iter()
             .map(TxSignature::entry)
             .collect::<Vec<_>>(),
@@ -182,33 +119,10 @@ fn test_every_signature_of_a_transaction_several_keys_sign_in_each_role_is_cover
 }
 
 #[test]
-fn test_a_block_of_no_proven_signature_has_records_and_no_signature() {
+fn test_a_block_of_no_proven_signature_has_none_covered() {
     let mut generator = FakeTxGenerator::new(2);
     let sha2_fast = account(SignatureScheme::SlhDsaSha2_128f, 5);
     let transaction = sha2_fast.sign_action(generator.tx_body(&sha2_fast));
-    let owner_only_signer_keys = SignerKeys {
-        owner_keys: KeyBits::from_bits(0b1).unwrap(),
-        custody_keys: KeyBits::from_bits(0).unwrap(),
-    };
-
-    assert_eq!(
-        block_authorizations(FAKE_NETWORK, &[transaction], &[owner_only_signer_keys]),
-        BlockAuthorizations {
-            records: vec![AuthorizationRecord::NotCovered],
-            signatures: Vec::new(),
-        }
-    );
-    assert_eq!(
-        block_authorizations(FAKE_NETWORK, &[], &[]),
-        BlockAuthorizations {
-            records: Vec::new(),
-            signatures: Vec::new(),
-        }
-    );
-}
-
-#[test]
-#[should_panic(expected = "the caller checks the signer keys are one per transaction")]
-fn test_signer_keys_not_one_per_transaction_panic() {
-    block_authorizations(FAKE_NETWORK, &[], &[SignerKeys::default()]);
+    assert_eq!(covered_signatures(FAKE_NETWORK, &[transaction]), vec![]);
+    assert_eq!(covered_signatures(FAKE_NETWORK, &[]), vec![]);
 }

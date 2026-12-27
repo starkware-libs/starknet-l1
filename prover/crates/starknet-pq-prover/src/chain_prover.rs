@@ -14,10 +14,9 @@ use std::time::{Duration, Instant};
 use starknet_pq_authorization_proof::TaggedAuthorizationEntry;
 use starknet_pq_circuit_proofs::TxSignature;
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
-use starknet_pq_p2p::authorization_record::AuthorizationRecord;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::node::{ExtendProvenChainError, ProvenEndProof};
-use starknet_pq_p2p::proven_ranges_reply::{ListedRange, RangeListing};
+use starknet_pq_p2p::proven_ranges_reply::RangeListing;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{ChainId, Height};
 use starknet_pq_proof_verifier::{AuthorizationVerifier, ProofFormat};
@@ -25,9 +24,9 @@ use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
 use tracing::{error, info};
 
-use crate::block_authorizations::{BlockAuthorizations, block_authorizations};
 use crate::chain_proof_window::{ChainProofWindow, HeldChainProof};
-use crate::range_policy::{NextBlock, RangePolicy, RecordsRoom, records_room};
+use crate::covered_signatures::covered_signatures;
+use crate::range_policy::{NextBlock, RangePolicy, TxsRoom, txs_room};
 use crate::worker_pool::{FinishedProof, WorkerPool};
 use crate::worker_protocol::{JobId, NotProvenReason, ProofToCombine};
 
@@ -51,8 +50,11 @@ pub const DEFAULT_FAILURE_BACKOFF: Duration = Duration::from_secs(30);
 pub const DEFAULT_RANGES_IN_FLIGHT: usize = 16;
 /// Most closed ranges a prover lets wait for their proofs at once.
 pub const MAX_RANGES_IN_FLIGHT: usize = 1_024;
-/// `PROVER_REORG_DEPTH` of design §8.10 when a prover does not say.
-pub const DEFAULT_REORG_DEPTH: u64 = 100;
+/// How many blocks `PROVER_REORG_DEPTH` of design §8.10 is past the policy's depth, at which a
+/// block enters a range, when a prover does not say: the prover then also resumes after a reorg
+/// that reverts up to this many blocks of proven ranges. Finality is not in the protocol yet,
+/// so nothing rules one out.
+pub const DEFAULT_REORG_DEPTH_PAST_RANGE_DEPTH: u64 = 100;
 
 /// A prover on a node: what [`ChainProver::run`] needs.
 pub struct ChainProver {
@@ -240,43 +242,24 @@ impl ChainProver {
                 }
                 break;
             };
-            let Some(block_signer_keys) = self.handle.block_signer_keys(block_hash).await? else {
-                // The block left the current chain since it was read; the next step starts
-                // again.
-                work.open = Some(range);
-                self.abandon(work);
-                return Ok(Pace::Poll);
-            };
-            if block_signer_keys.len() != transactions.len() {
-                return Err(ProverStopped::SignerKeysCount {
-                    height: next_height,
-                });
-            }
-            // The record of each transaction, with the keys that signed it as the node found
-            // them when it executed the block, and the signatures of each one a proof covers.
-            let BlockAuthorizations {
-                records: block_records,
-                signatures: block_signatures,
-            } = block_authorizations(self.chain_id, &transactions, &block_signer_keys);
-            match records_room(
-                range.records.len(),
-                range.signatures.len(),
-                transactions.len(),
-            ) {
-                RecordsRoom::Fits => {}
-                RecordsRoom::CloseBefore => {
+            let block_signatures = covered_signatures(self.chain_id, &transactions);
+            let block_txs =
+                u64::try_from(transactions.len()).expect("a block's transactions fit a u64");
+            match txs_room(range.num_txs, range.signatures.len(), block_txs) {
+                TxsRoom::Fits => {}
+                TxsRoom::CloseBefore => {
                     // The block is taken again, by the next range, which it fits: a block
-                    // holds far fewer transactions than a listing has records.
+                    // holds far fewer transactions than a listing.
                     range = self.close(work, range);
                     continue;
                 }
-                RecordsRoom::CannotBeListed => {
+                TxsRoom::CannotBeListed => {
                     error!(
                         target: "prover",
                         height = next_height.0,
-                        num_records = range.records.len(),
+                        num_txs = range.num_txs,
                         "the open range holds no signature, and with this block's transactions \
-                         it has more records than a listing holds: no listing can hold it"
+                         it has more than a listing holds: no listing can hold it"
                     );
                     return Err(ProverStopped::RangeCannotBeListed {
                         height: next_height,
@@ -304,7 +287,10 @@ impl ChainProver {
                     });
                 }
                 NextBlock::Add { close } => {
-                    range.records.extend(block_records);
+                    range.num_txs = range
+                        .num_txs
+                        .checked_add(block_txs)
+                        .expect("the block fits the range's cap on transactions");
                     range.signatures.extend(block_signatures);
                     range.num_blocks += 1;
                     range.last = block_hash;
@@ -325,7 +311,7 @@ impl ChainProver {
     /// peers' ranges under a proof it verified, which ends past them (design §8.5), holds
     /// that proof once its proven chain reaches the proof's end: the prover waits for it.
     /// With no such proof to wait for, the prover has the node take the proven chain back to
-    /// its last checkpoint, and the next step goes on from there.
+    /// the end of the chain proof it holds, or to genesis, and the next step goes on from there.
     async fn holds_chain_proof_at(
         &self,
         work: &mut Work,
@@ -385,14 +371,14 @@ impl ChainProver {
             }
             ProvenEndProof::NotHeld => {
                 self.abandon(work);
-                let rewound = self.handle.rewind_proven_chain_to_last_checkpoint().await?;
+                let rewound = self.handle.rewind_proven_chain_to_held_proof().await?;
                 info!(
                     target: "prover",
                     from_height = end.1.0,
                     to_height = rewound.end_height.0,
                     "no chain proof is held where the node's proven chain ended; the prover \
-                     goes back to the node's last checkpoint and proves the ranges after it \
-                     again"
+                     goes back to the end of the node's chain proof, or to genesis, and \
+                     proves the ranges after it again"
                 );
                 Ok(false)
             }
@@ -441,7 +427,6 @@ impl ChainProver {
             last_height,
             signatures: range.signatures,
             entries,
-            records: range.records,
             proof: RangeProof::Pending(proof),
             not_before: None,
             fold: None,
@@ -574,18 +559,17 @@ impl ChainProver {
         };
         let num_proof_bytes = chain_proof.proof_bytes.as_slice().len();
         let num_entries = range.entries.len();
-        let listed = vec![ListedRange {
-            last: range.last,
-            records: range.records.clone(),
-        }];
-        let listing =
-            match RangeListing::new(listed, self.format.tag(), chain_proof.proof_bytes.clone()) {
-                Ok(listing) => listing,
-                Err(error) => {
-                    error!(target: "prover", %error, to_height, "a range does not fit a listing");
-                    return Ok(Delivered::Failed);
-                }
-            };
+        let listing = match RangeListing::new(
+            vec![range.last],
+            self.format.tag(),
+            chain_proof.proof_bytes.clone(),
+        ) {
+            Ok(listing) => listing,
+            Err(error) => {
+                error!(target: "prover", %error, to_height, "a range does not fit a listing");
+                return Ok(Delivered::Failed);
+            }
+        };
         match self
             .handle
             .extend_proven_chain(range.after, listing)
@@ -634,17 +618,14 @@ pub enum ProverStopped {
     /// is not the prover's: the prover was started in another format than the one that
     /// proved this chain, and cannot fold onto its proof.
     OtherFormat { found: u8 },
-    /// The open range holds no signature, and its records with those of every transaction
-    /// of the block at `height`, covered or not, are more than a listing holds. A range
+    /// The open range holds no signature, and its transactions with those of the block at
+    /// `height`, covered or not, are more than a listing holds. A range
     /// closes only with a signature (design §8.4) and is listed whole, so no listing can hold
     /// the range that would take this block, and the proven chain cannot pass it.
     RangeCannotBeListed { height: Height },
     /// The block at `height` holds more covered signatures than a range, which is given to
     /// a worker whole, so the proven chain cannot pass it.
     BlockOverSignatureCap { height: Height },
-    /// The node holds, for the block at `height`, signer keys that are not one per
-    /// transaction: its storage breaks its own rule.
-    SignerKeysCount { height: Height },
 }
 
 impl fmt::Display for ProverStopped {
@@ -655,17 +636,12 @@ impl fmt::Display for ProverStopped {
             Self::RangeCannotBeListed { height } => write!(
                 formatter,
                 "the open range holds no signature, and with the transactions of the block at \
-                 height {} it has more records than a listing holds",
+                 height {} it has more than a listing holds",
                 height.0
             ),
             Self::BlockOverSignatureCap { height } => write!(
                 formatter,
                 "the block at height {} holds more signatures than a range",
-                height.0
-            ),
-            Self::SignerKeysCount { height } => write!(
-                formatter,
-                "the node's signer keys of the block at height {} are not one per transaction",
                 height.0
             ),
             Self::OtherFormat { found } => write!(
@@ -693,8 +669,8 @@ struct OpenRange {
     num_blocks: u64,
     /// The signatures of the range's covered transactions, in chain order and block order.
     signatures: Vec<TxSignature>,
-    /// The record of each transaction of the range's blocks, in the same order.
-    records: Vec<AuthorizationRecord>,
+    /// The transactions of the range's blocks, covered or not.
+    num_txs: u64,
 }
 
 impl OpenRange {
@@ -705,7 +681,7 @@ impl OpenRange {
             last: after,
             num_blocks: 0,
             signatures: Vec::new(),
-            records: Vec::new(),
+            num_txs: 0,
         }
     }
 
@@ -725,7 +701,6 @@ struct ClosedRange {
     signatures: Vec<TxSignature>,
     /// What its proof states, one entry per signature, each under its key's scheme.
     entries: Vec<TaggedAuthorizationEntry>,
-    records: Vec<AuthorizationRecord>,
     proof: RangeProof,
     /// After a failure: when the range is next looked at.
     not_before: Option<Instant>,

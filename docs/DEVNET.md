@@ -114,33 +114,15 @@ producer's pod runs a miner beside it, on its cookie ([`deploy/k8s`](../deploy/k
 ## Replacing signatures with proofs
 
 A node with a proof verifier drops the 7.9 KB signature of each transaction its proven chain
-covers and keeps the body and a record of a byte or two (design section 8.7), unless it is given
+covers and keeps the body (design section 8.7), unless it is given
 `--keep-signatures`, as a node that others sync by signatures from is. It does so a range at a
 time, about 8,000 transactions a second, also for the blocks proven while it kept them, so a node
 restarted without the flag drops them. The prover's node keeps every signature, to prove from. The newest blocks, which no
-proof covers yet, keep their signatures.
+proof covers yet (two hours of them at the prover's defaults), keep their signatures.
 
 Such a node cannot serve the signatures it dropped, so a node that syncs by signatures
 needs a peer that kept them: give `--keep-signatures` to at least one producer. `spq-prover
 prove` keeps them whatever its flags say. A redb file does not shrink; later rows reuse the space.
-
-## Keeping only the last checkpoints
-
-A node with a proof verifier makes a checkpoint, a chain proof of about 1.2 MB, per interval of
-up to 262,144 proven signatures. It keeps the last 5: each time it makes one more it drops its
-oldest (design section 8.7). `--keep-checkpoints N`, N from 2, sets another number, and
-`--keep-checkpoints all` keeps every one, without end. Whatever it keeps, its blocks, its state
-and its proven chain are the same; a node that already holds more than it is set to keep drops
-them at its next checkpoint. `spq-prover prove` takes the flag too, for its node.
-
-A new node still syncs from genesis by proofs through a node that dropped checkpoints. For the
-blocks before the checkpoints it kept, the node gives the 32-byte digest of each proven range up
-to its oldest checkpoint with that checkpoint's proof; the new node verifies that one proof
-first and then takes the ranges under it, a reply at a time (design section 8.5, "A proof
-ahead"). One reply holds the digests of 1,048,576 ranges, so a chain with more ranges than that
-before a node's oldest checkpoint needs a peer that kept an older one: run a node with
-`--keep-checkpoints all` on a network meant to grow that long. A redb file does not shrink; later
-rows reuse the space.
 
 ## The storage engine
 

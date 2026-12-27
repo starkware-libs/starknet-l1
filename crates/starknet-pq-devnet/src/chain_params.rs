@@ -284,7 +284,6 @@ impl ChainParams {
             known_inventory_size: 4_096,
             producer,
             replace_proven_signatures: false,
-            checkpoint_cap: None,
             retention: Retention::unpruned(),
             prune_batch_txs: PruneBatchTxs::DEFAULT,
         }

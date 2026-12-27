@@ -1,6 +1,7 @@
-use starknet_pq_authorization_proof::STANDARD_PROOF_FORMAT;
+use starknet_pq_authorization_proof::{ProofVerifier, STANDARD_PROOF_FORMAT};
 use starknet_pq_ledger_core::SignatureScheme;
 
+use crate::format_verifier::FormatVerifier;
 use crate::proof_config::AuthorizationProofConfig;
 
 use crate::proof_format::{INSECURE_TEST_PROOF_FORMAT, ProofFormat, digest_of_hex};
@@ -40,6 +41,20 @@ fn test_every_format_proves_both_128s_schemes_and_keeps_the_leaves_invariant() {
             .map(|leaf| leaf.scheme)
             .collect();
         assert_eq!(key_schemes, schemes, "{format:?}");
+        // What a node takes a proof of the format to cover.
+        let verifier = FormatVerifier::new(format);
+        for (scheme, is_proven) in [
+            (SignatureScheme::SlhDsaSha2_128s, true),
+            (SignatureScheme::SlhBlake2s128s, true),
+            (SignatureScheme::SlhDsaSha2_128f, false),
+            (SignatureScheme::SlhBlake2s128f, false),
+        ] {
+            assert_eq!(
+                verifier.proves_scheme(scheme),
+                is_proven,
+                "{format:?} {scheme:?}"
+            );
+        }
     }
     let [sha2_leaf, blake2s_leaf] = AuthorizationProofConfig::standard()
         .leaves

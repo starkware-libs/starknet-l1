@@ -10,7 +10,9 @@ use starknet_pq_devnet::cli::{
 };
 use starknet_pq_proof_verifier::ProofFormat;
 
-use crate::chain_prover::{DEFAULT_RANGES_IN_FLIGHT, DEFAULT_REORG_DEPTH, MAX_RANGES_IN_FLIGHT};
+use crate::chain_prover::{
+    DEFAULT_RANGES_IN_FLIGHT, DEFAULT_REORG_DEPTH_PAST_RANGE_DEPTH, MAX_RANGES_IN_FLIGHT,
+};
 use crate::prover_process::ProveConfig;
 use crate::range_policy::{MAX_RANGE_BLOCKS, MAX_RANGE_SIGNATURES, RangePolicy};
 use crate::worker_process::{DEFAULT_REDIAL_INTERVAL, WorkerConfig};
@@ -46,13 +48,17 @@ The connection is not authenticated or encrypted; the prover's node verifies eve
   --range-blocks K       (prove) close a range that holds a signature at its Kth block, 1 to
                          1024 (default 360); a range with no signature stays open
   --range-depth D        (prove) take a block into a range once D blocks are above it, 0 to
-                         10000 (default 6)
+                         10000 (default 360, two hours of 20-second blocks, past
+                         the depth at which blocks are to be final)
   --ranges-in-flight M   (prove) closed ranges that wait for their proofs at once, 1 to 1024
                          (default 16): at least the number of workers
   --reorg-depth R        (prove) keep in memory the chain proof at every range end of the
                          last R blocks, and at the last one at or before them, to resume
-                         from after a reorg, 0 to 10000 (default 100). Without the proof
-                         to resume from, the prover goes back to its node's last checkpoint
+                         from after a reorg, 0 to 10000 (default 100 more than
+                         --range-depth): only a value above --range-depth keeps more
+                         than the last one. Without the proof to
+                         resume from, the prover goes back to the end of its node's chain
+                         proof, or to genesis after a reorg below that end
   --prover HOST:PORT     (work) the --workers-listen address of the prover to work for; the
                          name is resolved at every dial
   --insecure-test-proofs make and check proofs of the insecure test format: one signature per
@@ -62,9 +68,7 @@ The connection is not authenticated or encrypted; the prover's node verifies eve
 
 The other flags of `prove` are those of `spq-devnet run`, but `--no-proofs`, since a prover's
 node verifies what its prover gives it. Its node keeps every signature its prover proves
-from, where another node drops those a proof covers. Its node keeps the proofs of its last 5 checkpoints, or as
-many as `--keep-checkpoints` says: the prover goes on from the last one, and after a reorg
-below all it keeps it proves the chain again from genesis. See `spq-devnet --help`. A prover's
+from, where another node drops those a proof covers. See `spq-devnet --help`. A prover's
 node serves the mining calls only when a mining flag is given, not by default with a data
 directory.";
 
@@ -157,7 +161,7 @@ fn parse_prove_args(
     let mut policy = RangePolicy::DEFAULT;
     let mut workers_listen = None;
     let mut max_ranges_in_flight = DEFAULT_RANGES_IN_FLIGHT;
-    let mut reorg_depth = DEFAULT_REORG_DEPTH;
+    let mut reorg_depth = None;
     let mut devnet_args = vec![OsString::from("run")];
     let mut any_mining_flag = false;
     let mut is_listen_given = false;
@@ -198,7 +202,7 @@ fn parse_prove_args(
                         policy.depth = parse_in_range(&flag, value, 0, MAX_RANGE_DEPTH)?;
                     }
                     "--reorg-depth" => {
-                        reorg_depth = parse_in_range(&flag, value, 0, MAX_RANGE_DEPTH)?;
+                        reorg_depth = Some(parse_in_range(&flag, value, 0, MAX_RANGE_DEPTH)?);
                     }
                     _ => max_ranges_in_flight = parse_count(&flag, value, MAX_RANGES_IN_FLIGHT)?,
                 }
@@ -228,7 +232,7 @@ fn parse_prove_args(
     // A prover keeps no pool: it proves blocks, not the transactions waiting for one.
     devnet.relay_txs = false;
     // Nor does it drop a signature, which a node does by default: after a reorg its prover
-    // proves the ranges since a checkpoint again, from their signatures. With no finality, any
+    // proves the reverted ranges again, from their signatures. With no finality, any
     // block may be reorged out; once blocks become final, those below it could go.
     devnet.replace_proven_signatures = false;
     // Its node verifies what it proves, in its format.
@@ -238,7 +242,12 @@ fn parse_prove_args(
         policy,
         workers_listen: workers_listen.ok_or(ProverCliError::MissingWorkersListen)?,
         max_ranges_in_flight,
-        reorg_depth,
+        reorg_depth: reorg_depth.unwrap_or_else(|| {
+            policy
+                .depth
+                .checked_add(DEFAULT_REORG_DEPTH_PAST_RANGE_DEPTH)
+                .expect("a range depth is at most MAX_RANGE_DEPTH")
+        }),
         devnet,
     })))
 }

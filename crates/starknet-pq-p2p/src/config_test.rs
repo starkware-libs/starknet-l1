@@ -273,6 +273,5 @@ fn test_genesis_hash_ignores_what_a_node_picks_for_itself() {
     own.block_interval_secs += 1;
     own.max_future_timestamp_secs += 1;
     own.replace_proven_signatures = !base.replace_proven_signatures;
-    own.checkpoint_cap = Some(CheckpointCap::new(2).unwrap());
     assert_eq!(own.genesis_header(), base.genesis_header());
 }

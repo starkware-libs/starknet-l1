@@ -17,14 +17,12 @@
 //! a trait the caller provides. Transactions, their signatures, accounts and gas are the ledger
 //! crate's (`starknet-pq-ledger-core`).
 
-pub mod authorization_record;
 pub mod block;
 mod block_state;
 pub mod broken_invariant;
 pub mod candidate_book;
 pub mod chain;
 pub mod chain_proof;
-pub mod checkpoint_cap;
 pub mod config;
 mod delayed_queue_in_block;
 pub mod duration_counts;
@@ -41,6 +39,7 @@ pub mod pool;
 pub mod pool_replacement;
 pub mod producer;
 pub mod proof_check;
+pub mod proof_coverage;
 pub mod proven_range;
 pub mod proven_ranges_reply;
 pub mod pruning;

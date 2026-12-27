@@ -11,7 +11,6 @@ use std::time::Duration;
 use starknet_pq_api::api_server::ApiLimits;
 use starknet_pq_ledger_core::{ChainId, InvalidChainIdError};
 use starknet_pq_ledger_core::{FeeParams, GasPrice, MAX_BLOCK_TIMESTAMP, PriceBoundsError};
-use starknet_pq_p2p::checkpoint_cap::{CheckpointCap, MAX_CHECKPOINT_CAP, MIN_CHECKPOINT_CAP};
 use starknet_pq_p2p::pruning::{PruneBatchError, PruneBatchTxs};
 use starknet_pq_p2p::retention::{BlocksKept, FINALITY_DEPTH_BLOCKS, Retention, RetentionError};
 use starknet_pq_proof_verifier::ProofFormat;
@@ -28,16 +27,8 @@ pub const DEFAULT_STATUS_SECS: u64 = 5;
 pub const MAX_STATUS_SECS: u64 = 3_600;
 const MAX_API_IDLE_TIMEOUT_SECS: u64 = 3_600;
 
-/// The most checkpoints a node with a proof verifier keeps unless `--keep-checkpoints` says
-/// otherwise (design §8.7).
-const DEFAULT_CHECKPOINT_CAP: CheckpointCap = match CheckpointCap::new(5) {
-    Ok(cap) => cap,
-    Err(_) => panic!("five checkpoints are within the bounds of a cap"),
-};
 /// The longest wait `--inbound-tx-wait-secs` takes.
 const MAX_INBOUND_TX_WAIT_SECS: u64 = 3_600;
-/// The value of `--keep-checkpoints` for a node that keeps every checkpoint.
-const KEEP_ALL_CHECKPOINTS: &str = "all";
 /// The value of `--keep-signature-blocks`, `--keep-undo-blocks` and `--keep-body-blocks` for
 /// a node that never deletes that kind of data.
 const KEEP_ALL_BLOCKS: &str = "all";
@@ -139,14 +130,8 @@ macro_rules! run_and_proof_flags {
                         format and asks its peers for proven ranges (design section 8)
   --keep-signatures     keep the signatures of the transactions a verified chain proof
                         covers, for a node that syncs by signatures. By default a node drops
-                        them, about 7.9 KB each, and keeps their records (design section
+                        them, about 7.9 KB each, and keeps their bodies (design section
                         8.7); a node with --no-proofs has no proof to drop them for
-  --keep-checkpoints N|all
-                        keep the proofs of the last N checkpoints only, 2 to 1000000, about
-                        1.2 MB each: each time the node makes one more, its oldest go (design
-                        section 8.7). A new node still syncs its whole chain from proofs
-                        through it (design section 8.5). With `all` the node keeps every
-                        checkpoint. By default it keeps the last 5. Not with --no-proofs
   --pruned | --archive | --full-archive
                         what the node keeps of the blocks behind its head, at
                         most one of the three. --pruned deletes signatures, bodies, indexes
@@ -206,7 +191,7 @@ usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--data-dir DIR]
                       [--mining-auth ENTRY]... [--mining-cookie-file PATH] [--mining-no-auth]
                       [--mining-target-name NAME]
                       [--run-secs N] [--verbose] [--insecure-test-proofs | --no-proofs]
-                      [--keep-signatures] [--keep-checkpoints N|all]
+                      [--keep-signatures]
                       [--pruned | --archive | --full-archive] [--keep-signature-blocks N|all]
                       [--keep-undo-blocks N|all] [--keep-body-blocks N|all] [--wait-for-proof]
                       [--finality-depth N] [--prune-batch-txs N]
@@ -302,9 +287,6 @@ pub enum CliError {
     UnknownStorageEngine(String),
     /// `--storage-engine` without `--data-dir`: the node would keep its chain in memory.
     StorageEngineWithoutDataDir,
-    /// `--keep-checkpoints` with `--no-proofs`: the node would verify no proof, and so keep
-    /// no checkpoint.
-    KeepCheckpointsWithoutProofs,
     /// `--api-idle-timeout-secs` without `--api-listen`: the node would serve no API whose
     /// connections could be idle.
     ApiIdleTimeoutWithoutApi,
@@ -382,10 +364,6 @@ impl fmt::Display for CliError {
                 formatter,
                 "`--storage-engine` needs `--data-dir`: without one the chain is in memory"
             ),
-            Self::KeepCheckpointsWithoutProofs => write!(
-                formatter,
-                "`--keep-checkpoints` needs a proof verifier, and `--no-proofs` gives none"
-            ),
             Self::ApiIdleTimeoutWithoutApi => write!(
                 formatter,
                 "`--api-idle-timeout-secs` needs the API, which `--api-listen` turns on"
@@ -452,7 +430,6 @@ pub fn default_config() -> DevnetConfig {
         verbose: false,
         proof_format: Some(ProofFormat::Standard),
         replace_proven_signatures: true,
-        checkpoint_cap: Some(DEFAULT_CHECKPOINT_CAP),
         inbound_tx_wait_secs: INBOUND_TX_WAIT_SECS,
         retention: Retention::unpruned(),
         prune_batch_txs: PruneBatchTxs::DEFAULT,
@@ -526,7 +503,6 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
     let mut storage_engine = None;
     let mut api_address = None;
     let mut api_idle_timeout = None;
-    let mut is_checkpoint_cap_given = false;
     let mut retention_flags = RetentionFlags::default();
     let mut prune_batch_txs = None;
     let producer = node_flags == NodeFlags::WithProducer;
@@ -599,7 +575,6 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
             "--mining-auth" if producer => RunFlag::MiningAuth,
             "--mining-cookie-file" if producer => RunFlag::MiningCookieFile,
             "--mining-target-name" if producer => RunFlag::MiningTargetName,
-            "--keep-checkpoints" => RunFlag::KeepCheckpoints,
             "--inbound-tx-wait-secs" => RunFlag::InboundTxWaitSecs,
             "--keep-signature-blocks" => RunFlag::KeepSignatureBlocks,
             "--keep-undo-blocks" => RunFlag::KeepUndoBlocks,
@@ -674,10 +649,6 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
             RunFlag::MiningAuth => mining_flags.salted_hashes.push(value.clone()),
             RunFlag::MiningCookieFile => mining_flags.cookie_file = Some(PathBuf::from(value)),
             RunFlag::MiningTargetName => mining_flags.target_name = Some(value.clone()),
-            RunFlag::KeepCheckpoints => {
-                config.checkpoint_cap = parse_checkpoint_cap(flag, value)?;
-                is_checkpoint_cap_given = true;
-            }
             RunFlag::InboundTxWaitSecs => {
                 config.inbound_tx_wait_secs =
                     parse_in_range(flag, value, 0, MAX_INBOUND_TX_WAIT_SECS)?;
@@ -743,11 +714,6 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
     if config.proof_format.is_none() {
         // A node with no verifier holds no proof to drop a signature for.
         config.replace_proven_signatures = false;
-        if is_checkpoint_cap_given {
-            return Err(CliError::KeepCheckpointsWithoutProofs);
-        }
-        // A node with no verifier makes no checkpoint to keep or drop.
-        config.checkpoint_cap = None;
     }
     // After every flag: a number may come before the preset it replaces a value of, and
     // `--no-proofs` after the flags that need it.
@@ -932,7 +898,6 @@ enum RunFlag {
     MiningAuth,
     MiningCookieFile,
     MiningTargetName,
-    KeepCheckpoints,
     InboundTxWaitSecs,
     KeepSignatureBlocks,
     KeepUndoBlocks,
@@ -941,19 +906,6 @@ enum RunFlag {
     PruneBatchTxs,
     StatusSecs,
     RunSecs,
-}
-
-/// The most checkpoints a node keeps that `value` of `flag` gives: a whole number within the
-/// bounds of a cap, or `None` for [`KEEP_ALL_CHECKPOINTS`], a node that keeps them all.
-fn parse_checkpoint_cap(flag: &str, value: &str) -> Result<Option<CheckpointCap>, CliError> {
-    if value == KEEP_ALL_CHECKPOINTS {
-        return Ok(None);
-    }
-    let max_checkpoints =
-        parse_usize_in_range(flag, value, MIN_CHECKPOINT_CAP, MAX_CHECKPOINT_CAP)?;
-    Ok(Some(
-        CheckpointCap::new(max_checkpoints).expect("within the bounds of a cap, checked above"),
-    ))
 }
 
 /// For how many of the newest blocks a node keeps a kind of data that `value` of `flag` gives:

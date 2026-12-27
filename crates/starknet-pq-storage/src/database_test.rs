@@ -76,10 +76,6 @@ fn rows_are_read_by_key_and_by_range_in_the_order_of_their_keys<D: Database>() {
     }
     assert_eq!(row(&database, ACCOUNTS, &[1]), None);
 
-    assert_eq!(
-        database.keys(HEADERS, |key| Box::from(key)).unwrap(),
-        expected_rows.each_ref().map(|(key, _)| key.clone())
-    );
     // The first key is in the range, the end is not, and neither needs to have a row.
     for (first_key, end_key, expected_range) in [
         (&[][..], None, 0..5),

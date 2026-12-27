@@ -4,7 +4,7 @@
 //! hold yet is the `interval_sync` module.
 //!
 //! A peer's ranges come with the chain proof that ends at the last of them, or, where the
-//! peer's next proof ends further than one reply of ranges reaches, without it. The node then
+//! peer's chain proof ends further than one reply of ranges reaches, without it. The node then
 //! asks the peer for the digests of the ranges up to that proof, has the proof verified with
 //! them ([`ProofAhead`]), and takes the ranges a reply at a time, each checked against its
 //! digest and written as it comes.
@@ -13,26 +13,24 @@ use core::fmt;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use crate::authorization_record::{
-    AuthorizationRecord, NotTheSigners, SignerKeys, check_record, covered_entries,
-};
 use crate::chain::ChainIndex;
 use crate::chain_proof::ChainProof;
-use crate::hash::{BlockHash, TxHash};
-use crate::interval_size::IntervalSize;
+use crate::hash::BlockHash;
+use crate::interval_size::{IntervalSize, MAX_INTERVAL_TXS};
 use crate::message::Message;
-use crate::node::interval_sync::INTERVAL_REPLY_TIMEOUT_SECS;
+use crate::node::interval_sync::{INTERVAL_REPLY_TIMEOUT_SECS, MAX_INTERVAL_BLOCKS};
 use crate::node::{Action, DisconnectReason, Node};
 use crate::proof_check::ProofCheckId;
+use crate::proof_coverage::{covered_entries, is_covered};
 use crate::proven_range::ProvenRange;
-use crate::proven_ranges_reply::{ListedRange, ListedRanges, ProvenRangesReply, RangeListing};
+use crate::proven_ranges_reply::{ListedRanges, ProvenRangesReply, RangeListing};
 use crate::range_digests_reply::{DigestListing, MAX_RANGE_DIGESTS_PER_REPLY, RangeDigestsReply};
 use crate::rules::ConsensusRules;
 use crate::storage::{Storage, WriteOp};
 use crate::tx_list_entry::TxListEntry;
 use crate::units::{Height, PeerId};
 use starknet_pq_authorization_proof::ProofVerifier;
-use starknet_pq_authorization_proof::{CHECKPOINT_ENTRIES, ProofBytes, ProofOutput};
+use starknet_pq_authorization_proof::{MAX_INTERVAL_ENTRIES, ProofBytes, ProofOutput};
 
 /// `PROOF_REQUEST_TIMEOUT` of design §8.10: how long a peer has to answer a request for proven
 /// ranges before the node asks another.
@@ -43,7 +41,7 @@ pub const PROOF_REQUEST_TIMEOUT_SECS: u64 = 5;
 /// extend its proven chain or none at all.
 pub const PROVEN_RANGES_ASK_INTERVAL_SECS: u64 = 10;
 
-/// The number of transactions whose records, once read, end a tick's walk to replace
+/// The number of transactions whose list entries, once read, end a tick's walk to replace
 /// signatures at the end of the range it is in (design §8.7): a tick reads ranges whole, so
 /// it reads this many and at most one range more. A local bound on the work of a tick: a node
 /// set to replace them over a long proven chain goes through it a few ticks at a time.
@@ -52,9 +50,9 @@ pub(crate) const REPLACE_SIGNATURES_TXS_PER_TICK: usize = 8_192;
 /// What a request asks a peer for of its proven chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProvenChainPart {
-    /// Its ranges with their records: `GetProvenRanges`, answered by `ProvenRanges`.
+    /// The ends of its ranges: `GetProvenRanges`, answered by `ProvenRanges`.
     Ranges,
-    /// The digests of its ranges up to its next proof: `GetRangeDigests`, answered by
+    /// The digests of its ranges up to its chain proof's end: `GetRangeDigests`, answered by
     /// `RangeDigests`.
     Digests,
 }
@@ -70,56 +68,40 @@ pub(crate) struct ProvenRangesRequest {
     deadline: u64,
 }
 
-/// Where a node's proven chain ends, and how much of it lies past its last checkpoint. Kept in
-/// memory and rebuilt from the storage at a start.
+/// Where a node's proven chain ends. Kept in memory and rebuilt from the storage at a start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProvenHead {
     /// The last block of the node's last range; genesis for a node with no range.
     pub end: BlockHash,
     /// The height of `end`.
     pub end_height: Height,
-    /// The ranges after the node's last checkpoint, or after genesis if it has none.
-    pub since_checkpoint: IntervalSize,
 }
 
 impl ProvenHead {
-    /// The proven head the rows of `storage` give, on the chain of `chain`: the ranges that
-    /// follow one another from the last checkpoint, or from genesis.
+    /// The proven head the rows of `storage` give, on the chain of `chain`: the end of the
+    /// ranges that follow one another from the end of the node's chain proof, or from genesis
+    /// for a node that holds none.
     pub(crate) fn from_storage(storage: &impl Storage, chain: &ChainIndex) -> Self {
-        let (mut end, mut end_height) = last_checkpoint(storage).map_or_else(
-            || (chain.genesis_hash(), Height::GENESIS),
-            |checkpoint| (checkpoint.last, checkpoint.last_height),
-        );
-        let mut since_checkpoint = IntervalSize::EMPTY;
+        let (mut end, mut end_height) = held_proof_end(storage, chain);
         while let Some(range) = storage.proven_range(end) {
             // Rows that do not go forward are not a chain of ranges: stop at the last that
             // does.
             if range.last_height <= end_height {
                 break;
             }
-            let num_records: usize = (end_height.0 + 1..=range.last_height.0)
-                .filter_map(|height| chain.main_chain_at(Height(height)))
-                .filter_map(|block_hash| storage.block_records(block_hash))
-                .map(|records| records.len())
-                .sum();
-            // A count past `u64::MAX` is of no range this node verified: the walk stops, as at
-            // a row that does not go forward.
-            let Some(with_range) = since_checkpoint.checked_plus(IntervalSize {
-                num_ranges: 1,
-                num_records: count_of(num_records),
-                num_entries: range.num_entries,
-            }) else {
-                break;
-            };
-            since_checkpoint = with_range;
             (end, end_height) = (range.last, range.last_height);
         }
-        Self {
-            end,
-            end_height,
-            since_checkpoint,
-        }
+        Self { end, end_height }
     }
+}
+
+/// The block the node's chain proof ends at, with its height; genesis for a node that holds no
+/// chain proof.
+fn held_proof_end(storage: &impl Storage, chain: &ChainIndex) -> (BlockHash, Height) {
+    storage.chain_proof().map_or_else(
+        || (chain.genesis_hash(), Height::GENESIS),
+        |chain_proof| (chain_proof.last, chain_proof.last_height),
+    )
 }
 
 /// Why a listing did not extend the node's proven chain. Nothing was written.
@@ -140,27 +122,14 @@ pub enum ExtendProvenChainError {
     /// The range at `index` of the listing does not end at a block of the node's current
     /// chain above the range before it.
     RangeNotOnChain { index: usize },
-    /// The range at `index` does not list one record per transaction of its blocks.
-    RecordCount { index: usize },
-    /// A record leaves the transaction uncovered and the node has a proof mark for the
-    /// listed keys instead of signatures.
-    NotCoveredWithoutSignature { tx_hash: TxHash },
-    /// A covered record does not name `signer_keys`: the keys the block's transaction list
-    /// names for the transaction, as bits under the policies in force at its point in its
-    /// block, as executing the block found them. The header commits to the list, so the
-    /// record is not the block's (design §8.4).
-    NotTheListedKeys {
-        tx_hash: TxHash,
-        signer_keys: SignerKeys,
-    },
     /// The range at `index` has no entry: no proof covers it, and a prover closes no such
     /// range (design §8.4).
     EmptyRange { index: usize },
-    /// The range at `index` has an entry of a key whose scheme the node's proof format proves
-    /// no leaf of: no proof of the format covers it (design §8.4).
-    UnprovenScheme { index: usize },
-    /// The listing has more entries than [`CHECKPOINT_ENTRIES`]: `num_entries` of them.
+    /// The listing has more entries than [`MAX_INTERVAL_ENTRIES`]: `num_entries` of them.
     TooManyEntries { num_entries: u64 },
+    /// The blocks of the listing's ranges have more transactions than [`MAX_INTERVAL_TXS`]:
+    /// at least `num_txs` of them. The node stops at the block that passes the cap.
+    TooManyTxs { num_txs: u64 },
     /// The range at `index`, listed without a proof, does not have the digest its sender gave
     /// for it with the proof that ends past it (design §8.5).
     NotTheDigestSent { index: usize },
@@ -190,32 +159,14 @@ impl fmt::Display for ExtendProvenChainError {
                 formatter,
                 "range {index} does not end on the current chain above the range before it"
             ),
-            Self::RecordCount { index } => write!(
-                formatter,
-                "range {index} does not list one record per transaction of its blocks"
-            ),
-            Self::NotCoveredWithoutSignature { tx_hash } => write!(
-                formatter,
-                "{tx_hash} is listed as not covered, and the node holds no signature of it"
-            ),
-            Self::NotTheListedKeys {
-                tx_hash,
-                signer_keys,
-            } => write!(
-                formatter,
-                "the record of {tx_hash}: {}",
-                NotTheSigners {
-                    signer_keys: *signer_keys
-                }
-            ),
             Self::EmptyRange { index } => write!(formatter, "range {index} has no entry"),
-            Self::UnprovenScheme { index } => write!(
-                formatter,
-                "range {index} has an entry of a scheme the proof format does not prove"
-            ),
             Self::TooManyEntries { num_entries } => write!(
                 formatter,
-                "{num_entries} entries, over the {CHECKPOINT_ENTRIES} of an interval"
+                "{num_entries} entries, over the {MAX_INTERVAL_ENTRIES} of an interval"
+            ),
+            Self::TooManyTxs { num_txs } => write!(
+                formatter,
+                "{num_txs} transactions, over the {MAX_INTERVAL_TXS} of an interval"
             ),
             Self::NotTheDigestSent { index } => write!(
                 formatter,
@@ -234,35 +185,17 @@ impl ExtendProvenChainError {
     pub const fn is_the_listing_s_fault(&self) -> bool {
         match self {
             Self::WrongFormat { .. }
-            | Self::RecordCount { .. }
-            | Self::NotTheListedKeys { .. }
             | Self::EmptyRange { .. }
-            | Self::UnprovenScheme { .. }
             | Self::TooManyEntries { .. }
+            | Self::TooManyTxs { .. }
             | Self::NotTheDigestSent { .. }
             | Self::ProofRejected => true,
             Self::NoVerifier
             | Self::NotAtProvenEnd { .. }
             | Self::ProvenEndNotOnChain { .. }
-            | Self::RangeNotOnChain { .. }
-            | Self::NotCoveredWithoutSignature { .. } => false,
+            | Self::RangeNotOnChain { .. } => false,
         }
     }
-}
-
-/// The checkpoint that ends at `last_height`, a height the storage lists a checkpoint at.
-fn checkpoint_at(storage: &impl Storage, last_height: Height) -> ChainProof {
-    storage
-        .checkpoint(last_height)
-        .expect("a height the storage lists a checkpoint at has the checkpoint's row")
-}
-
-/// The last checkpoint the storage holds, if it holds one.
-fn last_checkpoint(storage: &impl Storage) -> Option<ChainProof> {
-    storage
-        .checkpoint_heights()
-        .last()
-        .map(|last_height| checkpoint_at(storage, *last_height))
 }
 
 /// A count of items held in memory, as the `u64` the stored rows and the interval sizes use.
@@ -270,92 +203,85 @@ pub(crate) fn count_of(num_items: usize) -> u64 {
     u64::try_from(num_items).expect("a count of items in memory fits a u64")
 }
 
-/// One block of a range a node derives: its transaction list, each transaction's hash with the
-/// keys that signed it, and the record of each, both in block order.
-#[derive(Clone, Copy)]
-pub(crate) struct RangeBlock<'a> {
-    pub(crate) block_hash: BlockHash,
-    pub(crate) tx_list: &'a [TxListEntry],
-    pub(crate) records: &'a [AuthorizationRecord],
-}
-
-/// A range of a listing as the node derived it from its own blocks.
-pub(crate) struct DerivedRange {
-    pub(crate) range: ProvenRange,
-    /// The records of each of the range's blocks, in chain order.
-    pub(crate) block_records: Vec<(BlockHash, Vec<AuthorizationRecord>)>,
-}
-
-impl DerivedRange {
-    /// The range at `index` of a listing, which starts after the block `after` and ends at
-    /// `last`: its row, with the digest of its entries, and the records of its blocks.
-    /// `blocks` are the range's blocks in chain order, each with its transaction list and one
-    /// record per transaction; the entries are those of the covered ones, each under the
-    /// scheme of its key ([`covered_entries`], design §8.3). The caller has checked each
-    /// covered record against the bits of the keys the list names ([`check_record`]).
-    pub(crate) fn derive<'a>(
-        verifier: &dyn ProofVerifier,
-        index: usize,
-        after: BlockHash,
-        (last, last_height): (BlockHash, Height),
-        blocks: impl IntoIterator<Item = RangeBlock<'a>>,
-    ) -> Result<Self, ExtendProvenChainError> {
-        let mut entries = Vec::new();
-        let mut block_records = Vec::new();
-        for block in blocks {
-            for (entry, record) in block.tx_list.iter().zip(block.records) {
-                entries.extend(covered_entries(entry.tx_hash, *record, &entry.keys));
-            }
-            block_records.push((block.block_hash, block.records.to_vec()));
-        }
-        // The verifier says whether a proof of its format covers the entries: none covers no
-        // entry, nor one of a scheme the format proves no leaf of.
-        let digest = verifier
-            .range_digest(&entries)
-            .ok_or(if entries.is_empty() {
-                ExtendProvenChainError::EmptyRange { index }
-            } else {
-                ExtendProvenChainError::UnprovenScheme { index }
-            })?;
-        Ok(Self {
-            range: ProvenRange {
-                after,
-                last,
-                last_height,
-                num_entries: count_of(entries.len()),
-                digest,
-            },
-            block_records,
-        })
-    }
-}
-
-/// The size of `listed_ranges`, the ranges of one reply, each of which the node derived as
-/// the one of `derived_ranges` at its place.
+/// The transactions of a reply's blocks once `num_block_txs` follow `num_txs` counted before.
 ///
 /// # Errors
 ///
-/// [`ExtendProvenChainError::TooManyEntries`] for more entries than [`CHECKPOINT_ENTRIES`].
-pub(crate) fn listed_size(
-    listed_ranges: &[ListedRange],
-    derived_ranges: &[DerivedRange],
-) -> Result<IntervalSize, ExtendProvenChainError> {
-    let mut listed = IntervalSize::EMPTY;
-    for (listed_range, DerivedRange { range, .. }) in listed_ranges.iter().zip(derived_ranges) {
-        listed = listed
-            .checked_plus(IntervalSize {
-                num_ranges: 1,
-                num_records: count_of(listed_range.records.len()),
-                num_entries: range.num_entries,
-            })
-            .expect("the ranges of a reply are within its caps, far under u64::MAX");
+/// [`ExtendProvenChainError::TooManyTxs`] past [`MAX_INTERVAL_TXS`]. No peer sends the count,
+/// so a node keeps it as it reads the blocks and stops there.
+pub(crate) fn count_interval_txs(
+    num_txs: u64,
+    num_block_txs: usize,
+) -> Result<u64, ExtendProvenChainError> {
+    let num_txs = num_txs
+        .checked_add(count_of(num_block_txs))
+        .expect("a count within the cap and one block's transactions are far under u64::MAX");
+    if num_txs > MAX_INTERVAL_TXS {
+        return Err(ExtendProvenChainError::TooManyTxs { num_txs });
     }
-    if listed.num_entries > CHECKPOINT_ENTRIES {
-        return Err(ExtendProvenChainError::TooManyEntries {
-            num_entries: listed.num_entries,
-        });
+    Ok(num_txs)
+}
+
+/// The range at `index` of a reply, which starts after the block `after` and ends at `last`,
+/// as its blocks give it: its row, with the digest of its entries. `tx_lists` are the blocks'
+/// transaction lists, in chain order; the entries are those of the covered transactions
+/// ([`covered_entries`], design §8.3).
+///
+/// # Errors
+///
+/// [`ExtendProvenChainError::EmptyRange`] for a range with no entry.
+pub(crate) fn derive_proven_range<'a>(
+    verifier: &dyn ProofVerifier,
+    index: usize,
+    after: BlockHash,
+    (last, last_height): (BlockHash, Height),
+    tx_lists: impl IntoIterator<Item = &'a [TxListEntry]>,
+) -> Result<ProvenRange, ExtendProvenChainError> {
+    let mut entries = Vec::new();
+    let mut num_txs = 0_usize;
+    for tx_list in tx_lists {
+        num_txs = num_txs
+            .checked_add(tx_list.len())
+            .expect("lists held in memory have fewer than usize::MAX entries");
+        for entry in tx_list {
+            entries.extend(covered_entries(entry, |scheme| {
+                verifier.proves_scheme(scheme)
+            }));
+        }
     }
-    Ok(listed)
+    // Each entry is of a scheme the format proves, so there is no digest only for no entry.
+    let digest = verifier
+        .range_digest(&entries)
+        .ok_or(ExtendProvenChainError::EmptyRange { index })?;
+    Ok(ProvenRange {
+        after,
+        last,
+        last_height,
+        num_txs: count_of(num_txs),
+        num_entries: count_of(entries.len()),
+        digest,
+    })
+}
+
+/// Checks that `derived_ranges`, the ranges of one reply as the node derived them, hold no more
+/// entries than a reply may.
+///
+/// # Errors
+///
+/// [`ExtendProvenChainError::TooManyEntries`] for more entries than [`MAX_INTERVAL_ENTRIES`].
+pub(crate) fn check_listed_entries(
+    derived_ranges: &[ProvenRange],
+) -> Result<(), ExtendProvenChainError> {
+    let num_entries = derived_ranges
+        .iter()
+        .try_fold(0_u64, |num_entries, range| {
+            num_entries.checked_add(range.num_entries)
+        })
+        .expect("the entries of a reply's blocks, held in memory, are far under u64::MAX");
+    if num_entries > MAX_INTERVAL_ENTRIES {
+        return Err(ExtendProvenChainError::TooManyEntries { num_entries });
+    }
+    Ok(())
 }
 
 /// The output of the chain proof that ends at the last of `digests`, the digests of
@@ -394,12 +320,11 @@ pub(crate) fn chain_proof_at_end(
     format: u8,
     proof: ProofBytes,
     output: ProofOutput,
-    derived_ranges: &[DerivedRange],
+    derived_ranges: &[ProvenRange],
 ) -> ChainProof {
-    let last = &derived_ranges
+    let last = derived_ranges
         .last()
-        .expect("a listing holds at least one range")
-        .range;
+        .expect("a listing holds at least one range");
     ChainProof {
         format,
         last: last.last,
@@ -407,6 +332,31 @@ pub(crate) fn chain_proof_at_end(
         output,
         proof,
     }
+}
+
+/// The writes that extend the proven chain by `derived_ranges`, of which there is at least one,
+/// and the proven head once they are written. `chain_proof` is the verified chain proof that
+/// ends at the last of them, and takes the place of the one the node holds. It is `None` for
+/// ranges under a proof that ends past them ([`ProofAhead`]): the node then keeps the chain
+/// proof it holds, which ends below them, until the proven chain reaches the proof ahead. A
+/// restart, or a peer that leaves, thus never costs the node the proof it started from.
+pub(crate) fn proven_chain_writes(
+    derived_ranges: Vec<ProvenRange>,
+    chain_proof: Option<ChainProof>,
+) -> (Vec<WriteOp>, ProvenHead) {
+    let last = derived_ranges
+        .last()
+        .expect("the proven chain is extended by at least one range");
+    let proven_head = ProvenHead {
+        end: last.last,
+        end_height: last.last_height,
+    };
+    let ops = derived_ranges
+        .into_iter()
+        .map(|range| WriteOp::PutProvenRange { range })
+        .chain(chain_proof.map(|chain_proof| WriteOp::PutChainProof { chain_proof }))
+        .collect();
+    (ops, proven_head)
 }
 
 /// A listing over blocks the node holds, as the node derived it: what it writes if the
@@ -417,9 +367,7 @@ pub(crate) struct Extension {
     /// The output the proof must have: the ranges' digests folded onto the output the proven
     /// chain ended with.
     output: ProofOutput,
-    derived_ranges: Vec<DerivedRange>,
-    /// The size of the listing.
-    listed: IntervalSize,
+    derived_ranges: Vec<ProvenRange>,
     /// `Node::num_proven_head_changes` when the listing was derived.
     num_proven_head_changes: u64,
 }
@@ -469,10 +417,10 @@ impl ProofAhead {
     /// A proof ahead that covers more ranges is no longer stalled: its peer gave these.
     pub(crate) fn matched(
         mut self,
-        derived_ranges: &[DerivedRange],
+        derived_ranges: &[ProvenRange],
     ) -> Result<RangesProof, ExtendProvenChainError> {
         for (index, derived) in derived_ranges.iter().enumerate() {
-            if self.digests.pop_front() != Some(derived.range.digest) {
+            if self.digests.pop_front() != Some(derived.digest) {
                 return Err(ExtendProvenChainError::NotTheDigestSent { index });
             }
         }
@@ -523,15 +471,15 @@ pub(crate) struct ProofAheadCheck {
 /// onto the chain proof that ends there (design §8.6).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProvenEndProof {
-    /// The chain proof that ends there: the node's latest, or its last checkpoint when a
-    /// reorg left the proven chain ending there.
+    /// The node's chain proof, which ends there.
     Held(ChainProof),
     /// No chain proof yet. The node extends its proven chain under a verified proof that
     /// ends past it (design §8.5), and holds that one once the proven chain reaches its end.
     Ahead,
     /// None, and none to wait for: at genesis, and where the proven chain ends at a range
-    /// whose chain proof the node does not hold. That includes a node whose proof ahead is
-    /// of a peer that gave no range under it when last asked.
+    /// whose chain proof the node does not hold, as after a reorg that reverted the end of
+    /// its chain proof. That includes a node whose proof ahead is of a peer that gave no
+    /// range under it when last asked.
     NotHeld,
 }
 
@@ -722,7 +670,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    /// Where the node's proven chain ends, and how much of it lies past its last checkpoint.
+    /// Where the node's proven chain ends.
     pub const fn proven_head(&self) -> ProvenHead {
         self.proven_head
     }
@@ -858,14 +806,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// prove ([`Self::derive_extension`]) and asks for the proof to be verified; once it is
     /// ([`Self::proof_verified`]) the listing extends the proven chain and that peer is asked
     /// again at once: a reply is one interval, and more may follow. Ranges that come without
-    /// a proof wait for one: the node asks the peer for the digests of its ranges up to its
-    /// next proof ([`Self::on_range_digests`]). Once it holds that proof ahead, the peer's
-    /// ranges extend the proven chain at once, under it, whether they come with a proof or
-    /// not ([`Self::extend_under_proof_ahead`]); a reply of that peer that does not extend it
+    /// a proof wait for one: the node asks the peer for the digests of its ranges up to
+    /// its chain proof's end ([`Self::on_range_digests`]). Once it holds that proof ahead, the
+    /// peer's ranges extend the proven chain at once, under it, whether they come with a proof
+    /// or not ([`Self::extend_under_proof_ahead`]); a reply of that peer that does not extend it
     /// leaves the proof ahead stalled ([`Self::stall_proof_ahead_from`]). A reply that is its
-    /// sender's fault
-    /// ([`ExtendProvenChainError::is_the_listing_s_fault`]) disconnects the peer, and any
-    /// other costs it nothing.
+    /// sender's fault ([`ExtendProvenChainError::is_the_listing_s_fault`]) disconnects the peer,
+    /// and any other costs it nothing.
     pub(crate) fn on_proven_ranges(&mut self, peer: PeerId, reply: ProvenRangesReply, now: u64) {
         if self.on_interval_listing(peer, &reply, now) {
             return;
@@ -900,13 +847,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 self.stall_proof_ahead_from(peer);
                 return Ok(());
             }
-            ProvenRangesReply::Ranges(listing) => (listing.ranges(), Some(listing)),
+            ProvenRangesReply::Ranges(listing) => (listing.range_ends(), Some(listing)),
             ProvenRangesReply::WithoutProof(ranges) => (ranges.as_slice(), None),
         };
         if let Some(proof_ahead) = self.proof_ahead_from(peer) {
-            // The peer lists to the next proof it holds now, which may end past the one the
-            // node verified: it dropped that one since (design §8.7). The ranges past it wait
-            // for the digests of the next.
+            // The peer lists up to the chain proof it holds now, which may end past the one
+            // the node verified: it advanced since. The ranges past it wait for the digests
+            // up to the later one.
             let num_ranges_taken = listed_ranges.len().min(proof_ahead.num_ranges_left());
             if let Err(error) =
                 self.extend_under_proof_ahead(after, &listed_ranges[..num_ranges_taken])
@@ -1028,16 +975,16 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     fn extend_under_proof_ahead(
         &mut self,
         after: BlockHash,
-        listed_ranges: &[ListedRange],
+        listed_ranges: &[BlockHash],
     ) -> Result<(), ExtendProvenChainError> {
         let derived_ranges = self.derive_ranges(after, listed_ranges)?;
-        let listed = listed_size(listed_ranges, &derived_ranges)?;
+        check_listed_entries(&derived_ranges)?;
         let proof_ahead = self
             .proof_ahead
             .take()
             .expect("the caller found the proof ahead of the peer that sent the ranges");
         let (chain_proof, proof_ahead) = proof_ahead.matched(&derived_ranges)?.into_parts();
-        let (ops, proven_head) = self.proven_chain_writes(derived_ranges, listed, chain_proof);
+        let (ops, proven_head) = proven_chain_writes(derived_ranges, chain_proof);
         self.storage.write(ops);
         self.proven_chain_extended(proven_head, proof_ahead);
         Ok(())
@@ -1137,18 +1084,17 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 found: listing.format(),
             });
         }
-        let derived_ranges = self.derive_ranges(after, listing.ranges())?;
-        let listed = listed_size(listing.ranges(), &derived_ranges)?;
+        let derived_ranges = self.derive_ranges(after, listing.range_ends())?;
+        check_listed_entries(&derived_ranges)?;
         Ok(Extension {
             format: listing.format(),
             proof: listing.proof().clone(),
             output: output_after(
                 verifier,
                 self.output_at_proven_end(verifier),
-                derived_ranges.iter().map(|derived| derived.range.digest),
+                derived_ranges.iter().map(|range| range.digest),
             ),
             derived_ranges,
-            listed,
             num_proven_head_changes: self.num_proven_head_changes,
         })
     }
@@ -1163,8 +1109,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     fn derive_ranges(
         &self,
         after: BlockHash,
-        listed_ranges: &[ListedRange],
-    ) -> Result<Vec<DerivedRange>, ExtendProvenChainError> {
+        listed_ranges: &[BlockHash],
+    ) -> Result<Vec<ProvenRange>, ExtendProvenChainError> {
         let verifier = self
             .proof_verifier
             .as_deref()
@@ -1182,15 +1128,17 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
         let mut derived_ranges = Vec::with_capacity(listed_ranges.len());
         let (mut range_start, mut range_start_height) = (head.end, head.end_height);
-        for (index, listed_range) in listed_ranges.iter().enumerate() {
+        let mut num_txs = 0;
+        for (index, range_end) in listed_ranges.iter().enumerate() {
             let derived = self.derive_range(
                 verifier,
                 index,
                 range_start,
                 range_start_height,
-                listed_range,
+                *range_end,
+                &mut num_txs,
             )?;
-            (range_start, range_start_height) = (derived.range.last, derived.range.last_height);
+            (range_start, range_start_height) = (derived.last, derived.last_height);
             derived_ranges.push(derived);
         }
         Ok(derived_ranges)
@@ -1212,9 +1160,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
         // A block is on the current chain with every block below it, so the last block of
         // each range stands for the range.
-        if let Some(index) = extension.derived_ranges.iter().position(|derived| {
-            !self.is_on_current_chain(derived.range.last, derived.range.last_height)
-        }) {
+        if let Some(index) = extension
+            .derived_ranges
+            .iter()
+            .position(|range| !self.is_on_current_chain(range.last, range.last_height))
+        {
             return Err(ExtendProvenChainError::RangeNotOnChain { index });
         }
         let chain_proof = chain_proof_at_end(
@@ -1223,86 +1173,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             extension.output,
             &extension.derived_ranges,
         );
-        let (ops, proven_head) = self.proven_chain_writes(
-            extension.derived_ranges,
-            extension.listed,
-            Some(chain_proof),
-        );
+        let (ops, proven_head) = proven_chain_writes(extension.derived_ranges, Some(chain_proof));
         self.storage.write(ops);
         self.set_proven_head(proven_head);
         Ok(())
-    }
-
-    /// The writes that extend the proven chain by `derived_ranges`, of which there is at
-    /// least one and whose size is `listed`, and the proven head once they are written.
-    /// `chain_proof` is the verified chain proof that ends at the last of them, or `None` for
-    /// ranges under a proof that ends past them ([`ProofAhead`]): the proven chain then ends
-    /// where the node holds no chain proof.
-    ///
-    /// The chain proof at the end so far ends the interval so far. It is kept as a checkpoint
-    /// if the new ranges do not fit that interval, and they then start the next one. It is
-    /// also kept, whatever its interval holds, when no chain proof replaces it: it is then
-    /// the last proof the node holds until the proven chain reaches the proof ahead. A node
-    /// set to keep at most some checkpoints drops its oldest in the write that makes one.
-    pub(crate) fn proven_chain_writes(
-        &self,
-        derived_ranges: Vec<DerivedRange>,
-        listed: IntervalSize,
-        chain_proof: Option<ChainProof>,
-    ) -> (Vec<WriteOp>, ProvenHead) {
-        let head = self.proven_head;
-        let mut ops = Vec::new();
-        let replaced = self
-            .storage
-            .chain_proof()
-            .filter(|replaced| replaced.last == head.end);
-        let ends_at_checkpoint = match chain_proof {
-            Some(_) => head.since_checkpoint.ends_at_checkpoint_before(listed),
-            // An interval with no range ends at a checkpoint already.
-            None => !head.since_checkpoint.is_empty(),
-        };
-        let since_checkpoint = match replaced {
-            Some(replaced) if ends_at_checkpoint => {
-                ops.extend(self.checkpoint_drops_at_a_new_checkpoint());
-                ops.push(WriteOp::PutCheckpoint {
-                    chain_proof: replaced,
-                });
-                listed
-            }
-            _ => head
-                .since_checkpoint
-                .checked_plus(listed)
-                .expect("an interval grows by one reply's counts at a time, far under u64::MAX"),
-        };
-        let last = derived_ranges
-            .last()
-            .expect("the proven chain is extended by at least one range")
-            .range;
-        for derived in derived_ranges {
-            ops.push(WriteOp::PutProvenRange {
-                range: derived.range,
-            });
-            ops.extend(
-                derived
-                    .block_records
-                    .into_iter()
-                    .map(|(block_hash, records)| WriteOp::PutBlockRecords {
-                        block_hash,
-                        records,
-                    }),
-            );
-        }
-        // The latest chain proof is the one at the proven chain's end, or none.
-        ops.push(match chain_proof {
-            Some(chain_proof) => WriteOp::PutChainProof { chain_proof },
-            None => WriteOp::DeleteChainProof,
-        });
-        let proven_head = ProvenHead {
-            end: last.last,
-            end_height: last.last_height,
-            since_checkpoint,
-        };
-        (ops, proven_head)
     }
 
     /// Replacing signatures (design §8.7), on a tick, for a node set to replace them.
@@ -1314,7 +1188,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// Replaces the signatures of each covered entry with the block its range starts after
     /// (design §8.7). One write covers all the ranges after the last one visited (genesis
-    /// after a start) through the range in which the node read the records of `max_txs`
+    /// after a start) through the range in which the node read the entries of `max_txs`
     /// transactions, the proven chain's end, or the last range before the first with a block
     /// whose proven signatures the node's retention still keeps
     /// ([`Retention::proven_signatures`]): a range goes whole.
@@ -1327,6 +1201,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .proven_signatures()
             .first_kept(self.chain.head().height)
         else {
+            return;
+        };
+        // A node without a verifier cannot tell which entries a proof covers.
+        let Some(verifier) = self.proof_verifier.as_deref() else {
             return;
         };
         let (mut range_start, mut range_start_height) = self.replaced_signatures_to;
@@ -1343,21 +1221,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     .chain
                     .main_chain_at(Height(height))
                     .expect("a height at or below a block of the current chain");
-                let records = self.storage.block_records(block_hash).expect(
-                    "a stored range's blocks have their records, written and dropped with it",
-                );
                 let tx_list = self
                     .storage
                     .block_txs(block_hash)
                     .expect("a stored block's transaction list is stored with it");
-                assert_eq!(
-                    records.len(),
-                    tx_list.len(),
-                    "a block's records are one per transaction, checked when they are written"
-                );
                 num_txs += tx_list.len();
-                for (entry, record) in tx_list.into_iter().zip(records) {
-                    if record != AuthorizationRecord::NotCovered
+                for entry in tx_list {
+                    if is_covered(&entry.keys, |scheme| verifier.proves_scheme(scheme))
                         && self.storage.required_proof(&entry).is_none()
                     {
                         ops.push(WriteOp::MarkProven {
@@ -1376,17 +1246,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// What the node holds where its proven chain ends ([`ProvenEndProof`]): the chain proof
-    /// that ends there, which is its latest chain proof, or its last checkpoint when a reorg
-    /// left the proven chain ending there (design §8.6); or none, which a node that takes
-    /// ranges under a proof that ends past them tells apart from one with no proof to wait
-    /// for.
+    /// that ends there; or none, which a node that takes ranges under a proof that ends past
+    /// them tells apart from one with no proof to wait for.
     pub fn proven_end_proof(&self) -> ProvenEndProof {
-        let end = self.proven_head.end;
         let held_chain_proof = self
             .storage
             .chain_proof()
-            .filter(|chain_proof| chain_proof.last == end)
-            .or_else(|| last_checkpoint(&self.storage).filter(|checkpoint| checkpoint.last == end));
+            .filter(|chain_proof| chain_proof.last == self.proven_head.end);
         match held_chain_proof {
             Some(chain_proof) => ProvenEndProof::Held(chain_proof),
             None if self
@@ -1400,17 +1266,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    /// Takes the node's proven chain back to its last checkpoint, or to genesis if it has
-    /// none: the ranges after it, their records and the latest chain proof are dropped. For
-    /// a prover that holds no chain proof to fold the next range onto: it proves the ranges
-    /// after the checkpoint again (design §8.6).
-    pub fn rewind_proven_chain_to_last_checkpoint(&mut self) {
-        let (start, start_height) = last_checkpoint(&self.storage).map_or_else(
-            || (self.chain.genesis_hash(), Height::GENESIS),
-            |checkpoint| (checkpoint.last, checkpoint.last_height),
-        );
-        let mut ops = self.range_drops_from(start, start_height);
-        ops.push(WriteOp::DeleteChainProof);
+    /// Takes the node's proven chain back to the end of the chain proof it holds, or to
+    /// genesis if it holds none: the ranges after it are dropped. For a prover, which holds no
+    /// chain proof to fold the next range onto: it proves those ranges again (design §8.6).
+    pub fn rewind_proven_chain_to_held_proof(&mut self) {
+        let (start, start_height) = held_proof_end(&self.storage, &self.chain);
+        let ops = self.range_drops_from(start, start_height);
         self.storage.write(ops);
         self.proven_chain_cut_back();
     }
@@ -1428,38 +1289,26 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// The writes that drop what a reorg reverts of the proven chain (design §8.6), for the
     /// write that disconnects the head, the block at `height`: none for a block above the
     /// proven chain's end. Otherwise the range that holds the block goes, and every range
-    /// after it, with their records; so do the latest chain proof and the checkpoints that
-    /// end at or above the block. The ranges below stay: each keeps its digest, so the node
-    /// computes the output its proven chain then ends with from the last checkpoint left, or
-    /// from genesis. The caller rebuilds the proven head once the write is done.
+    /// after it; so does the chain proof if it ends at or above the block. The ranges below
+    /// stay: each keeps its digest, so the node computes the output its proven chain then ends
+    /// with from genesis, or from its chain proof if that one stays. The caller rebuilds the
+    /// proven head once the write is done.
     pub(crate) fn proven_drops_at_disconnect(&self, height: Height) -> Vec<WriteOp> {
         if height > self.proven_head.end_height {
             return Vec::new();
         }
         let mut ops = Vec::new();
-        let mut kept_checkpoint = None;
-        for checkpoint_height in self.storage.checkpoint_heights() {
-            if checkpoint_height < height {
-                kept_checkpoint = Some(checkpoint_height);
-            } else {
-                ops.push(WriteOp::DeleteCheckpoint {
-                    last_height: checkpoint_height,
-                });
-            }
-        }
-        if self
+        let kept_proof = self
             .storage
             .chain_proof()
-            .is_some_and(|chain_proof| chain_proof.last_height >= height)
-        {
-            ops.push(WriteOp::DeleteChainProof);
-        }
-        let (mut range_start, mut range_start_height) = kept_checkpoint
-            .map(|checkpoint_height| checkpoint_at(&self.storage, checkpoint_height))
-            .map_or_else(
-                || (self.chain.genesis_hash(), Height::GENESIS),
-                |checkpoint| (checkpoint.last, checkpoint.last_height),
-            );
+            .filter(|chain_proof| chain_proof.last_height < height);
+        let (mut range_start, mut range_start_height) = match kept_proof {
+            Some(chain_proof) => (chain_proof.last, chain_proof.last_height),
+            None => {
+                ops.push(WriteOp::DeleteChainProof);
+                (self.chain.genesis_hash(), Height::GENESIS)
+            }
+        };
         // The ranges that stay: those below the block.
         while let Some(range) = self.storage.proven_range(range_start) {
             if range.last_height >= height || range.last_height <= range_start_height {
@@ -1472,7 +1321,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// The writes that drop every range from the one that starts after `range_start`, at
-    /// `range_start_height`, with the records of their blocks.
+    /// `range_start_height`.
     fn range_drops_from(&self, range_start: BlockHash, range_start_height: Height) -> Vec<WriteOp> {
         let mut ops = Vec::new();
         let (mut range_start, mut range_start_height) = (range_start, range_start_height);
@@ -1482,40 +1331,32 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 // Not a range that goes forward: nothing follows it.
                 break;
             }
-            // The blocks are still on the current chain: a reorg disconnects from the head
-            // down, and drops a range at the first of its blocks that goes.
-            ops.extend(
-                (range_start_height.0 + 1..=range.last_height.0)
-                    .filter_map(|height| self.chain.main_chain_at(Height(height)))
-                    .map(|block_hash| WriteOp::DeleteBlockRecords { block_hash }),
-            );
             (range_start, range_start_height) = (range.last, range.last_height);
         }
         ops
     }
 
     /// One range of a listing, the one at `index`, which starts after the block `range_start`
-    /// at `range_start_height`: its row with the digest of its entries, and the records of
-    /// each of its blocks. The entries are derived from the keys each block's transaction list
-    /// names (design §8.3).
+    /// at `range_start_height` and ends at the block `range_end`: its row, with the digest of
+    /// its entries, derived from the keys each block's transaction list names (design §8.3).
+    /// `num_txs` counts the transactions of the listing's ranges so far, and grows by this
+    /// one's.
     fn derive_range(
         &self,
         verifier: &dyn ProofVerifier,
         index: usize,
         range_start: BlockHash,
         range_start_height: Height,
-        listed_range: &ListedRange,
-    ) -> Result<DerivedRange, ExtendProvenChainError> {
+        range_end: BlockHash,
+        num_txs: &mut u64,
+    ) -> Result<ProvenRange, ExtendProvenChainError> {
         let last_height = self
             .chain
-            .get(listed_range.last)
+            .get(range_end)
             .map(|stored| stored.height)
-            .filter(|height| {
-                *height > range_start_height && self.chain.is_on_main_chain(listed_range.last)
-            })
+            .filter(|height| *height > range_start_height && self.chain.is_on_main_chain(range_end))
             .ok_or(ExtendProvenChainError::RangeNotOnChain { index })?;
-        let mut records_left = listed_range.records.as_slice();
-        let mut blocks = Vec::new();
+        let mut tx_lists = Vec::new();
         for height in range_start_height.0 + 1..=last_height.0 {
             let block_hash = self
                 .chain
@@ -1525,78 +1366,32 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 .storage
                 .block_txs(block_hash)
                 .expect("a stored block's transaction list is stored with it");
-            let (records, rest) = records_left
-                .split_at_checked(tx_list.len())
-                .ok_or(ExtendProvenChainError::RecordCount { index })?;
-            records_left = rest;
-            // A covered record names exactly the keys the block lists for the transaction, as
-            // executing the block found them under the policies in force at its point.
-            let signer_keys = self.storage.block_signer_keys(block_hash).expect(
-                "a block of the current chain above genesis has the keys that signed its \
-                 transactions, written when it connected",
-            );
-            assert_eq!(
-                signer_keys.len(),
-                tx_list.len(),
-                "a block's signer keys are one per transaction, as execution wrote them"
-            );
-            for ((entry, record), signer_keys) in tx_list.iter().zip(records).zip(signer_keys) {
-                check_record(*record, signer_keys).map_err(|NotTheSigners { signer_keys }| {
-                    ExtendProvenChainError::NotTheListedKeys {
-                        tx_hash: entry.tx_hash,
-                        signer_keys,
-                    }
-                })?;
-            }
-            if let Some((entry, _)) = tx_list.iter().zip(records).find(|(entry, record)| {
-                **record == AuthorizationRecord::NotCovered
-                    && self.storage.required_proof(entry).is_some()
-            }) {
-                return Err(ExtendProvenChainError::NotCoveredWithoutSignature {
-                    tx_hash: entry.tx_hash,
-                });
-            }
+            *num_txs = count_interval_txs(*num_txs, tx_list.len())?;
             // The entries are of the keys the block lists, whichever copy the node holds.
-            blocks.push((block_hash, tx_list, records));
+            tx_lists.push(tx_list);
         }
-        if !records_left.is_empty() {
-            return Err(ExtendProvenChainError::RecordCount { index });
-        }
-        DerivedRange::derive(
+        derive_proven_range(
             verifier,
             index,
             range_start,
-            (listed_range.last, last_height),
-            blocks
-                .iter()
-                .map(|(block_hash, tx_list, records)| RangeBlock {
-                    block_hash: *block_hash,
-                    tx_list,
-                    records,
-                }),
+            (range_end, last_height),
+            tx_lists.iter().map(Vec::as_slice),
         )
     }
 
     /// The output of the chain proof that ends where the node's proven chain does; `None` for
-    /// a node with no range. It is the output of the node's latest chain proof when that one
-    /// ends there, and otherwise the output of its last checkpoint, or none at genesis, with
-    /// the digests of the ranges after it folded on: one read per range, of as many ranges as
-    /// the proven chain holds past that checkpoint.
+    /// a node with no range. It is the output of the chain proof the node holds, or none at
+    /// genesis for a node that holds none, with the digests of the ranges after it folded on:
+    /// one read per range, of as many ranges as the proven chain holds past that proof.
     pub(crate) fn output_at_proven_end(&self, verifier: &dyn ProofVerifier) -> Option<ProofOutput> {
-        let head = self.proven_head;
-        if let Some(chain_proof) = self.storage.chain_proof()
-            && chain_proof.last == head.end
-        {
-            return Some(chain_proof.output);
-        }
-        let (mut output, mut range_start) = last_checkpoint(&self.storage).map_or_else(
+        let (mut output, mut range_start) = self.storage.chain_proof().map_or_else(
             || (None, self.chain.genesis_hash()),
-            |checkpoint| (Some(checkpoint.output), checkpoint.last),
+            |chain_proof| (Some(chain_proof.output), chain_proof.last),
         );
-        while range_start != head.end {
+        while range_start != self.proven_head.end {
             let range = self.storage.proven_range(range_start).expect(
                 "the proven chain ends at the last of the ranges that follow one another from \
-                 the last checkpoint, or from genesis",
+                 the end of the chain proof, or from genesis",
             );
             output = Some(folded(verifier, output, range.digest));
             range_start = range.last;
@@ -1604,47 +1399,20 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         output
     }
 
-    /// The writes that drop the checkpoints a node stops keeping when it makes a new one
-    /// (design §8.7): for a node set to keep at most some ([`NodeConfig::checkpoint_cap`]),
-    /// its oldest, so that with the new one it holds the cap at most. None for a node that
-    /// keeps every checkpoint. The checkpoint before the new one always stays: a reorg that
-    /// reverts the new one leaves the node a proof to serve its ranges under.
-    ///
-    /// [`NodeConfig::checkpoint_cap`]: crate::config::NodeConfig::checkpoint_cap
-    fn checkpoint_drops_at_a_new_checkpoint(&self) -> Vec<WriteOp> {
-        let Some(cap) = self.config.checkpoint_cap else {
-            return Vec::new();
-        };
-        // The new checkpoint is one of those the cap counts.
-        let num_others_kept = cap
-            .get()
-            .checked_sub(1)
-            .expect("a cap is at least two checkpoints");
-        self.storage
-            .checkpoint_heights()
-            .into_iter()
-            .rev()
-            .skip(num_others_kept)
-            .map(|last_height| WriteOp::DeleteCheckpoint { last_height })
-            .collect()
-    }
-
     /// Design §8.5, serving `GetProvenRanges(after)`: the ranges of the node's proven chain
-    /// from the one that starts after `after` to the next checkpoint it holds, or to its
-    /// latest chain proof if no checkpoint lies ahead, with their records and that proof; the
-    /// first of them without the proof where one reply does not hold them all; nothing if it
-    /// cannot list that.
+    /// from the one that starts after `after` to the end of its chain proof, with that proof;
+    /// the first of them without the proof where one reply does not hold them all; nothing if
+    /// it cannot list that.
     pub(crate) fn on_get_proven_ranges(&mut self, peer: PeerId, after: BlockHash) {
         let reply = self
-            .proven_ranges_after(after)
+            .proven_ranges_after(after, count_of(MAX_INTERVAL_BLOCKS))
             .unwrap_or(ProvenRangesReply::Nothing);
         self.send(peer, Message::ProvenRanges(reply));
     }
 
     /// Design §8.5, serving `GetRangeDigests(after)`: the digest of each range of the node's
-    /// proven chain from the one that starts after `after` to the next checkpoint it holds,
-    /// or to its latest chain proof if no checkpoint lies ahead, and that proof; nothing if
-    /// it cannot list exactly that within a reply.
+    /// proven chain from the one that starts after `after` to the end of its chain proof, and
+    /// that proof; nothing if it cannot list exactly that within a reply.
     pub(crate) fn on_get_range_digests(&mut self, peer: PeerId, after: BlockHash) {
         let reply = self
             .range_digests_after(after, MAX_RANGE_DIGESTS_PER_REPLY)
@@ -1653,55 +1421,54 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// The reply [`Self::on_get_proven_ranges`] sends; `None` where the node has nothing to
-    /// list. A node that dropped the checkpoint an interval ended at (design §8.7) holds no
-    /// proof nearer than the one after it, and the ranges up to that one may pass what the
-    /// asker takes in one reply: it refuses a listing of more entries than an interval's, as
-    /// its sender's fault. The node then sends the ranges that fit, without the proof. It
-    /// reads at most the ranges and the records of one reply, and of one range more.
-    fn proven_ranges_after(&self, after: BlockHash) -> Option<ProvenRangesReply> {
-        let (after_height, end) = self.next_proof_after(after)?;
-        let mut ranges = Vec::new();
+    /// list. The ranges up to the node's one proof may pass what the asker takes in one reply:
+    /// it refuses a listing of more entries than an interval's, as its sender's fault, and does
+    /// not sync an interval of more than `max_blocks` blocks from proofs. The node then sends
+    /// the ranges that fit, without the proof. A first range that spans more blocks than that
+    /// by itself is sent all the same: an asker that holds its blocks takes it. The node reads
+    /// the row of each range it sends, and of one range more at most.
+    fn proven_ranges_after(&self, after: BlockHash, max_blocks: u64) -> Option<ProvenRangesReply> {
+        let (after_height, end) = self.chain_proof_past(after)?;
+        let mut range_ends = Vec::new();
         let mut listed = IntervalSize::EMPTY;
         let (mut range_start, mut range_start_height) = (after, after_height);
         while range_start != end.last {
             let range = self.range_toward(&end, range_start, range_start_height)?;
-            let mut records = Vec::new();
-            for height in range_start_height.0 + 1..=range.last_height.0 {
-                let block_hash = self.storage.main_chain_at(Height(height))?;
-                records.extend(self.storage.block_records(block_hash)?);
-            }
+            let num_blocks = range
+                .last_height
+                .0
+                .checked_sub(after_height.0)
+                .expect("a range toward the proof's end goes forward from `after`");
             // Counts past `u64::MAX` are past every cap of a reply.
             let Some(with_range) = listed
                 .checked_plus(IntervalSize {
                     num_ranges: 1,
-                    num_records: count_of(records.len()),
+                    num_txs: range.num_txs,
                     num_entries: range.num_entries,
                 })
                 .filter(IntervalSize::fits_one_reply)
+                .filter(|_| range_ends.is_empty() || num_blocks <= max_blocks)
             else {
                 // A range a node wrote came in one reply, so the first always fits.
-                return ListedRanges::new(ranges)
+                return ListedRanges::new(range_ends)
                     .ok()
                     .map(ProvenRangesReply::WithoutProof);
             };
             listed = with_range;
-            ranges.push(ListedRange {
-                last: range.last,
-                records,
-            });
+            range_ends.push(range.last);
             (range_start, range_start_height) = (range.last, range.last_height);
         }
-        RangeListing::new(ranges, end.format, end.proof)
+        RangeListing::new(range_ends, end.format, end.proof)
             .ok()
             .map(ProvenRangesReply::Ranges)
     }
 
     /// The listing [`Self::on_get_range_digests`] sends, of at most `max_digests` digests;
-    /// `None` where the node has none to send, which includes more ranges up to its next
-    /// proof than that. It reads the row of each range and the current chain's block at its
+    /// `None` where the node has none to send, which includes more ranges up to the end
+    /// of its chain proof than that. It reads the row of each range and the current chain's block at its
     /// end, of at most `max_digests` ranges.
     fn range_digests_after(&self, after: BlockHash, max_digests: usize) -> Option<DigestListing> {
-        let (after_height, end) = self.next_proof_after(after)?;
+        let (after_height, end) = self.chain_proof_past(after)?;
         let mut digests = Vec::new();
         let (mut range_start, mut range_start_height) = (after, after_height);
         while range_start != end.last {
@@ -1715,27 +1482,19 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         DigestListing::new(digests, end.format, end.proof).ok()
     }
 
-    /// The height of `after` and the proof the node serves the ranges after it under: the
-    /// first checkpoint it holds that ends past `after`, or its latest chain proof if no
-    /// checkpoint lies ahead. `None` if `after` is not a block of its current chain, or it
-    /// holds no proof that ends past it.
-    fn next_proof_after(&self, after: BlockHash) -> Option<(Height, ChainProof)> {
+    /// The height of `after` and the chain proof the node serves the ranges after it under.
+    /// `None` if `after` is not a block of its current chain, or it holds no proof that ends
+    /// past it.
+    fn chain_proof_past(&self, after: BlockHash) -> Option<(Height, ChainProof)> {
         let after_height = self.chain.get(after)?.height;
         if !self.is_on_current_chain(after, after_height) {
             return None;
         }
-        let next_checkpoint = self
+        let chain_proof = self
             .storage
-            .checkpoint_heights()
-            .into_iter()
-            .find(|last_height| *last_height > after_height)
-            .and_then(|last_height| self.storage.checkpoint(last_height));
-        let end = next_checkpoint.or_else(|| {
-            self.storage
-                .chain_proof()
-                .filter(|chain_proof| chain_proof.last_height > after_height)
-        })?;
-        Some((after_height, end))
+            .chain_proof()
+            .filter(|chain_proof| chain_proof.last_height > after_height)?;
+        Some((after_height, chain_proof))
     }
 
     /// The range that starts after the block `range_start`, at `range_start_height`, if it is

@@ -7,31 +7,35 @@ use std::collections::HashMap;
 use std::iter::{once, successors};
 
 use proptest::prelude::*;
-use starknet_pq_ledger_core::{Amount, CancelCount, Delay, RoleLists};
+use starknet_pq_ledger_core::{
+    AccountPolicy, Amount, BoundedVec, CancelCount, Delay, LogicalKey, RoleLists, SigningKey,
+    Triplet,
+};
 
-use crate::authorization_record::{AuthorizationRecord, KeyBits, SignerKeys};
 use crate::block::test_support::{header, relayed};
 use crate::block::{BlockHeader, RelayedBlock};
 use crate::chain_proof::ChainProof;
+use crate::config::NodeConfig;
 use crate::hash::{Address, BlockHash, TxHash};
+use crate::interval_size::MAX_INTERVAL_TXS;
 use crate::message::{BodiesReply, Message, TxsReply};
 use crate::node::fast_sync::ProvenChainPart;
 use crate::node::fast_sync::fast_sync_test::{
-    CO_SIGNED, FIRST_KEY_SIGNED, FORMAT, FUNDED_ACCOUNTS, HashingVerifier, SIGNED,
-    actions_with_proofs_checked, assert_guarded_entries, config_with_a_guarded_account,
-    config_with_a_two_key_account, digest, extend_by_one_range, fold, four_digests, full,
-    guarded_account_digests, guarded_node, listed_ranges, listing,
-    node_on_blocks_with_a_guarded_account, node_on_blocks_with_transactions, stored_range,
-    test_entry, two_key_node,
+    FORMAT, FUNDED_ACCOUNTS, HashingVerifier, actions_with_proofs_checked, assert_guarded_entries,
+    config_with_a_guarded_account, config_with_a_two_key_account, config_with_an_uncovered_account,
+    digest, extend_by_one_range, fold, four_digests, guarded_account_digests, guarded_node,
+    listing, node_on_blocks_with_a_guarded_account, node_on_blocks_with_an_uncovered_transaction,
+    node_on_blocks_with_transactions, node_on_blocks_with_two_uncovered_transactions,
+    range_ends_at, stored_range, test_entry, two_key_node,
 };
 use crate::node::interval_sync::{
-    INTERVAL_REPLY_TIMEOUT_SECS, IntervalState, MAX_INTERVAL_SYNCS_PER_HEAD,
+    INTERVAL_REPLY_TIMEOUT_SECS, IntervalState, MAX_INTERVAL_BLOCKS, MAX_INTERVAL_SYNCS_PER_HEAD,
 };
 use crate::node::node_test::{
     CountingStorage, FUNDS, NOW, TestNode, announce, backup_key_config, balance, block_on,
-    connect_with_work, deliver, deliver_listed, disconnects, extend_by, funded, messages_to,
-    node_with, node_with_a_backup_key, pool_peer, signed_by_first_key, store_proven_entry,
-    txs_reply, upgraded, with_producer,
+    connect_with_work, deliver, deliver_listed, disconnects, extend_by, first_key, funded,
+    messages_to, node_with, node_with_a_backup_key, node_with_policy, pool_peer,
+    signed_by_first_key, store_proven_entry, txs_reply, upgraded, with_producer,
 };
 use crate::node::{
     Action, AuxProofRefusal, DisconnectReason, ExtendProvenChainError, ProvenEndProof,
@@ -51,7 +55,7 @@ use crate::storage::{
 };
 use crate::transaction::Transaction;
 use crate::transaction::test_support::{
-    TEST_NETWORK, address, body, forged, key_hash, signed_by, signing_key, transaction,
+    TEST_NETWORK, address, body, key_hash, signed_by, signing_key, transaction,
 };
 use crate::transfer_status::{DelayedState, DelayedStatus, TransferStatusEntry};
 use crate::tx_list_entry::{TxListEntry, listed_tx_hashes};
@@ -59,7 +63,7 @@ use crate::units::{ChainId, Height, PeerId};
 use crate::upgrades::Upgrade;
 use crate::upgrades::test_support::SECOND_UPGRADE;
 use starknet_pq_authorization_proof::ProofVerifier;
-use starknet_pq_authorization_proof::{CHECKPOINT_ENTRIES, ProofBytes, ProofOutput};
+use starknet_pq_authorization_proof::{MAX_INTERVAL_ENTRIES, ProofBytes, ProofOutput};
 
 /// The lister as the syncing node numbers it, and the syncing node as the lister does.
 const LISTER: PeerId = PeerId(1);
@@ -68,7 +72,12 @@ const SYNCER: PeerId = PeerId(7);
 /// A node that holds six blocks with transactions in blocks 1, 3, 4 and 6, and the hashes by
 /// height, with the peer the syncing node is to it.
 fn lister() -> (TestNode, Vec<BlockHash>, Vec<Transaction>) {
-    let (mut lister, hashes, txs) = node_on_blocks_with_transactions();
+    with_the_syncer(node_on_blocks_with_transactions())
+}
+
+fn with_the_syncer(
+    (mut lister, hashes, txs): (TestNode, Vec<BlockHash>, Vec<Transaction>),
+) -> (TestNode, Vec<BlockHash>, Vec<Transaction>) {
     pool_peer(&mut lister, SYNCER.0);
     lister.drain_actions();
     (lister, hashes, txs)
@@ -167,12 +176,7 @@ fn a_new_node_syncs_a_proven_interval_without_a_signature_and_ends_in_the_same_s
     let digests = four_digests(&txs);
     let at_3 = fold(digests[0], digests[1]);
     let at_6 = fold(fold(at_3, digests[2]), digests[3]);
-    let ranges: [(u64, &[AuthorizationRecord]); 4] = [
-        (1, &[SIGNED]),
-        (3, &[SIGNED; 2]),
-        (4, &[SIGNED]),
-        (6, &[SIGNED]),
-    ];
+    let ranges = [1, 3, 4, 6];
     let listed = listing(&hashes, &ranges, at_6);
     assert_eq!(lister.extend_proven_chain(hashes[0], &listed), Ok(()));
 
@@ -232,10 +236,6 @@ fn a_new_node_syncs_a_proven_interval_without_a_signature_and_ends_in_the_same_s
     }
     for block_hash in &hashes[1..] {
         assert_eq!(
-            syncer.storage.block_records(*block_hash),
-            lister.storage.block_records(*block_hash)
-        );
-        assert_eq!(
             syncer.storage.block_txs(*block_hash),
             lister.storage.block_txs(*block_hash)
         );
@@ -259,11 +259,7 @@ fn guarded_account_sync() -> (
     pool_peer(&mut lister, SYNCER.0);
     lister.drain_actions();
     let [first_digest, second_digest] = guarded_account_digests(&txs);
-    let listed = listing(
-        &hashes,
-        &[(1, &[SIGNED]), (2, &[CO_SIGNED, SIGNED])],
-        fold(first_digest, second_digest),
-    );
+    let listed = listing(&hashes, &[1, 2], fold(first_digest, second_digest));
     assert_eq!(lister.extend_proven_chain(hashes[0], &listed), Ok(()));
     let mut syncer = guarded_node(config_with_a_guarded_account());
     syncer.set_proof_verifier(Box::new(HashingVerifier));
@@ -272,7 +268,7 @@ fn guarded_account_sync() -> (
 }
 
 #[test]
-fn test_a_new_node_reads_the_keys_of_a_co_signed_and_a_later_transaction_from_their_records() {
+fn test_a_new_node_syncs_a_co_signed_and_a_later_transaction_under_the_keys_their_block_lists() {
     let (mut lister, mut syncer, first, hashes, txs) = guarded_account_sync();
     let exchange = exchange(&mut syncer, &mut lister, first);
     assert_eq!(exchange.disconnected, vec![]);
@@ -292,16 +288,6 @@ fn test_a_new_node_reads_the_keys_of_a_co_signed_and_a_later_transaction_from_th
     assert_held_as_body(&syncer, &txs[1], hashes[1]);
     assert_held_as_body(&syncer, &txs[2], hashes[1]);
     assert_guarded_entries(&syncer, hashes[2]);
-    for block_hash in &hashes[1..] {
-        assert_eq!(
-            syncer.storage.block_signer_keys(*block_hash),
-            lister.storage.block_signer_keys(*block_hash)
-        );
-        assert_eq!(
-            syncer.storage.block_records(*block_hash),
-            lister.storage.block_records(*block_hash)
-        );
-    }
     assert_eq!(syncer.proven_head(), lister.proven_head());
 }
 
@@ -347,11 +333,7 @@ fn test_a_release_in_a_synced_interval_is_logged_and_counted() {
     lister.drain_actions();
     // The second range ends at the release block, which holds no transaction.
     let [first_digest, second_digest] = guarded_account_digests(&txs);
-    let listed = listing(
-        &hashes,
-        &[(1, &[SIGNED]), (3, &[CO_SIGNED, SIGNED])],
-        fold(first_digest, second_digest),
-    );
+    let listed = listing(&hashes, &[1, 3], fold(first_digest, second_digest));
     assert_eq!(lister.extend_proven_chain(hashes[0], &listed), Ok(()));
 
     let mut config = config_with_a_guarded_account();
@@ -412,43 +394,11 @@ fn test_a_release_in_a_synced_interval_is_logged_and_counted() {
 }
 
 #[test]
-fn test_a_record_that_names_a_key_the_guardian_does_not_have_fails_the_interval() {
-    let (mut lister, mut syncer, first, hashes, txs) = guarded_account_sync();
-    // The lister's row for the second block, changed to name a second key of the guardian.
-    lister.storage.write(vec![WriteOp::PutBlockRecords {
-        block_hash: hashes[2],
-        records: vec![
-            AuthorizationRecord::Covered {
-                owner_keys: KeyBits::from_bits(0b1).unwrap(),
-                custody_keys: KeyBits::from_bits(0b10).unwrap(),
-            },
-            SIGNED,
-        ],
-    }]);
-    let exchange = exchange(&mut syncer, &mut lister, first);
-    assert_eq!(
-        exchange.disconnected,
-        vec![(
-            LISTER,
-            DisconnectReason::InvalidProvenRanges(ExtendProvenChainError::NotTheListedKeys {
-                tx_hash: txs[1].tx_hash(TEST_NETWORK),
-                signer_keys: SignerKeys {
-                    owner_keys: KeyBits::from_bits(0b1).unwrap(),
-                    custody_keys: KeyBits::from_bits(0b1).unwrap(),
-                },
-            })
-        )]
-    );
-    assert_eq!(syncer.head().height, Height(0));
-    assert_eq!(syncer.storage.num_txs(), 0);
-}
-
-#[test]
 fn past_the_proven_chain_a_node_syncs_by_signatures() {
     let (mut lister, hashes, txs) = lister();
     let digests = four_digests(&txs);
     let at_3 = fold(digests[0], digests[1]);
-    let listed = listing(&hashes, &[(1, &[SIGNED]), (3, &[SIGNED; 2])], at_3);
+    let listed = listing(&hashes, &[1, 3], at_3);
     assert_eq!(lister.extend_proven_chain(hashes[0], &listed), Ok(()));
 
     let (mut syncer, first) = syncer_meeting(&lister);
@@ -480,49 +430,43 @@ fn past_the_proven_chain_a_node_syncs_by_signatures() {
 }
 
 #[test]
-fn a_node_syncs_one_interval_after_another_and_keeps_the_checkpoint_between_them() {
+fn a_node_syncs_one_interval_after_another_each_from_the_chain_proof_of_the_one_before() {
     let (mut lister, hashes, txs) = lister();
     let digests = four_digests(&txs);
-    let at_1 = digests[0];
-    let at_3 = fold(at_1, digests[1]);
-    let at_4 = fold(at_3, digests[2]);
-    let at_6 = fold(at_4, digests[3]);
-    // A checkpoint at height 3, and the latest chain proof at height 6.
-    extend_by_one_range(&mut lister, &hashes, 0, 1, 1, at_1);
-    extend_by_one_range(&mut lister, &hashes, 1, 3, 2, at_3);
-    lister.proven_head.since_checkpoint = full(2);
-    extend_by_one_range(&mut lister, &hashes, 3, 4, 1, at_4);
-    extend_by_one_range(&mut lister, &hashes, 4, 6, 1, at_6);
-    assert_eq!(lister.storage.checkpoint_heights(), vec![Height(3)]);
+    let at_3 = fold(digests[0], digests[1]);
+    let at_6 = fold(fold(at_3, digests[2]), digests[3]);
+    let to_height_3 = listing(&hashes, &[1, 3], at_3);
+    assert_eq!(lister.extend_proven_chain(hashes[0], &to_height_3), Ok(()));
 
     let (mut syncer, first) = syncer_meeting(&lister);
-    let exchange = exchange(&mut syncer, &mut lister, first);
+    let actions =
+        exchange_until_an_interval_is_committed(&mut syncer, &mut lister, first, |_| Vec::new());
+    assert_eq!(syncer.head().hash, hashes[3]);
+    assert_eq!(syncer.storage.chain_proof(), lister.storage.chain_proof());
+    // The lister's proven chain reaches its head before the syncer's next request comes.
+    let to_height_6 = listing(&hashes, &[4, 6], at_6);
+    assert_eq!(lister.extend_proven_chain(hashes[3], &to_height_6), Ok(()));
+    assert_eq!(kinds_sent_to_lister(&actions), vec!["GetProvenRanges"]);
+    let exchange = exchange(&mut syncer, &mut lister, actions);
     assert_eq!(exchange.disconnected, vec![]);
     assert_eq!(syncer.head(), lister.head());
-    // Two intervals; the second ends at the lister's head.
-    assert_eq!(count(&exchange.asked, "GetProvenRanges"), 2);
+    assert_eq!(syncer.metrics().intervals_committed, 2);
     assert_eq!(count(&exchange.asked, "GetTxs"), 0);
     assert_eq!(syncer.metrics().signatures_verified, 0);
     assert_eq!(syncer.proven_head().end, hashes[6]);
-    assert_eq!(
-        syncer.storage.chain_proof().map(|proof| proof.output),
-        Some(at_6)
-    );
-    // The second listing was checked from the output of the first, which the node held as
-    // its latest chain proof and replaced; its intervals are small, so it kept no checkpoint.
-    assert_eq!(syncer.storage.checkpoint_heights(), vec![]);
+    // The second proof was checked from the output of the first, and took its place.
+    assert_eq!(syncer.storage.chain_proof(), lister.storage.chain_proof());
 }
 
 #[test]
 fn a_transaction_the_proof_does_not_cover_is_fetched_whole_and_its_signature_verified() {
-    let (mut lister, hashes, txs) = lister();
+    let (mut lister, hashes, txs) = with_the_syncer(node_on_blocks_with_an_uncovered_transaction());
     // Of block 3's two transactions the proof covers the second alone.
-    let records = [SIGNED, AuthorizationRecord::NotCovered, SIGNED];
     let output = digest(&[&txs[0], &txs[2]]);
-    let listed = listing(&hashes, &[(3, &records)], output);
+    let listed = listing(&hashes, &[3], output);
     assert_eq!(lister.extend_proven_chain(hashes[0], &listed), Ok(()));
 
-    let (mut syncer, first) = syncer_meeting(&lister);
+    let (mut syncer, first) = meet_lister(node_with(config_with_an_uncovered_account()), &lister);
     let exchange = exchange(&mut syncer, &mut lister, first);
     assert_eq!(exchange.disconnected, vec![]);
     assert_eq!(syncer.head(), lister.head());
@@ -545,31 +489,21 @@ fn a_transaction_the_proof_does_not_cover_is_fetched_whole_and_its_signature_ver
 #[test]
 fn test_an_interval_flushes_earlier_restorations_only_when_it_completes_or_faults() {
     for verifies in [true, false] {
-        let (mut lister, hashes, txs) = lister();
+        let (lister, config, hashes, txs) = node_on_blocks_with_two_uncovered_transactions();
+        let (mut lister, hashes, txs) = with_the_syncer((lister, hashes, txs));
         let [covered_tx, first_tx, last_tx, payment_a, payment_b] = txs.as_slice() else {
             unreachable!("the lister has five transactions")
         };
-        let records = [
-            SIGNED,
-            AuthorizationRecord::NotCovered,
-            AuthorizationRecord::NotCovered,
-        ];
-        let range_listing = listing(&hashes, &[(3, &records)], digest(&[covered_tx]));
+        let range_listing = listing(&hashes, &[3], digest(&[covered_tx]));
         assert_eq!(
             lister.extend_proven_chain(hashes[0], &range_listing),
             Ok(())
         );
-        let syncer = TestNode::new(
-            funded(&FUNDED_ACCOUNTS),
-            CountingStorage::default(),
-            rules(),
-            NOW,
-        )
-        .unwrap();
+        let syncer = TestNode::new(config, CountingStorage::default(), rules(), NOW).unwrap();
         let (mut syncer, _) = meet_lister(syncer, &lister);
 
         // Verify the proof ahead so the last signed copy commits the interval immediately.
-        let ranges = ListedRanges::new(range_listing.ranges().to_vec()).unwrap();
+        let ranges = ListedRanges::new(range_listing.range_ends().to_vec()).unwrap();
         syncer.handle_message(
             LISTER,
             Message::ProvenRanges(ProvenRangesReply::WithoutProof(ranges)),
@@ -599,7 +533,17 @@ fn test_an_interval_flushes_earlier_restorations_only_when_it_completes_or_fault
             sent_to_lister(&syncer.drain_actions()),
             vec![Message::GetTxs(payment_hashes)]
         );
-        let forged_copy = (!verifies).then(|| forged(3, last_tx.body.clone()));
+        // The listed key with its signature of another transaction.
+        let forged_copy = (!verifies).then(|| Transaction {
+            body: last_tx.body.clone(),
+            authorization: RoleLists::from_single_signers(
+                Some(
+                    SigningKey::slh_dsa_sha2_128f(&[2; 48])
+                        .authorize_tx(&first_tx.tx_hash(TEST_NETWORK)),
+                ),
+                None,
+            ),
+        });
         let final_tx = forged_copy.as_ref().unwrap_or(last_tx);
         let writes_before_reply = syncer.storage.num_writes;
         syncer.handle_message(
@@ -633,7 +577,7 @@ fn test_an_interval_flushes_earlier_restorations_only_when_it_completes_or_fault
 }
 
 #[test]
-fn test_an_uncovered_entry_regains_its_signatures_after_a_reorg_drops_its_range() {
+fn test_an_entry_proven_on_a_dropped_branch_is_taken_again_with_the_interval_that_covers_it() {
     let (mut lister, hashes, txs) = lister();
     let mut syncer = node_with(funded(&FUNDED_ACCOUNTS));
     syncer.set_proof_verifier(Box::new(HashingVerifier));
@@ -648,7 +592,6 @@ fn test_an_uncovered_entry_regains_its_signatures_after_a_reorg_drops_its_range(
         &[hashes[0], sibling.hash()],
         0,
         1,
-        1,
         digest(&[&txs[1]]),
     );
     syncer.replace_signatures(1);
@@ -662,12 +605,11 @@ fn test_an_uncovered_entry_regains_its_signatures_after_a_reorg_drops_its_range(
     assert_held_as_body(&syncer, &txs[1], hashes[0]);
     assert!(!syncer.pool().contains(txs[1].tx_hash(TEST_NETWORK)));
 
-    // Both nodes prove to block 2. Only block 3's second entry is covered on this branch.
+    // Both nodes prove to block 2, and the lister on to block 3, which holds the entry.
     let at_2 = digest(&[&txs[0]]);
-    extend_by_one_range(&mut syncer, &hashes, 0, 2, 1, at_2);
-    extend_by_one_range(&mut lister, &hashes, 0, 2, 1, at_2);
-    let records = [AuthorizationRecord::NotCovered, SIGNED];
-    let range_listing = listing(&hashes, &[(3, &records)], fold(at_2, digest(&[&txs[2]])));
+    extend_by_one_range(&mut syncer, &hashes, 0, 2, at_2);
+    extend_by_one_range(&mut lister, &hashes, 0, 2, at_2);
+    let range_listing = listing(&hashes, &[3], fold(at_2, digest(&[&txs[1], &txs[2]])));
     assert_eq!(
         lister.extend_proven_chain(hashes[2], &range_listing),
         Ok(())
@@ -677,24 +619,44 @@ fn test_an_uncovered_entry_regains_its_signatures_after_a_reorg_drops_its_range(
     assert_eq!(exchange.disconnected, vec![]);
     assert_eq!(syncer.head(), lister.head());
     assert_eq!(syncer.proven_head().end, hashes[3]);
-    assert_eq!(
-        syncer.storage.block_copies(sibling.hash()),
-        Some(vec![txs[1].clone()])
-    );
+    // The entry's mark stays the one it was first written with.
+    assert_held_as_body(&syncer, &txs[1], hashes[0]);
     assert_held_as_body(&syncer, &txs[2], hashes[2]);
+}
+
+/// A node where account 5 has two keys, either of which signs alone: [`first_key`], of a
+/// scheme no proof covers, and test key 6.
+fn node_with_an_uncovered_key(config: NodeConfig) -> TestNode {
+    let mut keys = [
+        first_key().public_key().clone(),
+        signing_key(6).public_key().clone(),
+    ];
+    keys.sort();
+    let keys = keys.map(|key| LogicalKey::new(key, None).unwrap());
+    let policy = AccountPolicy::new(
+        BoundedVec::new(keys.to_vec()).unwrap(),
+        BoundedVec::new(vec![Triplet::INITIAL]).unwrap(),
+        BoundedVec::new(vec![Triplet::INITIAL]).unwrap(),
+        None,
+        BoundedVec::new(vec![]).unwrap(),
+        Some(1),
+        None,
+    )
+    .unwrap();
+    node_with_policy(config, 5, policy)
 }
 
 #[test]
 fn test_a_transaction_the_proof_does_not_cover_is_the_copy_its_block_lists() {
     let account_body = body(5, 0, 1, 2, 10);
     let tx_hash = account_body.tx_hash(TEST_NETWORK);
-    let by_first_key = signed_by(5, account_body.clone());
+    let by_first_key = signed_by_first_key(account_body.clone());
     let by_second_key = signed_by(6, account_body);
     let mut config = config_with_a_two_key_account();
     config.genesis_accounts.push((address(3), Amount(FUNDS)));
-    // The lister's block 1 holds the copy the account's first key signed, which the proof
-    // does not cover, and a transaction it covers.
-    let mut lister = two_key_node(config.clone());
+    // The lister's block 1 holds the copy the account's first key signed, whose scheme the
+    // proof does not cover, and a transaction it covers.
+    let mut lister = node_with_an_uncovered_key(config.clone());
     lister.set_proof_verifier(Box::new(HashingVerifier));
     let announcer = pool_peer(&mut lister, 3);
     let genesis = lister.head().hash;
@@ -705,13 +667,12 @@ fn test_a_transaction_the_proof_does_not_cover_is_the_copy_its_block_lists() {
     announce(&mut lister, announcer, &block);
     let hashes = vec![genesis, block.hash()];
     assert_eq!(lister.head().hash, hashes[1]);
-    let records = [AuthorizationRecord::NotCovered, SIGNED];
-    let listed = listing(&hashes, &[(1, &records)], digest(&[&other]));
+    let listed = listing(&hashes, &[1], digest(&[&other]));
     assert_eq!(lister.extend_proven_chain(genesis, &listed), Ok(()));
     pool_peer(&mut lister, SYNCER.0);
     lister.drain_actions();
     // The syncing node pools the copy the second key signed.
-    let mut syncer = two_key_node(config);
+    let mut syncer = node_with_an_uncovered_key(config);
     syncer.set_proof_verifier(Box::new(HashingVerifier));
     let announcer = pool_peer(&mut syncer, 3);
     deliver(&mut syncer, announcer, &by_second_key);
@@ -723,10 +684,6 @@ fn test_a_transaction_the_proof_does_not_cover_is_the_copy_its_block_lists() {
     assert_eq!(syncer.head(), lister.head());
     assert_eq!(count(&exchange.asked, "GetListedTxs"), 1);
     assert_eq!(count(&exchange.asked, "GetTxs"), 0);
-    assert_eq!(
-        syncer.storage.block_signer_keys(hashes[1]),
-        Some(vec![FIRST_KEY_SIGNED, FIRST_KEY_SIGNED])
-    );
     let entry = TxListEntry::of_transaction(&by_first_key, TEST_NETWORK);
     assert_eq!(syncer.storage.tx(tx_hash), Some(by_first_key));
     assert_eq!(syncer.storage.proven_by(&entry), None);
@@ -735,19 +692,12 @@ fn test_a_transaction_the_proof_does_not_cover_is_the_copy_its_block_lists() {
 #[test]
 fn a_transaction_of_the_interval_whose_signature_does_not_verify_bans_its_peer_as_a_fault() {
     let account_body = body(5, 0, 1, 2, 10);
-    let tx_hash = account_body.tx_hash(TEST_NETWORK);
-    let by_first_key = Transaction {
-        body: account_body.clone(),
-        authorization: RoleLists::from_single_signers(
-            Some(signing_key(5).authorize_tx(&tx_hash)),
-            None,
-        ),
-    };
+    let by_first_key = signed_by_first_key(account_body.clone());
     let mut config = config_with_a_two_key_account();
     config.genesis_accounts.push((address(3), Amount(FUNDS)));
     // The lister's block 1 holds a transaction the proof does not cover, which the syncing
     // node fetches whole, and one it covers.
-    let mut lister = two_key_node(config.clone());
+    let mut lister = node_with_an_uncovered_key(config.clone());
     lister.set_proof_verifier(Box::new(HashingVerifier));
     let announcer = pool_peer(&mut lister, 3);
     let genesis = lister.head().hash;
@@ -757,12 +707,11 @@ fn a_transaction_of_the_interval_whose_signature_does_not_verify_bans_its_peer_a
     let block = block_on(genesis, &[&by_first_key, &other], 1);
     announce(&mut lister, announcer, &block);
     let hashes = vec![genesis, block.hash()];
-    let records = [AuthorizationRecord::NotCovered, SIGNED];
-    let listed = listing(&hashes, &[(1, &records)], digest(&[&other]));
+    let listed = listing(&hashes, &[1], digest(&[&other]));
     assert_eq!(lister.extend_proven_chain(genesis, &listed), Ok(()));
     pool_peer(&mut lister, SYNCER.0);
     lister.drain_actions();
-    let mut syncer = two_key_node(config);
+    let mut syncer = node_with_an_uncovered_key(config);
     syncer.set_proof_verifier(Box::new(HashingVerifier));
 
     // The lister serves the interval, but the copy it sends of the transaction fetched whole
@@ -770,7 +719,7 @@ fn a_transaction_of_the_interval_whose_signature_does_not_verify_bans_its_peer_a
     let forged = Transaction {
         body: account_body,
         authorization: RoleLists::from_single_signers(
-            Some(signing_key(5).authorize_tx(&other.tx_hash(TEST_NETWORK))),
+            Some(first_key().authorize_tx(&other.tx_hash(TEST_NETWORK))),
             None,
         ),
     };
@@ -820,11 +769,7 @@ type Tamper = Box<dyn Fn(&TestNode, &[BlockHash]) -> WriteOp>;
 fn sync_from_a_lister_with(tamper: Tamper) -> (TestNode, Exchange) {
     let (mut lister, hashes, txs) = lister();
     let digests = four_digests(&txs);
-    let listed = listing(
-        &hashes,
-        &[(1, &[SIGNED]), (3, &[SIGNED; 2])],
-        fold(digests[0], digests[1]),
-    );
+    let listed = listing(&hashes, &[1, 3], fold(digests[0], digests[1]));
     assert_eq!(lister.extend_proven_chain(hashes[0], &listed), Ok(()));
     let write = tamper(&lister, &hashes);
     lister.storage.write(vec![write]);
@@ -834,7 +779,7 @@ fn sync_from_a_lister_with(tamper: Tamper) -> (TestNode, Exchange) {
 }
 
 #[test]
-fn an_interval_whose_proof_or_records_do_not_hold_is_discarded_whole_and_its_peer_disconnected() {
+fn an_interval_whose_proof_does_not_hold_is_discarded_whole_and_its_peer_disconnected() {
     let other_output = ProofOutput([7; 32]);
     let cases: Vec<(&str, Tamper, ExtendProvenChainError)> = vec![
         (
@@ -857,22 +802,6 @@ fn an_interval_whose_proof_or_records_do_not_hold_is_discarded_whole_and_its_pee
             }),
             ExtendProvenChainError::WrongFormat { found: 0 },
         ),
-        (
-            "a record missing: the blocks hold more transactions than the listing has records",
-            Box::new(|_, hashes| WriteOp::PutBlockRecords {
-                block_hash: hashes[3],
-                records: vec![SIGNED],
-            }),
-            ExtendProvenChainError::RecordCount { index: 1 },
-        ),
-        (
-            "a record too many",
-            Box::new(|_, hashes| WriteOp::PutBlockRecords {
-                block_hash: hashes[2],
-                records: vec![SIGNED],
-            }),
-            ExtendProvenChainError::RecordCount { index: 1 },
-        ),
     ];
     for (name, tamper, error) in cases {
         let (syncer, exchange) = sync_from_a_lister_with(tamper);
@@ -893,70 +822,45 @@ fn an_interval_whose_proof_or_records_do_not_hold_is_discarded_whole_and_its_pee
 }
 
 #[test]
-fn a_record_no_account_can_have_fails_the_interval_before_its_proof_is_looked_at() {
-    let (syncer, exchange) =
-        sync_from_a_lister_with(Box::new(|_, hashes| WriteOp::PutBlockRecords {
-            block_hash: hashes[1],
-            records: vec![AuthorizationRecord::Covered {
-                owner_keys: KeyBits::from_bits(0b10).unwrap(),
-                custody_keys: KeyBits::NONE,
-            }],
-        }));
-    let txs = lister().2;
-    assert_eq!(
-        exchange.disconnected,
-        vec![(
-            LISTER,
-            DisconnectReason::InvalidProvenRanges(ExtendProvenChainError::NotTheListedKeys {
-                tx_hash: txs[0].tx_hash(TEST_NETWORK),
-                signer_keys: FIRST_KEY_SIGNED,
-            })
-        )]
-    );
-    // The bodies were fetched, and the record failed once its block executed under the keys
-    // its list names: no proof was to be verified, and nothing was written.
-    assert_eq!(count(&exchange.asked, "GetBodies"), 1);
-    assert_eq!(exchange.unchecked_proofs, vec![]);
-    assert_eq!(syncer.head().height, Height(0));
-    assert_eq!(syncer.storage.num_txs(), 0);
-    assert_eq!(balance(&syncer, 1), FUNDS);
-}
-
-#[test]
-fn test_a_record_of_fewer_keys_than_the_threshold_or_of_more_than_one_fails_the_interval() {
-    // The first block's record, changed to name none of the account's one key, and two
-    // keys: the block lists one, and the record names other keys than it.
-    for owner_keys in [KeyBits::NONE, KeyBits::from_bits(0b11).unwrap()] {
+fn an_interval_of_more_transactions_than_the_cap_disconnects_its_peer() {
+    // The interval's blocks hold five transactions: with as many left under the cap when their
+    // hashes arrive it is written, and with one fewer it is not.
+    for num_txs_left in [5, 4] {
         let (mut lister, hashes, txs) = lister();
-        let digests = four_digests(&txs);
-        let listed = listing(
-            &hashes,
-            &[(1, &[SIGNED]), (3, &[SIGNED; 2])],
-            fold(digests[0], digests[1]),
-        );
+        let output = digest(&txs.iter().collect::<Vec<_>>());
+        let listed = listing(&hashes, &[6], output);
         assert_eq!(lister.extend_proven_chain(hashes[0], &listed), Ok(()));
-        lister.storage.write(vec![WriteOp::PutBlockRecords {
-            block_hash: hashes[1],
-            records: vec![AuthorizationRecord::Covered {
-                owner_keys,
-                custody_keys: KeyBits::NONE,
-            }],
-        }]);
-        let (mut syncer, first) = syncer_meeting(&lister);
-        let exchange = exchange(&mut syncer, &mut lister, first);
-        assert_eq!(
-            exchange.disconnected,
-            vec![(
-                LISTER,
-                DisconnectReason::InvalidProvenRanges(ExtendProvenChainError::NotTheListedKeys {
-                    tx_hash: txs[0].tx_hash(TEST_NETWORK),
-                    signer_keys: FIRST_KEY_SIGNED,
-                })
-            )]
-        );
-        assert_eq!(syncer.head().height, Height(0));
-        assert_eq!(syncer.storage.num_txs(), 0);
-        assert_eq!(balance(&syncer, 1), FUNDS);
+        let (mut syncer, mut actions) = syncer_meeting(&lister);
+        while kinds_sent_to_lister(&actions) != ["GetBlockTxHashes"] {
+            let sent = sent_to_lister(&actions);
+            assert!(
+                !sent.is_empty(),
+                "the transaction hashes were never asked for"
+            );
+            for message in sent {
+                lister.handle_message(SYNCER, message, NOW);
+            }
+            for reply in messages_to(&lister.drain_actions(), SYNCER) {
+                syncer.handle_message(LISTER, reply, NOW);
+            }
+            actions = syncer.drain_actions();
+        }
+        syncer.interval_sync.as_mut().unwrap().num_txs = MAX_INTERVAL_TXS - num_txs_left;
+        let exchange = exchange(&mut syncer, &mut lister, actions);
+        if num_txs_left == 5 {
+            assert_eq!(exchange.disconnected, vec![]);
+            assert_eq!(syncer.head(), lister.head());
+        } else {
+            let too_many = ExtendProvenChainError::TooManyTxs {
+                num_txs: MAX_INTERVAL_TXS + 1,
+            };
+            assert_eq!(
+                exchange.disconnected,
+                vec![(LISTER, DisconnectReason::InvalidProvenRanges(too_many))]
+            );
+            assert_eq!(count(&exchange.asked, "GetBodies"), 0);
+            assert_nothing_written(&syncer);
+        }
     }
 }
 
@@ -985,7 +889,7 @@ fn a_peer_that_lists_nothing_in_time_and_no_other_peer_is_synced_from_by_signatu
 fn a_peer_that_lists_an_interval_and_stops_serving_it_is_disconnected_and_nothing_is_written() {
     let (mut lister, hashes, txs) = lister();
     let digests = four_digests(&txs);
-    extend_by_one_range(&mut lister, &hashes, 0, 1, 1, digests[0]);
+    extend_by_one_range(&mut lister, &hashes, 0, 1, digests[0]);
     let (mut syncer, first) = syncer_meeting(&lister);
     // The listing arrives; the headers the node then asks for never do.
     for message in sent_to_lister(&first) {
@@ -1017,7 +921,7 @@ fn a_peer_that_lists_an_interval_and_stops_serving_it_is_disconnected_and_nothin
 #[test]
 fn a_node_without_a_verifier_syncs_by_signatures_from_the_start() {
     let (mut lister, hashes, txs) = lister();
-    extend_by_one_range(&mut lister, &hashes, 0, 1, 1, digest(&[&txs[0]]));
+    extend_by_one_range(&mut lister, &hashes, 0, 1, digest(&[&txs[0]]));
     let mut syncer = node_with(funded(&FUNDED_ACCOUNTS));
     let first = connect_with_work(&mut syncer, LISTER.0, true, lister.head().total_work);
     let exchange = exchange(&mut syncer, &mut lister, first);
@@ -1036,11 +940,7 @@ fn a_node_without_a_verifier_syncs_by_signatures_from_the_start() {
 fn the_blocks_of_a_synced_interval_are_undone_like_any_other() {
     let (mut lister, hashes, txs) = lister();
     let digests = four_digests(&txs);
-    let listed = listing(
-        &hashes,
-        &[(1, &[SIGNED]), (3, &[SIGNED; 2])],
-        fold(digests[0], digests[1]),
-    );
+    let listed = listing(&hashes, &[1, 3], fold(digests[0], digests[1]));
     assert_eq!(lister.extend_proven_chain(hashes[0], &listed), Ok(()));
     let (mut syncer, first) = syncer_meeting(&lister);
     exchange(&mut syncer, &mut lister, first);
@@ -1074,7 +974,7 @@ fn kinds_sent_to_lister(actions: &[Action]) -> Vec<&'static str> {
 #[test]
 fn an_interval_whose_transactions_the_node_holds_is_committed_at_once_and_keeps_their_signatures() {
     let (mut lister, hashes, txs) = lister();
-    extend_by_one_range(&mut lister, &hashes, 0, 1, 1, digest(&[&txs[0]]));
+    extend_by_one_range(&mut lister, &hashes, 0, 1, digest(&[&txs[0]]));
     // The syncing node has the interval's one transaction in its pool, signature verified.
     let mut syncer = node_with(funded(&FUNDED_ACCOUNTS));
     syncer.set_proof_verifier(Box::new(HashingVerifier));
@@ -1107,7 +1007,7 @@ fn an_interval_whose_transactions_the_node_holds_is_committed_at_once_and_keeps_
 /// transaction lists, and now waits for the bodies it asked the lister for.
 fn syncer_waiting_for_bodies() -> (TestNode, Vec<BlockHash>) {
     let (mut lister, hashes, txs) = lister();
-    extend_by_one_range(&mut lister, &hashes, 0, 1, 1, digest(&[&txs[0]]));
+    extend_by_one_range(&mut lister, &hashes, 0, 1, digest(&[&txs[0]]));
     let (mut syncer, first) = syncer_meeting(&lister);
     let mut to_lister = sent_to_lister(&first);
     while !matches!(to_lister.as_slice(), [Message::GetBodies(_)]) {
@@ -1156,7 +1056,7 @@ fn replies_that_bring_nothing_the_node_waits_for_do_not_hold_the_sync_open() {
 #[test]
 fn a_block_the_interval_s_peer_announces_meanwhile_asks_it_for_no_other_headers() {
     let (mut lister, hashes, txs) = lister();
-    extend_by_one_range(&mut lister, &hashes, 0, 1, 1, digest(&[&txs[0]]));
+    extend_by_one_range(&mut lister, &hashes, 0, 1, digest(&[&txs[0]]));
     let (mut syncer, first) = syncer_meeting(&lister);
     for message in sent_to_lister(&first) {
         lister.handle_message(SYNCER, message, NOW);
@@ -1264,10 +1164,9 @@ fn an_interval_across_the_activation_ends_in_the_state_of_its_lister() {
         hashes.push(lister.head().hash);
     }
     assert_eq!(lister.head().height, SECOND_UPGRADE.height);
-    let records = [AuthorizationRecord::NotCovered, SIGNED];
     let listed = listing(
         &hashes,
-        &[(SECOND_UPGRADE.height.0, &records)],
+        &[SECOND_UPGRADE.height.0],
         digest(&[&by_backup_key]),
     );
     assert_eq!(lister.extend_proven_chain(hashes[0], &listed), Ok(()));
@@ -1376,7 +1275,7 @@ fn a_peer_that_lists_nothing_in_time_gives_way_to_the_next_peer() {
 #[test]
 fn a_block_another_peer_announces_while_an_interval_syncs_waits_for_the_interval() {
     let (mut lister, hashes, txs) = lister();
-    extend_by_one_range(&mut lister, &hashes, 0, 1, 1, digest(&[&txs[0]]));
+    extend_by_one_range(&mut lister, &hashes, 0, 1, digest(&[&txs[0]]));
     let (mut syncer, first) = syncer_meeting(&lister);
     for message in sent_to_lister(&first) {
         lister.handle_message(SYNCER, message, NOW);
@@ -1639,11 +1538,7 @@ proptest! {
 fn lister_proven_to_block_3() -> (TestNode, Vec<BlockHash>, Vec<Transaction>) {
     let (mut lister, hashes, txs) = lister();
     let digests = four_digests(&txs);
-    let listed = listing(
-        &hashes,
-        &[(1, &[SIGNED]), (3, &[SIGNED; 2])],
-        fold(digests[0], digests[1]),
-    );
+    let listed = listing(&hashes, &[1, 3], fold(digests[0], digests[1]));
     assert_eq!(lister.extend_proven_chain(hashes[0], &listed), Ok(()));
     (lister, hashes, txs)
 }
@@ -1837,7 +1732,7 @@ fn test_a_proven_entry_uses_the_listed_keys_when_the_pool_holds_other_signatures
     let output = HashingVerifier
         .range_digest(&[test_entry(tx_hash, key_hash(5))])
         .expect("an entry");
-    let listed = listing(&hashes, &[(1, &[SIGNED])], output);
+    let listed = listing(&hashes, &[1], output);
     assert_eq!(lister.extend_proven_chain(genesis, &listed), Ok(()));
     pool_peer(&mut lister, SYNCER.0);
     lister.drain_actions();
@@ -1860,11 +1755,6 @@ fn test_a_proven_entry_uses_the_listed_keys_when_the_pool_holds_other_signatures
         Some(vec![first_entry])
     );
     assert!(!syncer.storage.has_entry(&second_entry));
-    assert_eq!(syncer.storage.block_records(hashes[1]), Some(vec![SIGNED]));
-    assert_eq!(
-        syncer.storage.block_signer_keys(hashes[1]),
-        lister.storage.block_signer_keys(hashes[1])
-    );
 }
 
 #[test]
@@ -1890,7 +1780,7 @@ fn test_a_pending_block_keeps_its_signature_beside_the_entry_an_interval_proved(
     let output = HashingVerifier
         .range_digest(&[test_entry(tx_hash, key_hash(5))])
         .expect("an entry");
-    let listed = listing(&hashes, &[(1, &[SIGNED])], output);
+    let listed = listing(&hashes, &[1], output);
     assert_eq!(lister.extend_proven_chain(genesis, &listed), Ok(()));
     pool_peer(&mut lister, SYNCER.0);
     lister.drain_actions();
@@ -1918,7 +1808,7 @@ fn test_a_pending_block_keeps_its_signature_beside_the_entry_an_interval_proved(
     assert!(syncer.pending.contains(side.hash()));
     assert!(!syncer.storage.has_tx(tx_hash));
 
-    // The interval records the proof of the first key's signature.
+    // The interval proves the first key's signature.
     let first = connect_with_work(&mut syncer, LISTER.0, true, lister.head().total_work);
     let exchange = exchange(&mut syncer, &mut lister, first);
     assert_eq!(exchange.disconnected, vec![]);
@@ -1941,30 +1831,25 @@ fn test_a_pending_block_keeps_its_signature_beside_the_entry_an_interval_proved(
     assert_eq!(syncer.head(), lister.head());
 }
 
-// Ranges that pass one reply before the lister's next proof.
+// Ranges that pass one reply before the end of the lister's chain proof.
 
-/// The lister with its four ranges under one chain proof, at its head, as a node that dropped
-/// the checkpoints between them. Each of the first three counts the entries of a whole reply:
-/// no two of them fit one, so the lister sends each without the proof.
+/// The lister with its four ranges under one chain proof, at its head. Each of the first three
+/// counts the entries of a whole reply: no two of them fit one, so the lister sends each without
+/// the proof.
 fn lister_whose_ranges_pass_one_reply() -> (TestNode, Vec<BlockHash>, Vec<Transaction>) {
     let (mut lister, hashes, txs) = lister();
     let digests = four_digests(&txs);
     let at_6 = digests[1..]
         .iter()
         .fold(digests[0], |output, digest| fold(output, *digest));
-    let ranges: [(u64, &[AuthorizationRecord]); 4] = [
-        (1, &[SIGNED]),
-        (3, &[SIGNED; 2]),
-        (4, &[SIGNED]),
-        (6, &[SIGNED]),
-    ];
+    let ranges = [1, 3, 4, 6];
     let whole = listing(&hashes, &ranges, at_6);
     assert_eq!(lister.extend_proven_chain(hashes[0], &whole), Ok(()));
     for after_height in [0, 1, 3] {
         let range = stored_range(&lister, &hashes, after_height).unwrap();
         lister.storage.write(vec![WriteOp::PutProvenRange {
             range: ProvenRange {
-                num_entries: CHECKPOINT_ENTRIES,
+                num_entries: MAX_INTERVAL_ENTRIES,
                 ..range
             },
         }]);
@@ -2036,7 +1921,6 @@ fn a_new_node_syncs_ranges_that_pass_one_reply_under_one_proof_it_verifies_first
     assert_eq!(syncer.storage.chain_proof(), Some(chain_proof.clone()));
     assert_eq!(syncer.proven_end_proof(), ProvenEndProof::Held(chain_proof));
     assert_eq!(syncer.proven_head().end, hashes[6]);
-    assert_eq!(syncer.storage.checkpoint_heights(), vec![]);
     for after_height in [0, 1, 3, 4] {
         assert_eq!(
             stored_range(&syncer, &hashes, after_height).map(|range| (
@@ -2050,12 +1934,6 @@ fn a_new_node_syncs_ranges_that_pass_one_reply_under_one_proof_it_verifies_first
                 range.digest
             )),
             "the range after height {after_height}"
-        );
-    }
-    for block_hash in &hashes[1..] {
-        assert_eq!(
-            syncer.storage.block_records(*block_hash),
-            lister.storage.block_records(*block_hash)
         );
     }
 }
@@ -2123,9 +2001,9 @@ fn an_interval_listed_past_the_end_of_its_proof_ahead_is_synced_up_to_that_end()
     let (mut lister, hashes, txs) = lister_whose_ranges_pass_one_reply();
     let digests = four_digests(&txs);
     let (mut syncer, _) = syncer_meeting(&lister);
-    // The peer lists two ranges without a proof, and its next proof ends at the first of
-    // them: it dropped that checkpoint between the two replies.
-    let two_ranges = listed_ranges(&hashes, &[(1, &[SIGNED]), (3, &[SIGNED; 2])]);
+    // The peer lists two ranges without a proof, and its digests come with a proof that
+    // ends at the first of them.
+    let two_ranges = range_ends_at(&hashes, &[1, 3]);
     syncer.handle_message(
         LISTER,
         Message::ProvenRanges(ProvenRangesReply::WithoutProof(
@@ -2152,20 +2030,12 @@ fn an_interval_listed_past_the_end_of_its_proof_ahead_is_synced_up_to_that_end()
     assert_eq!(kinds_sent_to_lister(&actions), vec!["GetHeaders"]);
 
     // The first interval is the one range the proof covers, written with that proof at its
-    // end. The ranges after it come under the lister's own next proof, whose digests the node
-    // asks for once, and the proof at height 1 stays as the checkpoint they start from.
+    // end. The ranges after it come under the lister's own chain proof, whose digests the node
+    // asks for once.
     let exchange = exchange(&mut syncer, &mut lister, actions);
     assert_eq!(exchange.disconnected, vec![]);
     assert_eq!(count(&exchange.asked, "GetRangeDigests"), 1);
     assert_eq!(syncer.metrics().intervals_committed, 4);
-    assert_eq!(syncer.storage.checkpoint_heights(), vec![Height(1)]);
-    assert_eq!(
-        syncer
-            .storage
-            .checkpoint(Height(1))
-            .map(|checkpoint| (checkpoint.last, checkpoint.output)),
-        Some((hashes[1], digests[0]))
-    );
     assert_eq!(syncer.head(), lister.head());
     assert_eq!(syncer.storage.chain_proof(), lister.storage.chain_proof());
 }
@@ -2327,7 +2197,8 @@ fn a_peer_that_sends_ranges_without_a_proof_and_then_no_digests_in_time_is_disco
 fn a_peer_with_no_digests_to_give_declines_the_interval_and_is_synced_from_by_signatures() {
     let (mut lister, _, _) = lister_whose_ranges_pass_one_reply();
     let (mut syncer, _) = syncer_asking_for_digests(&mut lister);
-    // More ranges lie before its next proof than a reply has digests: no fault of its own.
+    // More ranges lie before the end of its chain proof than a reply has digests: no fault of
+    // its own.
     syncer.handle_message(
         LISTER,
         Message::RangeDigests(RangeDigestsReply::Nothing),
@@ -2343,4 +2214,52 @@ fn a_peer_with_no_digests_to_give_declines_the_interval_and_is_synced_from_by_si
     assert_eq!(syncer.head(), lister.head());
     assert_eq!(syncer.metrics().signatures_verified, 5);
     assert_eq!(syncer.proven_head().end_height, Height(0));
+}
+
+#[test]
+fn a_new_node_syncs_from_proofs_a_chain_of_more_blocks_than_one_interval_holds() {
+    // Two ranges, each ending at a block with a payment, the only ones of the chain: the first
+    // spans as many blocks as an interval may, and the second is one block more.
+    let max_blocks = u64::try_from(MAX_INTERVAL_BLOCKS).unwrap();
+    let config = NodeConfig {
+        // The blocks are a second apart, from the time both nodes read.
+        max_future_timestamp_secs: max_blocks + 1,
+        ..funded(&FUNDED_ACCOUNTS)
+    };
+    let mut lister = node_with(config.clone());
+    lister.set_proof_verifier(Box::new(HashingVerifier));
+    let producer = pool_peer(&mut lister, 1);
+    let payments = [transaction(1, 0, 1, 2, 10), transaction(3, 0, 1, 2, 10)];
+    let payment_heights = [max_blocks, max_blocks + 1];
+    let mut hashes = vec![lister.head().hash];
+    for height in 1..=max_blocks + 1 {
+        let block_txs: Vec<&Transaction> = payment_heights
+            .iter()
+            .zip(&payments)
+            .filter(|(payment_height, _)| **payment_height == height)
+            .map(|(_, payment)| payment)
+            .collect();
+        for payment in &block_txs {
+            deliver(&mut lister, producer, payment);
+        }
+        let block = block_on(*hashes.last().unwrap(), &block_txs, height);
+        announce(&mut lister, producer, &block);
+        assert_eq!(lister.head().hash, block.hash(), "block {height}");
+        hashes.push(block.hash());
+    }
+    let [first_digest, second_digest] = payments.each_ref().map(|payment| digest(&[payment]));
+    let whole = listing(&hashes, &payment_heights, fold(first_digest, second_digest));
+    assert_eq!(lister.extend_proven_chain(hashes[0], &whole), Ok(()));
+    pool_peer(&mut lister, SYNCER.0);
+    lister.drain_actions();
+
+    let (mut syncer, first) = meet_lister(node_with(config), &lister);
+    let exchange = exchange(&mut syncer, &mut lister, first);
+    assert_eq!(exchange.disconnected, vec![]);
+    assert_eq!(syncer.head(), lister.head());
+    assert_eq!(syncer.metrics().intervals_committed, 2);
+    assert_eq!(syncer.metrics().signatures_verified, 0);
+    assert_eq!(count(&exchange.asked, "GetRangeDigests"), 1);
+    assert_eq!(count(&exchange.asked, "GetTxs"), 0);
+    assert_eq!(syncer.storage.chain_proof(), lister.storage.chain_proof());
 }

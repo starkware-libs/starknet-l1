@@ -2,7 +2,7 @@
 
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_authorization_proof::{ProofBytes, ProofOutput, TaggedAuthorizationEntry};
-use starknet_pq_ledger_core::Digest;
+use starknet_pq_ledger_core::{Digest, SignatureScheme};
 
 use crate::authorization_verifier::AuthorizationVerifier;
 use crate::proof_format::ProofFormat;
@@ -28,6 +28,10 @@ impl FormatVerifier {
 impl ProofVerifier for FormatVerifier {
     fn format(&self) -> u8 {
         self.format.tag()
+    }
+
+    fn proves_scheme(&self, scheme: SignatureScheme) -> bool {
+        self.verifier.proves_scheme(scheme)
     }
 
     fn range_digest(&self, entries: &[TaggedAuthorizationEntry]) -> Option<ProofOutput> {

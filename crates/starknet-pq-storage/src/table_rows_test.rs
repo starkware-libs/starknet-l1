@@ -2,7 +2,6 @@ use proptest::prelude::*;
 use starknet_pq_ledger_core::{
     Amount, Delay, Digest, GasAmount, PublicKey, RoleLists, SignatureScheme,
 };
-use starknet_pq_p2p::authorization_record::{KeyBits, SignerKeys};
 use starknet_pq_p2p::hash::{Address, TxHash};
 use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
@@ -94,39 +93,6 @@ fn test_a_proven_mark_holds_exactly_the_range_start() {
         Err(DecodeError::UnexpectedEnd {
             needed: 1,
             remaining: 0
-        })
-    );
-}
-
-#[test]
-fn test_a_block_signer_keys_row_is_a_count_and_four_bytes_a_transaction() {
-    let signer_keys = vec![
-        SignerKeys {
-            owner_keys: KeyBits::from_bits(0b1).unwrap(),
-            custody_keys: KeyBits::NONE,
-        },
-        SignerKeys {
-            owner_keys: KeyBits::from_bits(0x802).unwrap(),
-            custody_keys: KeyBits::from_bits(0b100).unwrap(),
-        },
-    ];
-    let bytes = encode_block_signer_keys(&signer_keys);
-    assert_eq!(bytes, vec![2, 0, 0, 0, 0b1, 0, 0, 0, 0x02, 0x08, 0b100, 0]);
-    assert_eq!(
-        decode_block_signer_keys(&mut Reader::new(&bytes)),
-        Ok(signer_keys)
-    );
-    assert_eq!(encode_block_signer_keys(&[]), vec![0, 0, 0, 0]);
-    assert_eq!(
-        decode_block_signer_keys(&mut Reader::new(&[0, 0, 0, 0])),
-        Ok(vec![])
-    );
-    // A row cut short within a transaction's four bytes does not decode.
-    assert_eq!(
-        decode_block_signer_keys(&mut Reader::new(&bytes[..bytes.len() - 1])),
-        Err(DecodeError::UnexpectedEnd {
-            needed: 2,
-            remaining: 1
         })
     );
 }

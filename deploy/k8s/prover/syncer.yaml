@@ -3,7 +3,7 @@
 #   kubectl scale -n <namespace> deployment syncer --replicas=1
 #
 # It keeps its chain in an emptyDir, so every new pod starts from genesis and syncs the whole
-# chain again: each checkpoint interval its peers hold a proof of from that proof, without the
+# chain again: the blocks its peers' chain proof covers from that proof, without the
 # signatures it covers, and the rest by its signatures. Applying this file again scales it back
 # to 0.
 apiVersion: apps/v1

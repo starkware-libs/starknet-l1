@@ -1,8 +1,8 @@
-use starknet_pq_p2p::proven_ranges_reply::MAX_RECORDS_PER_REPLY;
+use starknet_pq_p2p::interval_size::MAX_INTERVAL_TXS;
 use starknet_pq_proof_verifier::ProofFormat;
 
 use crate::range_policy::{
-    MAX_RANGE_BLOCKS, MAX_RANGE_SIGNATURES, NextBlock, RangePolicy, RecordsRoom, records_room,
+    MAX_RANGE_BLOCKS, MAX_RANGE_SIGNATURES, NextBlock, RangePolicy, TxsRoom, txs_room,
 };
 
 const POLICY: RangePolicy = RangePolicy {
@@ -77,6 +77,8 @@ fn test_the_default_policy_fits_the_caps() {
     let policy = RangePolicy::DEFAULT;
     assert!((1..=MAX_RANGE_SIGNATURES).contains(&policy.max_signatures));
     assert!((1..=MAX_RANGE_BLOCKS).contains(&policy.max_blocks));
+    // Two hours of 20-second blocks.
+    assert_eq!(policy.depth, 360);
 }
 
 #[test]
@@ -99,25 +101,16 @@ fn test_the_default_range_holds_several_standard_leaves() {
 }
 
 #[test]
-fn test_a_range_takes_a_block_only_while_its_records_fit_one_listing() {
-    // Up to the number of records a listing holds, and not one more.
-    assert_eq!(
-        records_room(MAX_RECORDS_PER_REPLY - 10, 5, 10),
-        RecordsRoom::Fits
-    );
-    assert_eq!(records_room(0, 0, MAX_RECORDS_PER_REPLY), RecordsRoom::Fits);
+fn test_a_range_takes_a_block_only_while_its_transactions_fit_one_listing() {
+    // Up to the number of transactions a listing holds, and not one more.
+    assert_eq!(txs_room(MAX_INTERVAL_TXS - 10, 5, 10), TxsRoom::Fits);
+    assert_eq!(txs_room(0, 0, MAX_INTERVAL_TXS), TxsRoom::Fits);
     // Past it, a range that holds a signature closes without the block.
-    assert_eq!(
-        records_room(MAX_RECORDS_PER_REPLY - 10, 5, 11),
-        RecordsRoom::CloseBefore
-    );
-    assert_eq!(
-        records_room(MAX_RECORDS_PER_REPLY, 1, 1),
-        RecordsRoom::CloseBefore
-    );
+    assert_eq!(txs_room(MAX_INTERVAL_TXS - 10, 5, 11), TxsRoom::CloseBefore);
+    assert_eq!(txs_room(MAX_INTERVAL_TXS, 1, 1), TxsRoom::CloseBefore);
     // One with no signature cannot close, so nothing can list it.
     assert_eq!(
-        records_room(MAX_RECORDS_PER_REPLY - 10, 0, 11),
-        RecordsRoom::CannotBeListed
+        txs_room(MAX_INTERVAL_TXS - 10, 0, 11),
+        TxsRoom::CannotBeListed
     );
 }

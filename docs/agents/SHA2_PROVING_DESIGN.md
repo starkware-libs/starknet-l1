@@ -217,8 +217,7 @@ leaf's. Each leaf has a layout of its own, distinct from the folds'.
 a transaction list's entry carries its keys (`TxListEntry.keys`), each with its scheme in its
 tag, and the entries are derived from those keys (`covered_entries`). The scheme travels
 beside the hash in memory only: what is stored is the listed keys in each block's transaction
-list and the signer bits of each transaction (`SignerKeys`), `TxListEntry::signer_keys_hash`
-digests the listed keys, and no encoding changes. A node that syncs from proofs derives its
+list, `TxListEntry::signer_keys_hash` digests the listed keys, and no encoding changes. A node that syncs from proofs derives its
 entries from the transaction lists it is given, which carry the keys, so no stored or sent form
 needs the scheme beside the hash. The scheme is never a peer's word: a peer that lists a key of
 another scheme lists another key, whose hash is another entry.

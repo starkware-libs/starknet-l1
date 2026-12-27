@@ -33,9 +33,7 @@ use crate::signature_type::SignatureTypeTotals;
 use crate::storage::{AccountRecord, BlockUndo, StateRow, StateStorage, WriteOp};
 use crate::transaction::{Amount, TxBody};
 use crate::transfer_status::TransferStatusEntry;
-use crate::tx_execution::{
-    ExecutionParams, ResolvedSigners, Signers, TxFailure, TxOutcome, execute_signed_tx, execute_tx,
-};
+use crate::tx_execution::{ExecutionParams, Signers, TxFailure, TxOutcome, execute_tx};
 use crate::tx_list_entry::TxListEntry;
 
 /// Why a block failed state validation (design §4.1): the rule, and for a transaction's rule
@@ -86,10 +84,8 @@ pub struct BlockFields {
 /// A block that passed [`Executor::apply_block`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppliedBlock {
-    /// State changes, undo data, signer keys, release results and delayed transfer status updates.
+    /// State changes, undo data, release results and delayed transfer status updates.
     pub writes: Vec<WriteOp>,
-    /// The keys that signed each of the block's transactions, in block order.
-    pub signers: Vec<ResolvedSigners>,
     /// Every hash and local effect in examination order, including reschedules.
     /// Only final outcomes enter the header commitment.
     pub releases: Vec<ReleaseListEntry>,
@@ -157,7 +153,6 @@ impl Executor {
         check_release_commitment(header, release_commitment(&outcomes_of(&releases)))?;
         let ExecutedTransactions {
             block_totals,
-            signers,
             delayed_requests,
             signature_type_totals,
         } = execute_transactions(&mut state, params, header.timestamp, transactions)?;
@@ -165,10 +160,6 @@ impl Executor {
         let (rows, rows_before) = state.into_rows();
         let block_hash = header.hash();
         let mut writes = self.write_block(header, rows, rows_before);
-        writes.push(WriteOp::PutBlockSignerKeys {
-            block_hash,
-            signer_keys: signers.iter().map(|signers| signers.signer_keys).collect(),
-        });
         writes.push(WriteOp::PutBlockReleases {
             block_hash,
             releases: releases.clone(),
@@ -191,7 +182,6 @@ impl Executor {
         }));
         Ok(AppliedBlock {
             writes,
-            signers,
             releases,
             signature_type_totals,
         })
@@ -312,8 +302,8 @@ impl Executor {
     /// Reverts the head block, whose header is `header`, from `undo`, its undo record: every
     /// row the block wrote is written back as it was before the block, which deletes a row
     /// that was absent. The state is then the one after the parent. The returned writes hold
-    /// the state rows and then delete the undo record, the keys that signed the block's
-    /// transactions, its list of releases, and its entry in the status index for each of
+    /// the state rows and then delete the undo record, the block's
+    /// list of releases, and its entry in the status index for each of
     /// `transfer_hashes`: the hashes of its transactions and of the transfers its release phase
     /// examined, which an entry of the block can only be of. A hash the block has no entry for
     /// deletes nothing. No transaction is read, and neither is the state.
@@ -326,7 +316,6 @@ impl Executor {
         let block_hash = header.hash();
         let mut ops = self.commit(undo.rows_before);
         ops.push(WriteOp::DeleteBlockUndo { block_hash });
-        ops.push(WriteOp::DeleteBlockSignerKeys { block_hash });
         ops.push(WriteOp::DeleteBlockReleases { block_hash });
         ops.extend(
             transfer_hashes
@@ -365,11 +354,10 @@ struct BlockTotals {
     fees: Amount,
 }
 
-/// What the transactions of a block came to: their totals, also by signature type, the keys
-/// that signed each, and each transfer that waits, with its hash, in block order.
+/// What the transactions of a block came to: their totals, also by signature type,
+/// and each transfer that waits, with its hash, in block order.
 struct ExecutedTransactions {
     block_totals: BlockTotals,
-    signers: Vec<ResolvedSigners>,
     delayed_requests: Vec<(TxHash, u64)>,
     signature_type_totals: SignatureTypeTotals,
 }
@@ -384,13 +372,11 @@ fn execute_transactions(
 ) -> Result<ExecutedTransactions, StateFailure> {
     let mut gas_sum = GasAmount(0);
     let mut fees = Amount(0);
-    let mut signers = Vec::with_capacity(transactions.len());
     let mut delayed_requests = Vec::new();
     let mut signature_type_totals = SignatureTypeTotals::default();
     for (index, transaction) in transactions.iter().enumerate() {
-        let (outcome, tx_signers) =
-            execute_signed_tx(state, params, now, transaction.body, transaction.signers)
-                .map_err(|failure| StateFailure::Tx { index, failure })?;
+        let outcome = execute_tx(state, params, now, transaction.body, transaction.signers)
+            .map_err(|failure| StateFailure::Tx { index, failure })?;
         gas_sum = gas_sum
             .checked_add(outcome.gas)
             .ok_or(StateFailure::Overflow { index })?;
@@ -398,7 +384,6 @@ fn execute_transactions(
             .checked_add(outcome.fee)
             .ok_or(StateFailure::Overflow { index })?;
         signature_type_totals.add_tx(transaction.signers, outcome.gas, outcome.fee);
-        signers.push(tx_signers);
         if let Some(release_time) = outcome.release_time {
             delayed_requests.push((transaction.body.tx_hash(params.chain_id), release_time));
         }
@@ -410,7 +395,6 @@ fn execute_transactions(
     };
     Ok(ExecutedTransactions {
         block_totals,
-        signers,
         delayed_requests,
         signature_type_totals,
     })

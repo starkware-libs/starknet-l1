@@ -156,22 +156,6 @@ impl Database for RocksDatabase {
             .flatten())
     }
 
-    fn keys<T>(
-        &self,
-        table: &'static str,
-        mut read: impl FnMut(&[u8]) -> T,
-    ) -> Result<Vec<T>, rocksdb::Error> {
-        let mut rows = self.database.raw_iterator_cf(self.table(table));
-        rows.seek_to_first();
-        let mut keys = Vec::new();
-        while let Some(key) = rows.key() {
-            keys.push(read(key));
-            rows.next();
-        }
-        rows.status()?;
-        Ok(keys)
-    }
-
     /// Every write is synced, also one that need not survive a crash: the sync is what keeps the
     /// writes in order, as the pages of an unsynced log may reach the disk in any order.
     fn commit(

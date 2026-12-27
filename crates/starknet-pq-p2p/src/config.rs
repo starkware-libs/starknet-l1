@@ -12,7 +12,6 @@ use starknet_pq_pow::compact_target::CompactTarget;
 
 use crate::block::{BlockHeader, MAX_TXS_PER_BLOCK_WIRE};
 use crate::candidate_book::CandidateCap;
-use crate::checkpoint_cap::CheckpointCap;
 use crate::hash::{Address, BlockHash, Digest};
 use crate::merkle::tx_list_root;
 use crate::message::MAX_HEADERS_PER_MESSAGE;
@@ -142,16 +141,11 @@ pub struct NodeConfig {
     /// Capacity of each peer's `known_inventory`.
     pub known_inventory_size: usize,
     pub producer: Option<ProducerConfig>,
-    /// Whether the node replaces the signatures of the transactions its proven chain covers
-    /// with their records (design §8.7), after which it cannot serve them, in the blocks past
+    /// Whether the node drops the signatures of the transactions its proven chain covers and
+    /// keeps their bodies (design §8.7), after which it cannot serve them, in the blocks past
     /// those `retention` keeps proven signatures for. Off on a prover's node, which proves from
     /// them.
     pub replace_proven_signatures: bool,
-    /// The most checkpoints the node keeps (design §8.7): each time it makes one past this
-    /// many, its oldest go. It then serves the ranges before the oldest it kept under that
-    /// one's proof, with their digests (design §8.5). `None` for a node that keeps every
-    /// checkpoint.
-    pub checkpoint_cap: Option<CheckpointCap>,
     /// What the node keeps of the blocks behind its head. A node that deletes bodies must
     /// have no proof verifier: its proven chain would read the lists of blocks it pruned.
     pub retention: Retention,

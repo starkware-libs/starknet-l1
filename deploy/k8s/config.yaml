@@ -31,11 +31,12 @@ data:
   # verifies the proofs of its format and asks its peers for proven ranges; with "none" it
   # verifies every signature. "insecure-test" has no security at all: it is for trying the
   # prover on small machines (a worker proves in a few GB; the standard format takes about
-  # 105 GiB). Every node and the prover must agree. A node's volume keeps the proofs it took, and a prover stops on
-  # a volume whose chain proof is of another format, so change it with "Start over" (README).
+  # 105 GiB). Every node and the prover must agree. A node's volume keeps the chain proof it
+  # took, and a prover stops on a volume whose chain proof is of another format, so change it
+  # with "Start over" (README).
   PROOFS: "standard"
   # The producers, the transaction simulator and the syncer drop the 7.9 KB signature of each
-  # transaction a verified proof covers and keep its record, as a node does by default
+  # transaction a verified proof covers and keep its body, as a node does by default
   # (docs/DEVNET.md); the prover keeps them. To have them keep them, set REPLACE_SIGNATURES:
   # "false"; a restart applies it, but restores none already dropped.
   # Prover and proving workers (deploy/k8s/prover): the prover's port that the workers

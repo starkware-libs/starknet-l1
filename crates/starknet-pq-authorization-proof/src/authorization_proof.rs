@@ -1,7 +1,7 @@
 //! The values of an authorization proof that the peer protocol fixes (design §8): the tag
 //! that names a proof's format, the most bytes a proof takes, the entries a proof is of with
-//! the digest of a list of them, the output of a proof, and how many entries lie between two
-//! checkpoints.
+//! the digest of a list of them, the output of a proof, and how many entries one reply
+//! of proven ranges holds at most.
 //!
 //! The protocol crate does not know how a proof is made or checked: the prover workspace makes
 //! proofs of these formats, and a node checks one through the verifier it is given
@@ -94,14 +94,10 @@ impl fmt::Display for ProofBytesError {
 
 impl std::error::Error for ProofBytesError {}
 
-/// Most entries between two checkpoints, and so in one reply of proven ranges (design §8.4,
-/// §8.10): how many signatures a node executes in memory before it knows they were there. A
-/// protocol value: a node refuses a reply with more. Provisional, to be tuned once execution
-/// speed is measured.
-pub const CHECKPOINT_ENTRIES: u64 = CHECKPOINT_CAPACITY as u64;
-
-/// Capacity of one checkpoint in memory, for sizing lists and decoding replies.
-pub const CHECKPOINT_CAPACITY: usize = 262_144;
+/// Most entries of the ranges in one reply of proven ranges (design §8.5, §8.10): how many
+/// signatures a node executes in memory before it knows they were there. A protocol value: a
+/// node refuses a reply with more. Provisional, to be tuned once execution speed is measured.
+pub const MAX_INTERVAL_ENTRIES: u64 = 262_144;
 
 /// The public output of a proof (design §8.1, §8.4): of a range's entries, which is the
 /// range's digest, or of a chain proof, which is the fold of the chain proof before it with

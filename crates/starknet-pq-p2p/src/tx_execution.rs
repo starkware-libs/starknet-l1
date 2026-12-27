@@ -13,21 +13,12 @@ use starknet_pq_ledger_core::{
     WatcherState, balance_after, inclusion_gas, num_new_recipients, prepare_action,
 };
 
-use crate::authorization_record::SignerKeys;
 use crate::block_state::BlockState;
 pub use crate::broken_invariant::{BrokenInvariant, DelayedQueueError};
 use crate::storage::StateStorage;
 
 /// Verified signer lists in the exact order committed by the block.
 pub type Signers = RoleLists<PublicKey>;
-
-/// The keys that signed a transaction that executed.
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub struct ResolvedSigners {
-    /// The keys as bits under the policies in force at the transaction's point in its block:
-    /// the account's for the owner's, its guardian's for the custodian's.
-    pub signer_keys: SignerKeys,
-}
 
 /// What a network fixes for the execution of a transaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,18 +137,6 @@ pub(crate) fn execute_tx(
     signers: &Signers,
 ) -> Result<TxOutcome, TxFailure> {
     check_block_timestamp(now)?;
-    execute_signed_tx(state, params, now, body, signers).map(|(outcome, _)| outcome)
-}
-
-/// [`execute_tx`], which also returns the keys that signed, as the policies in force at the
-/// transaction's point name them.
-pub(crate) fn execute_signed_tx(
-    state: &mut BlockState<'_, impl StateStorage>,
-    params: &ExecutionParams,
-    now: u64,
-    body: &TxBody,
-    signers: &Signers,
-) -> Result<(TxOutcome, ResolvedSigners), TxFailure> {
     // Nothing is written before the checks of the body on its own.
     check_body(params.fee_params, body)?;
     state.checkpoint();
@@ -212,7 +191,7 @@ fn execute_action(
     now: u64,
     body: &TxBody,
     signers: &Signers,
-) -> Result<(TxOutcome, ResolvedSigners), TxFailure> {
+) -> Result<TxOutcome, TxFailure> {
     let mut sender = state.account(body.sender);
     if body.nonce != sender.nonce {
         return Err(TxFailure::Nonce {
@@ -262,10 +241,8 @@ fn execute_action(
         params.unsafe_schemes,
     )
     .map_err(TxFailure::Preparation)?;
-    let guardian_policy = policy_in_force(guardian.as_ref(), now, &watchers, &mut charged_watchers);
-    let resolved = ResolvedSigners {
-        signer_keys: SignerKeys::for_signers(signers, active, guardian_policy),
-    };
+    // Resolving the guardian's policy also charges the watchers it consulted.
+    policy_in_force(guardian.as_ref(), now, &watchers, &mut charged_watchers);
     let num_new_recipients = match &body.action {
         Action::Transfer { transfers, .. } => {
             num_new_recipients(transfers.as_slice(), |id| state.account_exists(*id))
@@ -338,15 +315,12 @@ fn execute_action(
     };
     // No action wrote the sender's record above: `TxBody::check` refuses a transfer to the sender.
     state.set_account(body.sender, sender);
-    Ok((
-        TxOutcome {
-            gas,
-            fee,
-            base_delay,
-            release_time,
-        },
-        resolved,
-    ))
+    Ok(TxOutcome {
+        gas,
+        fee,
+        base_delay,
+        release_time,
+    })
 }
 
 #[cfg(test)]

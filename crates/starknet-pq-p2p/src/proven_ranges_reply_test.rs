@@ -1,11 +1,9 @@
 use proptest::prelude::*;
 use starknet_pq_ledger_core::{DecodeError, Digest, Encode, decode_exact};
 
-use crate::authorization_record::{AuthorizationRecord, KeyBits};
 use crate::hash::BlockHash;
 use crate::proven_ranges_reply::{
-    ListedRange, ListedRanges, ListingError, MAX_PROVEN_RANGES_PER_REPLY, MAX_RECORDS_PER_REPLY,
-    ProvenRangesReply, RangeListing,
+    ListedRanges, ListingError, MAX_PROVEN_RANGES_PER_REPLY, ProvenRangesReply, RangeListing,
 };
 use starknet_pq_authorization_proof::{MAX_AUTHORIZATION_PROOF_BYTES, ProofBytes};
 
@@ -17,50 +15,22 @@ fn proof(bytes: &[u8]) -> ProofBytes {
     ProofBytes::new(bytes.to_vec()).expect("under the cap")
 }
 
-fn owner(bits: u16) -> AuthorizationRecord {
-    AuthorizationRecord::Covered {
-        owner_keys: KeyBits::from_bits(bits).unwrap(),
-        custody_keys: KeyBits::NONE,
-    }
-}
-
-fn empty_range(byte: u8) -> ListedRange {
-    ListedRange {
-        last: block_hash(byte),
-        records: vec![],
-    }
-}
-
 #[test]
-fn a_reply_is_its_ranges_each_with_its_records_then_the_proof_if_it_has_one() {
+fn a_reply_is_the_last_block_of_each_range_then_the_proof_if_it_has_one() {
     assert_eq!(ProvenRangesReply::Nothing.encode(), vec![0, 0, 0, 0]);
     assert_eq!(
         decode_exact::<ProvenRangesReply>(&[0, 0, 0, 0]),
         Ok(ProvenRangesReply::Nothing)
     );
 
-    let ranges = vec![
-        ListedRange {
-            last: block_hash(1),
-            records: vec![owner(0b1), AuthorizationRecord::NotCovered],
-        },
-        empty_range(2),
-    ];
-    let listing = RangeListing::new(ranges.clone(), 255, proof(&[7, 8, 9])).expect("a listing");
-    assert_eq!(listing.ranges(), ranges);
+    let range_ends = vec![block_hash(1), block_hash(2)];
+    let listing = RangeListing::new(range_ends.clone(), 255, proof(&[7, 8, 9])).expect("a listing");
+    assert_eq!(listing.range_ends(), range_ends);
     assert_eq!(
         (listing.format(), listing.proof()),
         (255, &proof(&[7, 8, 9]))
     );
-    let encoded_ranges = [
-        2u32.encode(),
-        vec![1; 32],
-        2u32.encode(),
-        vec![1, 0b1, 0, 0],
-        vec![2; 32],
-        0u32.encode(),
-    ]
-    .concat();
+    let encoded_ranges = [2u32.encode(), vec![1; 32], vec![2; 32]].concat();
     // With the proof: the mark 1, the format, and the proof's bytes with their length.
     let with_proof = [
         encoded_ranges.clone(),
@@ -74,8 +44,8 @@ fn a_reply_is_its_ranges_each_with_its_records_then_the_proof_if_it_has_one() {
     assert_eq!(decode_exact::<ProvenRangesReply>(&with_proof), Ok(reply));
 
     // Without it: the mark 0, and nothing more.
-    let listed_ranges = ListedRanges::new(ranges.clone()).expect("the ranges of a reply");
-    assert_eq!(listed_ranges.as_slice(), ranges);
+    let listed_ranges = ListedRanges::new(range_ends.clone()).expect("the ranges of a reply");
+    assert_eq!(listed_ranges.as_slice(), range_ends);
     let without_proof = [encoded_ranges, vec![0]].concat();
     let reply = ProvenRangesReply::WithoutProof(listed_ranges);
     assert_eq!(reply.encode(), without_proof);
@@ -89,11 +59,12 @@ fn a_listing_holds_a_range_and_no_more_than_a_reply() {
         Err(ListingError::NoRanges)
     );
     assert_eq!(ListedRanges::new(vec![]), Err(ListingError::NoRanges));
-    let at_the_cap = vec![empty_range(1); MAX_PROVEN_RANGES_PER_REPLY];
+    let at_the_cap = vec![block_hash(1); MAX_PROVEN_RANGES_PER_REPLY];
     let mut over = at_the_cap.clone();
-    over.push(empty_range(1));
+    over.push(block_hash(1));
     assert_eq!(
-        RangeListing::new(at_the_cap.clone(), 0, proof(&[1])).map(|listing| listing.ranges().len()),
+        RangeListing::new(at_the_cap.clone(), 0, proof(&[1]))
+            .map(|listing| listing.range_ends().len()),
         Ok(MAX_PROVEN_RANGES_PER_REPLY)
     );
     assert_eq!(
@@ -108,31 +79,6 @@ fn a_listing_holds_a_range_and_no_more_than_a_reply() {
         Err(too_many_ranges)
     );
     assert_eq!(ListedRanges::new(over), Err(too_many_ranges));
-    // The records are counted over all the ranges.
-    let half = ListedRange {
-        last: block_hash(1),
-        records: vec![AuthorizationRecord::NotCovered; MAX_RECORDS_PER_REPLY / 2],
-    };
-    let one = ListedRange {
-        last: block_hash(2),
-        records: vec![AuthorizationRecord::NotCovered],
-    };
-    assert!(RangeListing::new(vec![half.clone(), half.clone()], 0, proof(&[1])).is_ok());
-    let too_many_records = ListingError::TooManyRecords {
-        num_records: MAX_RECORDS_PER_REPLY + 1,
-    };
-    assert_eq!(
-        RangeListing::new(
-            vec![half.clone(), half.clone(), one.clone()],
-            0,
-            proof(&[1])
-        ),
-        Err(too_many_records)
-    );
-    assert_eq!(
-        ListedRanges::new(vec![half.clone(), half, one]),
-        Err(too_many_records)
-    );
 }
 
 #[test]
@@ -146,27 +92,7 @@ fn counts_over_the_caps_and_an_empty_proof_are_refused_before_their_items_are_re
             cap: MAX_PROVEN_RANGES_PER_REPLY,
         })
     );
-    // The second range claims one record more than the first left of the reply's.
-    let first_records = 3usize;
-    let over_records = u32::try_from(MAX_RECORDS_PER_REPLY - first_records + 1).unwrap();
-    let bytes = [
-        2u32.encode(),
-        vec![1; 32],
-        3u32.encode(),
-        vec![0, 0, 0],
-        vec![2; 32],
-        over_records.encode(),
-    ]
-    .concat();
-    assert_eq!(
-        decode_exact::<ProvenRangesReply>(&bytes),
-        Err(DecodeError::LengthOverCap {
-            type_name: "ProvenRanges.records",
-            len: u64::from(over_records),
-            cap: MAX_RECORDS_PER_REPLY - first_records,
-        })
-    );
-    let range = [1u32.encode(), vec![1; 32], 0u32.encode(), vec![1, 255]].concat();
+    let range = [1u32.encode(), vec![1; 32], vec![1, 255]].concat();
     assert_eq!(
         decode_exact::<ProvenRangesReply>(&[range.clone(), 0u32.encode()].concat()),
         Err(DecodeError::Empty {
@@ -185,17 +111,9 @@ fn counts_over_the_caps_and_an_empty_proof_are_refused_before_their_items_are_re
 }
 
 #[test]
-fn a_truncated_or_extended_reply_or_a_record_or_a_mark_that_is_none_is_refused() {
+fn a_truncated_or_extended_reply_or_a_mark_that_is_none_is_refused() {
     let reply = ProvenRangesReply::Ranges(
-        RangeListing::new(
-            vec![ListedRange {
-                last: block_hash(1),
-                records: vec![owner(0b1)],
-            }],
-            0,
-            proof(&[7]),
-        )
-        .expect("a listing"),
+        RangeListing::new(vec![block_hash(1)], 0, proof(&[7])).expect("a listing"),
     );
     let encoded = reply.encode();
     for len in 0..encoded.len() {
@@ -213,9 +131,9 @@ fn a_truncated_or_extended_reply_or_a_record_or_a_mark_that_is_none_is_refused()
         decode_exact::<ProvenRangesReply>(&extended),
         Err(DecodeError::TrailingBytes { num_bytes: 1 })
     );
-    // The mark, after the range's one record of three bytes: 0 ends the reply, so the format
+    // The mark, after the count and the range's last block: 0 ends the reply, so the format
     // and the proof are bytes after it, and any mark but 0 and 1 is none.
-    let mark_at = 4 + 32 + 4 + 3;
+    let mark_at = 4 + 32;
     assert_eq!(encoded[mark_at], 1);
     let mut without_proof = encoded.clone();
     without_proof[mark_at] = 0;
@@ -225,7 +143,7 @@ fn a_truncated_or_extended_reply_or_a_record_or_a_mark_that_is_none_is_refused()
             num_bytes: encoded.len() - mark_at - 1
         })
     );
-    let mut other_mark = encoded.clone();
+    let mut other_mark = encoded;
     other_mark[mark_at] = 2;
     assert_eq!(
         decode_exact::<ProvenRangesReply>(&other_mark),
@@ -239,48 +157,23 @@ fn a_truncated_or_extended_reply_or_a_record_or_a_mark_that_is_none_is_refused()
         decode_exact::<ProvenRangesReply>(&[0, 0, 0, 0, 0]),
         Err(DecodeError::TrailingBytes { num_bytes: 1 })
     );
-    // The record's first byte, after the count, the hash and the records' count.
-    let mut bad_record = encoded;
-    bad_record[4 + 32 + 4] = 9;
-    assert_eq!(
-        decode_exact::<ProvenRangesReply>(&bad_record),
-        Err(DecodeError::UnknownTag {
-            type_name: "AuthorizationRecord",
-            tag: 9
-        })
-    );
-}
-
-fn any_record() -> impl Strategy<Value = AuthorizationRecord> {
-    prop_oneof![
-        Just(AuthorizationRecord::NotCovered),
-        (0u16..1 << 12, 0u16..1 << 12).prop_map(|(owner_bits, custody_bits)| {
-            AuthorizationRecord::Covered {
-                owner_keys: KeyBits::from_bits(owner_bits).unwrap(),
-                custody_keys: KeyBits::from_bits(custody_bits).unwrap(),
-            }
-        }),
-    ]
 }
 
 proptest! {
     #[test]
     fn any_reply_round_trips(
-        ranges in proptest::collection::vec(
-            (any::<[u8; 32]>(), proptest::collection::vec(any_record(), 0..6)),
-            0..5,
-        ),
+        range_ends in proptest::collection::vec(any::<[u8; 32]>(), 0..5),
         format in any::<u8>(),
         proof_bytes in proptest::option::of(proptest::collection::vec(any::<u8>(), 1..40)),
     ) {
-        let ranges: Vec<ListedRange> = ranges
+        let range_ends: Vec<BlockHash> = range_ends
             .into_iter()
-            .map(|(last, records)| ListedRange { last: BlockHash(Digest(last)), records })
+            .map(|last| BlockHash(Digest(last)))
             .collect();
         let reply = match proof_bytes {
-            Some(proof_bytes) => RangeListing::new(ranges, format, proof(&proof_bytes))
+            Some(proof_bytes) => RangeListing::new(range_ends, format, proof(&proof_bytes))
                 .map(ProvenRangesReply::Ranges),
-            None => ListedRanges::new(ranges).map(ProvenRangesReply::WithoutProof),
+            None => ListedRanges::new(range_ends).map(ProvenRangesReply::WithoutProof),
         };
         let reply = match reply {
             Ok(reply) => reply,
