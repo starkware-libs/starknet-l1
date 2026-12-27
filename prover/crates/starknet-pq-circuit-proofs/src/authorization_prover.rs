@@ -89,8 +89,10 @@ impl CombinedSide {
 
 /// Makes authorization proofs under one config. Holds the provers of the tree's circuits, with
 /// their preprocessed traces and the commitments to them, which every proof borrows. Under
-/// [`AuthorizationProofConfig::standard`] a prover peaked near 93 GiB while it proved a
-/// SLH-BLAKE2s-128s leaf, measured before the SHA2 leaf and the larger fold layout it brought.
+/// [`AuthorizationProofConfig::standard`], in a process whose allocator returns freed memory
+/// (`spq-prover`'s image sets glibc's), a prover peaked at 98.8 GiB proving four
+/// SLH-DSA-SHA2-128s leaves and at 105.4 GiB proving two leaves of each scheme: the 34 GiB of
+/// commitments and one proof's column buffers, which each proof drops when it ends.
 pub struct AuthorizationProver {
     provers: TreeProvers,
     keys: TreeKeys,

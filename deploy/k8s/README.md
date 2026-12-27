@@ -625,11 +625,15 @@ fewer ("Tune"), about 60 signatures since an odd-indexed account's payment has t
 so a range is about eight blocks. A block that takes several intervals holds those intervals'
 payments, so a range of such blocks is fewer. A change needs only a restart of the prover pod.
 
-**What to expect** under the standard format. A worker's process peaks near 93 GiB for a leaf
-of `SLH-BLAKE2s-128s` signatures (an `SLH-DSA-SHA2-128s` leaf is not measured yet, estimated
-near 104 GiB), so each worker needs a machine of 32 vCPUs and 128 GB to itself (an
+**What to expect** under the standard format. A worker's process peaks near 105 GiB whatever
+the schemes of its ranges (98.8 GiB proving four `SLH-DSA-SHA2-128s` leaves and 105.4 GiB
+proving two leaves of each scheme, on a 32-vCPU AMD machine, with the image's
+`GLIBC_TUNABLES`; the cgroup, page cache included, reached 105.6 GiB), so each worker needs a
+machine of 32 vCPUs and 128 GB to itself (an
 e2-standard-32 or an n2-standard-32,
-116.5 GiB allocatable; not a 32-vCPU machine of 64 GB or less). The cluster figures below, how far
+116.5 GiB allocatable; not a 32-vCPU machine of 64 GB or less). The image's huge pages need the
+machine's transparent huge page mode (`/sys/kernel/mm/transparent_hugepage/enabled`) to be
+`madvise` or `always`; under `never` a proof takes about half as long again. The cluster figures below, how far
 the proofs trail the head and how many workers the transaction simulator kept busy, were measured over an hour
 with 5 workers on n2-standard-32 spot machines (Intel at 2.8 GHz) at 22 signatures a leaf, before
 the leaf grew to 99: measure them again. The workers the shipped load needs are computed from the

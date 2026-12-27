@@ -3080,8 +3080,9 @@ fold output   BLAKE2s(circuit_hash_left ‖ output_left ‖ circuit_hash_right �
   never matches it.
 - **Costs** under the standard format, measured with `authorization_proof_cost` on an e2-standard-32 (Intel at
   2.2 GHz), the machine the devnet's workers run on, before the SHA2 leaf and the larger fold
-  layout it brought (the SHA2 leaf's cost is not measured yet; by its cells it is about a tenth
-  over the BLAKE2s leaf's for 65 signatures, about 1.6 times per signature):
+  layout it brought (the SHA2 leaf and the memory now are measured under "Memory" in section 8.9,
+  on another machine; by its cells the SHA2 leaf was estimated at about a tenth over the BLAKE2s
+  leaf's for 65 signatures, about 1.6 times per signature):
   - a proof is 1,185,700 bytes whatever it covers (1,185,676 measured before the commit-phase grinding, whose
     six 4-byte nonces, one per grind, the proving crates' size formula adds), against 7,856 bytes per
     signature, so it is smaller than the signatures it covers from 151 of them; `MAX_AUTHORIZATION_PROOF_BYTES` is 2 MiB;
@@ -3089,7 +3090,7 @@ fold output   BLAKE2s(circuit_hash_left ‖ output_left ‖ circuit_hash_right �
   - proving 99 signatures (a leaf, its leaf fold and the root) takes about 106 s and 198 (two leaves) about
     165 s, so a leaf takes about 59 s and a leaf fold with a fold about 47 s, about 24 s each, after a setup
     of about 33 s, with about 93 GiB of memory at the peak whatever the list (91.1 to 93.0 GiB for 22, 99 and
-    198 signatures). A leaf is padded to its trace whatever it holds (22 signatures take 104 s), so a tree of
+    198 signatures), measured before the SHA2 leaf and the larger fold layout (memory now: section 8.9). A leaf is padded to its trace whatever it holds (22 signatures take 104 s), so a tree of
     full leaves costs a worker about 0.84 s per signature. At 22 signatures a leaf, on one 2^23-row layout,
     the same machine took about 55 s for 22 and 73 s for 44 (a leaf 17 s, a fold 19 s), about 1.65 s per
     signature, in 31.5 GiB.
@@ -3785,17 +3786,31 @@ protocol role: it is trusted by no one, and any node may run one.
   same bytes as when each made its own.
   At the test format a proof takes 6 to 12% less time for it (on 4 cores: 2.45 s to 2.30 s
   a proof built for AVX2, 4.7 s to 4.1 s built for no target CPU). The five commitments are held as long as
-  the prover; their size at the standard format is to be measured.
+  the prover: about 34 GiB at the standard format ("Memory" below).
 - **Building it for the machine's CPU.** The proving backend compiles its AVX2 and AVX-512 code only when the
   build's target has them. `prover/.cargo/config.toml` therefore builds x86-64 for `x86-64-v3` (AVX2): without a
   target CPU a proof takes 1.8 times as long (4.1 s against 2.30 s, same machine and format, both with the
   commitments kept). On a machine
   with AVX-512, `RUSTFLAGS="-C target-cpu=native"` takes a further fifth off (1.87 s), for a binary that runs
   only on such a CPU. An aarch64 build needs nothing.
-- **Memory.** About 93 GiB to prove a leaf of SLH-BLAKE2s-128s signatures at the standard format, the same
-  for any range of them (91.1 to 93.0 GiB at the peak for 22, 99 and 198 signatures, on an e2-standard-32,
-  measured before the SHA2 leaf and the larger fold layout), so a worker needs a machine of about 128 GB. Proving its SLH-DSA-SHA2-128s leaf is not measured yet; the
-  leaf's cells put the peak near 104 GiB.
+- **Memory.** About 105 GiB to prove a range at the standard format, whatever its schemes, so a worker needs
+  a machine of about 128 GB: 98.8 GiB at the peak for four SLH-DSA-SHA2-128s leaves, the same at every
+  leaf, and 105.4 GiB for two leaves of each scheme, on a 32-vCPU AMD machine. That is the circuits'
+  commitments, 34 GiB, and one proof's column buffers. The proving library keeps the buffers a proof gives
+  back in a pool shared by every circuit of the tree, by exact size; leaves and folds use mostly different
+  sizes, so a pool kept across proofs holds the buffers of each circuit proven so far, and grew past 120 GiB.
+  The prover clears it after each proof. Freed, the buffers would still stay in the process under glibc's
+  defaults, which serve blocks below a threshold that rises to 32 MiB from arenas that keep freed memory:
+  with the pool cleared, four SLH-DSA-SHA2-128s leaves peaked at 116.8 GiB that way. So the prover's image
+  sets `GLIBC_TUNABLES` (`prover/Dockerfile`): the threshold fixed at 1 MiB, so
+  each buffer is mapped alone and unmapped when freed, and `hugetlb=1`, so it is on transparent huge pages
+  and the next proof maps it again at little cost. Four SLH-DSA-SHA2-128s leaves proved in 70 s, against
+  82 to 111 s with the pool kept and glibc's defaults, and 111 s with the threshold fixed alone. The huge
+  pages need the worker machine's transparent huge page mode to be `madvise` or `always`; under `never`
+  each proof faults its buffers in again on 4 KiB pages, at about the cost of the threshold alone. They
+  also need a glibc that reads that mode correctly, 2.38 or later: the figures were measured on a newer
+  glibc than bookworm's, and the image runs on trixie's 2.41, since bookworm's 2.36 can take `madvise`
+  for no support.
 
 ### 8.10 Parameters
 

@@ -35,9 +35,9 @@ another scheme is not proven, and nodes fetch it whole. The prover's own process
 nothing: without a worker, nothing is proven.
 
 `work` runs a proving worker: a process without a node that connects to a prover, proves the
-ranges it is given and sends the proofs back. It takes every core and about 93 GiB of memory
-for a leaf of SLH-BLAKE2s-128s signatures, measured before the SLH-DSA-SHA2-128s leaf joined the
-format; that leaf is not measured yet.
+ranges it is given and sends the proofs back. It takes every core. Under the standard format,
+with the glibc settings of its image (`GLIBC_TUNABLES`), it peaked at 105.4 GiB of memory on two
+leaves of each scheme; under glibc's defaults, four SLH-DSA-SHA2-128s leaves took 116.8 GiB.
 The connection is not authenticated or encrypted; the prover's node verifies every proof.
 
   --workers-listen ADDR  (prove) the address its proving workers connect to

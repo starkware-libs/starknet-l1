@@ -16,9 +16,8 @@ pub const INSECURE_TEST_PROOF_FORMAT: u8 = 255;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProofFormat {
     /// [`AuthorizationProofConfig::standard`]: 103.5 bits in the query phase of FRI and 24 bits
-    /// of grinding in its commit phase, a 1,185,700-byte proof, about 93 GiB to prove an
-    /// SLH-BLAKE2s-128s leaf, measured before the SHA2 leaf and the larger fold layout it
-    /// brought; proving its SLH-DSA-SHA2-128s leaf is not measured yet.
+    /// of grinding in its commit phase, a 1,185,700-byte proof, and about 105 GiB to prove a
+    /// range of either scheme or both (design section 8.9).
     Standard,
     /// One signature per leaf of either scheme, the SLH-BLAKE2s-128s leaf padded to 2^19 G-gate
     /// rows and the SLH-DSA-SHA2-128s one to 2^16 `sha256_rounds` rows, folds padded to 2^18
