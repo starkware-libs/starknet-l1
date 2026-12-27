@@ -1,5 +1,4 @@
-//! The names of the tables on disk, and the keys of the rows that are one of a kind. Every engine
-//! uses the same.
+//! The names of the tables on disk, and the keys of the rows that are one of a kind.
 
 /// Transaction hash → protocol body, shared by all copies.
 pub(crate) const TX_BODIES: &str = "tx_bodies";

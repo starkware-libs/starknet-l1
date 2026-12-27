@@ -30,11 +30,8 @@ use starknet_pq_producer::runner::{
 };
 use starknet_pq_proof_verifier::{FormatVerifier, ProofFormat};
 use starknet_pq_storage::connect_write_durations::ConnectWriteDurations;
-use starknet_pq_storage::database::Database;
 use starknet_pq_storage::disk_storage::DiskStorage;
-use starknet_pq_storage::redb_database::RedbDatabase;
 use starknet_pq_storage::rocks_database::RocksDatabase;
-use starknet_pq_storage::storage_engine::StorageEngine;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{MutexGuard, Semaphore};
@@ -53,6 +50,9 @@ use crate::mining_rpc_config::MiningRpcConfig;
 use crate::testnet_preset::{
     NetworkChoice, NotTestnetParams, TESTNET_GENESIS_HASH, TESTNET_PARAMS, check_genesis_hash,
 };
+
+/// The name of the database directory inside a data directory.
+pub const DATABASE_NAME: &str = "chain.rocksdb";
 
 /// The wallet API listener and its idle timeout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,8 +84,6 @@ pub struct DevnetConfig {
     /// Where the node keeps its chain, state and pool across runs; `None` keeps them in
     /// memory, so every run starts from genesis.
     pub data_dir: Option<PathBuf>,
-    /// The engine of the database in `data_dir`. A node without a data directory uses none.
-    pub storage_engine: StorageEngine,
     /// Where [`run`] answers `GET /metrics` in the Prometheus text format; `None` for no
     /// metrics endpoint.
     pub metrics_listen: Option<SocketAddr>,
@@ -353,14 +351,7 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
             None,
         ),
         Some(data_dir) => {
-            let (producer, connect_writes) = match config.storage_engine {
-                StorageEngine::Redb => {
-                    launch_on_disk::<RedbDatabase>(config, node_config, data_dir).await?
-                }
-                StorageEngine::RocksDb => {
-                    launch_on_disk::<RocksDatabase>(config, node_config, data_dir).await?
-                }
-            };
+            let (producer, connect_writes) = launch_on_disk(config, node_config, data_dir).await?;
             (producer, Some(connect_writes))
         }
     };
@@ -370,7 +361,7 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
         storage_path: config
             .data_dir
             .as_ref()
-            .map(|data_dir| data_dir.join(config.storage_engine.database_name())),
+            .map(|data_dir| data_dir.join(DATABASE_NAME)),
         storage_connect_writes,
     })
 }
@@ -393,20 +384,20 @@ pub fn devnet_build() -> NodeBuild {
     .expect("this package's minor and patch numbers are below 100, and the flow test of the mining port calls this")
 }
 
-/// Launches the node of `config` on the database of engine `D` in `data_dir`. Also returns the
-/// durations of the database's writes, whose reader is taken before the node has the storage.
+/// Launches the node of `config` on the database in `data_dir`. Also returns the durations of the
+/// database's writes, whose reader is taken before the node has the storage.
 ///
 /// # Errors
 ///
 /// Those of [`open_storage`]; a database an earlier run deleted bodies from beside a proof verifier
 /// or the replacing of proven signatures ([`PrunedBodiesWithProofs`]); or a node launch failure.
-async fn launch_on_disk<D: Database + Send + 'static>(
+async fn launch_on_disk(
     config: &DevnetConfig,
     node_config: NodeConfig,
     data_dir: &Path,
 ) -> Result<(RunningProducer, ConnectWriteDurations), RunError> {
     let difficulty_adjustment = config.params.difficulty_adjustment();
-    let storage = open_storage::<D>(data_dir, &node_config, difficulty_adjustment)?;
+    let storage = open_storage(data_dir, &node_config, difficulty_adjustment)?;
     PrunedBodiesWithProofs::check_stored(&storage, config)
         .map_err(|error| RunError::Io(io::Error::other(error)))?;
     let connect_writes = storage.connect_write_durations();
@@ -431,36 +422,23 @@ async fn launch_node<S: Storage + Send + 'static>(
     launch_on_storage(node_config, storage, config.params.rules(), verifier, &run).await
 }
 
-/// Opens the engine's database in `data_dir`, creating the directory and the database on the
-/// first run.
+/// Opens the database in `data_dir`, creating the directory and the database on the first run.
 ///
 /// # Errors
 ///
-/// The directory holds a database of another engine; the directory or the database could not be
-/// created or opened, another process holds the database, or it belongs to another chain. The
-/// genesis hash covers `--chain-id`, `--genesis-timestamp`, the target from `--difficulty`, the
-/// price bounds, delay parameters and block limits. Storage also records the difficulty
-/// adjustment (`--block-interval-secs` with an adjustment, `--fixed-difficulty` without).
-fn open_storage<D: Database>(
+/// The directory or the database could not be created or opened, another process holds the
+/// database, or it belongs to another chain. The genesis hash covers `--chain-id`,
+/// `--genesis-timestamp`, the target from `--difficulty`, the price bounds, delay parameters and
+/// block limits. Storage also records the difficulty adjustment (`--block-interval-secs` with an
+/// adjustment, `--fixed-difficulty` without).
+fn open_storage(
     data_dir: &Path,
     node_config: &NodeConfig,
     difficulty_adjustment: Option<DifficultyAdjustment>,
-) -> io::Result<DiskStorage<D>> {
-    // The chain in it would be left behind unseen, and the node start over from genesis.
-    for other_engine in StorageEngine::ALL {
-        let path = data_dir.join(other_engine.database_name());
-        if other_engine != D::ENGINE && path.try_exists()? {
-            return Err(io::Error::other(format!(
-                "{}: the data directory holds a chain in a {other_engine} database: continue it \
-                 with `--storage-engine {other_engine}`, or give the {} node another directory",
-                path.display(),
-                D::ENGINE
-            )));
-        }
-    }
+) -> io::Result<DiskStorage<RocksDatabase>> {
     std::fs::create_dir_all(data_dir)?;
-    let path = data_dir.join(D::ENGINE.database_name());
-    let mut storage = DiskStorage::<D>::open(&path)
+    let path = data_dir.join(DATABASE_NAME);
+    let mut storage = DiskStorage::open(&path)
         .map_err(|error| io::Error::other(format!("{}: {error}", path.display())))?;
     let genesis_hash = node_config.genesis_header().hash();
     match storage.head() {
@@ -496,17 +474,13 @@ fn open_storage<D: Database>(
     Ok(storage)
 }
 
-/// The size of the database at `path`: a file, or a directory of files.
+/// The size of all files of the database directory at `path`.
 fn storage_bytes(path: &Path) -> io::Result<u64> {
-    let metadata = std::fs::metadata(path)?;
-    if metadata.is_file() {
-        return Ok(metadata.len());
-    }
     let mut num_bytes = 0;
     for file in std::fs::read_dir(path)? {
         match file?.metadata() {
             Ok(metadata) => num_bytes += metadata.len(),
-            // The node goes on meanwhile, and its engine deletes files it no longer needs.
+            // The node goes on meanwhile, and RocksDB deletes files it no longer needs.
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }

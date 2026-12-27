@@ -35,9 +35,6 @@ data:
   {{- if not (kindIs "invalid" .Values.network.replaceSignatures) }}
   REPLACE_SIGNATURES: {{ .Values.network.replaceSignatures | quote }}
   {{- end }}
-  {{- if not (kindIs "invalid" .Values.network.storageEngine) }}
-  STORAGE_ENGINE: {{ .Values.network.storageEngine | quote }}
-  {{- end }}
   STATUS_SECS: {{ .Values.network.statusSecs | quote }}
   METRICS_PORT: {{ .Values.ports.metrics | quote }}
   API_PORT: {{ .Values.ports.api | quote }}

@@ -32,7 +32,6 @@ fn config() -> DevnetConfig {
         status_interval: Duration::from_secs(1),
         run_for: None,
         data_dir: None,
-        storage_engine: Default::default(),
         metrics_listen: None,
         inbound_tx_wait_secs: 1,
         api_listen: None,

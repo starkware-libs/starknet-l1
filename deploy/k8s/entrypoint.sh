@@ -42,9 +42,6 @@
 #   PEER_DOMAIN       the producers' headless Service (default producers)
 #   PORT              the port every node listens on (default 9000)
 #   DATA_DIR          where the chain and the state are kept (default /data)
-#   STORAGE_ENGINE    (every node) the engine of the database in DATA_DIR, rocksdb or redb.
-#                     Unset: the node's default, rocksdb. A volume keeps the engine it was
-#                     started with.
 #   STATUS_SECS       seconds between status lines (default 30)
 #   METRICS_PORT      the port that answers GET /metrics for Prometheus (default 9464); 0 for
 #                     no metrics endpoint
@@ -141,7 +138,6 @@ optional_flag --block-interval-secs BLOCK_INTERVAL_SECS
 optional_flag --difficulty DIFFICULTY
 optional_flag --min-price MIN_PRICE
 optional_flag --max-price MAX_PRICE
-optional_flag --storage-engine STORAGE_ENGINE
 metrics_port=${METRICS_PORT:-9464}
 if [ "$metrics_port" != 0 ]; then
     args+=(--metrics-listen "0.0.0.0:$metrics_port")

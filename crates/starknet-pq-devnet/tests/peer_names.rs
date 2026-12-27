@@ -32,7 +32,6 @@ fn config(produce_blocks: bool, peer_names: Vec<String>) -> DevnetConfig {
         relay_txs: true,
         produce_blocks,
         data_dir: None,
-        storage_engine: Default::default(),
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,

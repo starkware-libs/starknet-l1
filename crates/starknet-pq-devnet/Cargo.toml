@@ -40,6 +40,4 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 [dev-dependencies]
 num-traits = { workspace = true }
 serde_json = { version = "1.0.140", default-features = false, features = ["std"] }
-# The stored row of a proof of work is read as bytes, past the storage crate's decoder.
-redb = { version = "4.6.0", default-features = false, features = ["std"] }
 tempfile = "3.27.0"

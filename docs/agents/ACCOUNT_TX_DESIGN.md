@@ -327,8 +327,8 @@ A one-recipient transfer is 16 bytes of key and 146 of row. The sender's record 
 - **A cap on the fees of an account's delayed transfers, not on their number, and no cancel of one
   transfer.** The policy's delayed fee cap limits `waiting_fees` (6.4). Each row is paid for by its
   request, and gas bounds the queue (2.5).
-- **It is on disk and nowhere else.** No index in memory, and nothing to rebuild at a restart but one key on
-  RocksDB: where the queue starts, which one search finds at open (2.3).
+- **It is on disk and nowhere else.** No index in memory, and nothing to rebuild at a restart but one key:
+  where the queue starts, which one search finds at open (2.3).
 - **Undo** is the rule of item 27 unchanged: a block's undo record holds, for each row it wrote or deleted,
   the row as it was.
 
@@ -354,24 +354,25 @@ where it stops. An interval's blocks, which stay in memory until the interval is
 ### 2.3 Complexity
 
 `n` is the number of rows in the queue. A block's release phase examines `k` rows (4.1): it releases or
-drops `d` of them and reschedules `s`, with `k = d + s`. The table counts on redb, where a storage read
-or write is one descent of a B-tree: `O(log n)` pages, 4 levels at 10 million rows and 5 at 100 million.
-On RocksDB, the default engine, a write goes to a log and to memory, and files are merged later.
+drops `d` of them and reschedules `s`, with `k = d + s`. A read of the database (RocksDB) searches the sorted
+rows in memory and in the files on disk. A write is appended to a log and put in its place among the sorted
+rows in memory. The table counts `O(log n)` comparisons for each search or place, not the merging of files,
+which comes later.
 
 | Operation | Time | Storage writes |
 |---|---|---|
 | Insertion | `O(log n)` | 1 row; the counter once a block |
-| Release phase of a block that examines `k` rows | `O(k log n)`: a read and a deletion for each row, on the pages at the head, and an insertion for each of the `s` reschedules | `k` deletions, next to each other; `s` rows at later keys; for each release, the sender's record and its recipients'; for each drop for funds, the sender's record |
+| Release phase of a block that examines `k` rows | `O(k log n)`: a read and a deletion for each row, at the head, and an insertion for each of the `s` reschedules | `k` deletions, next to each other; `s` rows at later keys; for each release, the sender's record and its recipients'; for each drop for funds, the sender's record |
 | Reschedule of one, at the head | `O(log n)` | 1 deletion, 1 row |
 | Cancel of all an account's transfers | `O(1)` | None on the queue; the account's policy row and its record |
-| Memory beside the storage engine's cache; restart | `O(1)` | |
+| Memory beside the database's cache; restart | `O(1)` | |
 | Undo record of a block of `r` requests that examines `k` rows | `O(r + k)` queue rows: the key of each row written, the whole of each row deleted; and the account records that a release or a drop for funds changes | |
 
 For a live request the release phase reads the sender's policy and current
 watcher levels (4.1, step 4). It checks funds at payment and updates the
 sender and recipients. Cancellation skips the watcher reads.
 
-**Where the queue starts on RocksDB.** RocksDB keeps a deleted row in its files, under a marker, until it
+**Where the queue starts.** RocksDB keeps a deleted row in its files, under a marker, until it
 merges them, and a search steps over each one it meets. The rows released lately are all at the front, so a
 search from the least key would take time in proportion to them, whatever `n` is. The storage therefore keeps
 the key of the first row in memory (`RocksDatabase`), and no search starts before it.
@@ -388,15 +389,15 @@ The numbers come from benchmark harnesses that are not in this repository. They 
 queue, with each block's undo record and synced commit. The rest of a release (policy reads, credits) is in
 no number.
 
-**Both engines, on a disk like a cloud volume.** 8 million rows wait, and each block releases about 2,000
+**Time, on a disk like a cloud volume.** 8 million rows wait, and each block releases about 2,000
 and adds 2,000. The process has 2 CPUs and 2 GB of memory, and the disk is limited to 3,000 operations and
-140 MiB a second. Mean milliseconds a block over 400 blocks (60 for redb in the last two rows):
+140 MiB a second. Mean milliseconds a block over 400 blocks:
 
-| Delays | redb | RocksDB | RocksDB, searching from the least key |
-|---|---|---|---|
-| A mix of 10 minutes to a week | 30 | 29 | 102 |
-| One day for every transfer | 12 | 23 | 103 |
-| Release times spread evenly, which no policy gives | 1,706 | 27 | 112 |
+| Delays | As implemented | Searching from the least key |
+|---|---|---|
+| A mix of 10 minutes to a week | 29 | 102 |
+| One day for every transfer | 23 | 103 |
+| Release times spread evenly, which no policy gives | 27 | 112 |
 
 - The last column grows with the number of rows released lately: it was 252 to 358 ms over blocks 601 to
   800.
@@ -404,28 +405,13 @@ and adds 2,000. The process has 2 CPUs and 2 GB of memory, and the disk is limit
   during a merge and took 43 ms on average, the slowest 585 ms. 43 ran during a flush alone and took 26 ms, the
   slowest 136 ms. The other 599 took 20 ms, the slowest 47 ms.
 
-**redb with longer queues, on a disk with no limit.** Blocks of about 1,000 releases and 1,000 insertions, on a
-virtual machine with 4 virtual CPUs and 16 GB of memory:
+**Disk.** 2 million one-recipient transfers took 116 bytes each, compressed, against the 162 of the key and
+the row together. Each further recipient adds 48 bytes to the row, up to 882 for sixteen. A deleted row takes
+space until its file is merged.
 
-| Release times spread across the queue (the worst case) | 17.28 million rows | 100 million rows |
-|---|---|---|
-| Block p50 / p99 (ms) | 55 / 105 | 79 / 155 |
-| of which queue operations p50 (ms) | 12 | 22 |
-| Undo record (KB) | 192 | 192 |
-| Peak memory of the process (GB) | 1.4 | 2.7 |
-| Restart (s) | 0.00 | 0.01 |
-
-- With one release time per block (every account on the same delay), insertions are appended at one place
-  and a block takes 5 ms at the median.
-- **Disk.** Size a node on redb by 300 bytes a one-recipient transfer: a queue that grew block by block took 299,
-  against 174 to 203 for one written directly at its steady state. Each further recipient adds 48 bytes to
-  the row before the table's overhead. With the one-byte count, the key and row together take
-  162 bytes for one recipient and 882 for sixteen. The measurements above predate this change.
-- **Memory.** When the table does not fit the page cache, each insertion at a spread place reads a leaf from
-  disk: up to 1,000 reads a block.
-- A row per account beside the queue (for reserved funds or a cancel by hash) more than doubled the queue
-  operations and the bytes written. That is the cost of deciding either in 2.1 the other way. The fee cap
-  needs no such row: its sum is in the account record, which a request and a payment write anyway.
+**A row per account beside the queue**, for reserved funds or a cancel by hash, would be read and written with
+each row of the queue. That is the cost of deciding either in 2.1 the other way. The fee cap needs no such row:
+its sum is in the account record, which a request and a payment write anyway.
 
 ### 2.5 What bounds the queue
 

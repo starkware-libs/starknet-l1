@@ -76,9 +76,6 @@ network:
   # the syncer keep them. A node with no verifier replaces none. The prover always keeps
   # them.
   # replaceSignatures: false
-  # The engine of every node's database, rocksdb or redb; unset, the node's default, rocksdb. A
-  # volume keeps the engine it was started with: a change needs new volumes.
-  # storageEngine: redb
   statusSecs: 30
 
 # The ports every pod listens on. Identical in every cluster. The nodes listen for peers, and

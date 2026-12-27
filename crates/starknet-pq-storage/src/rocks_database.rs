@@ -31,7 +31,6 @@ use rocksdb::{
 };
 
 use crate::database::{Changes, Database, FORMAT_VERSION, KeyedRow, format_marker};
-use crate::storage_engine::StorageEngine;
 use crate::table_names::{CHAIN_META, DELAYED_TRANSFERS, FORMAT_VERSION_KEY, TABLES};
 
 /// The file that says which of its files a RocksDB database is made of. It is there from the
@@ -87,8 +86,6 @@ pub struct RocksDatabase {
 }
 
 impl Database for RocksDatabase {
-    const ENGINE: StorageEngine = StorageEngine::RocksDb;
-
     type Error = rocksdb::Error;
     type OpenError = OpenError;
 
@@ -121,9 +118,7 @@ impl Database for RocksDatabase {
             let mut changes = Changes::default();
             let marker = format_marker(FORMAT_VERSION);
             changes.insert(CHAIN_META, FORMAT_VERSION_KEY, marker.to_vec());
-            database
-                .commit(changes, true)
-                .map_err(OpenError::Database)?;
+            database.commit(changes).map_err(OpenError::Database)?;
         }
         Ok(database)
     }
@@ -156,13 +151,9 @@ impl Database for RocksDatabase {
             .flatten())
     }
 
-    /// Every write is synced, also one that need not survive a crash: the sync is what keeps the
-    /// writes in order, as the pages of an unsynced log may reach the disk in any order.
-    fn commit(
-        &mut self,
-        changes: Changes,
-        _must_survive_a_crash: bool,
-    ) -> Result<(), rocksdb::Error> {
+    /// The sync also keeps the writes in order: the pages of an unsynced log may reach the disk in
+    /// any order.
+    fn commit(&mut self, changes: Changes) -> Result<(), rocksdb::Error> {
         let first_queue_change = changes
             .0
             .get(DELAYED_TRANSFERS)

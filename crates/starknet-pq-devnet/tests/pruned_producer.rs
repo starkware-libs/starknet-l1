@@ -43,7 +43,6 @@ use starknet_pq_p2p::transaction::{
     Action, Amount, Nonce, Transaction, Transfer, Transfers, TxBody,
 };
 use starknet_pq_p2p::units::{ChainId, Height};
-use starknet_pq_storage::storage_engine::StorageEngine;
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -83,7 +82,6 @@ fn config(peers: Vec<SocketAddr>) -> DevnetConfig {
         relay_txs: true,
         produce_blocks: false,
         data_dir: None,
-        storage_engine: StorageEngine::default(),
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
@@ -98,14 +96,10 @@ fn config(peers: Vec<SocketAddr>) -> DevnetConfig {
     }
 }
 
-/// A producer on a database of `storage_engine` in `data_dir` that keeps its newest [`DEPTH`]
-/// blocks, and prunes a full block's transactions a batch: blocks ten seconds apart add more
-/// each second than the default batch takes, and every batch of the test is far under either.
-fn pruning_producer_config(
-    data_dir: &Path,
-    storage_engine: StorageEngine,
-    peers: Vec<SocketAddr>,
-) -> DevnetConfig {
+/// A producer on a database in `data_dir` that keeps its newest [`DEPTH`] blocks, and prunes a full
+/// block's transactions a batch: blocks ten seconds apart add more each second than the default
+/// batch takes, and every batch of the test is far under either.
+fn pruning_producer_config(data_dir: &Path, peers: Vec<SocketAddr>) -> DevnetConfig {
     let prune_batch_txs = PruneBatchTxs::new(
         PARAMS.max_txs_per_block,
         PARAMS.max_txs_per_block,
@@ -115,7 +109,6 @@ fn pruning_producer_config(
     DevnetConfig {
         produce_blocks: true,
         data_dir: Some(data_dir.to_path_buf()),
-        storage_engine,
         retention: Retention::pruned(DEPTH),
         prune_batch_txs,
         ..config(peers)
@@ -534,27 +527,14 @@ async fn assert_follows_and_keeps_everything(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_producer_prunes_while_it_produces_and_after_a_restart_on_redb() {
-    check_a_producer_that_prunes(StorageEngine::Redb).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_producer_prunes_while_it_produces_and_after_a_restart_on_rocksdb() {
-    check_a_producer_that_prunes(StorageEngine::RocksDb).await;
-}
-
-async fn check_a_producer_that_prunes(storage_engine: StorageEngine) {
+async fn a_producer_prunes_while_it_produces_and_after_a_restart() {
     let payer = FundedAccounts::derive(&PARAMS, PAYER + 1, None);
     let data_dir = TempDir::new().unwrap();
 
     // First run: payments in the first blocks, then blocks up to three times the depth.
-    let producer = launch(&pruning_producer_config(
-        data_dir.path(),
-        storage_engine,
-        vec![],
-    ))
-    .await
-    .unwrap();
+    let producer = launch(&pruning_producer_config(data_dir.path(), vec![]))
+        .await
+        .unwrap();
     let follower = launch(&config(vec![producer.handle().local_addr().unwrap()]))
         .await
         .unwrap();
@@ -607,7 +587,6 @@ async fn check_a_producer_that_prunes(storage_engine: StorageEngine) {
     // stays pruned, and nothing is pruned twice.
     let producer = launch(&pruning_producer_config(
         data_dir.path(),
-        storage_engine,
         vec![follower_addr],
     ))
     .await

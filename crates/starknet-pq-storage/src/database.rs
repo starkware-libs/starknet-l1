@@ -1,17 +1,15 @@
 //! What [`crate::disk_storage`] asks of a database engine: rows of bytes in named tables, each table
-//! in the order of its keys. A new engine implements [`Database`] and takes a name in
-//! [`StorageEngine`]. Beside the format marker, which [`Database::open`] stores and checks, the rows
-//! are not its concern.
+//! in the order of its keys. The node's is [`crate::rocks_database`]; another one implements
+//! [`Database`]. Beside the format marker, which [`Database::open`] stores and checks, the rows are
+//! not its concern.
 
 use core::ops::Deref;
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::path::Path;
 
-use crate::storage_engine::StorageEngine;
-
-/// The version of the tables and of their row encodings, which every engine's database names in
-/// its format marker.
+/// The version of the tables and of their row encodings, which a database names in its format
+/// marker.
 pub const FORMAT_VERSION: u64 = 1;
 
 /// A row with its key: the key, then the value.
@@ -19,8 +17,6 @@ pub type KeyedRow = (Box<[u8]>, Box<[u8]>);
 
 /// A database on disk with the tables of `table_names::TABLES`.
 pub trait Database: Sized {
-    const ENGINE: StorageEngine;
-
     /// Why a read or a write failed.
     type Error: Error;
 
@@ -63,15 +59,14 @@ pub trait Database: Sized {
         end_key: Option<&[u8]>,
     ) -> Result<impl Iterator<Item = Result<KeyedRow, Self::Error>> + use<'_, Self>, Self::Error>;
 
-    /// Applies `changes` whole or not at all, also across a crash. If `must_survive_a_crash`, the
-    /// changes and all those committed before them are on disk when the call returns. Changes that
-    /// need not survive one may be lost to it, but only with all those committed after them.
+    /// Applies `changes` whole or not at all, also across a crash. They are on disk when the call
+    /// returns.
     ///
     /// # Errors
     ///
     /// The write failed. Whether the changes are on disk is not known, and the database must not be
     /// used again.
-    fn commit(&mut self, changes: Changes, must_survive_a_crash: bool) -> Result<(), Self::Error>;
+    fn commit(&mut self, changes: Changes) -> Result<(), Self::Error>;
 }
 
 /// The rows a write stores or removes, by table, then by key: the row to store, or `None` to

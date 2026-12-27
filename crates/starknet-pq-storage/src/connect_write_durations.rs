@@ -6,8 +6,8 @@ use std::time::Duration;
 use starknet_pq_p2p::duration_counts::DurationCounts;
 
 /// The durations of the writes of one database that connect a block, each from the start of
-/// the write to the end of its commit, whatever the engine. A process reads them while its node
-/// owns the storage: a clone reads the same counts.
+/// the write to the end of its commit. A process reads them while its node owns the storage: a clone
+/// reads the same counts.
 #[derive(Clone, Debug, Default)]
 pub struct ConnectWriteDurations(Arc<Mutex<DurationCounts>>);
 

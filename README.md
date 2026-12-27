@@ -52,7 +52,7 @@ for transfers. Account 5 also supports guardian recovery.
 | Accounts | Configurable owner and guardian thresholds, delayed transfers, policy replacement, guardian recovery, persistent watcher alerts and cancellation on the node. | Proof coverage for larger signer lists and more schemes. |
 | Authorization proofs | Recursive STARK proofs that a range of blocks is correctly signed, a prover that follows the chain, and proving workers that spread the work across machines. Fast sync from the prover's chain proof. | Proofs of state. |
 | STRK bridge | — | Not started. |
-| Operations | On-disk storage (RocksDB, or redb with a flag), devnet scripts, Kubernetes manifests, Prometheus metrics and a monitoring dashboard. | A user wallet and a block explorer. |
+| Operations | On-disk storage (RocksDB), devnet scripts, Kubernetes manifests, Prometheus metrics and a monitoring dashboard. | A user wallet and a block explorer. |
 
 ## Quickstart
 

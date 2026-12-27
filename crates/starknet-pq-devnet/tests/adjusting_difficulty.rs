@@ -68,7 +68,6 @@ fn config(params: ChainParams, peers: Vec<SocketAddr>, produce_blocks: bool) -> 
         relay_txs: true,
         produce_blocks,
         data_dir: None,
-        storage_engine: Default::default(),
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,

@@ -1,10 +1,12 @@
-//! What the tests of the storages on disk share: running one test on every engine, and reaching
-//! the rows behind a storage's back.
+//! What the tests of the storage on disk share: opening one, and reaching the rows behind its back.
+
+use std::path::PathBuf;
 
 use tempfile::TempDir;
 
 use super::{DiskStorage, or_abort};
 use crate::database::{Changes, Database};
+use crate::rocks_database::RocksDatabase;
 use crate::table_names::TABLES;
 
 /// The rows of one table, as key and value bytes, in the order of the keys.
@@ -22,7 +24,7 @@ impl<D: Database> DiskStorage<D> {
     pub(crate) fn remove_row(&mut self, table: &'static str, key: &[u8]) {
         let mut changes = Changes::default();
         changes.remove(table, key);
-        or_abort(table, self.database.commit(changes, true));
+        or_abort(table, self.database.commit(changes));
     }
 }
 
@@ -33,33 +35,12 @@ pub(crate) fn every_row(
     TABLES.map(|table| (table, storage.table_rows(table)))
 }
 
-/// The storage in `directory`, created if it is not there.
-pub(crate) fn open<D: Database>(directory: &TempDir) -> DiskStorage<D> {
-    DiskStorage::open(directory.path().join(D::ENGINE.database_name())).unwrap()
+/// Where [`open`] keeps the database in `directory`.
+pub(crate) fn database_path(directory: &TempDir) -> PathBuf {
+    directory.path().join("database")
 }
 
-/// Runs each named test, a function generic over its [`Database`], once per engine: as
-/// `on_redb::<test>` and as `on_rocksdb::<test>`.
-macro_rules! on_every_engine {
-    ($($(#[$attribute:meta])* $test:ident,)*) => {
-        mod on_redb {
-            $(
-                #[test]
-                $(#[$attribute])*
-                fn $test() {
-                    super::$test::<crate::redb_database::RedbDatabase>();
-                }
-            )*
-        }
-        mod on_rocksdb {
-            $(
-                #[test]
-                $(#[$attribute])*
-                fn $test() {
-                    super::$test::<crate::rocks_database::RocksDatabase>();
-                }
-            )*
-        }
-    };
+/// The storage in `directory`, created if it is not there.
+pub(crate) fn open(directory: &TempDir) -> DiskStorage<RocksDatabase> {
+    DiskStorage::open(database_path(directory)).unwrap()
 }
-pub(crate) use on_every_engine;

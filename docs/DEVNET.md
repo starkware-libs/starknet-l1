@@ -122,26 +122,20 @@ proof covers yet (two hours of them at the prover's defaults), keep their signat
 
 Such a node cannot serve the signatures it dropped, so a node that syncs by signatures
 needs a peer that kept them: give `--keep-signatures` to at least one producer. `spq-prover
-prove` keeps them whatever its flags say. A redb file does not shrink; later rows reuse the space.
+prove` keeps them whatever its flags say.
 
-## The storage engine
+## The database
 
-With `--data-dir DIR` a node keeps its chain in a RocksDB directory, `DIR/chain.rocksdb`, or with
-`--storage-engine redb` in a redb file, `DIR/chain.redb`. RocksDB's writes stay fast as the state
-outgrows memory, and it gives back the space of what the node deletes. The engine is each node's
-own choice: nodes on either follow one chain. Each write of a node is whole or absent after a
-crash on both.
+With `--data-dir DIR` a node keeps its chain in a RocksDB directory, `DIR/chain.rocksdb`. RocksDB
+gives back the space of what the node deletes as it merges its files.
 
-A directory keeps the engine it was started with, and a node started on it with the other refuses
-to run: one that holds a `chain.redb` needs `--storage-engine redb`. To change engines, start the
-node on an empty directory: it syncs the chain from its peers, but not the signatures they dropped,
-so do not do this on the only node that keeps them.
-
-A block that a RocksDB node has stored survives a crash and a power cut (on macOS a crash alone:
-RocksDB does not flush the drive's cache there). If the disk later damages or loses the log of the
-last writes, the node usually starts at an earlier block and syncs the rest again, and at most
-`chain.rocksdb/LOG` tells. After other damage it refuses to start, or stops when it reads the
-damaged place: start it on an empty directory.
+Each write of a node is whole or absent after a crash, and a block that it has stored survives a
+crash and a power cut (on macOS a crash alone: RocksDB does not flush the drive's cache there). If
+the disk later damages or loses the log of the last writes, the node usually starts at an earlier
+block and syncs the rest again, and at most `chain.rocksdb/LOG` tells. After other damage it refuses
+to start, or stops when it reads the damaged place: start it on an empty directory. It then syncs
+the chain from its peers, but not the signatures they dropped, so do not do this on the only node
+that keeps them.
 
 ## Pruning by depth
 
@@ -183,8 +177,8 @@ produces blocks beside nodes that verify proofs, but it syncs by signatures alon
 The node deletes on its one-second tick, in a write of its own: one batch of at most
 `--prune-batch-txs N` transactions, which may stop inside a block and go on at the next tick.
 One batch a tick, so N is both the most rows one stop of the node deletes and the most
-transactions a second the node can delete. Without the flag N is 384, about 0.1 s a stop as
-measured on a development network on redb, or what the network's full blocks add each second
+transactions a second the node can delete. Without the flag N is 384, about 5 ms a stop as
+measured on a virtual machine, or what the network's full blocks add each second
 where that is more (blocks of 4,096 transactions 20 seconds apart add 205). The node refuses an N
 below that number, 0 included, since it could never keep up with full blocks. It checks the flag
 on every node, and a node that deletes nothing by depth (`--full-archive`) does not use it, as
@@ -194,8 +188,7 @@ A block is pruned from its first batch on: its list of transactions goes then, a
 answers for the block as for one whose bodies are gone, while the transactions the batch did not
 get to go in the batches after it. A node stopped between two batches of a block goes on from
 there when it starts again. A node that starts to prune a chain it kept whole catches up a batch
-a tick, and `spq_prune_lag_blocks` says how far it has to go. A redb file does not shrink: later
-rows reuse the space. RocksDB gives the space back as it merges its files.
+a tick, and `spq_prune_lag_blocks` says how far it has to go.
 
 A node no longer serves what it deleted: of a block whose bodies are gone it keeps the header,
 its API answers `spq_getBlock` with `BLOCK_PRUNED` (37), and it reports the block's
@@ -558,7 +551,7 @@ The others are gauges.
 | `spq_message_send_wait_seconds{message}` | histogram: the time a message written to a peer took from being queued to it to being written to its connection, by kind. It is the wait behind the messages queued to that peer before, so a `BlockAnnounce` in the buckets of 100 ms and more means announcements wait behind replies (P2P design 1.4) |
 | `spq_interval_syncs_total{outcome}` | syncs of an interval of blocks from proofs (design section 8.5), by how each ended: `committed` (its blocks were written without their signatures), `declined` (its peer listed nothing, not in time, or an interval the node does not take; the next peer is asked), `faulted` (its peer sent what no honest peer sends, or stopped answering, and is disconnected if still connected) or `abandoned` (its peer left before the interval was fetched). Each sync started is counted once. A node that syncs by signatures although its peers hold proofs shows declines and faults here |
 | `spq_proofs_verified_total`, `spq_proofs_rejected_total`, `spq_proof_verification_seconds_total` | authorization proofs of listings that verified and that did not, and the time spent verifying them. A proof is verified on a thread of its own, so this time is not in `spq_message_handling_seconds_total` |
-| `spq_storage_file_bytes` | (with `--data-dir`) size of the database on disk: the redb file, or all files of the RocksDB directory, its logs included |
+| `spq_storage_file_bytes` | (with `--data-dir`) size of the database on disk: all files of its directory, RocksDB's logs included |
 | `spq_storage_connect_write_seconds` | (with `--data-dir`) histogram: the time of each write of the database that connected a block, from the start of the write to the end of its commit |
 | `spq_prune_batches_total`, `spq_prune_blocks_total`, `spq_prune_txs_total` | pruning batches that deleted something ("Pruning by depth"), the blocks they started to prune of anything, and the transactions whose body they deleted |
 | `spq_prune_lag_blocks` | blocks past a depth of the node's retention that its last batch left for the next, the one it stopped inside included: 0 on a node that deletes nothing by depth; on one that keeps up, 0, or 1 between the batches of a block it stopped inside |

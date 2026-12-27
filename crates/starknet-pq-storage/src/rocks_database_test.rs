@@ -19,15 +19,11 @@ use crate::disk_storage::disk_storage_test::{
     NUM_PROPERTY_CASES, block, floors, leftover_from, pieces_of, proven_chain_writes,
     prunable_reads, prune_whole_block, signed_tx, store_block, stored_chain, transaction, writes,
 };
-use crate::disk_storage::disk_storage_test_support::{every_row, open};
+use crate::disk_storage::disk_storage_test_support::{database_path, every_row, open};
 use crate::generated_state_rows::{
     GENERATED_KEY_PARTS, generated_queue_key, queue_key, queued_transfer,
 };
 use crate::table_names::TXS;
-
-fn database_path(directory: &TempDir) -> PathBuf {
-    directory.path().join(RocksDatabase::ENGINE.database_name())
-}
 
 /// The files of the write-ahead log, the oldest first.
 fn log_files(directory: &TempDir) -> Vec<PathBuf> {
@@ -104,7 +100,7 @@ fn scripted_writes() -> Vec<Vec<WriteOp>> {
 #[test]
 fn a_damaged_log_opens_at_the_last_whole_write() {
     let directory = TempDir::new().unwrap();
-    let mut storage = open::<RocksDatabase>(&directory);
+    let mut storage = open(&directory);
     check_damaged_logs(&directory, &mut storage, scripted_writes());
 }
 
@@ -113,7 +109,7 @@ fn a_damaged_log_opens_at_the_last_whole_write() {
 #[test]
 fn a_damaged_log_opens_at_the_last_whole_write_after_one_table_left_the_log() {
     let directory = TempDir::new().unwrap();
-    let mut storage = open::<RocksDatabase>(&directory);
+    let mut storage = open(&directory);
     let mut first_writes = scripted_writes();
     let last_writes = first_writes.split_off(5);
     for ops in first_writes {
@@ -133,7 +129,7 @@ fn a_damaged_log_opens_at_the_last_whole_write_after_one_table_left_the_log() {
 /// left to do.
 #[test]
 fn a_damaged_log_opens_at_the_last_whole_piece_of_a_pruned_block() {
-    let (directory, mut storage, blocks) = stored_chain::<RocksDatabase>(1, 3);
+    let (directory, mut storage, blocks) = stored_chain(1, 3);
     check_damaged_logs(&directory, &mut storage, pieces_of(&blocks[1]).into());
 }
 
@@ -142,15 +138,15 @@ fn a_damaged_log_opens_at_the_last_whole_piece_of_a_pruned_block() {
 /// the same rows as one the block was pruned from in a single write.
 #[test]
 fn a_kill_between_the_pieces_of_a_pruned_block_keeps_the_first_piece_and_what_it_left() {
-    let (directory, mut killed, blocks) = stored_chain::<RocksDatabase>(1, 3);
-    let (_whole_directory, mut whole, _) = stored_chain::<RocksDatabase>(1, 3);
+    let (directory, mut killed, blocks) = stored_chain(1, 3);
+    let (_whole_directory, mut whole, _) = stored_chain(1, 3);
     let first = &blocks[1];
     let block_hashes = [blocks[0].block_hash, first.block_hash];
     let [first_piece, second_piece] = pieces_of(first);
 
     killed.write(first_piece);
     let files_left = copy_of_files(&directory);
-    let mut reopened = open::<RocksDatabase>(&files_left);
+    let mut reopened = open(&files_left);
     assert_eq!(
         prunable_reads(&reopened, &first.entries, &block_hashes),
         prunable_reads(&killed, &first.entries, &block_hashes)
@@ -190,7 +186,7 @@ fn check_damaged_logs(
     let rows_with_log = |log_bytes: &[u8]| {
         let copy = copy_of_files(directory);
         fs::write(newest_log(&copy), log_bytes).unwrap();
-        every_row(&open::<RocksDatabase>(&copy))
+        every_row(&open(&copy))
     };
     for write in states.windows(2) {
         let [(start, rows_before), (end, rows_after)] = write else {
@@ -225,12 +221,12 @@ fn check_damaged_logs(
 #[test]
 fn a_storage_opened_on_a_cut_log_keeps_its_next_writes() {
     let new_database = TempDir::new().unwrap();
-    let new_storage = open::<RocksDatabase>(&new_database);
+    let new_storage = open(&new_database);
     check_writes_after_a_cut(&new_database, 0);
     drop(new_storage);
 
     let directory = TempDir::new().unwrap();
-    let mut storage = open::<RocksDatabase>(&directory);
+    let mut storage = open(&directory);
     let [first, second, third, ..] = <[Vec<WriteOp>; 9]>::try_from(writes()).unwrap();
     storage.write(first);
     let start = fs::metadata(newest_log(&directory)).unwrap().len();
@@ -256,7 +252,7 @@ fn check_writes_after_a_cut(directory: &TempDir, start: u64) {
     for num_bytes in [start + 1, start.midpoint(end), end - 1] {
         let copy = copy_of_files(directory);
         shorten(&newest_log(&copy), num_bytes);
-        let mut storage = open::<RocksDatabase>(&copy);
+        let mut storage = open(&copy);
         for ops in proven_chain_writes() {
             storage.write(ops);
         }
@@ -264,7 +260,7 @@ fn check_writes_after_a_cut(directory: &TempDir, start: u64) {
         drop(storage);
         for _ in 0..2 {
             assert!(
-                every_row(&open::<RocksDatabase>(&copy)) == expected,
+                every_row(&open(&copy)) == expected,
                 "cut at {num_bytes} of the record in {start}..{end}"
             );
         }
@@ -276,7 +272,7 @@ fn check_writes_after_a_cut(directory: &TempDir, start: u64) {
 #[test]
 fn a_missing_or_short_older_log_is_refused() {
     let directory = TempDir::new().unwrap();
-    let mut storage = open::<RocksDatabase>(&directory);
+    let mut storage = open(&directory);
     for ops in writes() {
         storage.write(ops);
         storage
@@ -345,7 +341,7 @@ fn a_database_without_its_current_file_is_refused_at_every_open_and_keeps_its_ro
     // Rows in the log alone, and rows in the tables' files.
     for is_flushed in [false, true] {
         let directory = TempDir::new().unwrap();
-        let mut storage = open::<RocksDatabase>(&directory);
+        let mut storage = open(&directory);
         for ops in scripted_writes() {
             storage.write(ops);
         }
@@ -370,14 +366,14 @@ fn a_database_without_its_current_file_is_refused_at_every_open_and_keeps_its_ro
             assert_eq!(files_and_sizes(&directory), files);
         }
         fs::write(&current_file, current_file_bytes).unwrap();
-        assert!(every_row(&open::<RocksDatabase>(&directory)) == expected);
+        assert!(every_row(&open(&directory)) == expected);
     }
 }
 
 #[test]
 fn a_database_that_is_open_already_is_refused() {
     let directory = TempDir::new().unwrap();
-    let _held = open::<RocksDatabase>(&directory);
+    let _held = open(&directory);
     let error = RocksDatabase::open(&database_path(&directory)).unwrap_err();
     assert!(matches!(error, OpenError::Database(_)), "{error}");
 }
@@ -392,22 +388,24 @@ fn a_file_in_place_of_the_directory_is_refused() {
 
 #[test]
 fn only_the_exact_format_marker_is_accepted() {
-    let expected = format_marker(FORMAT_VERSION);
+    assert_eq!(FORMAT_VERSION, 1);
+    let expected = b"SNPQ\x00\x00\x00\x00\x00\x00\x00\x01";
     let directory = TempDir::new().unwrap();
     for _ in 0..2 {
         assert_eq!(
-            open::<RocksDatabase>(&directory).table_rows(CHAIN_META),
+            open(&directory).table_rows(CHAIN_META),
             vec![(FORMAT_VERSION_KEY.as_bytes().to_vec(), expected.to_vec())]
         );
     }
     for marker in [
         format_marker(0).to_vec(),
         format_marker(2).to_vec(),
+        FORMAT_VERSION.to_be_bytes().to_vec(),
         expected[..11].to_vec(),
         [expected.as_slice(), &[0]].concat(),
     ] {
         let directory = TempDir::new().unwrap();
-        let storage = open::<RocksDatabase>(&directory);
+        let storage = open(&directory);
         storage
             .database
             .database
@@ -460,8 +458,8 @@ fn files_and_sizes(directory: &TempDir) -> Vec<(OsString, u64)> {
     files
 }
 
-/// As on redb: a build that has one more table opens a database in its own format and creates the
-/// table, and refuses one in another format, which it leaves as it is.
+/// A build that has one more table opens a database in its own format and creates the table, and
+/// refuses one in another format, which it leaves as it is.
 #[test]
 fn a_database_that_lacks_a_table_is_judged_by_its_format_before_it_gets_the_table() {
     for version in [FORMAT_VERSION, FORMAT_VERSION + 1] {
@@ -497,7 +495,7 @@ fn a_database_that_lacks_a_table_is_judged_by_its_format_before_it_gets_the_tabl
 #[test]
 fn rows_without_a_format_marker_are_refused() {
     let directory = TempDir::new().unwrap();
-    let mut storage = open::<RocksDatabase>(&directory);
+    let mut storage = open(&directory);
     storage.write(vec![WriteOp::PutScore {
         ip: IpAddr::from([10, 0, 0, 1]),
         score: 1,
@@ -518,8 +516,8 @@ fn a_database_whose_creation_was_cut_short_opens_as_a_new_one() {
     let database =
         DB::open_cf(&database_options(), database_path(&directory), &TABLES[..3]).unwrap();
     drop(database);
-    let storage = open::<RocksDatabase>(&directory);
-    let new_storage = open::<RocksDatabase>(&TempDir::new().unwrap());
+    let storage = open(&directory);
+    let new_storage = open(&TempDir::new().unwrap());
     assert_eq!(every_row(&storage), every_row(&new_storage));
 }
 
@@ -538,7 +536,7 @@ fn the_queue_starts_at_its_first_row_after_every_write() {
     let transfer = || Some(queued_transfer(1));
     let greatest_key = queue_key(u64::MAX, u64::MAX);
     let directory = TempDir::new().unwrap();
-    let mut storage = open::<RocksDatabase>(&directory);
+    let mut storage = open(&directory);
     assert_eq!(storage.database.queue_start, None);
     for (write, ops, expected_start) in [
         (
@@ -612,7 +610,7 @@ fn the_queue_starts_at_its_first_row_after_every_write() {
                 "{write}, {state}"
             );
             drop(storage);
-            storage = open::<RocksDatabase>(&directory);
+            storage = open(&directory);
         }
     }
 }
@@ -637,7 +635,7 @@ fn a_search_of_the_queue_steps_over_no_deleted_row() {
         Some(first_key.to_bytes().to_vec())
     };
     let directory = TempDir::new().unwrap();
-    let mut storage = open::<RocksDatabase>(&directory);
+    let mut storage = open(&directory);
     set_perf_stats(PerfStatsLevel::EnableCount);
     let mut counters = PerfContext::default();
     // The key a call gives, and how many deleted rows it steps over.
@@ -706,7 +704,7 @@ proptest! {
             GENERATED_KEY_PARTS.map(|sequence_number| queue_key(release_time, sequence_number))
         });
         let directory = TempDir::new().unwrap();
-        let mut storage = open::<RocksDatabase>(&directory);
+        let mut storage = open(&directory);
         let mut in_memory = MemoryStorage::new();
         for step in steps {
             let ops = match step {
@@ -730,7 +728,7 @@ proptest! {
                 }
                 QueueStep::Reopen => {
                     drop(storage);
-                    storage = open::<RocksDatabase>(&directory);
+                    storage = open(&directory);
                     Vec::new()
                 }
             };

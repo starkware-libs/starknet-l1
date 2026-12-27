@@ -16,6 +16,7 @@
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::num::NonZeroU16;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -23,7 +24,9 @@ use starknet_pq_api::aux_calls::TargetName;
 use starknet_pq_devnet::chain_params::{
     ChainParams, DEFAULT_FEE_PARAMS, DEFAULT_GENESIS_TIMESTAMP, DEVNET_PARAMS, reward_address,
 };
-use starknet_pq_devnet::devnet_producer::{DevnetConfig, RunExtras, TaskStopped, run, run_with};
+use starknet_pq_devnet::devnet_producer::{
+    DATABASE_NAME, DevnetConfig, RunExtras, TaskStopped, run, run_with,
+};
 use starknet_pq_devnet::metrics_endpoint::{MAX_CONCURRENT_SCRAPES, MAX_REQUEST_BYTES, Role};
 use starknet_pq_devnet::mining_rpc_config::MiningRpcConfig;
 use starknet_pq_devnet::rpc_miner::RpcMiner;
@@ -33,7 +36,6 @@ use starknet_pq_json_rpc_client::json_rpc_endpoint::JsonRpcEndpoint;
 use starknet_pq_p2p::pruning::PruneBatchTxs;
 use starknet_pq_p2p::retention::Retention;
 use starknet_pq_p2p::units::ChainId;
-use starknet_pq_storage::storage_engine::StorageEngine;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -91,7 +93,6 @@ fn relay_config() -> DevnetConfig {
         relay_txs: true,
         produce_blocks: false,
         data_dir: None,
-        storage_engine: StorageEngine::Redb,
         metrics_listen: Some(SocketAddr::from(([127, 0, 0, 1], 0))),
         api_listen: None,
         mining_rpc: None,
@@ -463,7 +464,7 @@ async fn wait_for_metrics_addr(printed: &Printed) -> SocketAddr {
 
 /// Starts a miner on the mining calls of the producer that prints to `printed`, scrapes the
 /// producer until it has three blocks, then checks what the chain's figures say about them.
-async fn scrape_a_producer_on_disk(printed: Printed, storage_file: std::path::PathBuf) {
+async fn scrape_a_producer_on_disk(printed: Printed, database_path: PathBuf) {
     let metrics_addr = wait_for_metrics_addr(&printed).await;
     let started = Instant::now();
     let mining_addr = loop {
@@ -539,8 +540,11 @@ async fn scrape_a_producer_on_disk(printed: Printed, storage_file: std::path::Pa
         sample(&exposition, "spq_info{chain_id=\"DEV_77\",role=\"node\"}"),
         "1"
     );
-    // The database file is what the scrape measured: it exists, and is not empty.
-    let on_disk = std::fs::metadata(&storage_file).unwrap().len();
+    // The files of the database are what the scrape measured. They only grow in a run this short.
+    let on_disk: u64 = std::fs::read_dir(&database_path)
+        .unwrap()
+        .map(|file| file.unwrap().metadata().unwrap().len())
+        .sum();
     let reported = number("spq_storage_file_bytes");
     assert!(
         reported > 0 && reported <= on_disk,
@@ -570,10 +574,10 @@ async fn a_mining_producer_on_disk_reports_its_blocks_and_its_storage() {
         }),
         ..relay_config()
     };
-    let storage_file = data_dir.path().join(StorageEngine::Redb.database_name());
+    let database_path = data_dir.path().join(DATABASE_NAME);
     let mut out = printed.clone();
     tokio::select! {
         stopped = run(&config, &mut out) => panic!("the process stopped: {:?}", stopped.map(|_| ())),
-        () = scrape_a_producer_on_disk(printed, storage_file) => {}
+        () = scrape_a_producer_on_disk(printed, database_path) => {}
     }
 }

@@ -503,8 +503,8 @@ the active policy to cancel queued payments and exercises delayed payments that 
 funded at release.
 
 *Implementation status:* the crates (`starknet-pq-p2p`, `-net`, `-producer`, `-miner`, `-devnet`) implement this design, with
-real signatures, on storage in memory or on disk (`starknet-pq-storage`: a RocksDB directory, or a redb database file
-with `--storage-engine redb`). A wallet (the transaction simulator's, in `starknet-pq-tx-simulator`) is a non-pool peer that runs its own
+real signatures, on storage in memory or on disk (`starknet-pq-storage`: a RocksDB directory).
+A wallet (the transaction simulator's, in `starknet-pq-tx-simulator`) is a non-pool peer that runs its own
 node for the state and announces its transaction again until a block includes it. A wallet that runs no node
 asks one over a JSON-RPC API outside the peer protocol (`starknet-pq-api`, on `spq-devnet` with `--api-listen`):
 an account's record at the head, the head, a block (decoded, and when asked the
@@ -2040,19 +2040,17 @@ Principles:
 
 ### 5.1 DB tables (on disk)
 
-A key-value store with one table (column family) per row below, of byte keys in their order and byte values, the
-same whatever the engine. A number in a key is big-endian, so a table is in the order of its numbers. Writes of
-one event go in a single atomic write: after a crash it is there whole or not at all, and no write is there
-without those before it. The rows a write changes are worked out before the engine gets them. The write is then
-one transaction in redb and one batch in RocksDB, synced before the node goes on, except that on redb a write of
-peer scores alone, or one that only deletes pruned rows and stores how far pruning got, is left unsynced: a
-crash loses such a write whole, and the next batch deletes the same rows again.
+A key-value store (RocksDB) with one table (column family) per row below, of byte keys in their order and byte
+values. A number in a key is big-endian, so a table is in the order of its numbers. Writes of one event go in a
+single atomic write: after a crash it is there whole or not at all, and no write is there without those before
+it. The rows a write changes are worked out before the database gets them. The write is then one RocksDB batch,
+synced before the node goes on.
 
 Pool membership and pending blocks stay in memory. Every list entry in a stored
 block has both a body and an entry for its signer keys, even after a crash.
 A missing row breaks this invariant. The RPC service logs an error if a
-body is missing and preserves its slot in the response. Both engines check the format marker
-when opening a populated database.
+body is missing and preserves its slot in the response. The format marker is checked when a
+populated database is opened.
 
 | Table | Key → value | Contents | Written on |
 |---|---|---|---|
@@ -2408,9 +2406,7 @@ entries are stored as `chain_meta.prune_leftover` in the same write, and the nex
 runs starts with them, whatever it keeps by then; a node started again with a retention that
 deletes nothing by depth runs none, and they stay. Each write deletes rows and stores whichever of the floors and the
 leftover changed with them, so a node that stops between two pieces of a block goes on where it stopped:
-no row is deleted twice and none is left. The write need not outlive a crash (5.1): redb leaves it
-unsynced, and a crash that loses it loses the floors and the leftover with it, so the pass runs again
-from the write before. RocksDB syncs it like every write.
+no row is deleted twice and none is left.
 
 **The bound.** A tick comes each second, so the bound is both the most transactions one batch
 deletes, holding the node's loop, and the most the node deletes a second. It counts the
@@ -2418,8 +2414,8 @@ transactions deleted alone: an undo record goes whole, a block's for one of the 
 block gives no transaction, and a batch also writes again what it leaves of the block it stops inside, and reads the list
 of each other stored block that lists a transaction it takes, work that grows with the block and
 with the forks stored. It is `PRUNE_TXS_PER_BATCH`, 384,
-unless the node is given another: on a development network a node on redb deleted a transaction in
-about 0.27 ms, so such a batch holds the loop for about a tenth of a second. A node that prunes refuses a
+unless the node is given another. Such a batch held the loop for about 5 ms on a virtual machine with
+4 virtual CPUs, on a database of 450 MiB. A node that prunes refuses a
 bound below what its chain's full blocks add each second (`max_txs_per_block` over
 `block_interval_secs`, rounded up; `ConfigError::PruneBatchTxs`), with which it would fall behind
 without end. Blocks of 4,096 transactions 20 seconds apart add 205 a second, a little over half the
@@ -3570,8 +3566,7 @@ can replace signatures covered by its proven chain (8.4, 8.5).
 - A node syncing by signatures (section 3) receives `NotFound` for a proven
   entry and asks the block's other announcers, if any. A node without a
   verifier needs a peer that kept the signatures (8.11).
-- On redb the signatures' pages are reused by the rows written after them, and the database file does not
-  shrink. RocksDB gives their space back as it merges its files.
+- RocksDB gives the signatures' space back as it merges its files.
 
 **Bodies.**
 

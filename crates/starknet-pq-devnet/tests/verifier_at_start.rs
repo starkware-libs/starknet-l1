@@ -38,7 +38,6 @@ fn config(peers: Vec<SocketAddr>) -> DevnetConfig {
         relay_txs: false,
         produce_blocks: false,
         data_dir: None,
-        storage_engine: Default::default(),
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,

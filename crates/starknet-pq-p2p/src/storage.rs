@@ -316,9 +316,8 @@ pub enum WriteOp {
     /// Deletes the node's chain proof, if it holds one.
     DeleteChainProof,
     /// Deletes what a node no longer keeps of a block of the current chain that is past a
-    /// cut-off of its retention. A row that is not there is skipped. Losing a write of the
-    /// pruning pass to a crash loses nothing: where the pass got is written with it, so the
-    /// pass runs again.
+    /// cut-off of its retention. A row that is not there is skipped. Where the pruning pass got is
+    /// in the same write, so a pass that a crash stops goes on from there.
     PruneBlock {
         block_hash: BlockHash,
         /// Whether `block_undo[block_hash]` goes.
@@ -384,42 +383,6 @@ pub struct PruneLeftover {
     pub listed: Vec<TxListEntry>,
 }
 
-impl WriteOp {
-    /// Whether this operation requires a persistent store to sync the whole batch.
-    /// Only peer scores and the pruning pass can wait for a later sync. A disconnect drops the
-    /// affected ranges and chain proof, but proven marks stay with their
-    /// entries (§8.6).
-    /// `PutTx` syncs restored signatures because the node has no recovery pass to fetch them
-    /// again after a crash.
-    pub const fn must_survive_a_crash(&self) -> bool {
-        match self {
-            Self::PutScore { .. } | Self::DeleteScore { .. } => false,
-            Self::PutTx { .. }
-            | Self::MarkProven { .. }
-            | Self::PutBlock { .. }
-            | Self::SetBlockStatus { .. }
-            | Self::ConnectHead { .. }
-            | Self::DisconnectHead { .. }
-            | Self::PutStateRow(_)
-            | Self::PutBlockUndo { .. }
-            | Self::DeleteBlockUndo { .. }
-            | Self::PutBlockReleases { .. }
-            | Self::DeleteBlockReleases { .. }
-            | Self::PutTransferStatus { .. }
-            | Self::DeleteTransferStatus { .. }
-            | Self::PutProvenRange { .. }
-            | Self::DeleteProvenRange { .. }
-            | Self::PutChainProof { .. }
-            | Self::DeleteChainProof => true,
-            // Losing a pruning write loses nothing: the floors are in it, so the pass runs again.
-            Self::PruneBlock { .. }
-            | Self::PruneTxs { .. }
-            | Self::SetPruneFloors { .. }
-            | Self::SetPruneLeftover { .. } => false,
-        }
-    }
-}
-
 /// The reads of the execution state: what the rules read when a block is applied. The
 /// executor is given this trait and no other, so it cannot read node storage.
 pub trait StateStorage {
@@ -449,7 +412,8 @@ pub trait StateStorage {
 /// The node's tables (design §5.1): the execution state, and node storage, which holds what
 /// arrived from the network and what the node decided about it.
 pub trait Storage: StateStorage {
-    /// Applies `ops` in order as one atomic write. See [`WriteOp::must_survive_a_crash`].
+    /// Applies `ops` in order as one atomic write. A storage on disk has it there when the call
+    /// returns, so a crash takes back no call that returned.
     fn write(&mut self, ops: Vec<WriteOp>);
 
     /// Any signed copy of this body, or `None` if none has signatures.

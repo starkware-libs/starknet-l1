@@ -612,8 +612,7 @@ from, and serves them: a node that syncs proven blocks by signatures needs the p
 node with `REPLACE_SIGNATURES` `"false"`, among its `PEERS`, beside the producers, which serve
 the blocks no proof covers yet. A change
 needs a restart of those pods (`--keep-signatures` when false), not "Start over": a node
-goes through the blocks proven before as well, about 8,000 transactions a second. The file of a
-redb volume does not shrink; later rows reuse the space.
+goes through the blocks proven before as well, about 8,000 transactions a second.
 
 **Workers.** The prover proves nothing itself. Each worker asks for 28 cores and 96 GiB, with a
 limit of 108 GiB, a machine of 32 vCPUs and 128 GB to itself, and can be on a spot machine:
@@ -795,18 +794,6 @@ kubectl delete -n <namespace> statefulset rpc-miner --ignore-not-found
   the others, with a miner of its own; restart the transaction simulator (`kubectl delete pod
   tx-simulator-0`) so it dials the new one. Blocks come faster until the difficulty has taken
   the new miner in, within an hour or two.
-- **Change the storage engine** and keep the chain (`docs/DEVNET.md`, "The storage engine"): set
-  `STORAGE_ENGINE` in `config.yaml` to `redb` or `rocksdb`, the default, and apply, which restarts
-  no pod. Then give the producers and the simulator fresh volumes, one pod at a time, each after the
-  one before has caught up with the others:
-  ```
-  kubectl delete -n <namespace> pvc data-producer-0 --wait=false
-  kubectl delete -n <namespace> pod producer-0
-  ```
-  On its old volume a restarted pod does not start. Leave the prover its volume: by default its
-  node alone has the signatures of the proven transactions, and a fresh volume does not get them
-  back. Set the engine it has as `STORAGE_ENGINE` in the `env` of `prover/prover.yaml`, which
-  overrides `config.yaml`.
 - **Start over** with fresh volumes when changing `GENESIS_TIMESTAMP`, `BLOCK_INTERVAL_SECS`,
   `DIFFICULTY`, `MIN_PRICE`, `MAX_PRICE`, `CHAIN_ID`, genesis accounts, delay parameters, block limits or
   storage format. Also start over if a build changes circuit keys under the same proof
@@ -818,8 +805,7 @@ kubectl delete -n <namespace> statefulset rpc-miner --ignore-not-found
   a change to either price bound, gives "holds the chain of another network". A different
   difficulty adjustment gives "holds the chain of a network with other parameters".
   An invalid or missing storage marker gives "the storage has an incompatible format
-  marker ..., this build reads version ...". Another engine gives "the data directory holds a
-  chain in a ... database". The same goes for a `DATA_DIR` of `scripts/devnet.sh`
+  marker ..., this build reads version ...". The same goes for a `DATA_DIR` of `scripts/devnet.sh`
   written with other parameters: the processes exit at once, with the error in
   `devnet-logs/`. To start over, run `start-devnet-over.sh` ("Deploy"), which also
   builds and pushes the image of the current commit, or delete the volumes by hand:

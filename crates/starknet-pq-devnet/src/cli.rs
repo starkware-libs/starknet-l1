@@ -14,7 +14,6 @@ use starknet_pq_ledger_core::{FeeParams, GasPrice, MAX_BLOCK_TIMESTAMP, PriceBou
 use starknet_pq_p2p::pruning::{PruneBatchError, PruneBatchTxs};
 use starknet_pq_p2p::retention::{BlocksKept, FINALITY_DEPTH_BLOCKS, Retention, RetentionError};
 use starknet_pq_proof_verifier::ProofFormat;
-use starknet_pq_storage::storage_engine::StorageEngine;
 
 use crate::chain_params::{
     DEVNET_PARAMS, INBOUND_TX_WAIT_SECS, MAX_BLOCK_INTERVAL_SECS, MIN_DIFFICULTY,
@@ -96,9 +95,6 @@ macro_rules! node_flags {
                         the network starts, from which the difficulty counts the blocks that
                         are due (default 1762000000). A new network sets it to the time now:
                         one that starts on the default mines at almost no difficulty for weeks
-  --storage-engine NAME with --data-dir, the engine of the database in it: rocksdb (default), a
-                        directory, whose writes stay fast as the chain grows, or redb, one
-                        file. A directory keeps the engine it was started with
   --metrics-listen ADDR answer GET /metrics on ADDR (ip:port) with the process's figures in
                         the Prometheus text format; without it there is no metrics endpoint.
                         Not authenticated: keep it inside the deployment
@@ -159,10 +155,10 @@ macro_rules! run_and_proof_flags {
                         its pruning by depth. A node that prunes by depth deletes
                         one batch a second, so N is both the most rows one stop of
                         the node deletes and the most transactions it deletes a
-                        second (default 384, about 0.1 s a stop
-                        as measured on a development network on redb, or what the network's
-                        full blocks add a second where that is more). The node refuses fewer
-                        than its network's full blocks add a second: it could never keep up"
+                        second (default 384, a stop of some milliseconds, or what
+                        the network's full blocks add a second where that is
+                        more). The node refuses fewer than its network's full
+                        blocks add a second: it could never keep up"
     };
 }
 
@@ -183,7 +179,6 @@ Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
 pub const USAGE: &str = concat!(
     "\
 usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--data-dir DIR]
-                      [--storage-engine redb|rocksdb]
                       [--devnet] [--block-interval-secs N] [--difficulty N] [--fixed-difficulty]
                       [--min-price N] [--max-price N] [--chain-id ID] [--genesis-timestamp N]
                       [--metrics-listen ADDR] [--api-listen ADDR] [--api-idle-timeout-secs N]
@@ -284,10 +279,6 @@ pub enum CliError {
     /// A flag that sets a rule of the network, on a command line without `--devnet`: a node
     /// without it joins the testnet, whose rules are fixed. `flag` is the first such flag.
     NeedsDevnet { flag: String },
-    /// The value of `--storage-engine` is not an engine's name.
-    UnknownStorageEngine(String),
-    /// `--storage-engine` without `--data-dir`: the node would keep its chain in memory.
-    StorageEngineWithoutDataDir,
     /// `--api-idle-timeout-secs` without `--api-listen`: the node would serve no API whose
     /// connections could be idle.
     ApiIdleTimeoutWithoutApi,
@@ -355,16 +346,6 @@ impl fmt::Display for CliError {
                 "`{flag}` sets a rule of the network, which only a development network \
                  (--devnet) lets you choose"
             ),
-            Self::UnknownStorageEngine(name) => {
-                write!(formatter, "unknown storage engine `{name}`; the engines:")?;
-                StorageEngine::ALL
-                    .iter()
-                    .try_for_each(|engine| write!(formatter, " {engine}"))
-            }
-            Self::StorageEngineWithoutDataDir => write!(
-                formatter,
-                "`--storage-engine` needs `--data-dir`: without one the chain is in memory"
-            ),
             Self::ApiIdleTimeoutWithoutApi => write!(
                 formatter,
                 "`--api-idle-timeout-secs` needs the API, which `--api-listen` turns on"
@@ -422,7 +403,6 @@ pub fn default_config() -> DevnetConfig {
         relay_txs: true,
         produce_blocks: true,
         data_dir: None,
-        storage_engine: StorageEngine::default(),
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
@@ -502,7 +482,6 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
     let mut min_price = devnet_params.fee_params.min_price();
     let mut max_price = devnet_params.fee_params.max_price();
     let mut mining_flags = MiningFlags::default();
-    let mut storage_engine = None;
     let mut api_address = None;
     let mut api_idle_timeout = None;
     let mut keep_signatures = false;
@@ -564,7 +543,6 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
             "--listen" => RunFlag::Listen,
             "--peer" => RunFlag::Peer,
             "--data-dir" => RunFlag::DataDir,
-            "--storage-engine" => RunFlag::StorageEngine,
             "--difficulty" => RunFlag::Difficulty,
             "--min-price" => RunFlag::MinPrice,
             "--max-price" => RunFlag::MaxPrice,
@@ -604,11 +582,6 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
                 Err(error) => return Err(error),
             },
             RunFlag::DataDir => config.data_dir = Some(PathBuf::from(value)),
-            RunFlag::StorageEngine => {
-                let engine = StorageEngine::from_name(value)
-                    .ok_or_else(|| CliError::UnknownStorageEngine(value.clone()))?;
-                storage_engine = Some(engine);
-            }
             RunFlag::MinPrice | RunFlag::MaxPrice => {
                 let price =
                     GasPrice(value.parse::<u128>().map_err(|error| match error.kind() {
@@ -700,12 +673,6 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
         config.network = NetworkChoice::Devnet;
     } else if let Some(flag) = first_rule_flag {
         return Err(CliError::NeedsDevnet { flag: flag.clone() });
-    }
-    if let Some(engine) = storage_engine {
-        if config.data_dir.is_none() {
-            return Err(CliError::StorageEngineWithoutDataDir);
-        }
-        config.storage_engine = engine;
     }
     // After every flag: the data directory may follow on the command line. A node that
     // produces no blocks serves no mining calls, and takes none of their flags.
@@ -898,7 +865,6 @@ enum RunFlag {
     Listen,
     Peer,
     DataDir,
-    StorageEngine,
     Difficulty,
     MinPrice,
     MaxPrice,

@@ -1,5 +1,4 @@
-//! [`Storage`] on a [`Database`]: which rows a write stores and removes, and how the rows are read,
-//! once for every engine.
+//! [`Storage`] on a [`Database`]: which rows a write stores and removes, and how the rows are read.
 //!
 //! Each table holds rows of bytes in the order of its keys. A key that is a number is big-endian, so
 //! that this is the order of the numbers. `tx_blocks` has a key per block, transaction hash, block
@@ -61,7 +60,7 @@ const TRANSFER_STATUS_KEY_BYTES: usize = 2 * DIGEST_BYTES;
 /// The bytes of a `tx_blocks` key: those two hashes and a `u32` position.
 const TX_BLOCK_KEY_BYTES: usize = TRANSFER_STATUS_KEY_BYTES + size_of::<u32>();
 
-/// The node's tables in a database on disk, whatever its engine.
+/// The node's tables in a database on disk.
 #[derive(Debug)]
 pub struct DiskStorage<D> {
     pub(crate) database: D,
@@ -108,16 +107,15 @@ impl<D: Database> DiskStorage<D> {
             None => {
                 let mut changes = Changes::default();
                 changes.insert(CHAIN_META, NETWORK_PARAMS_KEY, params.to_vec());
-                or_abort(CHAIN_META, self.database.commit(changes, true));
+                or_abort(CHAIN_META, self.database.commit(changes));
                 Ok(())
             }
         }
     }
 
     fn try_write(&mut self, ops: Vec<WriteOp>) -> Result<(), D::Error> {
-        let must_survive_a_crash = ops.iter().any(WriteOp::must_survive_a_crash);
         let changes = self.collect_changes(ops)?;
-        self.database.commit(changes, must_survive_a_crash)
+        self.database.commit(changes)
     }
 
     /// The rows that `ops` store or remove, worked out in their order: an op sees what the ones

@@ -81,7 +81,6 @@ fn config(peers: Vec<SocketAddr>, produce_blocks: bool) -> DevnetConfig {
         status_interval: Duration::from_secs(1),
         run_for: None,
         data_dir: None,
-        storage_engine: Default::default(),
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,

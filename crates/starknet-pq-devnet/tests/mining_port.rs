@@ -59,7 +59,6 @@ fn config(data_dir: Option<PathBuf>, mining_rpc: MiningRpcConfig) -> DevnetConfi
         status_interval: Duration::from_secs(1),
         run_for: Some(Duration::from_secs(4)),
         data_dir,
-        storage_engine: Default::default(),
         metrics_listen: None,
         api_listen: None,
         mining_rpc: Some(mining_rpc),

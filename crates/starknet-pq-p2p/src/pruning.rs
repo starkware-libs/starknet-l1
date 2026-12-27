@@ -23,11 +23,10 @@ use crate::storage::{PruneFloors, PruneLeftover, Storage, WriteOp};
 use crate::tx_list_entry::TxListEntry;
 use crate::units::Height;
 
-/// The bound of a batch of a node that is given none, in transactions. A node on redb deletes a
-/// transaction in about 0.27 ms (measured on a development network), so a full batch holds
-/// its loop for about a tenth of a second. A batch a tick is then 384 transactions a second,
-/// 1.9 times what a chain adds whose blocks hold up to 4,096 transactions and come 20 seconds
-/// apart, about 205 a second.
+/// The bound of a batch of a node that is given none, in transactions. A full batch holds the
+/// node's loop for about 5 ms (measured on a virtual machine, on a database of 450 MiB). A batch a
+/// tick is then 384 transactions a second, 1.9 times what a chain adds whose blocks hold up to
+/// 4,096 transactions and come 20 seconds apart, about 205 a second.
 pub const PRUNE_TXS_PER_BATCH: usize = 384;
 
 /// The bound of a batch of the pruning pass (`max_txs` of [`prune_plan`]). The node prunes

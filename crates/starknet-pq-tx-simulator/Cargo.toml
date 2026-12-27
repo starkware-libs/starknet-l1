@@ -32,5 +32,4 @@ zeroize.workspace = true
 [dev-dependencies]
 starknet-pq-pow = { path = "../starknet-pq-pow" }
 starknet-pq-proof-verifier = { path = "../starknet-pq-proof-verifier" }
-starknet-pq-storage = { path = "../starknet-pq-storage" }
 tempfile = "3.27.0"

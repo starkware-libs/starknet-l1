@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "Starknet L1 block producer storage on disk: the peer protocol's tables in a redb or a RocksDB database"
+description = "Starknet L1 block producer storage on disk: the peer protocol's tables in a RocksDB database"
 
 [lints]
 workspace = true
@@ -13,8 +13,6 @@ workspace = true
 [dependencies]
 starknet-pq-ledger-core = { path = "../starknet-pq-ledger-core" }
 starknet-pq-p2p = { path = "../starknet-pq-p2p" }
-# A pure-Rust embedded database: one file, atomic write transactions, no native build.
-redb = { version = "4.6.0", default-features = false, features = ["std"] }
 # RocksDB, a C++ library built from source, with atomic writes over all tables: they stay fast as
 # the chain grows. The bindings to it are generated at build time by libclang.
 rocksdb = { version = "0.25.0", default-features = false, features = ["bindgen-runtime", "lz4"] }

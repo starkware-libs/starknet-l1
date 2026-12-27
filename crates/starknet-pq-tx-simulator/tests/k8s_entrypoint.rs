@@ -32,7 +32,6 @@ use starknet_pq_p2p::pruning::{PruneBatchError, PruneBatchTxs, min_prune_batch_t
 use starknet_pq_p2p::retention::Retention;
 use starknet_pq_p2p::units::ChainId;
 use starknet_pq_proof_verifier::ProofFormat;
-use starknet_pq_storage::storage_engine::StorageEngine;
 use starknet_pq_tx_simulator::simulator::SimulatorConfig;
 use starknet_pq_tx_simulator::tx_simulator::TxSimulatorConfig;
 use starknet_pq_tx_simulator::tx_simulator_cli::parse_tx_simulator_args;
@@ -477,32 +476,6 @@ fn a_pod_without_devnet_joins_the_testnet() {
     let node = parsed(&[("ROLE", "sync"), ("DEVNET", "true")]);
     assert_eq!(node.network, NetworkChoice::Devnet);
     assert_eq!(node.params, DEVNET_PARAMS);
-}
-
-#[test]
-fn every_node_s_pod_takes_the_storage_engine_and_leaves_the_default_to_the_node() {
-    for node in [
-        &[("ROLE", "producer"), ("POD_NAME", "producer-0")][..],
-        &[("ROLE", "tx-simulator")],
-        &[("ROLE", "sync")],
-        &[("ROLE", "prover"), ("PROOFS", "standard")],
-    ] {
-        for unset in [&[][..], &[("STORAGE_ENGINE", "")]] {
-            let words = command_line(&[node, unset].concat()).unwrap();
-            assert!(
-                !words.iter().any(|word| word == "--storage-engine"),
-                "{words:?}"
-            );
-        }
-        let words = command_line(&[node, &[("STORAGE_ENGINE", "redb")]].concat()).unwrap();
-        let flags = words
-            .windows(2)
-            .filter(|pair| *pair == ["--storage-engine", "redb"])
-            .count();
-        assert_eq!(flags, 1, "{words:?}");
-    }
-    let node = parsed(&[("ROLE", "sync"), ("STORAGE_ENGINE", "redb")]);
-    assert_eq!(node.storage_engine, StorageEngine::Redb);
 }
 
 #[test]

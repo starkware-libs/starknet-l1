@@ -24,11 +24,9 @@
 # SIMULATOR_ID (stable instance number), SIMULATOR_SETTINGS (live JSON settings path),
 # API_PORT (the first producer serves the JSON-RPC API on 127.0.0.1:API_PORT; unset = no API), DATA_DIR (a directory
 # where every node keeps its chain and state, in a subdirectory of its own, and continues
-# from them on the next run; unset = in memory, every run starts from genesis), STORAGE_ENGINE
-# (with DATA_DIR, the engine of the databases in it, rocksdb or redb; unset = the node's default;
-# a DATA_DIR keeps the engine it was started with). The genesis block is stamped with the time of
-# the run that starts the chain, which DATA_DIR keeps in the file genesis-timestamp for the runs
-# that continue it.
+# from them on the next run; unset = in memory, every run starts from genesis). The genesis block
+# is stamped with the time of the run that starts the chain, which DATA_DIR keeps in the file
+# genesis-timestamp for the runs that continue it.
 #
 # Written for bash 3.2, the one macOS ships: no negative array indices, and arrays that may be
 # empty are expanded as ${array[@]+"${array[@]}"}, which `set -u` allows.
@@ -57,10 +55,6 @@ if [ -n "${MIN_PRICE:-}" ]; then
 fi
 if [ -n "${MAX_PRICE:-}" ]; then
     network_args+=(--max-price "$MAX_PRICE")
-fi
-storage_args=()
-if [ -n "${STORAGE_ENGINE:-}" ]; then
-    storage_args=(--storage-engine "$STORAGE_ENGINE")
 fi
 miner_count=${MINERS:-$count}
 base_port=${BASE_PORT:-9000}
@@ -103,7 +97,7 @@ start_node() {
     local args=(run --listen "127.0.0.1:$((base_port + index))" \
         "${network_args[@]}" --run-secs "$run_secs")
     if [ -n "$data_dir" ]; then
-        args+=(--data-dir "$data_dir/producer-$index" ${storage_args[@]+"${storage_args[@]}"})
+        args+=(--data-dir "$data_dir/producer-$index")
     fi
     if [ "$index" -eq 0 ] && [ -n "${API_PORT:-}" ]; then
         args+=(--api-listen "127.0.0.1:$API_PORT")
@@ -180,7 +174,7 @@ if [ "$txs_per_block" -gt 0 ]; then
         tx_simulator_args+=(--peer "127.0.0.1:$((base_port + i))")
     done
     if [ -n "$data_dir" ]; then
-        tx_simulator_args+=(--data-dir "$data_dir/tx-simulator" ${storage_args[@]+"${storage_args[@]}"})
+        tx_simulator_args+=(--data-dir "$data_dir/tx-simulator")
     fi
     if [ "${SPLIT_ACCOUNTS:-0}" = 1 ]; then
         tx_simulator_args+=(--split-accounts)
