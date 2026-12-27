@@ -51,13 +51,13 @@ blake2 = "0.10.6"
 # The verifier crates of the public proving repo, pinned to the revision the prover workspace
 # proves with (`prover/Cargo.toml`): every crate below, there and here, must use the same `rev`.
 # They build on the stable toolchain; the prover's do not.
-circuit-common = { git = "https://github.com/starkware-libs/proving", rev = "f3ec4ff6e09bed1df5a202fdcf6f995f3b527355" }
-circuit-serialize = { git = "https://github.com/starkware-libs/proving", rev = "f3ec4ff6e09bed1df5a202fdcf6f995f3b527355" }
-circuit-verifier = { git = "https://github.com/starkware-libs/proving", rev = "f3ec4ff6e09bed1df5a202fdcf6f995f3b527355" }
-circuits = { git = "https://github.com/starkware-libs/proving", rev = "f3ec4ff6e09bed1df5a202fdcf6f995f3b527355" }
-circuits-stark-verifier = { git = "https://github.com/starkware-libs/proving", rev = "f3ec4ff6e09bed1df5a202fdcf6f995f3b527355" }
-stwo = { git = "https://github.com/starkware-libs/proving", rev = "f3ec4ff6e09bed1df5a202fdcf6f995f3b527355" }
-stwo-constraint-framework = { git = "https://github.com/starkware-libs/proving", rev = "f3ec4ff6e09bed1df5a202fdcf6f995f3b527355" }
+circuit-common = { git = "https://github.com/starkware-libs/proving", rev = "0c0df722740b8ad294c7a1652a091f1bf7378989" }
+circuit-serialize = { git = "https://github.com/starkware-libs/proving", rev = "0c0df722740b8ad294c7a1652a091f1bf7378989" }
+circuit-verifier = { git = "https://github.com/starkware-libs/proving", rev = "0c0df722740b8ad294c7a1652a091f1bf7378989" }
+circuits = { git = "https://github.com/starkware-libs/proving", rev = "0c0df722740b8ad294c7a1652a091f1bf7378989" }
+circuits-stark-verifier = { git = "https://github.com/starkware-libs/proving", rev = "0c0df722740b8ad294c7a1652a091f1bf7378989" }
+stwo = { git = "https://github.com/starkware-libs/proving", rev = "0c0df722740b8ad294c7a1652a091f1bf7378989" }
+stwo-constraint-framework = { git = "https://github.com/starkware-libs/proving", rev = "0c0df722740b8ad294c7a1652a091f1bf7378989" }
 # SLH-DSA (FIPS 205), one of the two signature schemes behind addresses and authorizations; the
 # other is this repository's own code in starknet-pq-ledger-core. Pinned exactly: 0.2 is a release
 # candidate, where the stable 0.1 pulls pre-release dependencies of its own. Keys come from seeds

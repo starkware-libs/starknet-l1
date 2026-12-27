@@ -60,14 +60,25 @@ pub(crate) fn pad_and_build_prover<Value: IValue>(
 }
 
 /// Pads `context`, whose wires all hold values, to `target_sizes` and proves it against
-/// `prover`, the prover of its circuit at those sizes.
+/// `prover`, the prover of its circuit at those sizes. The column buffers the proof gives back
+/// to the shared caches' pool are dropped once it ends, whether or not it succeeds.
 pub(crate) fn prove_padded(
     mut context: FinalizedContext<QM31>,
     target_sizes: &ComponentSizes,
     prover: &CircuitProver,
 ) -> Result<ProvenNode, ProvingError> {
     pad_to_targets(&mut context, target_sizes);
-    let circuit_proof = prover.prove_circuit(context.values())?;
+    let proving_result = prover.prove_circuit(context.values());
+    // The pool keeps every buffer a proof gives back, by its exact size, for as long as the
+    // provers live, and every circuit of the tree shares it. Leaves and folds use mostly different
+    // sizes, so a pool kept across proofs holds the scratch space of each circuit proven so far
+    // while a proof uses one: under the standard format, a leaf proven after a fold carries the
+    // fold's 9 GiB besides its own, and once a worker has proven both schemes it holds both
+    // leaves' scratch space, which a 128 GB machine does not. Cleared, the pool keeps no buffer
+    // between proofs: they go back to the allocator, which returns them to the system only if it is
+    // set to.
+    prover.caches().base_column_pool.clear();
+    let circuit_proof = proving_result?;
     // The circuit's config says which components its proof has: the SHA-256 ones only when
     // the circuit uses them.
     let (proof, public_data) =
