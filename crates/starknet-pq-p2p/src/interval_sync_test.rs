@@ -28,9 +28,10 @@ use crate::node::interval_sync::{
     INTERVAL_REPLY_TIMEOUT_SECS, IntervalState, MAX_INTERVAL_SYNCS_PER_HEAD,
 };
 use crate::node::node_test::{
-    FUNDS, NOW, TestNode, announce, backup_key_config, balance, block_on, connect_with_work,
-    deliver, deliver_listed, disconnects, extend_by, funded, messages_to, node_with,
-    node_with_a_backup_key, pool_peer, signed_by_first_key, upgraded, with_producer,
+    CountingStorage, FUNDS, NOW, TestNode, announce, backup_key_config, balance, block_on,
+    connect_with_work, deliver, deliver_listed, disconnects, extend_by, funded, messages_to,
+    node_with, node_with_a_backup_key, pool_peer, signed_by_first_key, store_proven_entry,
+    txs_reply, upgraded, with_producer,
 };
 use crate::node::{
     Action, AuxProofRefusal, DisconnectReason, ExtendProvenChainError, ProvenEndProof,
@@ -43,16 +44,17 @@ use crate::range_digests_reply::{DigestListing, RangeDigestsReply};
 use crate::release_outcome::{
     FinalRelease, ReleaseEffect, ReleaseListEntry, ReleaseOutcome, release_commitment,
 };
+use crate::rules::test_support::rules;
 use crate::storage::{
     AccountPolicyState, AccountRecord, DelayedTransfer, DelayedTransferKey, MemoryStorage,
     StateRow, StateStorage, Storage, WatcherState, WriteOp,
 };
 use crate::transaction::Transaction;
 use crate::transaction::test_support::{
-    TEST_NETWORK, address, body, key_hash, signed_by, signing_key, transaction,
+    TEST_NETWORK, address, body, forged, key_hash, signed_by, signing_key, transaction,
 };
 use crate::transfer_status::{DelayedState, DelayedStatus, TransferStatusEntry};
-use crate::tx_list_entry::TxListEntry;
+use crate::tx_list_entry::{TxListEntry, listed_tx_hashes};
 use crate::units::{ChainId, Height, PeerId};
 use crate::upgrades::Upgrade;
 use crate::upgrades::test_support::SECOND_UPGRADE;
@@ -78,7 +80,10 @@ fn syncer_meeting(lister: &TestNode) -> (TestNode, Vec<Action>) {
     meet_lister(node_with(funded(&FUNDED_ACCOUNTS)), lister)
 }
 
-fn meet_lister(mut syncer: TestNode, lister: &TestNode) -> (TestNode, Vec<Action>) {
+fn meet_lister<S: Storage>(
+    mut syncer: TestNode<S>,
+    lister: &TestNode,
+) -> (TestNode<S>, Vec<Action>) {
     syncer.set_proof_verifier(Box::new(HashingVerifier));
     let actions = connect_with_work(&mut syncer, LISTER.0, true, lister.head().total_work);
     (syncer, actions)
@@ -112,11 +117,11 @@ fn exchange(syncer: &mut TestNode, lister: &mut TestNode, first: Vec<Action>) ->
 }
 
 /// [`exchange`], with the syncing node's actions taken by `drain`.
-fn exchange_draining(
-    syncer: &mut TestNode,
+fn exchange_draining<S: Storage>(
+    syncer: &mut TestNode<S>,
     lister: &mut TestNode,
     first: Vec<Action>,
-    drain: fn(&mut TestNode) -> Vec<Action>,
+    drain: fn(&mut TestNode<S>) -> Vec<Action>,
 ) -> Exchange {
     let mut exchange = Exchange::default();
     let mut actions = first;
@@ -535,6 +540,96 @@ fn a_transaction_the_proof_does_not_cover_is_fetched_whole_and_its_signature_ver
     );
     // That one, and the two of the blocks past the proven chain.
     assert_eq!(syncer.metrics().signatures_verified, 3);
+}
+
+#[test]
+fn test_an_interval_flushes_earlier_restorations_only_when_it_completes_or_faults() {
+    for verifies in [true, false] {
+        let (mut lister, hashes, txs) = lister();
+        let [covered_tx, first_tx, last_tx, payment_a, payment_b] = txs.as_slice() else {
+            unreachable!("the lister has five transactions")
+        };
+        let records = [
+            SIGNED,
+            AuthorizationRecord::NotCovered,
+            AuthorizationRecord::NotCovered,
+        ];
+        let range_listing = listing(&hashes, &[(3, &records)], digest(&[covered_tx]));
+        assert_eq!(
+            lister.extend_proven_chain(hashes[0], &range_listing),
+            Ok(())
+        );
+        let syncer = TestNode::new(
+            funded(&FUNDED_ACCOUNTS),
+            CountingStorage::default(),
+            rules(),
+            NOW,
+        )
+        .unwrap();
+        let (mut syncer, _) = meet_lister(syncer, &lister);
+
+        // Verify the proof ahead so the last signed copy commits the interval immediately.
+        let ranges = ListedRanges::new(range_listing.ranges().to_vec()).unwrap();
+        syncer.handle_message(
+            LISTER,
+            Message::ProvenRanges(ProvenRangesReply::WithoutProof(ranges)),
+            NOW,
+        );
+        let actions = syncer.drain_actions();
+        exchange_draining(&mut syncer, &mut lister, actions, |node| {
+            let mut actions = actions_with_proofs_checked(node);
+            actions.retain(|action| {
+                !matches!(
+                    action,
+                    Action::Send {
+                        message: Message::GetListedTxs(_),
+                        ..
+                    }
+                )
+            });
+            actions
+        });
+
+        // Interleave two restorations with the two signed copies the interval still needs.
+        let payments = [payment_a, payment_b];
+        let entries = payments.map(|tx| store_proven_entry(&mut syncer.storage, tx));
+        let payment_hashes = listed_tx_hashes(&entries);
+        syncer.handle_message(LISTER, Message::TxAnnounce(payment_hashes.clone()), NOW);
+        assert_eq!(
+            sent_to_lister(&syncer.drain_actions()),
+            vec![Message::GetTxs(payment_hashes)]
+        );
+        let forged_copy = (!verifies).then(|| forged(3, last_tx.body.clone()));
+        let final_tx = forged_copy.as_ref().unwrap_or(last_tx);
+        let writes_before_reply = syncer.storage.num_writes;
+        syncer.handle_message(
+            LISTER,
+            txs_reply(&[payment_a, first_tx, payment_b, final_tx]),
+            NOW,
+        );
+        assert_eq!(
+            syncer.storage.restoration_writes,
+            vec![(writes_before_reply + 1, 2)]
+        );
+        assert_eq!(syncer.storage.num_writes, writes_before_reply + 2);
+        for (entry, tx) in entries.iter().zip(payments) {
+            assert_eq!(syncer.storage.listed_tx(entry).as_ref(), Some(tx));
+        }
+        if verifies {
+            assert_eq!(syncer.head().hash, hashes[3]);
+            assert_eq!(syncer.metrics().intervals_committed, 1);
+        } else {
+            let actions = syncer.drain_actions();
+            assert_eq!(
+                disconnects(&actions),
+                vec![(LISTER, DisconnectReason::InvalidAuthorization)]
+            );
+            assert!(matches!(
+                actions.last(),
+                Some(Action::Ban { peer: LISTER, .. })
+            ));
+        }
+    }
 }
 
 #[test]

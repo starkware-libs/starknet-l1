@@ -115,7 +115,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let tx_hash = transaction.tx_hash(self.config.chain_id);
         let outcome = match self.check_offered_tx(&transaction) {
             Err(not_admitted) => outcome_not_admitted(not_admitted),
-            Ok(()) => self.accept_verified(transaction, offer, now, None),
+            Ok(()) => {
+                let mut restorations = Vec::new();
+                let outcome = self.accept_verified(transaction, offer, now, &mut restorations);
+                self.flush_restorations(&mut restorations);
+                outcome
+            }
         };
         // A request in flight for the transaction is still needed while a pending block misses
         // a copy of it: the peer asked may hold the copy that block lists (design §4.4 step 3),
@@ -278,35 +283,32 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// Gives pending blocks the verified transaction before trying to add it to the pool.
-    /// If `restorations` is `None`, writes restored signatures immediately. Otherwise the
-    /// caller commits the batch before applying any peer penalty.
+    /// The caller commits any remaining `restorations` before returning.
     pub(super) fn accept_verified(
         &mut self,
         transaction: Transaction,
         offer: Offer,
         now: u64,
-        restorations: Option<&mut Vec<WriteOp>>,
+        restorations: &mut Vec<WriteOp>,
     ) -> SubmitOutcome {
         let entry = TxListEntry::of_transaction(&transaction, self.config.chain_id);
         let tx_hash = entry.tx_hash;
         // After a reorg a verified copy can restore its own proven entry (§8.7).
         // A reply that arrives after proof sync included it leaves the mark in place.
         if self.storage.proven_by(&entry).is_some() && !self.is_included(tx_hash) {
-            let restore = WriteOp::PutTx {
+            restorations.push(WriteOp::PutTx {
                 tx_hash,
                 transaction: transaction.clone(),
-            };
-            match restorations {
-                Some(batch) => batch.push(restore),
-                None => self.storage.write(vec![restore]),
-            }
+            });
         } else if self.pending.lists_entry(&entry) && !self.storage.has_entry(&entry) {
             // Hold a new copy for validation until its block reaches storage (§4.4 step 3).
             self.pending.hold(transaction.clone(), self.config.chain_id);
         }
         // The blocks that waited for it go first: if one of them joins the chain, the
         // transaction is included, and is neither pooled nor announced on its own.
-        self.validate_waiting_blocks(&entry, now);
+        for block_hash in self.pending.tx_arrived(&entry) {
+            self.try_validate(block_hash, now, restorations);
+        }
         if self.is_included(tx_hash) {
             return SubmitOutcome::AlreadyIncluded;
         }

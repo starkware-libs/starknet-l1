@@ -2086,7 +2086,9 @@ fn asked_on_tick(node: &mut TestNode, now: u64) -> Vec<(PeerId, BlockHash)> {
 /// The node's actions since they were last drained, with each proof it asked to have verified
 /// checked by the hashing verifier and the verdict given back at once, as a transport does
 /// later: the actions the verdicts caused follow, and no [`Action::VerifyProof`] is left.
-pub(crate) fn actions_with_proofs_checked(node: &mut TestNode) -> Vec<Action> {
+pub(in crate::node) fn actions_with_proofs_checked<S: Storage>(
+    node: &mut TestNode<S>,
+) -> Vec<Action> {
     let mut actions = Vec::new();
     let mut unchecked = node.drain_actions();
     while !unchecked.is_empty() {

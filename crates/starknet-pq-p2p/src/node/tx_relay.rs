@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::collections::hash_map::Entry;
+use std::mem::take;
 
 use crate::hash::{BlockHash, TxHash};
 use crate::message::{BodiesReply, MAX_TX_HASHES_PER_REQUEST, Message, TxsReply};
@@ -137,7 +138,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .peers
             .iter_mut()
             .filter(|(_, state)| !state.held_announces.is_empty() && !state.is_new(now, wait_secs))
-            .map(|(peer, state)| (*peer, std::mem::take(&mut state.held_announces)))
+            .map(|(peer, state)| (*peer, take(&mut state.held_announces)))
             .collect();
         due.sort_unstable_by_key(|(peer, _)| *peer);
         for (peer, tx_hashes) in due {
@@ -465,23 +466,15 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// Processes a peer's transaction reply in order and retries requests for missing copies.
     pub(super) fn on_txs(&mut self, peer: PeerId, reply: TxsReply, now: u64) {
-        // A pending block or interval sync can use a restored signature or change the head
-        // during the reply. Otherwise one durable write suffices for the reply (§8.7).
-        let mut restorations =
-            (reply.txs.len() > 1 && self.pending.is_empty() && self.interval_sync.is_none())
-                .then(Vec::new);
+        let mut restorations = Vec::new();
         let result = reply.txs.into_iter().try_for_each(|transaction| {
-            if self.on_interval_transaction(peer, &transaction, now) {
+            if self.on_interval_transaction(peer, &transaction, now, &mut restorations) {
                 return Ok(());
             }
-            self.on_tx_received(peer, transaction, now, restorations.as_mut())
+            self.on_tx_received(peer, transaction, now, &mut restorations)
         });
         // Save verified copies before a disconnect records the penalty and retries open requests.
-        if let Some(batch) = restorations
-            && !batch.is_empty()
-        {
-            self.storage.write(batch);
-        }
+        self.flush_restorations(&mut restorations);
         if let Err(reason) = result {
             self.disconnect(peer, reason, now);
             return;
@@ -513,6 +506,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.request_waiting_tx_announces(peer, now);
     }
 
+    /// Makes earlier verified signatures visible before the head can change or a peer is penalized.
+    pub(super) fn flush_restorations(&mut self, restorations: &mut Vec<WriteOp>) {
+        if !restorations.is_empty() {
+            self.storage.write(take(restorations));
+        }
+    }
+
     /// Asks the same peer for another copy needed by a pending block, or tries the next peer.
     fn on_asked_copy_not_found(&mut self, tx_hash: TxHash, now: u64) {
         let Some(request) = self.in_flight.get_mut(&tx_hash) else {
@@ -534,14 +534,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// Verifies a requested transaction and offers it to pending blocks and the pool.
-    /// With `restorations` set to `None`, writes restored signatures immediately.
     /// Returns a disconnect reason if the peer sent an invalid transaction.
     fn on_tx_received(
         &mut self,
         peer: PeerId,
         transaction: Transaction,
         now: u64,
-        restorations: Option<&mut Vec<WriteOp>>,
+        restorations: &mut Vec<WriteOp>,
     ) -> Result<(), DisconnectReason> {
         let tx_hash = transaction.tx_hash(self.config.chain_id);
         let Some(request) = self

@@ -62,7 +62,7 @@ use starknet_pq_pow::aux_pow::{
 };
 use starknet_pq_pow::compact_target::CompactTarget;
 
-pub(super) type TestNode = Node<MemoryStorage, FixedTargetRules>;
+pub(super) type TestNode<S = MemoryStorage> = Node<S, FixedTargetRules>;
 
 pub(super) const NOW: u64 = 1_700_000_000;
 /// The number the node under test sends on every connection of a test.
@@ -880,7 +880,7 @@ fn test_account_policy_state_resolves_pending_changes_and_watcher_holds_at_the_h
     assert_eq!(held.pending.unwrap().1, now - 600 + 7200);
 }
 
-fn store_proven_entry(storage: &mut impl Storage, tx: &Transaction) -> TxListEntry {
+pub(super) fn store_proven_entry(storage: &mut impl Storage, tx: &Transaction) -> TxListEntry {
     let entry = TxListEntry::of_transaction(tx, TEST_NETWORK);
     storage.write(vec![
         WriteOp::PutTx {
@@ -945,13 +945,11 @@ fn a_row_held_as_its_body_alone_is_served_as_a_body_until_a_verified_copy_replac
 }
 
 #[test]
-fn a_reply_batches_restorations_only_without_pending_blocks_or_interval_sync() {
+fn a_reply_batches_restorations_despite_unrelated_pending_blocks_or_interval_sync() {
     let first = bid(1, 2, 2);
     let second = bid(2, 1, 2);
     let pool_payment = bid(3, 1, 2);
-    for (with_pending_block, with_interval_sync, expected_writes) in
-        [(false, false, 1), (true, false, 2), (false, true, 2)]
-    {
+    for (with_pending_block, with_interval_sync) in [(false, false), (true, false), (false, true)] {
         let config = funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]);
         let mut node = Node::new(config, CountingStorage::default(), rules(), NOW).unwrap();
         let peer = pool_peer(&mut node, 1);
@@ -976,16 +974,62 @@ fn a_reply_batches_restorations_only_without_pending_blocks_or_interval_sync() {
         );
         let writes_before_reply = node.storage.num_writes;
         node.handle_message(peer, txs_reply(&txs), NOW);
-        assert_eq!(
-            node.storage.num_writes - writes_before_reply,
-            expected_writes
-        );
+        assert_eq!(node.storage.num_writes - writes_before_reply, 1);
         for (entry, tx) in entries.iter().zip([&first, &second]) {
             assert_eq!(node.storage.listed_tx(entry).as_ref(), Some(tx));
         }
         let tx_hash = pool_payment.tx_hash(TEST_NETWORK);
         assert_eq!(node.pool().transaction(tx_hash), Some(&pool_payment));
         assert!(!node.storage.has_tx(tx_hash));
+    }
+}
+
+#[test]
+fn a_reply_commits_restorations_before_validating_a_parent_and_batches_the_rest() {
+    let accounts: Vec<_> = (1..=6).map(|seed| (seed, FUNDS)).collect();
+    let mut node = Node::new(funded(&accounts), CountingStorage::default(), rules(), NOW).unwrap();
+    let peer = pool_peer(&mut node, 1);
+    let payments = payment_from_each(6);
+    let [
+        first_tx,
+        second_tx,
+        third_tx,
+        fourth_tx,
+        parent_tx,
+        child_tx,
+    ] = payments.as_slice()
+    else {
+        unreachable!("six payments")
+    };
+    let restored_txs = [first_tx, second_tx, third_tx, fourth_tx];
+    let entries = restored_txs.map(|tx| store_proven_entry(&mut node.storage, tx));
+    let parent = block_on(node.head().hash, &[parent_tx], 1);
+    let child = block_on(parent.hash(), &[child_tx], 2);
+    announce(&mut node, peer, &parent);
+    announce(&mut node, peer, &child);
+    let hashes = listed_tx_hashes(&entries);
+    node.handle_message(peer, Message::TxAnnounce(hashes.clone()), NOW);
+    assert_eq!(
+        messages_to(&node.drain_actions(), peer),
+        vec![Message::GetTxs(hashes)]
+    );
+
+    // The child gets its last transaction first, but still needs its parent.
+    let writes_before_reply = node.storage.num_writes;
+    node.handle_message(
+        peer,
+        txs_reply(&[
+            first_tx, child_tx, second_tx, parent_tx, third_tx, fourth_tx,
+        ]),
+        NOW,
+    );
+    assert_eq!(node.head().hash, child.hash());
+    assert_eq!(
+        node.storage.restoration_writes,
+        vec![(writes_before_reply + 1, 2), (node.storage.num_writes, 2)]
+    );
+    for (entry, tx) in entries.iter().zip(restored_txs) {
+        assert_eq!(node.storage.listed_tx(entry).as_ref(), Some(tx));
     }
 }
 
@@ -3636,11 +3680,13 @@ fn leaving_a_block_whose_undo_record_is_gone_panics() {
 
 /// Counts write batches and reads of transactions, accounts, policies and watcher rows.
 #[derive(Default)]
-struct CountingStorage {
+pub(super) struct CountingStorage {
     inner: MemoryStorage,
     read_only: bool,
-    num_writes: usize,
+    pub(super) num_writes: usize,
     last_score_write: Option<usize>,
+    /// Write number and batch size for each write of signatures alone.
+    pub(super) restoration_writes: Vec<(usize, usize)>,
     num_tx_reads: std::cell::Cell<usize>,
     num_watcher_reads: std::cell::Cell<usize>,
     num_account_reads: std::cell::Cell<usize>,
@@ -3681,6 +3727,9 @@ impl Storage for CountingStorage {
     fn write(&mut self, ops: Vec<WriteOp>) {
         assert!(!self.read_only, "unexpected storage write");
         self.num_writes += 1;
+        if ops.iter().all(|op| matches!(op, WriteOp::PutTx { .. })) {
+            self.restoration_writes.push((self.num_writes, ops.len()));
+        }
         if matches!(ops.as_slice(), [WriteOp::PutScore { .. }]) {
             self.last_score_write = Some(self.num_writes);
         }

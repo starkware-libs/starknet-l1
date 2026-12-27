@@ -181,27 +181,25 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             state.sync_queue.push_back(block_hash);
         }
         if missing.is_empty() && !parent_pending {
-            self.try_validate(block_hash, now);
+            self.try_validate(block_hash, now, &mut Vec::new());
         }
         BlockOutcome::Accepted
     }
 
-    /// A verified copy is now in storage or held in memory. Wake every block missing it,
-    /// including blocks queued for a later turn in a peer's sync window.
-    pub(super) fn validate_waiting_blocks(&mut self, entry: &TxListEntry, now: u64) {
-        for block_hash in self.pending.tx_arrived(entry) {
-            self.try_validate(block_hash, now);
-        }
-    }
-
     /// Step 9: stateless validation completes once nothing is missing; then E3, releasing
-    /// the children, and fork choice with state validation (step 10).
-    pub(super) fn try_validate(&mut self, block_hash: BlockHash, now: u64) {
+    /// the children parent first, and fork choice with state validation (step 10). Writes
+    /// `restorations` before validating a block that is ready.
+    pub(super) fn try_validate(
+        &mut self,
+        block_hash: BlockHash,
+        now: u64,
+        restorations: &mut Vec<WriteOp>,
+    ) {
         // A stack in place of recursion: a chain of pending blocks behind `block_hash` is as
         // long as the pending caps of every peer allow, which is deeper than a thread's stack.
         let mut released = vec![block_hash];
         while let Some(block_hash) = released.pop() {
-            if self.store_if_complete(block_hash, now) {
+            if self.store_if_complete(block_hash, now, restorations) {
                 // Reversed, so the children are taken in the order `take_children` gives.
                 released.extend(self.pending.take_children(block_hash).into_iter().rev());
             }
@@ -210,7 +208,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// [`Self::try_validate`] for one block, without its children. `true` if the block was
     /// stored, which releases them.
-    fn store_if_complete(&mut self, block_hash: BlockHash, now: u64) -> bool {
+    fn store_if_complete(
+        &mut self,
+        block_hash: BlockHash,
+        now: u64,
+        restorations: &mut Vec<WriteOp>,
+    ) -> bool {
         let Some(pending) = self.pending.get(block_hash) else {
             return false;
         };
@@ -223,9 +226,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let header = pending.header;
         let height = pending.height;
         let tx_list = pending.tx_list.clone();
-        let valid = parent.status != BlockStatus::StateInvalid
-            && self.check_block_rules(&header, &tx_list).is_ok();
-        if !valid {
+        let parent_status = parent.status;
+        // Storing the block can switch chains and read back previously restored copies.
+        self.flush_restorations(restorations);
+        if parent_status == BlockStatus::StateInvalid
+            || self.check_block_rules(&header, &tx_list).is_err()
+        {
             self.drop_pending_subtree(block_hash, true, now);
             return false;
         }

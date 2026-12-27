@@ -842,7 +842,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         };
         let result = self.take_interval_tx_hashes(&mut sync, reply, now);
         // With every transaction already held there is nothing to wait for.
-        self.finish_or_continue(sync, result, now);
+        self.finish_or_continue(sync, result, now, &mut Vec::new());
         true
     }
 
@@ -988,49 +988,42 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             return;
         }
         self.ask_interval_transactions(&mut sync, now);
-        self.finish_or_continue(sync, Ok(()), now);
+        self.finish_or_continue(sync, Ok(()), now, &mut Vec::new());
     }
 
     /// A transaction of a `Txs` reply from `peer`, if the interval's sync waits for it:
     /// `true` if it was the sync's. The sync waits for the copy signed by the keys its block's
     /// entry names; a copy of other keys is not its own, and is handled as any copy a peer
     /// sends. Its signature is verified as that of any transaction a peer sends (design §4.4):
-    /// an invalid one bans the peer.
-    pub(crate) fn on_interval_transaction(
+    /// an invalid one bans the peer. Writes `restorations` before the interval completes or
+    /// the peer is penalized.
+    pub(super) fn on_interval_transaction(
         &mut self,
         peer: PeerId,
         transaction: &Transaction,
         now: u64,
+        restorations: &mut Vec<WriteOp>,
     ) -> bool {
         let entry = TxListEntry::of_transaction(transaction, self.config.chain_id);
-        if !self.interval_sync.as_ref().is_some_and(|sync| {
+        let Some(mut sync) = self.interval_sync.take_if(|sync| {
             sync.peer == peer
                 && sync.stage == Stage::Transactions
                 && sync.transactions_awaited.contains(&entry)
-        }) {
+        }) else {
             return false;
-        }
-        if self.check_includable(&transaction.body).is_err() {
-            // An honest node never sends such a transaction (design §4.8).
-            self.end_interval_sync(
-                peer,
-                IntervalEnd::Fault(DisconnectReason::NeverIncludableTx),
-                now,
-            );
-            return true;
-        }
-        if !self.authorization_verifies(transaction) {
+        };
+        let result = if self.check_includable(&transaction.body).is_err() {
+            Err(IntervalEnd::Fault(DisconnectReason::NeverIncludableTx))
+        } else if !self.authorization_verifies(transaction) {
             self.metrics.invalid_signatures += 1;
-            self.end_interval_sync(peer, IntervalEnd::InvalidAuthorization, now);
-            return true;
-        }
-        let mut sync = self
-            .take_interval_sync(peer, Stage::Transactions)
-            .expect("checked above");
-        sync.transactions_awaited.remove(&entry);
-        sync.transactions.insert(entry, transaction.clone());
-        self.ask_interval_transactions(&mut sync, now);
-        self.finish_or_continue(sync, Ok(()), now);
+            Err(IntervalEnd::InvalidAuthorization)
+        } else {
+            sync.transactions_awaited.remove(&entry);
+            sync.transactions.insert(entry, transaction.clone());
+            self.ask_interval_transactions(&mut sync, now);
+            Ok(())
+        };
+        self.finish_or_continue(sync, result, now, restorations);
         true
     }
 
@@ -1052,19 +1045,25 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    /// Completes the interval if every transaction of it is held
-    /// ([`Self::complete_interval`]), and otherwise puts the sync back or ends it.
+    /// Keeps an incomplete interval in flight, or saves earlier signatures before completing
+    /// the interval or penalizing the peer.
     fn finish_or_continue(
         &mut self,
         sync: IntervalSync,
         result: Result<(), IntervalEnd>,
         now: u64,
+        restorations: &mut Vec<WriteOp>,
     ) {
-        if result.is_err() || sync.stage != Stage::Transactions || !sync.holds_every_transaction() {
-            self.continue_interval(sync, result, now);
+        if result.is_ok() && (sync.stage != Stage::Transactions || !sync.holds_every_transaction())
+        {
+            self.interval_sync = Some(sync);
             return;
         }
-        self.complete_interval(sync, now);
+        self.flush_restorations(restorations);
+        match result {
+            Ok(()) => self.complete_interval(sync, now),
+            Err(end) => self.end_interval_sync(sync.peer, end, now),
+        }
     }
 
     /// Design §8.5 steps 4 to 6, for an interval whose blocks and transactions are all held:
