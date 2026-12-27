@@ -18,17 +18,24 @@ use starknet_pq_devnet::chain_params::{
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_devnet::testnet_preset::NetworkChoice;
+use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::pruning::PruneBatchTxs;
 use starknet_pq_p2p::retention::Retention;
+use starknet_pq_p2p::storage::ChainHead;
 use starknet_pq_p2p::units::{ChainId, Height};
 use starknet_pq_tx_simulator::simulator::SimulatorConfig;
 use starknet_pq_tx_simulator::tx_simulator::{self, TxSimulatorConfig};
 
 /// Expected hashes per block; see `three_producers.rs`.
 const TEST_DIFFICULTY: u64 = 100_000;
-/// Blocks on the chain before the checks. The chance that one producer's candidates were drawn
-/// for all of them is about `3 · 3^-12`.
+/// Blocks on the chain, at the least, before the checks.
 const TARGET_HEIGHT: Height = Height(12);
+/// Miners with a block on the chain, at the least, before the checks. A height alone does not
+/// give it: blocks come faster than a miner polls for work, and the miner of a block asks for
+/// work at once, so it makes the next block too in about 2 cases of 3, and all of
+/// [`TARGET_HEIGHT`] blocks in about 1 run of 100. The test waits for the second miner instead,
+/// which fails only if one miner makes every block of [`WAIT`], hundreds of them.
+const MIN_MINERS_WITH_BLOCKS: usize = 2;
 const WAIT: Duration = Duration::from_secs(120);
 /// The reward addresses the miners name, one per producer: none is a producer's own.
 const MINER_IDS: [u64; 3] = [71, 72, 73];
@@ -94,12 +101,64 @@ where
     }
 }
 
-async fn all_heads_agree_at(nodes: &[&DevnetProducer], height: Height) -> bool {
+/// The head all of `nodes` are on, at [`TARGET_HEIGHT`] or above; `None` while they differ or are
+/// below it.
+///
+/// With every producer among `nodes`, no later block takes the returned one off the chain: a head
+/// gives way only to more work and a producer takes proofs only for blocks on its head, so
+/// nothing is mined on a competitor of the returned block.
+async fn common_head_at_target(nodes: &[&DevnetProducer]) -> Option<ChainHead> {
     let mut heads = Vec::with_capacity(nodes.len());
     for node in nodes {
         heads.push(node.handle().head().await.unwrap());
     }
-    heads.iter().all(|head| head.hash == heads[0].hash) && heads[0].height >= height
+    let head = heads[0];
+    (head.height >= TARGET_HEIGHT && heads.iter().all(|other| other.hash == head.hash))
+        .then_some(head)
+}
+
+/// How many blocks each miner has on the chain from `head_hash` down to genesis, in the order of
+/// [`MINER_IDS`]. Checks that every one of these blocks pays a miner and carries an AuxPoW that
+/// holds the work of its target.
+async fn num_blocks_by_miner(producer: &DevnetProducer, head_hash: BlockHash) -> [u64; 3] {
+    let miner_addresses = MINER_IDS.map(reward_address);
+    let mut num_blocks_of = [0; 3];
+    let mut block_hash = head_hash;
+    loop {
+        let stored = producer
+            .handle()
+            .header(block_hash)
+            .await
+            .unwrap()
+            .expect("a block of the chain is stored");
+        let aux_pow = producer.handle().aux_pow(block_hash).await.unwrap();
+        if stored.height == Height::GENESIS {
+            assert_eq!(aux_pow, None, "genesis has no AuxPoW");
+            return num_blocks_of;
+        }
+        let aux_pow = aux_pow.expect("every block but genesis has an AuxPoW");
+        assert_eq!(
+            aux_pow.check(
+                &block_hash,
+                AUX_POW_CHAIN_ID,
+                stored.header.difficulty_target
+            ),
+            Ok(())
+        );
+        let miner_index = miner_addresses
+            .iter()
+            .position(|address| *address == stored.header.reward_address)
+            .expect("every block pays the address a miner named");
+        num_blocks_of[miner_index] += 1;
+        block_hash = stored.header.parent_hash;
+    }
+}
+
+fn num_miners_with_blocks(num_blocks_of: &[u64; 3]) -> usize {
+    num_blocks_of
+        .iter()
+        .filter(|num_blocks| **num_blocks > 0)
+        .count()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -145,9 +204,16 @@ async fn producers_make_blocks_only_with_miners_which_are_paid_for_them() {
         miners.push(miner);
     }
     let nodes = [&producer_0, &producer_1, &producer_2, &tx_simulator.node];
-    wait_for("every node on one head at the target height", || {
-        all_heads_agree_at(&nodes, TARGET_HEIGHT)
-    })
+    wait_for(
+        "every node on one head at the target height, on blocks of two miners",
+        || async {
+            let Some(head) = common_head_at_target(&nodes).await else {
+                return false;
+            };
+            let num_blocks_of = num_blocks_by_miner(&producer_0, head.hash).await;
+            num_miners_with_blocks(&num_blocks_of) >= MIN_MINERS_WITH_BLOCKS
+        },
+    )
     .await;
 
     // A miner counts a proof once the producer's answer reaches it, after the block is stored.
@@ -171,52 +237,23 @@ async fn producers_make_blocks_only_with_miners_which_are_paid_for_them() {
         miner.shutdown().await;
     }
     assert!(proofs_accepted >= TARGET_HEIGHT.0, "{proofs_accepted}");
-    wait_for("every node on one head once the miners stopped", || {
-        all_heads_agree_at(&nodes, TARGET_HEIGHT)
+    wait_for("every node on one head once the miners stopped", || async {
+        common_head_at_target(&nodes).await.is_some()
     })
     .await;
 
     // The chain, from the first producer's head down to genesis.
-    let miner_addresses = MINER_IDS.map(reward_address);
-    let mut num_blocks_of = [0u64; 3];
-    let mut block_hash = producer_0.handle().head().await.unwrap().hash;
-    loop {
-        let stored = producer_0
-            .handle()
-            .header(block_hash)
-            .await
-            .unwrap()
-            .expect("a block of the chain is stored");
-        let aux_pow = producer_0.handle().aux_pow(block_hash).await.unwrap();
-        if stored.height == Height::GENESIS {
-            assert_eq!(aux_pow, None, "genesis has no AuxPoW");
-            break;
-        }
-        let aux_pow = aux_pow.expect("every block but genesis has an AuxPoW");
-        assert_eq!(
-            aux_pow.check(
-                &block_hash,
-                AUX_POW_CHAIN_ID,
-                stored.header.difficulty_target
-            ),
-            Ok(())
-        );
-        let miner_index = miner_addresses
-            .iter()
-            .position(|address| *address == stored.header.reward_address)
-            .expect("every block pays the address a miner named");
-        num_blocks_of[miner_index] += 1;
-        block_hash = stored.header.parent_hash;
-    }
+    let head = producer_0.handle().head().await.unwrap();
+    let num_blocks_of = num_blocks_by_miner(&producer_0, head.hash).await;
     assert!(num_blocks_of.iter().sum::<u64>() >= TARGET_HEIGHT.0);
     assert!(
-        num_blocks_of.iter().filter(|blocks| **blocks > 0).count() >= 2,
+        num_miners_with_blocks(&num_blocks_of) >= MIN_MINERS_WITH_BLOCKS,
         "the blocks are one miner's: {num_blocks_of:?}"
     );
 
     // Each miner was paid the reward of its blocks, and the heads of the transaction simulator's
     // payments in them on top; the producers, whose candidates these were, nothing.
-    for (address, num_blocks) in miner_addresses.into_iter().zip(num_blocks_of) {
+    for (address, num_blocks) in MINER_IDS.map(reward_address).into_iter().zip(num_blocks_of) {
         let record = producer_0.handle().account(address).await.unwrap();
         assert!(*record.balance >= *BLOCK_REWARD * u128::from(num_blocks));
         assert_eq!(*record.balance == 0, num_blocks == 0);

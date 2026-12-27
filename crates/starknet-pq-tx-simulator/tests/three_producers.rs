@@ -23,15 +23,22 @@ use starknet_pq_p2p::pruning::PruneBatchTxs;
 use starknet_pq_p2p::retention::Retention;
 use starknet_pq_p2p::storage::{AccountRecord, ChainHead};
 use starknet_pq_p2p::units::{ChainId, Height};
+use starknet_pq_producer::chain_watch::ChainWatch;
 use starknet_pq_tx_simulator::simulator::SimulatorConfig;
 use starknet_pq_tx_simulator::tx_simulator::{self, TxSimulatorConfig};
 
 /// Expected hashes per block. Tests run unoptimized but for the hash itself, so the miner's
 /// one thread finds a block within a few hundred milliseconds.
 const TEST_DIFFICULTY: u64 = 100_000;
-/// Blocks every producer must see on the main chain before the checks. The chance that one
-/// producer mined all of them is about `3 · 3^-20`.
+/// Blocks every producer must see on the main chain, at the least, before the checks.
 const TARGET_HEIGHT: Height = Height(20);
+/// Producers with a block on the main chain, at the least, before the checks. A height alone does
+/// not give it: blocks come faster than a miner polls for work, and the miner of a block asks for
+/// work at once, so it makes the next block too in about 2 cases of 3, and all of
+/// [`TARGET_HEIGHT`] blocks in about 1 run of 1,000. The test waits for the second producer
+/// instead, which fails only if one producer's miner makes every block of [`WAIT`], hundreds of
+/// them.
+const MIN_PRODUCERS_WITH_BLOCKS: usize = 2;
 const WAIT: Duration = Duration::from_secs(120);
 
 const PARAMS: ChainParams = ChainParams {
@@ -133,6 +140,18 @@ async fn all_heads_agree_at(producers: &[DevnetProducer], height: Height) -> boo
     heads.iter().all(|head| head.hash == heads[0].hash) && heads[0].height >= height
 }
 
+/// How many blocks of `chain` pay each producer, in the order of their IDs, 1 to 3.
+fn num_blocks_by_producer(chain: &ChainWatch) -> [u64; 3] {
+    [1, 2, 3].map(|producer_id| chain.blocks_by(reward_address(producer_id)))
+}
+
+fn num_producers_with_blocks(chain: &ChainWatch) -> usize {
+    num_blocks_by_producer(chain)
+        .into_iter()
+        .filter(|num_blocks| *num_blocks > 0)
+        .count()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn three_producers_converge_on_one_chain_and_one_state() {
     let devnet_accounts = FundedAccounts::new(&PARAMS);
@@ -204,30 +223,39 @@ async fn three_producers_converge_on_one_chain_and_one_state() {
     .await;
 
     // The waits above read each node's head. The chain watch follows the head in a task of its
-    // own, so it reaches a height some time after the node does: wait for it as well.
-    wait_for("every chain watch at the target height", || async {
-        let mut all = true;
-        for producer in &producers {
-            all &= producer.chain_watch().await.height() >= TARGET_HEIGHT;
-        }
-        all
-    })
+    // own, so it reaches a height some time after the node does: wait for it as well. The miners
+    // go on, but once every producer has been on one head, no later block takes it off the chain:
+    // a head gives way only to more work, and a producer takes proofs only for blocks on its head.
+    wait_for(
+        "every chain watch on one head at the target height, on blocks of two producers",
+        || async {
+            let mut watched_heads = Vec::with_capacity(producers.len());
+            for producer in &producers {
+                let chain = producer.chain_watch().await;
+                if chain.height() < TARGET_HEIGHT
+                    || num_producers_with_blocks(&chain) < MIN_PRODUCERS_WITH_BLOCKS
+                {
+                    return false;
+                }
+                watched_heads.push(chain.head().hash);
+            }
+            watched_heads.iter().all(|hash| *hash == watched_heads[0])
+        },
+    )
     .await;
     for producer in &producers {
         let chain = producer.chain_watch().await;
         let height = chain.height();
         assert!(height >= TARGET_HEIGHT, "height {height}");
         // Every block came from one of the three producers, and not all from one.
-        let per_producer: Vec<u64> = (1..=3)
-            .map(|producer_id| chain.blocks_by(reward_address(producer_id)))
-            .collect();
+        let per_producer = num_blocks_by_producer(&chain);
         assert_eq!(
             per_producer.iter().sum::<u64>(),
             height.0,
             "{per_producer:?}"
         );
         assert!(
-            per_producer.iter().filter(|&&blocks| blocks > 0).count() >= 2,
+            num_producers_with_blocks(&chain) >= MIN_PRODUCERS_WITH_BLOCKS,
             "{per_producer:?}"
         );
     }
