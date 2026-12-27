@@ -272,7 +272,7 @@ through them (`Executor::apply_block`, item 34):
     then a one-byte count and up to 16 entries of 48 bytes each.
     The delayed row uses the same count. General lists and byte strings
     retain four-byte lengths. The largest body is a full proposal with metadata
-    (1,182 bytes). `Transaction::MAX_ENCODED_BYTES` adds two one-byte counts
+    (1,183 bytes). `Transaction::MAX_ENCODED_BYTES` adds two one-byte counts
     and up to twelve sender and six guardian authorizations at the largest
     supported size. A test checks that the resulting maximum fits in 1 MiB.
     The current schemes fit the separate default 1 MiB HTTP request limit
@@ -870,8 +870,9 @@ validation, execution) is section 4.
   authorization list. The two one-byte counts have the same bounds as in `tx_entry`. Each entry holds
   the scheme tag, the full public key and a signature over `tx_hash`. The keys in these two lists,
   in the same order, must match the block's `tx_entry`.
-- The body encodes the version, sender, nonce, `price`, action and optional metadata
-  (item 36), in that order. A transfer (tag 0) carries a one-byte triplet index, a little-endian
+- The body encodes the version, flags, sender, nonce, `price`, action and optional metadata
+  (item 36), in that order. The flags byte must be zero.
+  A transfer (tag 0) carries a one-byte triplet index, a little-endian
   `u16` `token_id` and the counted payments. Only token ID 0 (STRK) decodes.
   A policy change (tag 1) carries a one-byte triplet index and a complete proposed policy.
   The index selects a row of the corresponding list in the sender's policy in force. That row
@@ -3522,7 +3523,7 @@ holds the proof the prover last read from its node, and those it made since.
 ### 8.7 What a node keeps and serves
 
 - One chain proof, about 1.2 MB, and a row a range, in place of about 7.9 KB a covered signature.
-  A transfer to one recipient without metadata has a 112-byte body.
+  A transfer to one recipient without metadata has a 113-byte body.
 - It serves the bodies it keeps, and the ranges and digests up to the end of the chain proof it holds, with
   that proof, within the caps of a reply (8.5). It lists no range past that end, and nothing without a chain
   proof (8.6). A node that prunes bodies has no verifier (5.6), so it holds none. A chain of more ranges than

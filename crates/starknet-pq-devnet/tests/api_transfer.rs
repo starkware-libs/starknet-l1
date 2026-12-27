@@ -1156,23 +1156,29 @@ async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
         ..transfer_body(&devnet_accounts, 0, recipient_address, AMOUNT)
     };
     let body_length = body.encoded_len();
-    assert_eq!(body_length, 144);
+    assert_eq!(body_length, 145);
     let sent = signed(&devnet_accounts, body);
     let sent_hash = to_prefixed_hex(sent.tx_hash(PARAMS.chain_id).as_bytes());
 
-    // Both fields must be rejected during decoding, before signature verification.
-    let token_at = 1 + 32 + 8 + 16 + 1 + 1;
-    let length_at = body_length - metadata_bytes.len() - 2;
-    for (offset, expected, invalid) in [(token_at, 0_u16, 1_u16), (length_at, 32, 33)] {
-        let mut malformed = sent.encode();
-        let field = &mut malformed[offset..offset + 2];
-        assert_eq!(field, expected.to_le_bytes());
-        field.copy_from_slice(&invalid.to_le_bytes());
+    // Reject malformed fields during decoding, before signature verification.
+    let token_at = 1 + 1 + 32 + 8 + 16 + 1 + 1;
+    let metadata_length_at = body_length - metadata_bytes.len() - 2;
+    for (offset, expected_bytes, bad_byte) in [
+        (1, &[0][..], 1),
+        (token_at, &[0, 0], 1),
+        (metadata_length_at, &[32, 0], 33),
+    ] {
+        let mut malformed_tx = sent.encode();
+        assert_eq!(
+            &malformed_tx[offset..offset + expected_bytes.len()],
+            expected_bytes
+        );
+        malformed_tx[offset] = bad_byte;
         assert_eq!(
             error(
                 api,
                 "spq_submitTransaction",
-                json!({"transaction": to_prefixed_hex(&malformed)}),
+                json!({"transaction": to_prefixed_hex(&malformed_tx)}),
             )
             .await,
             (1, "MALFORMED_TRANSACTION".to_string(), Value::Null)
@@ -1217,11 +1223,11 @@ async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
         })
     );
     // The block holds this transaction alone.
-    // One SHA2-128s signer, the 144-byte body and both list counts, the sender update
+    // One SHA2-128s signer, the 145-byte body and both list counts, the sender update
     // and policy read (1,500), the recipient credit (1,000) and one new account.
     assert_eq!(
         block["gas_used"],
-        json!((66_240 + 146 * 16 + 1_500 + 1_000 + 1_000_000).to_string())
+        json!((66_240 + 147 * 16 + 1_500 + 1_000 + 1_000_000).to_string())
     );
 
     api_server.stop().await;

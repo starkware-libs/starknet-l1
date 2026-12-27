@@ -50,6 +50,7 @@ fn draft_bytes(request: &ActionRequest) -> Result<Vec<u8>, ActionError> {
         return Err(ActionError::NotInvalidPolicy);
     }
     let mut out = TransactionVersion::V1.encode();
+    out.push(0); // Reserved flags.
     parse_address(sender)
         .map_err(ActionError::Sender)?
         .encode_to(&mut out);

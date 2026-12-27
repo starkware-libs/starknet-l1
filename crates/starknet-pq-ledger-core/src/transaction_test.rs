@@ -93,7 +93,7 @@ fn test_transfer_id_binds_the_network_and_triplet_but_the_body_omits_the_network
         PolicyAction::Transfer(index)
     );
     let bytes = payment.encode();
-    let mut expected_bytes = vec![1];
+    let mut expected_bytes = vec![1, 0]; // Version and reserved flags.
     expected_bytes.extend([0x11; 32]);
     expected_bytes.extend(7_u64.to_le_bytes());
     expected_bytes.extend(5_u128.to_le_bytes());
@@ -105,7 +105,7 @@ fn test_transfer_id_binds_the_network_and_triplet_but_the_body_omits_the_network
     let id = payment.tx_hash(ChainId::from_static("DEV_42"));
     assert_eq!(
         id.0.to_string(),
-        "cbec2c4380e2bf246af86e56a9a3ac85e724d6f47822d8e1b69a92b0a7cd6d48"
+        "efefe3df3998667e4844c9ba9c8e7df463ae2eb96ddd5ed06b21a8704c93a945"
     );
     let other_triplet = body(Action::Transfer {
         triplet_index: TripletIndex::new(1).unwrap(),
@@ -117,7 +117,7 @@ fn test_transfer_id_binds_the_network_and_triplet_but_the_body_omits_the_network
             .tx_hash(ChainId::from_static("DEV_42"))
             .0
             .to_string(),
-        "67f1bf469bd3720b4c323eb40b73d5d40f64c0539d69a7858aff2b78d6656406"
+        "481f46379cd19e71bb33d0746a3dcee46b2d935338f6a095ec0af6cea83187f1"
     );
 
     let signature = SigningKey::slh_blake2s_128f(&[1; 48]).authorize_tx(&id);
@@ -293,8 +293,8 @@ fn test_largest_policy_change_with_two_full_signature_lists() {
     );
     assert_eq!(change.check(), Ok(()));
     let bytes = change.encode();
-    assert_eq!(bytes.len(), 1182);
-    assert_eq!(&bytes[57..59], &[1, 5]);
+    assert_eq!(bytes.len(), 1183);
+    assert_eq!(&bytes[58..60], &[1, 5]);
 
     // Fill both roles with maximum-width entries for a codec test, without signing.
     let signature = Signature::new(scheme, &vec![0; scheme.signature_bytes()]).unwrap();
@@ -542,6 +542,7 @@ fn test_the_undecodable_encodings_of_the_vectors_do_not_decode() {
     let unexpected_end = |needed, remaining| DecodeError::UnexpectedEnd { needed, remaining };
     let index_over_limit = invalid("TripletIndex", "index exceeds the triplet list limit");
     let unknown_token = invalid("TokenId", "only STRK is supported");
+    let reserved_flags = invalid("TxBody.flags", "all flag bits are reserved");
     let invalid_metadata = invalid("TxBody.metadata", "length must be 0 or 32 bytes");
     let role_threshold = invalid(
         "AccountPolicy",
@@ -558,6 +559,9 @@ fn test_the_undecodable_encodings_of_the_vectors_do_not_decode() {
     let expected_errors = [
         ("unknown_version_0", unknown_tag("TransactionVersion", 0)),
         ("unknown_version_2", unknown_tag("TransactionVersion", 2)),
+        ("missing_flags", unexpected_end(1, 0)),
+        ("reserved_flags", reserved_flags.clone()),
+        ("reserved_high_flag", reserved_flags),
         ("unknown_action", unknown_tag("Action", 3)),
         ("transfer_triplet_index_6", index_over_limit.clone()),
         ("change_policy_triplet_index_6", index_over_limit),

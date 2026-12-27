@@ -273,6 +273,7 @@ items 5, 6 and 8 are new.
    | Field | Value | Fixed by |
    |---|---|---|
    | `version` | 1 | The protocol |
+   | Flags | 0 | The protocol |
    | `sender` | The SNBL1's address | The SNBL2's config |
    | `nonce` | The burn's `snbl1_nonce` | The SNBL2's counter (item 3) |
    | `price` | The burn's | The SNBL2's config, when it takes the burn (item 4) |

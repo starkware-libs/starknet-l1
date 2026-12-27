@@ -156,7 +156,7 @@ fn test_a_payment_carries_the_metadata_it_names_and_none_otherwise() {
     // No metadata unless the payment names some.
     let without = wallet.send(0, payment(100), 1_000).unwrap();
     assert_eq!(body_of(&without).metadata, None);
-    assert_eq!(body_of(&without).encoded_len(), 112);
+    assert_eq!(body_of(&without).encoded_len(), 113);
     // The metadata the payment names is in the body the key signs, as it is.
     let metadata = Metadata(core::array::from_fn(|index| {
         0x40 + u8::try_from(index).unwrap()
@@ -172,7 +172,7 @@ fn test_a_payment_carries_the_metadata_it_names_and_none_otherwise() {
         )
         .unwrap();
     assert_eq!(body_of(&with).metadata, Some(metadata));
-    assert_eq!(body_of(&with).encoded_len(), 144);
+    assert_eq!(body_of(&with).encoded_len(), 145);
     assert_roles(&with, Some(2), None);
     // 32 zero bytes are metadata like any other, not none.
     let zeros = wallet
@@ -189,7 +189,7 @@ fn test_a_payment_carries_the_metadata_it_names_and_none_otherwise() {
         body_of(&zeros).metadata,
         Some(Metadata([0; METADATA_BYTES]))
     );
-    assert_eq!(body_of(&zeros).encoded_len(), 144);
+    assert_eq!(body_of(&zeros).encoded_len(), 145);
 }
 
 #[test]

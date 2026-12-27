@@ -94,8 +94,8 @@ fn test_the_max_cost_of_an_action_is_its_transfers_and_its_gas_at_its_price() {
     );
     let gas = upper_bound_with_signers(&two, &RoleLists::from_single_signers(Some(key(1)), None));
     // Both recipients absent, a delayed request and twelve distinct watchers.
-    assert_eq!(gas, GasAmount(2_230_332));
-    assert_eq!(action_max_cost(&two, gas), Some(Amount(3 + 2_230_332 * 5)));
+    assert_eq!(gas, GasAmount(2_230_348));
+    assert_eq!(action_max_cost(&two, gas), Some(Amount(3 + 2_230_348 * 5)));
     // A change and an alert move nothing: the gas at the price.
     let change = tx_body(Action::ChangePolicy {
         triplet_index: first(),

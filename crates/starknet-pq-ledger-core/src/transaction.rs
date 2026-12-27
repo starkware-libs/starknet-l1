@@ -121,18 +121,15 @@ impl Serialize for TokenId {
     }
 }
 
+const TX_FLAGS: u8 = 0;
+// Version, reserved flags, sender, nonce and price.
+const TX_PREFIX_BYTES: usize = 1 + 1 + DIGEST_BYTES + NONCE_BYTES + GAS_PRICE_BYTES;
 const TOKEN_ID_BYTES: usize = size_of::<u16>();
 const METADATA_LENGTH_BYTES: usize = size_of::<u16>();
 
 /// Maximum encoded transaction body. A full policy is larger than sixteen payments.
-pub const MAX_TX_BODY_BYTES: usize = 1
-    + DIGEST_BYTES
-    + NONCE_BYTES
-    + GAS_PRICE_BYTES
-    + 2
-    + AccountPolicy::MAX_ENCODED_BYTES
-    + METADATA_LENGTH_BYTES
-    + METADATA_BYTES;
+pub const MAX_TX_BODY_BYTES: usize =
+    TX_PREFIX_BYTES + 2 + AccountPolicy::MAX_ENCODED_BYTES + METADATA_LENGTH_BYTES + METADATA_BYTES;
 
 /// The operation requested by a transaction. Transfers and policy changes select a policy row.
 ///
@@ -278,9 +275,7 @@ impl TxBody {
             } => 1 + policy.encoded_len(),
             Action::Alert { level: _ } => 1,
         };
-        1 + DIGEST_BYTES
-            + NONCE_BYTES
-            + GAS_PRICE_BYTES
+        TX_PREFIX_BYTES
             + 1
             + action_bytes
             + METADATA_LENGTH_BYTES
@@ -358,6 +353,7 @@ impl Encode for TxBody {
             metadata,
         } = self;
         version.encode_to(out);
+        out.push(TX_FLAGS);
         sender.encode_to(out);
         nonce.encode_to(out);
         price.encode_to(out);
@@ -375,8 +371,15 @@ impl Encode for TxBody {
 
 impl Decode for TxBody {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let version = TransactionVersion::decode_from(reader)?;
+        if reader.read_u8()? != TX_FLAGS {
+            return Err(DecodeError::Invalid {
+                type_name: "TxBody.flags",
+                reason: "all flag bits are reserved",
+            });
+        }
         Ok(Self {
-            version: TransactionVersion::decode_from(reader)?,
+            version,
             sender: Address::decode_from(reader)?,
             nonce: Nonce::decode_from(reader)?,
             price: GasPrice::decode_from(reader)?,

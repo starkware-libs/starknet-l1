@@ -11,7 +11,7 @@ pub const MAX_TXS_PER_BLOCK: usize = 4_096;
 /// Upper bound on [`crate::inclusion_gas::calculate`] for every transaction.
 /// A delayed transfer reaches it with metadata, eighteen SHA2-128f signers,
 /// eighteen distinct watchers and sixteen new recipients.
-pub const MAX_TX_GAS: GasAmount = GasAmount(19_768_528);
+pub const MAX_TX_GAS: GasAmount = GasAmount(19_768_544);
 const _: () = assert!(
     MAX_TX_GAS.0 <= BLOCK_GAS_LIMIT.0,
     "a maximal transaction of the account design fits a block"

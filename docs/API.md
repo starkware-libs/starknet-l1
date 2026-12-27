@@ -134,6 +134,9 @@ in hex, including both authorization lists. The signing hash covers the ASCII ch
 padded on the right with zeros to 32 bytes, followed by the encoded body under `SNPQ/TX/v0`. The same hash identifies
 the transaction across different authorizations.
 
+The byte after the transaction version holds reserved flags and must be zero.
+The signing hash covers this byte. Decoded JSON omits it.
+
 Every transaction body ends with a little-endian two-byte metadata length, either
 0 or 32, followed by that many bytes. A transfer encodes one little-endian two-byte
 `token_id` after the triplet index and before the recipient count. Only 0 (STRK) is valid.

@@ -364,7 +364,7 @@ const standard = await sendAction("three keys pay two recipients", own, {
   signingMode: "owner", action: { kind: "transfers", tripletIndex: 0, transfers },
 }, { policy: follower, numWatchers: 1, balance: changed.after.balance }, owners);
 if (own.scheme === "SLH-BLAKE2s-128s") {
-  check(standard.preview.gas === 178_812, "unexpected standard payment gas");
+  check(standard.preview.gas === 178_828, "unexpected standard payment gas");
 }
 console.log(`ok  three keys, two recipients and one watchtower: gas ${standard.preview.gas}`);
 

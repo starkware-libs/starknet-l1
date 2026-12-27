@@ -12,7 +12,8 @@
 //!    before reading or allocating items.
 //! 5. Structs are their fields in declaration order, with no padding. An optional field is one
 //!    byte, 0 for none or 1 for some, then the value when there is one; any other byte is
-//!    rejected. Transaction metadata instead carries a two-byte length, zero for none.
+//!    rejected. A transaction body includes a zero flags byte after its version.
+//!    Transaction metadata carries a two-byte length, zero for none.
 //! 6. A decoder must consume its whole input; trailing bytes are an error.
 //!
 //! These rules, each type's field order and caps, and the ledger's `domain_tags` define

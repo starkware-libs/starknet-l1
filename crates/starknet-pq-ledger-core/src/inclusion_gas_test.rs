@@ -55,10 +55,10 @@ fn blake_signers(num_owners: u8, num_guardians: u8) -> RoleLists<PublicKey> {
 fn test_standard_payment_charges_for_missing_accounts_even_when_delayed() {
     let body = payment(2);
     let signers = blake_signers(3, 0);
-    assert_eq!(body.encoded_len(), 160);
+    assert_eq!(body.encoded_len(), 161);
     assert_eq!(
         upper_bound_with_signers(&body, &signers),
-        GasAmount(2_342_812)
+        GasAmount(2_342_828)
     );
     let worst = InclusionGasContext {
         num_watchers: 12,
@@ -71,11 +71,11 @@ fn test_standard_payment_charges_for_missing_accounts_even_when_delayed() {
         Ok(upper_bound_with_signers(&body, &signers))
     );
     for (num_new_recipients, delayed, gas) in [
-        (0, false, 178_812),
-        (1, false, 1_178_812),
-        (0, true, 298_812),
-        (1, true, 1_298_812),
-        (2, true, 2_298_812),
+        (0, false, 178_828),
+        (1, false, 1_178_828),
+        (0, true, 298_828),
+        (1, true, 1_298_828),
+        (2, true, 2_298_828),
     ] {
         let context = InclusionGasContext {
             num_watchers: 1,
@@ -96,10 +96,10 @@ fn test_moving_signatures_to_the_guardian_adds_one_lookup() {
     };
     for (num_owners, num_guardians) in [(2, 1), (1, 2), (0, 3)] {
         let signers = blake_signers(num_owners, num_guardians);
-        assert_eq!(calculate(&body, &signers, context), Ok(GasAmount(179_312)));
+        assert_eq!(calculate(&body, &signers, context), Ok(GasAmount(179_328)));
         assert_eq!(
             upper_bound_with_signers(&body, &signers),
-            GasAmount(2_367_312)
+            GasAmount(2_367_328)
         );
     }
 }
@@ -116,9 +116,9 @@ fn test_mixed_roles_pay_by_scheme_and_metadata_costs_512_gas() {
     )
     .unwrap();
     let mut body = payment(0);
-    assert_eq!(calculate(&body, &signers, INITIAL), Ok(GasAmount(439_944)));
+    assert_eq!(calculate(&body, &signers, INITIAL), Ok(GasAmount(439_960)));
     body.metadata = Some(Metadata([1; 32]));
-    assert_eq!(calculate(&body, &signers, INITIAL), Ok(GasAmount(440_456)));
+    assert_eq!(calculate(&body, &signers, INITIAL), Ok(GasAmount(440_472)));
     for (scheme, gas) in [
         (SignatureScheme::SlhBlake2s128s, 56_240),
         (SignatureScheme::SlhDsaSha2_128s, 66_240),
@@ -167,10 +167,10 @@ fn test_only_growth_beyond_the_active_policy_pays_the_new_byte_price() {
     let large = policy(12);
     assert_eq!((small.encoded_len(), large.encoded_len()), (63, 437));
     for (active_policy, proposed_policy, gas) in [
-        (PolicyRef::Initial, &large, 1_960_716),
-        (PolicyRef::Stored(&large), &large, 177_612),
-        (PolicyRef::Stored(&large), &small, 75_884),
-        (PolicyRef::Stored(&small), &large, 847_820),
+        (PolicyRef::Initial, &large, 1_960_732),
+        (PolicyRef::Stored(&large), &large, 177_628),
+        (PolicyRef::Stored(&large), &small, 75_900),
+        (PolicyRef::Stored(&small), &large, 847_836),
     ] {
         let body = body(Action::ChangePolicy {
             triplet_index: TripletIndex::new(0).unwrap(),
@@ -197,7 +197,7 @@ fn test_known_signers_bound_for_a_policy_change_and_an_alert() {
     let alert = body(Action::Alert { level: Delay::Zero });
     // The bound maximizes policy cost and watcher reads independently.
     // A first policy has no watchers, so it cannot incur both maxima at once.
-    for (body, num_watchers, gas) in [(change, 12, 2_008_716), (alert, 6, 87_748)] {
+    for (body, num_watchers, gas) in [(change, 12, 2_008_732), (alert, 6, 87_764)] {
         let context = InclusionGasContext {
             num_watchers,
             ..INITIAL
@@ -262,7 +262,7 @@ fn test_full_roles_and_all_three_watcher_sets_price_a_maximal_transfer() {
 fn test_sender_only_watcher_limits_include_history_and_applicable_delay_reads() {
     let signers = blake_signers(1, 0);
     let alert = body(Action::Alert { level: Delay::Zero });
-    for (body, cap, gas) in [(payment(0), 12, 106_796), (alert, 6, 87_748)] {
+    for (body, cap, gas) in [(payment(0), 12, 106_812), (alert, 6, 87_764)] {
         let context = InclusionGasContext {
             num_watchers: cap,
             ..INITIAL
@@ -284,7 +284,7 @@ fn test_alert_gas_is_flat_and_an_unrepresentable_fee_is_rejected() {
     for level in [Delay::Zero, Delay::TwoHours] {
         let mut alert = body(Action::Alert { level });
         let gas = calculate(&alert, &blake_signers(1, 0), INITIAL).unwrap();
-        assert_eq!(gas, GasAmount(63_748));
+        assert_eq!(gas, GasAmount(63_764));
         let units = u128::from(gas.0);
         let max_price = u128::MAX / units;
         alert.price = GasPrice(max_price);
@@ -302,6 +302,6 @@ fn test_empty_payment_includes_both_role_counts() {
     let empty = payment(0);
     assert_eq!(
         calculate(&empty, &blake_signers(1, 0), INITIAL),
-        Ok(GasAmount(58_796))
+        Ok(GasAmount(58_812))
     );
 }

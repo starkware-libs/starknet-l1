@@ -146,8 +146,9 @@ The first stored policy replaces every field, including disabled roles.
 
 A `Transaction` encodes a `TxBody` followed by the two signature lists below.
 
-The body starts with version (one byte), sender (32 bytes), nonce (eight
-bytes), and the signed price per gas (16 bytes). Integers are little-endian.
+The body starts with version (one byte), flags (one byte), sender (32 bytes),
+nonce (eight bytes) and the signed price per gas (16 bytes). All flag bits
+are reserved and must be zero. Integers are little-endian.
 The next byte selects the action.
 
 | Tag | Action |
@@ -181,10 +182,10 @@ followed by the encoded body under `SNPQ/TX/v0`. Both roles sign the
 same transaction hash. The block entry commits the ordered public keys for both roles.
 Neither signature list contributes to it. The chain ID is absent from the transaction encoding.
 
-A full policy change with metadata has a 1,182-byte body.
+A full policy change with metadata has a 1,183-byte body.
 The two signature lists carry up to 12 sender and 6 guardian entries.
 With a one-byte count per list and up to 17,121 bytes per authorization,
-the largest signed transaction is 309,362 bytes. Its hex encoding fits
+the largest signed transaction is 309,363 bytes. Its hex encoding fits
 the default 1 MiB HTTP request limit with the submission envelope.
 
 ### Signatures under an account policy
@@ -416,7 +417,7 @@ its sum is in the account record, which a request and a payment write anyway.
 ### 2.5 What bounds the queue
 
 - **Gas.** With one BLAKE2s-128s signature, no metadata and no watchers,
-  a delayed request costs 108,796 gas for zero recipients or 145,564
+  a delayed request costs 108,812 gas for zero recipients or 145,580
   for one existing recipient. With 450,000,000 gas and 4,096 slots, a
   block can queue 4,096 empty requests or 3,091 one-recipient requests.
 - **Schedule.** The longest transfer row waits one week. A watcher can extend
@@ -719,7 +720,7 @@ body and network. Check byte lengths, triplet and scheme tags, malformed list
 counts, ordering, distinct keys and all signature bytes. [Inclusion gas](GAS_PRICING.md#inclusion-gas)
 depends on the body, the committed keys and the state at execution. A transfer
 with one BLAKE2s-128s signer, one existing recipient, no watchers and no
-metadata costs 60,564 gas immediately or 145,564 when queued. A missing
+metadata costs 60,580 gas immediately or 145,580 when queued. A missing
 recipient adds 1,000,000 in either case.
 
 ### 5.2 Node and wallet

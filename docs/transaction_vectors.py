@@ -123,6 +123,7 @@ def encode_body(body):
     metadata = b"" if body["metadata"] is None else from_hex(body["metadata"])
     return (
         uint(body["version"], 1)
+        + b"\x00"  # Reserved flags.
         + from_hex(body["sender"])
         + uint(body["nonce"], 8)
         + uint(body["price"], 16)
@@ -268,9 +269,9 @@ BODIES = {
 }
 
 # Bytes of the largest body: a full policy change with metadata.
-MAX_BODY_BYTES = 1182
-# Offset of the action in an encoded body: after the version, the sender, the nonce and price.
-ACTION_OFFSET = 1 + 32 + 8 + 16
+MAX_BODY_BYTES = 1183
+# Offset of the action in an encoded body: after the version, flags, sender, nonce and price.
+ACTION_OFFSET = 1 + 1 + 32 + 8 + 16
 
 
 def with_byte(data, offset, byte):
@@ -295,6 +296,9 @@ def undecodable():
     return [
         ("unknown_version_0", with_byte(transfer_body, 0, 0), "version 0 is no format"),
         ("unknown_version_2", with_byte(transfer_body, 0, 2), "version 2 is no format"),
+        ("missing_flags", transfer_body[:1], "a flags byte must follow the version"),
+        ("reserved_flags", with_byte(transfer_body, 1, 1), "all flag bits are reserved"),
+        ("reserved_high_flag", with_byte(transfer_body, 1, 128), "the high bit is also reserved"),
         (
             "unknown_action",
             with_byte(transfer_body, ACTION_OFFSET, 3),
