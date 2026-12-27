@@ -30,7 +30,7 @@ use starknet_pq_devnet::chain_params::{
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::testnet_preset::NetworkChoice;
 use starknet_pq_json_rpc_client::json_rpc_endpoint::JsonRpcEndpoint;
-use starknet_pq_ledger_core::{Encode as _, RoleLists, TransactionVersion, TripletIndex};
+use starknet_pq_ledger_core::{Encode as _, RoleLists, TokenId, TransactionVersion, TripletIndex};
 use starknet_pq_miner::aux_rpc_client::AuxRpcClient;
 use starknet_pq_miner::hashing_thread::{AuxWork, ExtraNonceRun, HashingThread, StepOutcome};
 use starknet_pq_net::service::{BlockParts, BlockReadError, BlockSelector};
@@ -337,6 +337,7 @@ fn payment(payer: &FundedAccounts, nonce: u64) -> Transaction {
         price: DEFAULT_FEE_PARAMS.min_price(),
         action: Action::Transfer {
             triplet_index: TripletIndex::new(0).unwrap(),
+            token_id: TokenId::Strk,
             transfers: Transfers::new(vec![Transfer {
                 recipient: reward_address(9),
                 amount: Amount(1_000),

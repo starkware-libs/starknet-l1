@@ -1,11 +1,11 @@
 # Gas pricing
 
-**A standard payment costs 178,764 gas.** Three SLH-BLAKE2s-128s keys sign an
+**A standard payment costs 178,812 gas.** Three SLH-BLAKE2s-128s keys sign an
 immediate transfer to two existing accounts. The sender has one watchtower
 with no active alert. The payment has no guardian signatures or metadata.
 
 The network is sized for 100 standard payments per second. At that rate, a
-20-second block uses 2,000 slots (49%) and 357,528,000 inclusion gas (79%).
+20-second block uses 2,000 slots (49%) and 357,624,000 inclusion gas (79%).
 
 | Per block | Default on every network |
 |---|---:|
@@ -21,8 +21,8 @@ and earlier transactions in the block. The producer receives the full fee.
 
 | Default price bound | STRK per gas | Fee for a standard payment |
 |---|---:|---:|
-| Minimum | 0.0000001 | 0.0178764 STRK |
-| Maximum | 0.0013 | 232.3932 STRK |
+| Minimum | 0.0000001 | 0.0178812 STRK |
+| Maximum | 0.0013 | 232.4556 STRK |
 
 Both bounds are inclusive. The minimum applies to every action and is the
 wallet and simulator default. The maximum applies to all transfers and policy
@@ -67,13 +67,13 @@ even when a node later prunes them.
 | ChangePolicy, replacement | 256 per proposed byte up to the active length, 2,048 per byte beyond it |
 | Alert, raise, lower or clear | 5,000 including the alert read and log update |
 
-**Standard payment (157-byte body)**
+**Standard payment (160-byte body)**
 
-`16 × (157 + 2) + 3 × 56,240 + 1,000 + 500 + 4,000 + 2 × 1,000 = 178,764`
+`16 × (160 + 2) + 3 × 56,240 + 1,000 + 500 + 4,000 + 2 × 1,000 = 178,812`
 
-**Transfers.** One absent recipient raises the example to 1,178,764 gas.
+**Transfers.** One absent recipient raises the example to 1,178,812 gas.
 A zero balance with a nonzero nonce counts as an existing account. A watchtower
-delay alone raises the example to 298,764 gas. Delayed transfers prepay all
+delay alone raises the example to 298,812 gas. Delayed transfers prepay all
 credits and accounts absent at inclusion, even if funded before release.
 The transfer amounts remain spendable.
 
@@ -84,8 +84,8 @@ again. Activation is free.
 
 ## Release work
 
-For delayed standard payments, **a block can release 14.9× as many as it
-can queue**. The two budgets allow 1,506 new requests (298,764 gas each)
+For delayed standard payments, **a block can release almost 15 times as many as it
+can queue**. The two budgets allow 1,505 new requests (298,812 gas each)
 and 22,500 releases (20,000 gas each) in the same block if each payment
 succeeds on its first check.
 

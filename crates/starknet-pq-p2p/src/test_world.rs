@@ -18,7 +18,7 @@ use crate::tx_execution::{ExecutionParams, Signers, TxFailure, TxOutcome, execut
 use starknet_pq_ledger_core::{
     AccountPolicy, AccountPolicyState, Action, BLOCK_GAS_LIMIT, BoundedVec, ChainId, Delay,
     DelayParams, DelayedTransfer, DelayedTransferKey, Digest, GasAmount, GasPrice, LogicalKey,
-    PublicKey, TransactionVersion, Triplet, TripletIndex, TxBody,
+    PublicKey, TokenId, TransactionVersion, Triplet, TripletIndex, TxBody,
 };
 
 pub(crate) const NETWORK: ChainId = ChainId::from_static("DEV_9");
@@ -189,6 +189,7 @@ pub(crate) fn transfer(sender: &TestAccount, nonce: u64, list: &[(Address, u128)
         nonce,
         Action::Transfer {
             triplet_index: first_row(),
+            token_id: TokenId::Strk,
             transfers: transfers(list),
         },
     )

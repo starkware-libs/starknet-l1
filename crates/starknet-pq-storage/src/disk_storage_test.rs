@@ -12,7 +12,7 @@ use starknet_pq_ledger_core::transaction::{Transfer, Transfers};
 use starknet_pq_ledger_core::{
     AccountPolicy, Action, Amount, Authorization, BLOCK_GAS_LIMIT, BoundedVec, ChainId, Delay,
     DelayParams, Digest, FeeParams, GasAmount, GasPrice, LogicalKey, Nonce, PublicKey, RoleLists,
-    Signature, SignatureScheme, TransactionVersion, Triplet, TripletIndex,
+    Signature, SignatureScheme, TokenId, TransactionVersion, Triplet, TripletIndex,
 };
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::chain::{ChainIndex, ChainRecoveryError};
@@ -133,6 +133,7 @@ pub(crate) fn transaction(sender: u8, nonce: u64) -> Transaction {
         price: GasPrice(3),
         action: Action::Transfer {
             triplet_index: TripletIndex::new(0).unwrap(),
+            token_id: TokenId::Strk,
             transfers: Transfers::new(vec![Transfer {
                 recipient: Address::from([9; 32]),
                 amount: Amount(5),
@@ -1448,6 +1449,7 @@ fn generated_txs(
                 price: GasPrice(4),
                 action: Action::Transfer {
                     triplet_index: TripletIndex::new(0).unwrap(),
+                    token_id: TokenId::Strk,
                     transfers: Transfers::new(vec![Transfer {
                         recipient: generated_address(*recipient),
                         amount: Amount(*amount),

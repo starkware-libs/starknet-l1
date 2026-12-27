@@ -3,8 +3,8 @@ use std::collections::btree_map::{Entry, OccupiedEntry};
 use std::sync::Arc;
 
 use starknet_pq_ledger_core::{
-    Action, Address, BlockHash, ChainId, GasPrice, Nonce, RoleLists, SigningKey, Transaction,
-    TransactionVersion, Transfer, Transfers, TripletIndex, TxBody, TxHash,
+    Action, Address, BlockHash, ChainId, GasPrice, Nonce, RoleLists, SigningKey, TokenId,
+    Transaction, TransactionVersion, Transfer, Transfers, TripletIndex, TxBody, TxHash,
 };
 
 use crate::{PAYOUT, PayoutQueue};
@@ -233,6 +233,7 @@ impl Payer {
             price: self.price,
             action: Action::Transfer {
                 triplet_index: TripletIndex::new(0).expect("the initial transfer row"),
+                token_id: TokenId::Strk,
                 transfers: Transfers::new(transfers)
                     .expect("a batch of the queue has at most one transfer per recipient slot"),
             },

@@ -130,7 +130,7 @@ function fakeBlock(height: number): unknown {
     tx_list_commitment: "0x" + "00".repeat(32),
     tx_entries: transactions.map(({ hash, sender, nonce, price, action }) => ({
       tx_hash: hash, sender_signers: [], guardian_signers: [], effect: hash === delayedHash ? "delayed" : "paid",
-      body: { version: 1, sender, nonce, price, action: "transfer", triplet_index: 0, transfers: action.transfers },
+      body: { version: 1, sender, nonce, price, action: "transfer", triplet_index: 0, token_id: 0, transfers: action.transfers },
     })),
     releases:
       delayedAt !== undefined && height === crowdAt

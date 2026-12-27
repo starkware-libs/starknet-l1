@@ -152,14 +152,21 @@ The next byte selects the action.
 
 | Tag | Action |
 |---|---|
-| 0 | Transfer triplet index, then a one-byte count and up to 16 recipient and amount pairs. |
+| 0 | Transfer triplet index, two-byte `token_id`, one-byte count and up to 16 recipient and amount pairs. |
 | 1 | ChangePolicy triplet index, then the complete proposed account policy. |
 | 2 | Alert level as a delay tag. Zero clears the alert. |
 
 Each index occupies one byte from 0 through 5. A decoded index can still
 refer to a missing row. The decoder accepts all known delay tags. Only
-0 and 3–9 are valid alert levels. The final body field is a metadata
-flag, 0 for absent or 1 followed by 32 bytes.
+0 and 3–9 are valid alert levels.
+
+One `token_id` applies to the whole transfer, even when the recipient count
+is zero. Only 0 (STRK) decodes. Each payment consists of a 32-byte recipient
+and a 16-byte amount.
+
+Every body ends with a two-byte metadata length and that many raw bytes.
+The decoder accepts only 0 (absent) and 32. Thirty-two zero bytes count as
+present and produce a different transaction hash from absent metadata.
 
 Validate the action and network price bounds before checking signatures or
 account state. A transfer can name
@@ -174,10 +181,10 @@ followed by the encoded body under `SNPQ/TX/v0`. Both roles sign the
 same transaction hash. The block entry commits the ordered public keys for both roles.
 Neither signature list contributes to it. The chain ID is absent from the transaction encoding.
 
-A full policy change with metadata has a 1,181-byte body.
+A full policy change with metadata has a 1,182-byte body.
 The two signature lists carry up to 12 sender and 6 guardian entries.
 With a one-byte count per list and up to 17,121 bytes per authorization,
-the largest signed transaction is 309,361 bytes. Its hex encoding fits
+the largest signed transaction is 309,362 bytes. Its hex encoding fits
 the default 1 MiB HTTP request limit with the submission envelope.
 
 ### Signatures under an account policy
@@ -423,9 +430,9 @@ virtual machine with 4 virtual CPUs and 16 GB of memory:
 ### 2.5 What bounds the queue
 
 - **Gas.** With one BLAKE2s-128s signature, no metadata and no watchers,
-  a delayed request costs 108,748 gas for zero recipients or 145,516
+  a delayed request costs 108,796 gas for zero recipients or 145,564
   for one existing recipient. With 450,000,000 gas and 4,096 slots, a
-  block can queue 4,096 empty requests or 3,092 one-recipient requests.
+  block can queue 4,096 empty requests or 3,091 one-recipient requests.
 - **Schedule.** The longest transfer row waits one week. A watcher can extend
   the deadline to at most two weeks after the original request, even across
   multiple increases. Rows that are already due can wait longer for the release
@@ -726,7 +733,7 @@ body and network. Check byte lengths, triplet and scheme tags, malformed list
 counts, ordering, distinct keys and all signature bytes. [Inclusion gas](GAS_PRICING.md#inclusion-gas)
 depends on the body, the committed keys and the state at execution. A transfer
 with one BLAKE2s-128s signer, one existing recipient, no watchers and no
-metadata costs 60,516 gas immediately or 145,516 when queued. A missing
+metadata costs 60,564 gas immediately or 145,564 when queued. A missing
 recipient adds 1,000,000 in either case.
 
 ### 5.2 Node and wallet

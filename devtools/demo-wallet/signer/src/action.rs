@@ -11,8 +11,8 @@ use starknet_pq_ledger_core::transaction::{
 use starknet_pq_ledger_core::{
     Action, Address, Amount, BalanceError, BoundedVec, ChainId, Delay, Encode, GasPrice,
     MAX_GUARDIAN_SIGNATURES, MAX_LOGICAL_KEYS, Metadata, Nonce, OverCapError, PolicyRef, PublicKey,
-    RoleListError, RoleLists, SigningKey, TransactionVersion, Transfer, Transfers, TripletIndex,
-    TxBody, balance_after, decode_exact, inclusion_gas, num_new_recipients,
+    RoleListError, RoleLists, SigningKey, TokenId, TransactionVersion, Transfer, Transfers,
+    TripletIndex, TxBody, balance_after, decode_exact, inclusion_gas, num_new_recipients,
 };
 
 use crate::decimal_amount::{AmountError, parse_amount};
@@ -288,6 +288,7 @@ fn action(sender: Address, request: &ActionKindRequest) -> Result<Action, Action
             }
             Action::Transfer {
                 triplet_index: index,
+                token_id: TokenId::Strk,
                 transfers: payments,
             }
         }

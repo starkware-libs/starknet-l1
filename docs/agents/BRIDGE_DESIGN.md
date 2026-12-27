@@ -278,6 +278,7 @@ items 5, 6 and 8 are new.
    | `price` | The burn's | The SNBL2's config, when it takes the burn (item 4) |
    | `action` | `transfer` | The protocol |
    | `triplet_index` | The row of the SNBL1's policy that its releases go through (D5) | The SNBL2's config |
+   | `token_id` | 0 (STRK) | The protocol |
    | `transfers` | One: the burn's recipient, its amount minus F | The burn |
    | `metadata` | The burn's `burn_seq`, as 32 bytes, big-endian | The burn |
 

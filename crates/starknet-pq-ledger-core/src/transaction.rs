@@ -18,8 +18,7 @@ use crate::{
     AccountPolicy, Address, Authorization, ChainId, DIGEST_BYTES, Decode, DecodeError, Delay,
     Encode, GasPrice, LedgerHash, LedgerHasher, MAX_AUTHORIZATION_BYTES, MAX_SIGNATURES,
     METADATA_BYTES, Metadata, PolicyAction, PolicyError, PolicyRef, PublicKey, Reader,
-    RoleListError, RoleLists, SignatureScheme, SignerError, TripletIndex, decode_option,
-    encode_option,
+    RoleListError, RoleLists, SignatureScheme, SignerError, TripletIndex,
 };
 
 /// The version of a transaction's format: what its body's fields are and how they encode. Every
@@ -82,6 +81,49 @@ impl Serialize for TransactionVersion {
     }
 }
 
+/// The token shared by all recipients of a transfer. Only STRK is supported.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u16)]
+pub enum TokenId {
+    Strk = 0,
+}
+
+impl TokenId {
+    /// The token's number on the wire and in decoded transaction bodies.
+    pub const fn number(self) -> u16 {
+        self as u16
+    }
+}
+
+impl Encode for TokenId {
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        self.number().encode_to(out);
+    }
+}
+
+impl Decode for TokenId {
+    fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        if reader.read_u16()? == Self::Strk.number() {
+            Ok(Self::Strk)
+        } else {
+            Err(DecodeError::Invalid {
+                type_name: "TokenId",
+                reason: "only STRK is supported",
+            })
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl Serialize for TokenId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u16(self.number())
+    }
+}
+
+const TOKEN_ID_BYTES: usize = size_of::<u16>();
+const METADATA_LENGTH_BYTES: usize = size_of::<u16>();
+
 /// Maximum encoded transaction body. A full policy is larger than sixteen payments.
 pub const MAX_TX_BODY_BYTES: usize = 1
     + DIGEST_BYTES
@@ -89,7 +131,7 @@ pub const MAX_TX_BODY_BYTES: usize = 1
     + GAS_PRICE_BYTES
     + 2
     + AccountPolicy::MAX_ENCODED_BYTES
-    + 1
+    + METADATA_LENGTH_BYTES
     + METADATA_BYTES;
 
 /// The operation requested by a transaction. Transfers and policy changes select a policy row.
@@ -107,6 +149,7 @@ pub enum Action {
     Transfer {
         /// The transfer row of the policy in force that authorizes it.
         triplet_index: TripletIndex,
+        token_id: TokenId,
         transfers: Transfers,
     },
     /// Propose a complete replacement policy.
@@ -139,10 +182,12 @@ impl Encode for Action {
         match self {
             Self::Transfer {
                 triplet_index,
+                token_id,
                 transfers,
             } => {
                 out.push(Self::TRANSFER_TAG);
                 triplet_index.encode_to(out);
+                token_id.encode_to(out);
                 transfers.encode_to(out);
             }
             Self::ChangePolicy {
@@ -166,6 +211,7 @@ impl Decode for Action {
         match reader.read_u8()? {
             Self::TRANSFER_TAG => Ok(Self::Transfer {
                 triplet_index: TripletIndex::decode_from(reader)?,
+                token_id: TokenId::decode_from(reader)?,
                 transfers: Transfers::decode_named(reader, "Action.transfers")?,
             }),
             Self::CHANGE_POLICY_TAG => Ok(Self::ChangePolicy {
@@ -212,21 +258,33 @@ impl TxBody {
 
     /// The encoded size used for gas and peer limits.
     pub fn encoded_len(&self) -> usize {
-        let action_bytes = match &self.action {
-            Action::Transfer { transfers, .. } => 1 + 1 + transfers.len() * TRANSFER_BYTES,
+        let Self {
+            version: _,
+            sender: _,
+            nonce: _,
+            price: _,
+            action,
+            metadata,
+        } = self;
+        let action_bytes = match action {
+            Action::Transfer {
+                triplet_index: _,
+                token_id: _,
+                transfers,
+            } => 1 + TOKEN_ID_BYTES + 1 + transfers.len() * TRANSFER_BYTES,
             Action::ChangePolicy {
+                triplet_index: _,
                 proposed_policy: policy,
-                ..
             } => 1 + policy.encoded_len(),
-            Action::Alert { .. } => 1,
+            Action::Alert { level: _ } => 1,
         };
         1 + DIGEST_BYTES
             + NONCE_BYTES
             + GAS_PRICE_BYTES
             + 1
             + action_bytes
-            + 1
-            + self.metadata.map_or(0, |_| METADATA_BYTES)
+            + METADATA_LENGTH_BYTES
+            + metadata.map_or(0, |_| METADATA_BYTES)
     }
 
     /// Validates the action without reading any state.
@@ -291,12 +349,27 @@ impl TxBody {
 
 impl Encode for TxBody {
     fn encode_to(&self, out: &mut Vec<u8>) {
-        self.version.encode_to(out);
-        self.sender.encode_to(out);
-        self.nonce.encode_to(out);
-        self.price.encode_to(out);
-        self.action.encode_to(out);
-        encode_option(self.metadata.as_ref(), out);
+        let Self {
+            version,
+            sender,
+            nonce,
+            price,
+            action,
+            metadata,
+        } = self;
+        version.encode_to(out);
+        sender.encode_to(out);
+        nonce.encode_to(out);
+        price.encode_to(out);
+        action.encode_to(out);
+        if let Some(value) = metadata {
+            u16::try_from(METADATA_BYTES)
+                .expect("32 bytes fit in u16")
+                .encode_to(out);
+            value.encode_to(out);
+        } else {
+            0_u16.encode_to(out);
+        }
     }
 }
 
@@ -308,7 +381,16 @@ impl Decode for TxBody {
             nonce: Nonce::decode_from(reader)?,
             price: GasPrice::decode_from(reader)?,
             action: Action::decode_from(reader)?,
-            metadata: decode_option(reader, "TxBody.metadata")?,
+            metadata: match usize::from(reader.read_u16()?) {
+                0 => None,
+                METADATA_BYTES => Some(Metadata::decode_from(reader)?),
+                _ => {
+                    return Err(DecodeError::Invalid {
+                        type_name: "TxBody.metadata",
+                        reason: "length must be 0 or 32 bytes",
+                    });
+                }
+            },
         })
     }
 }

@@ -34,9 +34,13 @@ proptest! {
         let key = |byte| PublicKey::new(scheme, &[byte; 32]).unwrap();
         let index = TripletIndex::new(index).unwrap();
         let action = match action_tag {
-            0 => Action::Transfer { triplet_index: index, transfers: list(recipients.into_iter().map(|(address, amount)| {
-                Transfer { recipient: address.into(), amount: Amount(amount) }
-            }).collect()) },
+            0 => Action::Transfer {
+                triplet_index: index,
+                token_id: TokenId::Strk,
+                transfers: list(recipients.into_iter().map(|(address, amount)| {
+                    Transfer { recipient: address.into(), amount: Amount(amount) }
+                }).collect()),
+            },
             1 => Action::ChangePolicy { triplet_index: index, proposed_policy: AccountPolicy::single_key(key(sender[0])) },
             _ => Action::Alert { level: decode_exact(&[level]).unwrap() },
         };
@@ -80,6 +84,7 @@ fn test_transfer_id_binds_the_network_and_triplet_but_the_body_omits_the_network
     let index = TripletIndex::new(2).unwrap();
     let payment = body(Action::Transfer {
         triplet_index: index,
+        token_id: TokenId::Strk,
         transfers: transfers.clone(),
     });
     assert_eq!(payment.check(), Ok(()));
@@ -92,18 +97,19 @@ fn test_transfer_id_binds_the_network_and_triplet_but_the_body_omits_the_network
     expected_bytes.extend([0x11; 32]);
     expected_bytes.extend(7_u64.to_le_bytes());
     expected_bytes.extend(5_u128.to_le_bytes());
-    expected_bytes.extend([0, 2, 1]); // Transfer, third row, one recipient.
+    expected_bytes.extend([0, 2, 0, 0, 1]); // Transfer, third row, STRK, one recipient.
     expected_bytes.extend([0x33; 32]);
     expected_bytes.extend(1000_u128.to_le_bytes());
-    expected_bytes.push(0); // No metadata.
+    expected_bytes.extend([0, 0]); // No metadata.
     assert_eq!(bytes, expected_bytes);
     let id = payment.tx_hash(ChainId::from_static("DEV_42"));
     assert_eq!(
         id.0.to_string(),
-        "97eef29d0b0ea309011ef368ae451af739016574f57e6315132982b4213c6639"
+        "cbec2c4380e2bf246af86e56a9a3ac85e724d6f47822d8e1b69a92b0a7cd6d48"
     );
     let other_triplet = body(Action::Transfer {
         triplet_index: TripletIndex::new(1).unwrap(),
+        token_id: TokenId::Strk,
         transfers,
     });
     assert_eq!(
@@ -111,7 +117,7 @@ fn test_transfer_id_binds_the_network_and_triplet_but_the_body_omits_the_network
             .tx_hash(ChainId::from_static("DEV_42"))
             .0
             .to_string(),
-        "17d6d8f93206541b447ad4f2c6361c4a288a6380ffe96f9d342a81a639b7da6a"
+        "67f1bf469bd3720b4c323eb40b73d5d40f64c0539d69a7858aff2b78d6656406"
     );
 
     let signature = SigningKey::slh_blake2s_128f(&[1; 48]).authorize_tx(&id);
@@ -173,7 +179,7 @@ fn test_alert_has_only_a_level_and_triplet_indices_are_bounded() {
         })
     );
     assert_eq!(
-        decode_exact::<Action>(&[0, 0, 17]),
+        decode_exact::<Action>(&[0, 0, 0, 0, 17]),
         Err(DecodeError::LengthOverCap {
             type_name: "Action.transfers",
             len: 17,
@@ -197,6 +203,7 @@ fn test_body_check_allows_empty_transfers_but_rejects_zero_amounts_and_non_alert
     let payment = |entries| {
         body(Action::Transfer {
             triplet_index: index,
+            token_id: TokenId::Strk,
             transfers: list(entries),
         })
     };
@@ -237,6 +244,7 @@ fn test_recipient_rules_check_the_sender_then_the_first_unordered_pair() {
             .collect();
         body(Action::Transfer {
             triplet_index: TripletIndex::new(0).unwrap(),
+            token_id: TokenId::Strk,
             transfers: list(entries),
         })
         .check()
@@ -285,7 +293,7 @@ fn test_largest_policy_change_with_two_full_signature_lists() {
     );
     assert_eq!(change.check(), Ok(()));
     let bytes = change.encode();
-    assert_eq!(bytes.len(), 1181);
+    assert_eq!(bytes.len(), 1182);
     assert_eq!(&bytes[57..59], &[1, 5]);
 
     // Fill both roles with maximum-width entries for a codec test, without signing.
@@ -314,6 +322,7 @@ fn test_largest_policy_change_with_two_full_signature_lists() {
 fn test_two_empty_lists_decode_but_cannot_authorize_an_initial_transfer() {
     let payment = body(Action::Transfer {
         triplet_index: TripletIndex::new(0).unwrap(),
+        token_id: TokenId::Strk,
         transfers: list(vec![Transfer {
             recipient: [3; 32].into(),
             amount: Amount(1),
@@ -393,6 +402,7 @@ fn test_authorization_uses_the_active_guardian_and_rechecks_slot_safety() {
     .unwrap();
     let payment = body(Action::Transfer {
         triplet_index: TripletIndex::new(0).unwrap(),
+        token_id: TokenId::Strk,
         transfers: list(vec![Transfer {
             recipient: [3; 32].into(),
             amount: Amount(1),
@@ -531,6 +541,8 @@ fn test_the_undecodable_encodings_of_the_vectors_do_not_decode() {
     let invalid = |type_name, reason| DecodeError::Invalid { type_name, reason };
     let unexpected_end = |needed, remaining| DecodeError::UnexpectedEnd { needed, remaining };
     let index_over_limit = invalid("TripletIndex", "index exceeds the triplet list limit");
+    let unknown_token = invalid("TokenId", "only STRK is supported");
+    let invalid_metadata = invalid("TxBody.metadata", "length must be 0 or 32 bytes");
     let role_threshold = invalid(
         "AccountPolicy",
         "role threshold is zero or exceeds the number of logical keys",
@@ -549,6 +561,9 @@ fn test_the_undecodable_encodings_of_the_vectors_do_not_decode() {
         ("unknown_action", unknown_tag("Action", 3)),
         ("transfer_triplet_index_6", index_over_limit.clone()),
         ("change_policy_triplet_index_6", index_over_limit),
+        ("unknown_token", unknown_token.clone()),
+        ("unknown_token_high_byte", unknown_token),
+        ("truncated_token", unexpected_end(2, 1)),
         ("seventeen_transfers", over_cap("Action.transfers", 17, 16)),
         (
             "no_keys",
@@ -645,10 +660,14 @@ fn test_the_undecodable_encodings_of_the_vectors_do_not_decode() {
         ("zero_fee_cap_with_a_delayed_transfer", zero_fee_cap.clone()),
         ("zero_fee_cap_with_a_watcher", zero_fee_cap),
         ("unknown_alert_delay_12", unknown_tag("Delay", 12)),
-        ("metadata_byte_2", unknown_tag("TxBody.metadata", 2)),
+        ("metadata_length_1", invalid_metadata.clone()),
+        ("metadata_length_31", invalid_metadata.clone()),
+        ("metadata_length_33", invalid_metadata.clone()),
+        ("metadata_length_256", invalid_metadata),
         ("metadata_cut_short", unexpected_end(32, 31)),
         ("trailing_byte", DecodeError::TrailingBytes { num_bytes: 1 }),
-        ("no_metadata_byte", unexpected_end(1, 0)),
+        ("truncated_metadata_length", unexpected_end(2, 1)),
+        ("no_metadata_length", unexpected_end(2, 0)),
         ("empty", unexpected_end(1, 0)),
     ];
     let vectors = transaction_vectors();
@@ -1053,6 +1072,10 @@ fn action_of_vector(action: &Value) -> Action {
     match action_name.as_str() {
         "transfer" => Action::Transfer {
             triplet_index: triplet_index_of_vector(&action_fields["triplet_index"]),
+            token_id: match integer::<u16>(&action_fields["token_id"]) {
+                0 => TokenId::Strk,
+                other => panic!("unknown token ID {other}"),
+            },
             transfers: list_of_vector(&action_fields["transfers"], |transfer| Transfer {
                 recipient: address_of_hex(&transfer["recipient"]),
                 amount: Amount(integer(&transfer["amount"])),
@@ -1224,6 +1247,7 @@ fn test_a_body_writes_the_name_of_its_action_beside_the_fields_of_the_action() {
     };
     let transfer = body(Action::Transfer {
         triplet_index: TripletIndex::new(1).unwrap(),
+        token_id: TokenId::Strk,
         transfers: list(transfers_of(&[u128::MAX, 1])),
     });
     assert_eq!(
@@ -1231,6 +1255,7 @@ fn test_a_body_writes_the_name_of_its_action_beside_the_fields_of_the_action() {
         with_action(json!({
             "action": "transfer",
             "triplet_index": 1,
+            "token_id": 0,
             "transfers": [
                 {"recipient": hex(0x33), "amount": u128::MAX.to_string()},
                 {"recipient": hex(0x33), "amount": "1"}

@@ -76,6 +76,7 @@ function fixture() {
     hash,
     sender: me.address,
     action: "transfer",
+    tokenId: 0,
     tripletIndex: 0,
     metadata: null,
     transfers: [{ recipient: hex("33"), amount: "5" }],

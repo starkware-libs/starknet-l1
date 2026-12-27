@@ -46,7 +46,7 @@ a large response can take longer. See [deployment settings](DEVNET.md#the-json-r
 | Hash or address | `0x` followed by 64 lowercase hex digits |
 | Bytes | `0x` followed by lowercase hex pairs |
 | Amount, price, gas, height, depth, nonce, time, duration | Unsigned decimal string without leading zeros. Timestamps use Unix seconds. One STRK is 10¹⁸ base units. |
-| Transaction version, threshold, position, index, delay level | JSON integer. Positions and indices start at zero. |
+| Transaction version, token ID, threshold, position, index, delay level | JSON integer. Positions and indices start at zero. |
 
 ### spq_getNetwork
 
@@ -134,6 +134,10 @@ in hex, including both authorization lists. The signing hash covers the ASCII ch
 padded on the right with zeros to 32 bytes, followed by the encoded body under `SNPQ/TX/v0`. The same hash identifies
 the transaction across different authorizations.
 
+Every transaction body ends with a little-endian two-byte metadata length, either
+0 or 32, followed by that many bytes. A transfer encodes one little-endian two-byte
+`token_id` after the triplet index and before the recipient count. Only 0 (STRK) is valid.
+
 A transfer accepts 0–16 recipients. Combine payments by address, exclude the sender and
 sort by ascending address bytes. Amounts must be positive. An empty transfer advances
 the nonce, pays the fee and follows the same delay rules.
@@ -192,7 +196,7 @@ To verify `release_commitment`, use the transaction tree shape with
 `tx_hash` followed by `0x00` for `released` or `0x01` for `dropped`.
 
 A decoded body has `version`, `sender`, `nonce`, `price`, nullable `metadata` and `action`.
-A `transfer` adds `triplet_index` and `transfers` (each with `recipient` and `amount`).
+A `transfer` adds `triplet_index`, `token_id` (0 for STRK) and `transfers` (each with `recipient` and `amount`).
 A `change_policy` adds `triplet_index` and `proposed_policy`. An `alert` adds `level`.
 
 ### spq_getForks

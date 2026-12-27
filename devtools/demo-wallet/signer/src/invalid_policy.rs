@@ -3,8 +3,7 @@
 
 use starknet_pq_ledger_core::{
     Authorization, DecodeError, Encode, GasPrice, MAX_LOGICAL_KEYS, MAX_TRIPLETS, MAX_WATCHERS,
-    Metadata, Nonce, RoleLists, Transaction, TransactionVersion, TripletIndex, decode_exact,
-    encode_option,
+    Nonce, RoleLists, Transaction, TransactionVersion, TripletIndex, decode_exact, encode_option,
 };
 
 use crate::action::{ActionError, ActionKindRequest, ActionRequest, amount_field};
@@ -61,7 +60,7 @@ fn draft_bytes(request: &ActionRequest) -> Result<Vec<u8>, ActionError> {
         .ok_or(ActionError::InvalidTripletIndex)?
         .encode_to(&mut out);
     encode_fields(proposed_policy, &mut out).map_err(ActionError::Policy)?;
-    encode_option::<Metadata>(None, &mut out);
+    0_u16.encode_to(&mut out); // No metadata.
     RoleLists::<Authorization>::from_single_signers(None, None).encode_to(&mut out);
     Ok(out)
 }

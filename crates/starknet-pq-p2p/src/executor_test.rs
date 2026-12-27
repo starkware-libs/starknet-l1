@@ -1,7 +1,7 @@
 use proptest::prelude::*;
 use starknet_pq_ledger_core::{
     AccountPolicy, AccountPolicyState, Action, BLOCK_GAS_LIMIT, CancelCount, ChainId, Delay,
-    Digest, FeeParams, GasPrice, Height, PreparationError, SignaturePosition, SignerError,
+    Digest, FeeParams, GasPrice, Height, PreparationError, SignaturePosition, SignerError, TokenId,
     TransactionVersion, TxBody, TxBodyError, num_new_recipients,
 };
 use std::collections::HashMap;
@@ -73,6 +73,7 @@ fn transfer_body(sender: Address, nonce: u64, price: u128, list: &[(Address, u12
         price: GasPrice(price),
         action: Action::Transfer {
             triplet_index: first_row(),
+            token_id: TokenId::Strk,
             transfers: Transfers::new(transfers).expect("within the cap"),
         },
         metadata: None,

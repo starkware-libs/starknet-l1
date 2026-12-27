@@ -76,6 +76,7 @@ fn later_payment_view(raw: &[u8], hash: String) -> TransactionView {
         nonce: 7,
         price: "3".to_owned(),
         triplet_index: Some(0),
+        token_id: Some(0),
         action: "transfer",
         transfers: vec![TransferView {
             recipient: to_hex(&[5; 32]),
@@ -159,6 +160,7 @@ fn test_names_an_alert_and_its_level() {
     );
     let result = view_transaction(&raw, NETWORK).unwrap();
     assert_eq!(result.action, "alert");
+    assert_eq!(result.token_id, None);
     assert_eq!(result.alert_level, Some(3));
     assert_eq!(result.triplet_index, None);
     assert_eq!(result.proposed_policy, None);
@@ -180,6 +182,7 @@ fn test_displays_a_policy_change_in_full() {
     );
     let result = view_transaction(&raw, NETWORK).unwrap();
     assert_eq!(result.action, "change_policy");
+    assert_eq!(result.token_id, None);
     assert_eq!(result.triplet_index, Some(1));
     assert_eq!(result.proposed_policy, Some(policy_view(&policy)));
     assert_eq!(result.alert_level, None);

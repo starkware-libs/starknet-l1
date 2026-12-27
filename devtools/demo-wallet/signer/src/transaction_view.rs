@@ -19,6 +19,7 @@ pub struct TransactionView {
     pub price: String,
     pub action: &'static str,
     pub triplet_index: Option<u8>,
+    pub token_id: Option<u16>,
     pub transfers: Vec<TransferView>,
     pub proposed_policy: Option<PolicyView>,
     /// Alert delay tag, with zero to clear. Absent for other actions.
@@ -104,36 +105,40 @@ pub fn view_transaction(
     let hash = tx.tx_hash(chain_id);
     let body = &tx.body;
     let auth = &tx.authorization;
-    let (action, triplet_index, transfers, proposed_policy, alert_level) = match &body.action {
-        Action::Transfer {
-            triplet_index: index,
-            transfers: items,
-        } => (
-            "transfer",
-            Some(index.get()),
-            items
-                .as_slice()
-                .iter()
-                .map(|line| TransferView {
-                    recipient: to_hex(line.recipient.as_bytes()),
-                    amount: line.amount.to_string(),
-                })
-                .collect(),
-            None,
-            None,
-        ),
-        Action::ChangePolicy {
-            triplet_index: index,
-            proposed_policy: proposal,
-        } => (
-            "change_policy",
-            Some(index.get()),
-            Vec::new(),
-            Some(policy_view(proposal)),
-            None,
-        ),
-        Action::Alert { level } => ("alert", None, Vec::new(), None, Some(level.tag())),
-    };
+    let (action, triplet_index, token_id, transfers, proposed_policy, alert_level) =
+        match &body.action {
+            Action::Transfer {
+                triplet_index: index,
+                token_id: token,
+                transfers: items,
+            } => (
+                "transfer",
+                Some(index.get()),
+                Some(token.number()),
+                items
+                    .as_slice()
+                    .iter()
+                    .map(|line| TransferView {
+                        recipient: to_hex(line.recipient.as_bytes()),
+                        amount: line.amount.to_string(),
+                    })
+                    .collect(),
+                None,
+                None,
+            ),
+            Action::ChangePolicy {
+                triplet_index: index,
+                proposed_policy: proposal,
+            } => (
+                "change_policy",
+                Some(index.get()),
+                None,
+                Vec::new(),
+                Some(policy_view(proposal)),
+                None,
+            ),
+            Action::Alert { level } => ("alert", None, None, Vec::new(), None, Some(level.tag())),
+        };
     Ok(TransactionView {
         hash: to_hex(hash.as_bytes()),
         version: body.version.number(),
@@ -142,6 +147,7 @@ pub fn view_transaction(
         price: body.price.to_string(),
         action,
         triplet_index,
+        token_id,
         transfers,
         proposed_policy,
         alert_level,

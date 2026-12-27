@@ -114,6 +114,7 @@ async function pay(what, network, key, recipient, amount) {
   const signed = signWith(payment, [key]);
   const { status, body } = await submitAndCheck(what, key, sender, request, signed, preview.gas, amount);
   check(body.action === "transfer" && Array.isArray(body.transfers), `${what}: the block shows an action of ${JSON.stringify(body.action)}`);
+  check(body.token_id === 0, `${what}: expected STRK in the block`);
   console.log(`ok  ${what}: nonce ${request.nonce}, body ${preview.bodyBytes} bytes, gas ${preview.gas}, block ${status.inclusion.height}`);
   return preview;
 }
@@ -363,7 +364,7 @@ const standard = await sendAction("three keys pay two recipients", own, {
   signingMode: "owner", action: { kind: "transfers", tripletIndex: 0, transfers },
 }, { policy: follower, numWatchers: 1, balance: changed.after.balance }, owners);
 if (own.scheme === "SLH-BLAKE2s-128s") {
-  check(standard.preview.gas === 178_764, "unexpected standard payment gas");
+  check(standard.preview.gas === 178_812, "unexpected standard payment gas");
 }
 console.log(`ok  three keys, two recipients and one watchtower: gas ${standard.preview.gas}`);
 

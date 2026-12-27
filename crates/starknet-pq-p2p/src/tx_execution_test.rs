@@ -12,7 +12,7 @@ use proptest::prelude::*;
 use starknet_pq_ledger_core::{
     AccountPolicy, Action, AlertTransitionError, Amount, BoundedVec, Delay, GasAmount, GasPrice,
     LogicalKey, MAX_BLOCK_TIMESTAMP, Metadata, PolicyChangeError, PreparationError,
-    SignaturePosition, SignerError, Triplet, TripletIndex, TxBodyError,
+    SignaturePosition, SignerError, TokenId, Triplet, TripletIndex, TxBodyError,
 };
 
 /// A chain on which these have sent their first action: the guardian, an account it guards
@@ -231,8 +231,8 @@ fn test_empty_transfers_spend_the_nonce_and_fee_at_inclusion_and_obey_alerts() {
     let [immediate_gas, _, delayed_gas] = block.gas.as_slice() else {
         panic!("expected two transfers and an alert");
     };
-    assert_eq!(*immediate_gas, GasAmount(62_748));
-    assert_eq!(*delayed_gas, GasAmount(112_748));
+    assert_eq!(*immediate_gas, GasAmount(62_796));
+    assert_eq!(*delayed_gas, GasAmount(112_796));
     let balance_after_fees = initial_balance - fee(*immediate_gas) - fee(*delayed_gas);
     assert_eq!(world.balance(owner.address), balance_after_fees);
     assert_eq!(world.nonce(owner.address), 3);
@@ -262,11 +262,11 @@ fn test_only_the_first_credit_in_a_block_pays_for_the_new_account() {
         transfer(&alice, 2, &[(recipient, 8)]),
     ];
     let block = world.apply(START, &payments).unwrap();
-    assert_eq!(block.gas, [GasAmount(1_060_516), GasAmount(60_516)]);
+    assert_eq!(block.gas, [GasAmount(1_060_564), GasAmount(60_564)]);
     assert_eq!(world.balance(recipient), 15);
     world.revert(&block);
     assert_eq!(world.balance(recipient), 0);
-    assert_eq!(world.check(START, &payments[0]), Ok(GasAmount(1_060_516)));
+    assert_eq!(world.check(START, &payments[0]), Ok(GasAmount(1_060_564)));
 }
 
 #[test]
@@ -321,7 +321,7 @@ fn test_two_thousand_standard_payments_and_releases_use_separate_budgets() {
             })
             .collect();
         let queued = world.apply(START, &requests).unwrap();
-        assert_eq!(queued.header.gas_used, GasAmount(298_764_000));
+        assert_eq!(queued.header.gas_used, GasAmount(298_812_000));
     }
     let due = START + 2 * HOUR;
     world.params = params_with(GasAmount(39_999_999));
@@ -329,7 +329,7 @@ fn test_two_thousand_standard_payments_and_releases_use_separate_budgets() {
     world.params = params_with(GasAmount(40_000_000));
     let payments: Vec<_> = (2_001..=4_000).map(payment).collect();
     let block = world.apply(due, &payments).unwrap();
-    assert_eq!(block.header.gas_used, GasAmount(357_528_000));
+    assert_eq!(block.header.gas_used, GasAmount(357_624_000));
     assert_eq!(block.releases.len(), 2_000);
     assert!(
         block
@@ -351,7 +351,7 @@ fn test_delayed_payments_charge_only_the_fee_and_check_funds_at_release() {
     let payment = transfer(&alice, 1, &[(recipient, FUNDS)]).by_both(&guardian);
     let gas = world.check(START, &payment).unwrap();
     // Two signing keys, a guardian, one watchtower, one new recipient and a delayed credit.
-    assert_eq!(gas, GasAmount(1_206_256));
+    assert_eq!(gas, GasAmount(1_206_304));
     world.set_balance(alice.address, fee(gas) - 1);
     assert_eq!(world.failure(START, &payment), TxFailure::Balance);
     world.set_balance(alice.address, fee(gas));
@@ -508,6 +508,7 @@ fn test_beside_a_waiting_transfer_only_a_policy_change_moves_the_waiting_fees() 
         2,
         Action::Transfer {
             triplet_index: TripletIndex::new(1).unwrap(),
+            token_id: TokenId::Strk,
             transfers: transfers(&[(recipient, 7)]),
         },
     );
@@ -627,9 +628,9 @@ fn test_an_alert_applies_only_to_later_payments_in_its_block() {
     assert_eq!(
         block.gas,
         [
-            GasAmount(1_064_516),
-            GasAmount(63_732),
-            GasAmount(1_149_516)
+            GasAmount(1_064_564),
+            GasAmount(63_748),
+            GasAmount(1_149_564)
         ]
     );
     assert_eq!(world.balance(fresh(20)), 5);

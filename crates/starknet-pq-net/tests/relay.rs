@@ -19,7 +19,8 @@ use std::time::{Duration, Instant};
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_authorization_proof::{ProofBytes, ProofOutput, TaggedAuthorizationEntry};
 use starknet_pq_ledger_core::{
-    GasAmount, GasPrice, RoleLists, SignatureScheme, SigningKey, TransactionVersion, TripletIndex,
+    GasAmount, GasPrice, RoleLists, SignatureScheme, SigningKey, TokenId, TransactionVersion,
+    TripletIndex,
     inclusion_gas::{self, InclusionGasContext},
 };
 use starknet_pq_net::framing::{read_message, write_message};
@@ -125,6 +126,7 @@ fn payment_body(nonce: u64, price: u128, to: Address, amount: u128) -> TxBody {
         price: GasPrice(price),
         action: Action::Transfer {
             triplet_index: TripletIndex::new(0).unwrap(),
+            token_id: TokenId::Strk,
             transfers: Transfers::new(vec![Transfer {
                 recipient: to,
                 amount: Amount(amount),

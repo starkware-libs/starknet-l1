@@ -2,8 +2,8 @@
 
 use starknet_pq_ledger_core::{
     AccountPolicy, AccountRecord, Action, Address, Amount, ChainId, GasPrice, Nonce,
-    SignatureScheme, Transaction, TransactionVersion, Transfer, Transfers, TripletIndex, TxBody,
-    action_max_cost, inclusion_gas::upper_bound_with_signers,
+    SignatureScheme, TokenId, Transaction, TransactionVersion, Transfer, Transfers, TripletIndex,
+    TxBody, action_max_cost, inclusion_gas::upper_bound_with_signers,
 };
 
 use crate::fake_account::FakeAccount;
@@ -98,6 +98,7 @@ impl FakeTxGenerator {
         } else {
             Action::Transfer {
                 triplet_index: index,
+                token_id: TokenId::Strk,
                 transfers: self.transfers(),
             }
         };

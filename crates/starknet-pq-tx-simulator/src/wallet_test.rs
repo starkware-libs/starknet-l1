@@ -4,7 +4,7 @@ use starknet_pq_devnet::chain_params::{
 use starknet_pq_ledger_core::{
     AccountPolicyState, Amount, BLOCK_GAS_LIMIT, BoundedVec, DelayParams, Digest, FeeParams,
     LogicalKey, METADATA_BYTES, PendingPolicyChange, PreparationError, PublicKey,
-    SignaturePosition, SignatureScheme, SignerError, Transfer, Triplet,
+    SignaturePosition, SignatureScheme, SignerError, TokenId, Transfer, Triplet,
 };
 use starknet_pq_p2p::executor::Executor;
 use starknet_pq_p2p::hash::BlockHash;
@@ -122,6 +122,7 @@ fn test_wallet_rejects_self_payment_and_overflow_then_combines_and_sorts_a_valid
         signed.body.action,
         Action::Transfer {
             triplet_index: first(),
+            token_id: TokenId::Strk,
             transfers: Transfers::new(vec![transfer(2, 2), transfer(3, 15)]).unwrap()
         }
     );
@@ -140,6 +141,7 @@ fn test_wallet_signs_a_transfer_without_recipients() {
         signed_payment.body.action,
         Action::Transfer {
             triplet_index: first(),
+            token_id: TokenId::Strk,
             transfers: Transfers::new(vec![]).unwrap()
         }
     );
@@ -154,7 +156,7 @@ fn test_a_payment_carries_the_metadata_it_names_and_none_otherwise() {
     // No metadata unless the payment names some.
     let without = wallet.send(0, payment(100), 1_000).unwrap();
     assert_eq!(body_of(&without).metadata, None);
-    assert_eq!(body_of(&without).encoded_len(), 109);
+    assert_eq!(body_of(&without).encoded_len(), 112);
     // The metadata the payment names is in the body the key signs, as it is.
     let metadata = Metadata(core::array::from_fn(|index| {
         0x40 + u8::try_from(index).unwrap()
@@ -170,7 +172,7 @@ fn test_a_payment_carries_the_metadata_it_names_and_none_otherwise() {
         )
         .unwrap();
     assert_eq!(body_of(&with).metadata, Some(metadata));
-    assert_eq!(body_of(&with).encoded_len(), 141);
+    assert_eq!(body_of(&with).encoded_len(), 144);
     assert_roles(&with, Some(2), None);
     // 32 zero bytes are metadata like any other, not none.
     let zeros = wallet
@@ -187,7 +189,7 @@ fn test_a_payment_carries_the_metadata_it_names_and_none_otherwise() {
         body_of(&zeros).metadata,
         Some(Metadata([0; METADATA_BYTES]))
     );
-    assert_eq!(body_of(&zeros).encoded_len(), 141);
+    assert_eq!(body_of(&zeros).encoded_len(), 144);
 }
 
 #[test]
@@ -397,6 +399,7 @@ fn a_payment_is_signed_by_the_account_at_its_nonce() {
             price: GasPrice(3),
             action: Action::Transfer {
                 triplet_index: first(),
+                token_id: TokenId::Strk,
                 transfers: payment(100).transfers
             },
             metadata: None,
@@ -448,6 +451,7 @@ fn the_balance_must_cover_the_most_the_payment_can_cost() {
         price: GasPrice(3),
         action: Action::Transfer {
             triplet_index: first(),
+            token_id: TokenId::Strk,
             transfers: payment(100).transfers,
         },
         metadata: None,
@@ -1340,6 +1344,7 @@ fn test_an_overdraft_promises_more_than_any_account_holds_and_budgets_its_fee_al
         unsigned.body.action,
         Action::Transfer {
             triplet_index: first(),
+            token_id: TokenId::Strk,
             transfers: one_transfer([9; 32].into(), OVERDRAFT_AMOUNT)
         }
     );

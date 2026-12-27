@@ -9,7 +9,7 @@ use starknet_pq_ledger_core::domain_tags::{BLOCK_HASH_TAG, TX_HASH_TAG};
 use starknet_pq_ledger_core::{
     AccountPolicy, BoundedVec, ChainId, Delay, DelayParams, FeeParams, GasAmount, GasPrice,
     LogicalKey, MAX_TXS_PER_BLOCK, METADATA_BYTES, Metadata, PublicKey, RoleLists, SignatureScheme,
-    TransactionVersion, Triplet, TripletIndex,
+    TokenId, TransactionVersion, Triplet, TripletIndex,
 };
 use starknet_pq_ledger_core::{Decode, decode_exact};
 use starknet_pq_ledger_core::{LedgerHash, LedgerHasher};
@@ -372,6 +372,7 @@ fn body_with(action: Action) -> TxBody {
 fn body() -> TxBody {
     body_with(Action::Transfer {
         triplet_index: TripletIndex::new(0).unwrap(),
+        token_id: TokenId::Strk,
         transfers: Transfers::new(vec![
             Transfer {
                 recipient: Address(Digest([8; 32])),
@@ -468,7 +469,7 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
         "sender": hex_of(7),
         "nonce": "3",
         "price": "30",
-        "action":"transfer","triplet_index":0,"transfers": [
+        "action":"transfer","triplet_index":0,"token_id":0,"transfers": [
             {"recipient": hex_of(8), "amount": "340282366920938463463374607431768211455"},
             {"recipient": hex_of(9), "amount": "1"},
         ],
@@ -688,6 +689,7 @@ fn test_full_block_with_all_fields_fits_the_default_response_limit() {
         .collect();
     let mut payment = body_with(Action::Transfer {
         triplet_index: TripletIndex::new(0).unwrap(),
+        token_id: TokenId::Strk,
         transfers: Transfers::new(recipients).unwrap(),
     });
     payment.metadata = Some(Metadata([0xff; METADATA_BYTES]));
@@ -994,6 +996,7 @@ fn any_body() -> impl Strategy<Value = TxBody> {
         (any::<[u8; 32]>(), 1..=u128::MAX).prop_map(|(recipient, amount)| {
             Action::Transfer {
                 triplet_index: TripletIndex::new(0).unwrap(),
+                token_id: TokenId::Strk,
                 transfers: Transfers::new(vec![Transfer {
                     recipient: Address(Digest(recipient)),
                     amount: Amount(amount),
@@ -1061,7 +1064,7 @@ fn collect_fields(
 
 /// The fields the API writes as JSON numbers: each is 32 bits or fewer, or an index or a
 /// count of a list that short. Every other integer is a decimal string.
-const NUMBER_FIELDS: [&str; 14] = [
+const NUMBER_FIELDS: [&str; 15] = [
     "actual",
     "delay_level",
     "expected",
@@ -1071,6 +1074,7 @@ const NUMBER_FIELDS: [&str; 14] = [
     "signature_index",
     "threshold_as_guardian",
     "threshold_as_watcher",
+    "token_id",
     "triplet_index",
     "tx_versions",
     "version",

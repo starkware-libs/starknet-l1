@@ -1,7 +1,7 @@
 use starknet_pq_api::api_error::{ApiError, Role};
 use starknet_pq_api::method_results::HeadRef;
 use starknet_pq_ledger_core::{
-    Action, Height, RoleLists, TransactionVersion, Transfers, TripletIndex, TxBody,
+    Action, Height, RoleLists, TokenId, TransactionVersion, Transfers, TripletIndex, TxBody,
 };
 
 use super::*;
@@ -38,6 +38,7 @@ fn transaction() -> Transaction {
             price: GasPrice(1),
             action: Action::Transfer {
                 triplet_index: TripletIndex::new(0).unwrap(),
+                token_id: TokenId::Strk,
                 transfers: Transfers::new(vec![]).unwrap(),
             },
             metadata: None,

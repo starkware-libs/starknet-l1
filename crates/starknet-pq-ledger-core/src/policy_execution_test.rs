@@ -2,8 +2,8 @@ use crate::{
     AccountPolicy, AccountPolicyState, Action, Address, AlertTransitionError, Amount, BalanceError,
     BoundedVec, CancelCount, ChainId, Delay, DelayedTransfer, GasAmount, GasPrice, LogicalKey,
     MAX_BLOCK_TIMESTAMP, Nonce, PreparationError, PreparedAction, PublicKey, ReleaseDecision,
-    RoleLists, SignatureScheme, SignerError, TransactionVersion, Transfer, Transfers, Triplet,
-    TripletIndex, TxBody, WatcherState, balance_after, prepare_action, release_decision,
+    RoleLists, SignatureScheme, SignerError, TokenId, TransactionVersion, Transfer, Transfers,
+    Triplet, TripletIndex, TxBody, WatcherState, balance_after, prepare_action, release_decision,
 };
 
 #[test]
@@ -283,6 +283,7 @@ fn transfer(amounts: &[u128]) -> TxBody {
         .collect();
     body(Action::Transfer {
         triplet_index: index(),
+        token_id: TokenId::Strk,
         transfers: Transfers::new(transfers).unwrap(),
     })
 }

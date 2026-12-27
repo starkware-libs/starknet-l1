@@ -16,8 +16,8 @@ use starknet_pq_ledger_core::transaction::{
 };
 use starknet_pq_ledger_core::{
     AccountPolicy, AccountRecord, Action, Address, Amount, ChainId, Delay, GasPrice, KeyHash,
-    Metadata, Nonce, PolicyRef, RoleLists, SigningKey, TransactionVersion, Transfer, Transfers,
-    Triplet, TripletIndex, TxBody, TxHash, action_max_cost,
+    Metadata, Nonce, PolicyRef, RoleLists, SigningKey, TokenId, TransactionVersion, Transfer,
+    Transfers, Triplet, TripletIndex, TxBody, TxHash, action_max_cost,
     inclusion_gas::upper_bound_with_signers,
 };
 use starknet_pq_metrics::histogram::Histogram;
@@ -975,6 +975,7 @@ impl Wallet {
                 (
                     Action::Transfer {
                         triplet_index: first,
+                        token_id: TokenId::Strk,
                         transfers,
                     },
                     total,
@@ -1017,6 +1018,7 @@ impl Wallet {
                 (
                     Action::Transfer {
                         triplet_index: first,
+                        token_id: TokenId::Strk,
                         transfers: one_transfer(recipient, OVERDRAFT_AMOUNT),
                     },
                     OVERDRAFT_AMOUNT,

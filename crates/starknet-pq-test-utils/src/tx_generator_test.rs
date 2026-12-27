@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use crate::{FAKE_NETWORK, FakeTxGenerator, MAX_FAKE_PRICE, MIN_FAKE_PRICE, funded_action_record};
 use starknet_pq_ledger_core::{
-    AccountPolicy, Action, Address, BoundedVec, Delay, GasPrice, Nonce, SignatureScheme,
+    AccountPolicy, Action, Address, BoundedVec, Delay, GasPrice, Nonce, SignatureScheme, TokenId,
     TransactionVersion, Triplet, TripletIndex, action_max_cost,
     inclusion_gas::upper_bound_with_signers,
 };
@@ -174,6 +174,7 @@ fn test_a_guarded_account_with_watchtowers_sends_a_co_signed_transfer_funded_exa
     assert_eq!(owner.address(), address);
     let action = Action::Transfer {
         triplet_index: TripletIndex::new(0).unwrap(),
+        token_id: TokenId::Strk,
         transfers: generator.transfers(),
     };
     let body = generator.tx_body_with(&owner, Nonce(0), action);

@@ -818,6 +818,7 @@ const PAYMENT = {
   nonce: "0",
   price: "2",
   action: "transfer",
+  token_id: 0,
   transfers: [{ recipient: "0xfd3c701871f975836fd8fcfa5567c515a3cf80557a9f14fb2331aa7de19feabc", amount: "10000000" }],
 
   metadata: null,
@@ -847,6 +848,25 @@ describe("parseBlockTx", () => {
     expect(parseBlockTx(entry(PAYMENT))).toEqual(parsedTx(PAYMENT));
   });
 
+  it("refuses to display an unknown token as STRK", () => {
+    for (const token_id of [1, 256]) {
+      expect(() => parseBlockTx(entry({ ...PAYMENT, token_id }))).toThrow("only supports STRK");
+    }
+    expect(() => parseBlockTx(entry({ ...PAYMENT, token_id: 1, tokenId: 0 }))).toThrow("only supports STRK");
+  });
+
+  it("requires a numeric token_id even when tokenId is present", () => {
+    const { token_id, ...withoutToken } = PAYMENT;
+    for (const body of [
+      withoutToken,
+      { ...withoutToken, tokenId: 0 },
+      { ...PAYMENT, token_id: "0" },
+      { ...PAYMENT, token_id: null },
+    ]) {
+      expect(() => parseBlockTx(entry(body))).toThrow("the node's token ID is not a whole number");
+    }
+  });
+
   it("accepts an absent, paid or delayed transfer effect and rejects an unknown value", () => {
     expect(parseBlockTx(entry(PAYMENT))).not.toHaveProperty("effect");
     for (const effect of ["paid", "delayed"]) {
@@ -856,7 +876,7 @@ describe("parseBlockTx", () => {
   });
 
   it("rejects a transfer effect on an alert", () => {
-    const { transfers, ...base } = PAYMENT;
+    const { transfers, token_id, ...base } = PAYMENT;
     const alert = entry({ ...base, action: "alert", level: 3 });
     expect(() => parseBlockTx({ ...alert, effect: "paid" })).toThrow("unexpected effect on this action");
   });
@@ -871,7 +891,7 @@ describe("parseBlockTx", () => {
     const zeros = `0x${"00".repeat(32)}`;
     expect(parseBlockTx(entry({ ...PAYMENT, metadata: zeros })).metadata).toBe(zeros);
     // Any action carries it.
-    const { transfers, ...base } = PAYMENT;
+    const { transfers, token_id, ...base } = PAYMENT;
     const alert = { ...base, action: "alert", level: 3, metadata };
     expect(parseBlockTx(entry(alert)).metadata).toBe(metadata);
     // It is 32 bytes of hex: 31 and 33 are refused, and so is what is not hex.
@@ -886,7 +906,7 @@ describe("parseBlockTx", () => {
   });
 
   it("reads an alert and a policy proposal without transfers", () => {
-    const { transfers, ...base } = PAYMENT;
+    const { transfers, token_id, ...base } = PAYMENT;
     for (const action of ["alert", "change_policy"]) {
       expect(parseBlockTx(entry({ ...base, action }))).toMatchObject({ action, transfers: [] });
     }

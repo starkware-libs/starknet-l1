@@ -3,8 +3,8 @@ use starknet_pq_ledger_core::{
     AccountPolicy, Action, Address, Amount, BoundedVec, ChainId, Delay, Digest, Encode, GasPrice,
     LogicalKey, MAX_GUARDIAN_SIGNATURES, MAX_LOGICAL_KEYS, Metadata, Nonce, OverCapError,
     PolicyAction, PolicyRef, PublicKey, RoleListError, RoleLists, SignaturePosition,
-    SignatureScheme, SigningKey, TransactionVersion, Transfer, Transfers, Triplet, TripletIndex,
-    TxBody, TxBodyError, decode_exact,
+    SignatureScheme, SigningKey, TokenId, TransactionVersion, Transfer, Transfers, Triplet,
+    TripletIndex, TxBody, TxBodyError, decode_exact,
 };
 
 use super::{
@@ -177,6 +177,7 @@ fn test_builds_the_action_the_request_names() {
             price: GasPrice(2),
             action: Action::Transfer {
                 triplet_index: TripletIndex::new(0).unwrap(),
+                token_id: TokenId::Strk,
                 transfers: transfers(&[(2, 250_000), (3, 5)])
             },
             metadata: None,
@@ -199,7 +200,7 @@ fn test_uses_the_same_sender_at_every_nonce() {
 #[test]
 fn test_transfer_list_limits_and_recipient_rules() {
     let body_of = |transfers: &[(u8, &str)]| tx_body(sender(), &request(1, transfers));
-    assert_eq!(body_of(&[]).map(|body| body.encoded_len()), Ok(61));
+    assert_eq!(body_of(&[]).map(|body| body.encoded_len()), Ok(64));
     assert_eq!(
         body_of(&[(2, "10"), (3, "0")]),
         Err(ActionError::ZeroAmount { index: 1 })
@@ -224,7 +225,7 @@ fn test_transfer_list_limits_and_recipient_rules() {
     let sixteen: Vec<(u8, &str)> = (2..18).map(|index| (index, "1")).collect();
     assert_eq!(
         body_of(&sixteen).map(|body| body.encoded_len()),
-        Ok(59 + 1 + 16 * 48 + 1)
+        Ok(59 + 2 + 1 + 16 * 48 + 2)
     );
     let max = u128::MAX.to_string();
     assert_eq!(body_of(&[(2, &max), (3, "1")]), Err(ActionError::Overflow));
@@ -310,19 +311,19 @@ fn test_a_request_carries_the_metadata_it_names_and_none_otherwise() {
 
     // It costs the gas of its 32 bytes, at 16 a byte, and nothing else.
     let preview = preview_transfer(sender(), &body, &[], 1_000_000).unwrap();
-    assert_eq!(preview.body_bytes, 141);
-    assert_eq!(preview.gas, 56_240 + 143 * 16 + 1_500 + 1_000);
-    assert_eq!(preview.gas, 61_028);
-    assert_eq!(preview.max_gas, 61_028 + 1_000_000 + 85_000 + 48_000);
+    assert_eq!(preview.body_bytes, 144);
+    assert_eq!(preview.gas, 56_240 + 146 * 16 + 1_500 + 1_000);
+    assert_eq!(preview.gas, 61_076);
+    assert_eq!(preview.max_gas, 61_076 + 1_000_000 + 85_000 + 48_000);
     assert_eq!(preview.total_amount, "250000");
-    assert_eq!(preview.estimated_fee, "122056");
+    assert_eq!(preview.estimated_fee, "122152");
 
     // It is signed with the rest of the body, and the node reads it back.
     let account = slh_sha2_account();
     let body = tx_body(account.address(), &with).unwrap();
     let signed = sign_transfer(account.signing_key(), body.clone());
     assert_eq!(signed.hash, to_hex(body.tx_hash(NETWORK).as_bytes()));
-    assert_eq!(signed.body_bytes, 141);
+    assert_eq!(signed.body_bytes, 144);
     let transaction = decoded(&signed.raw);
     assert_eq!(transaction.body, body);
     check_signatures(&transaction, Some(account.signing_key()), None);
@@ -339,7 +340,7 @@ fn test_refuses_metadata_that_is_not_32_bytes_of_hex() {
             },
         )
     };
-    assert_eq!(with(METADATA_HEX).map(|body| body.encoded_len()), Ok(141));
+    assert_eq!(with(METADATA_HEX).map(|body| body.encoded_len()), Ok(144));
     // 31 bytes and 33: the largest below and the first above.
     assert_eq!(
         with(&METADATA_HEX[..64]),
@@ -420,37 +421,37 @@ fn test_prices_a_later_payment_as_the_node_does() {
     // One BLAKE2s-128s key, two role counts, a sender update, policy read and credit.
     let body = body(LATER_NONCE, &[(2, "250000")]);
     let preview = preview_transfer(sender(), &body, &[], 1_000_000).unwrap();
-    assert_eq!(preview.body_bytes, 109);
-    assert_eq!(preview.gas, 56_240 + 111 * 16 + 1_500 + 1_000);
-    assert_eq!(preview.gas, 60_516);
-    assert_eq!(preview.max_gas, 60_516 + 1_000_000 + 85_000 + 48_000);
+    assert_eq!(preview.body_bytes, 112);
+    assert_eq!(preview.gas, 56_240 + 114 * 16 + 1_500 + 1_000);
+    assert_eq!(preview.gas, 60_564);
+    assert_eq!(preview.max_gas, 60_564 + 1_000_000 + 85_000 + 48_000);
     assert_eq!(preview.total_amount, "250000");
-    assert_eq!(preview.estimated_fee, "121032");
-    assert_eq!(preview.balance_after.as_deref(), Some("628968"));
+    assert_eq!(preview.estimated_fee, "121128");
+    assert_eq!(preview.balance_after.as_deref(), Some("628872"));
 
     let creating = preview_transfer(sender(), &body, &[address(2)], 1_000_000).unwrap();
-    assert_eq!(preview.max_fee, "2387032");
-    assert_eq!(creating.gas, 1_060_516);
+    assert_eq!(preview.max_fee, "2387128");
+    assert_eq!(creating.gas, 1_060_564);
     assert_eq!(creating.new_account_gas, 1_000_000);
-    assert_eq!(creating.max_gas, 1_193_516);
-    assert_eq!(creating.estimated_fee, "2121032");
+    assert_eq!(creating.max_gas, 1_193_564);
+    assert_eq!(creating.estimated_fee, "2121128");
 }
 
 #[test]
 fn test_prices_the_first_payment_at_the_regular_rate() {
     let body = body(0, &[(2, "250000")]);
     let preview = preview_transfer(sender(), &body, &[], 1_000_000).unwrap();
-    assert_eq!(preview.body_bytes, 109);
-    assert_eq!(preview.gas, 60_516);
-    assert_eq!(preview.max_gas, 60_516 + 1_000_000 + 85_000 + 48_000);
-    assert_eq!(preview.estimated_fee, "121032");
-    assert_eq!(preview.balance_after.as_deref(), Some("628968"));
+    assert_eq!(preview.body_bytes, 112);
+    assert_eq!(preview.gas, 60_564);
+    assert_eq!(preview.max_gas, 60_564 + 1_000_000 + 85_000 + 48_000);
+    assert_eq!(preview.estimated_fee, "121128");
+    assert_eq!(preview.balance_after.as_deref(), Some("628872"));
 }
 
 #[test]
 fn test_charges_a_new_record_once_per_distinct_recipient_the_payment_names() {
     let body = body(LATER_NONCE, &[(2, "1003"), (3, "20")]);
-    let two_transfers = 60_516 + 48 * 16 + 1_000;
+    let two_transfers = 60_564 + 48 * 16 + 1_000;
     let gas = |new_recipients: &[Address]| {
         preview_transfer(sender(), &body, new_recipients, 1_000_000)
             .unwrap()
@@ -476,9 +477,9 @@ fn test_charges_a_new_record_once_per_distinct_recipient_the_payment_names() {
 #[test]
 fn test_preview_checks_the_balance_at_the_estimated_fee() {
     let body = body(LATER_NONCE, &[(2, "250000")]);
-    let short = preview_transfer(sender(), &body, &[], 371_031).unwrap();
+    let short = preview_transfer(sender(), &body, &[], 371_127).unwrap();
     assert_eq!(short.balance_after, None);
-    let exact = preview_transfer(sender(), &body, &[], 371_032).unwrap();
+    let exact = preview_transfer(sender(), &body, &[], 371_128).unwrap();
     assert_eq!(exact.balance_after.as_deref(), Some("0"));
 }
 
@@ -505,14 +506,14 @@ fn test_signs_a_first_payment_the_node_decodes_and_verifies() {
     assert_eq!(signed.hash, to_hex(body.tx_hash(NETWORK).as_bytes()));
     let raw = from_hex(&signed.raw).unwrap();
     assert_eq!(raw.len(), signed.transaction_bytes);
-    assert_eq!(signed.body_bytes, 109);
+    assert_eq!(signed.body_bytes, 112);
     // The body, which starts with its version, both role counts and the
     // owner's authorization (the scheme's tag, the key and the signature).
     assert_eq!(raw[0], 1);
     let scheme = SignatureScheme::SlhDsaSha2_128s;
     assert_eq!(
         signed.transaction_bytes,
-        109 + 2 + 1 + scheme.public_key_bytes() + scheme.signature_bytes()
+        112 + 2 + 1 + scheme.public_key_bytes() + scheme.signature_bytes()
     );
     let transaction = decoded(&signed.raw);
     assert_eq!(transaction.body, body);
@@ -534,7 +535,7 @@ fn test_signs_a_later_payment_with_the_key_the_account_s_policy_lists() {
     let account = slh_sha2_account();
     let body = tx_body(account.address(), &request(LATER_NONCE, &[(2, "250000")])).unwrap();
     let signed = sign_transfer(account.signing_key(), body.clone());
-    assert_eq!(signed.body_bytes, 109);
+    assert_eq!(signed.body_bytes, 112);
     let transaction = decoded(&signed.raw);
     assert_eq!(transaction.body, body);
     check_signatures(&transaction, Some(account.signing_key()), None);
@@ -664,7 +665,7 @@ fn test_counts_the_guardian_s_signature_beside_the_owner_s() {
         gas_of(SigningMode::Both),
         gas_of(SigningMode::Owner) + 56_240 + 500
     );
-    assert_eq!(gas_of(SigningMode::Both), 117_256);
+    assert_eq!(gas_of(SigningMode::Both), 117_304);
 }
 
 #[test]
@@ -722,9 +723,9 @@ fn test_preview_prices_the_actual_keys_and_distinct_watchers() {
     };
     let preview =
         |values: &PreviewContext| preview_action(sender(), &body, SigningMode::Owner, values);
-    assert_eq!(preview(&values).unwrap().gas, 178_764);
+    assert_eq!(preview(&values).unwrap().gas, 178_812);
     values.owner_keys[0].scheme_type = SignatureScheme::SlhDsaSha2_128s.tag();
-    assert_eq!(preview(&values).unwrap().gas, 188_764);
+    assert_eq!(preview(&values).unwrap().gas, 188_812);
     values.owner_keys[0] = values.owner_keys[1].clone();
     assert_eq!(
         preview(&values),
@@ -738,9 +739,9 @@ fn test_preview_prices_the_actual_keys_and_distinct_watchers() {
 fn test_preview_limits_watcher_reads_for_each_signing_mode() {
     let body = body(LATER_NONCE, &[(2, "1")]);
     for (mode, cap, gas) in [
-        (SigningMode::Owner, 12, 108_516),
-        (SigningMode::Both, 18, 189_256),
-        (SigningMode::Guardian, 18, 133_016),
+        (SigningMode::Owner, 12, 108_564),
+        (SigningMode::Both, 18, 189_304),
+        (SigningMode::Guardian, 18, 133_064),
     ] {
         let preview = |num_watchers| {
             let values = PreviewContext {
@@ -764,7 +765,7 @@ fn test_preview_needs_all_signing_keys_before_quoting_a_fee() {
         |values: &PreviewContext| preview_action(sender(), &body, SigningMode::Both, values);
     let known = context(&[], 1_000_000);
     // Two BLAKE2s-128s signatures, a queued credit to a new account and 18 reads.
-    assert_eq!(preview(&known).unwrap().max_gas, 1_274_256);
+    assert_eq!(preview(&known).unwrap().max_gas, 1_274_304);
     for role in [SignerRole::Owner, SignerRole::Guardian] {
         let mut pending = known.clone();
         match role {

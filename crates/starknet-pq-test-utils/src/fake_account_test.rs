@@ -1,8 +1,8 @@
 use crate::{FAKE_NETWORK, FakeAccount};
 use starknet_pq_ledger_core::{
     AccountPolicy, Action, Address, GasPrice, Nonce, PolicyRef, SchemeLengthError,
-    SignaturePosition, SignatureScheme, SignerError, SigningKey, TransactionVersion, Transfers,
-    TripletIndex, TxBody,
+    SignaturePosition, SignatureScheme, SignerError, SigningKey, TokenId, TransactionVersion,
+    Transfers, TripletIndex, TxBody,
 };
 
 #[test]
@@ -150,6 +150,7 @@ fn tx_body(sender: Address, nonce: u64) -> TxBody {
         price: GasPrice(1),
         action: Action::Transfer {
             triplet_index: TripletIndex::new(0).unwrap(),
+            token_id: TokenId::Strk,
             transfers: Transfers::new(Vec::new()).expect("empty"),
         },
         metadata: None,

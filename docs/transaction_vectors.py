@@ -14,6 +14,7 @@ import hashlib
 import json
 
 TX_HASH_TAG = "SNPQ/TX/v0"
+STRK = 0
 SCHEME_TAGS = {
     "slh_dsa_sha2_128s": 1,
     "slh_blake2s_128s": 2,
@@ -107,6 +108,7 @@ def encode_action(action):
         return (
             b"\x00"
             + uint(transfer["triplet_index"], 1)
+            + uint(transfer["token_id"], 2)
             + list_of(
                 [from_hex(t["recipient"]) + uint(t["amount"], 16) for t in transfer["transfers"]]
             )
@@ -118,13 +120,15 @@ def encode_action(action):
 
 
 def encode_body(body):
+    metadata = b"" if body["metadata"] is None else from_hex(body["metadata"])
     return (
         uint(body["version"], 1)
         + from_hex(body["sender"])
         + uint(body["nonce"], 8)
         + uint(body["price"], 16)
         + encode_action(body["action"])
-        + optional(body["metadata"], from_hex)
+        + uint(len(metadata), 2)
+        + metadata
     )
 
 
@@ -170,7 +174,7 @@ def policy(**fields):
 
 
 def transfer(triplet_index, transfers):
-    return {"transfer": {"triplet_index": triplet_index, "transfers": transfers}}
+    return {"transfer": {"triplet_index": triplet_index, "token_id": STRK, "transfers": transfers}}
 
 
 def change_policy(triplet_index, proposed_policy):
@@ -178,8 +182,7 @@ def change_policy(triplet_index, proposed_policy):
 
 
 def body(action, **fields):
-    """A body of `action`; integers wider than a byte are decimal strings, since JSON numbers
-    do not hold a u64 or a u128."""
+    """A body of `action`. Decimal strings preserve the full range of u64 and u128 in JSON."""
     result = {
         "version": 1,
         "sender": address(0xAA),
@@ -265,7 +268,7 @@ BODIES = {
 }
 
 # Bytes of the largest body: a full policy change with metadata.
-MAX_BODY_BYTES = 1181
+MAX_BODY_BYTES = 1182
 # Offset of the action in an encoded body: after the version, the sender, the nonce and price.
 ACTION_OFFSET = 1 + 32 + 8 + 16
 
@@ -284,8 +287,7 @@ def undecodable():
     transfer_body = encode_body(BODIES["one_transfer"][1])
     change_body = change_to(policy())
     alert_body = encode_body(BODIES["alert_of_two_hours"][1])
-    one_transfer = from_hex(address(1)) + uint(1, 16)
-    fixed = transfer_body[:ACTION_OFFSET]
+    token_offset = ACTION_OFFSET + 2
     row = triplet(False, 1, 0)
     # Offset of the first key's slot count, which its first slot's scheme tag follows: after the
     # action's byte, the triplet index and the count of keys. The key is 34 bytes.
@@ -308,9 +310,14 @@ def undecodable():
             with_byte(change_body, ACTION_OFFSET + 1, 6),
             "a triplet index is at most 5",
         ),
+        ("unknown_token", with_byte(transfer_body, token_offset, 1), "only STRK (0) is supported"),
+        ("unknown_token_high_byte", with_byte(transfer_body, token_offset + 1, 1), "token ID 256"),
+        ("truncated_token", transfer_body[:token_offset + 1], "the token ID takes two bytes"),
         (
             "seventeen_transfers",
-            fixed + b"\x00\x00" + list_of([one_transfer] * 17) + b"\x00",
+            encode_body(body(transfer(0, [
+                {"recipient": address(index), "amount": "1"} for index in range(1, 18)
+            ]))),
             "a body has at most 16 transfers",
         ),
         ("no_keys", change_to(policy(keys=[])), "a policy has at least one key"),
@@ -481,18 +488,22 @@ def undecodable():
             with_byte(alert_body, ACTION_OFFSET + 1, 12),
             "delay tag 12 is no delay",
         ),
-        (
-            "metadata_byte_2",
-            with_byte(transfer_body, len(transfer_body) - 1, 2),
-            "the metadata's byte is 0 or 1",
-        ),
+        *[
+            (
+                f"metadata_length_{length}",
+                transfer_body[:-2] + uint(length, 2) + bytes(length),
+                "metadata is absent or exactly 32 bytes",
+            )
+            for length in (1, 31, 33, 256)
+        ],
         (
             "metadata_cut_short",
-            with_byte(transfer_body, len(transfer_body) - 1, 1) + bytes(31),
+            transfer_body[:-2] + uint(32, 2) + bytes(31),
             "metadata is 32 bytes",
         ),
         ("trailing_byte", transfer_body + b"\x00", "a byte follows the body"),
-        ("no_metadata_byte", transfer_body[:-1], "the body ends before its metadata byte"),
+        ("truncated_metadata_length", transfer_body[:-1], "the metadata length takes two bytes"),
+        ("no_metadata_length", transfer_body[:-2], "the body ends before its metadata length"),
         ("empty", b"", "no bytes"),
     ]
 

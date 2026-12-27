@@ -6,7 +6,8 @@ use proptest::prelude::*;
 use proptest::sample::Index;
 use starknet_pq_ledger_core::{
     Action, Address, BlockHash, ChainId, Digest, Encode, GasPrice, Nonce, SignatureScheme,
-    SigningKey, Transaction, TransactionVersion, Transfer, Transfers, TripletIndex, TxBody, TxHash,
+    SigningKey, TokenId, Transaction, TransactionVersion, Transfer, Transfers, TripletIndex,
+    TxBody, TxHash,
 };
 
 use crate::payer::FINAL_DEPTH;
@@ -129,6 +130,7 @@ fn one_transaction_per_block() {
             price: PRICE,
             action: Action::Transfer {
                 triplet_index: TripletIndex::new(0).unwrap(),
+                token_id: TokenId::Strk,
                 transfers: Transfers::new(first_transfers).unwrap(),
             },
             metadata: None,

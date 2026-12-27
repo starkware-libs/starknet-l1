@@ -26,7 +26,7 @@ use starknet_pq_devnet::testnet_preset::NetworkChoice;
 use starknet_pq_ledger_core::domain_tags::{SIGNERS_TAG, TX_LIST_LEAF_TAG};
 use starknet_pq_ledger_core::{
     AccountPolicy, BLOCK_GAS_LIMIT, BoundedVec, Delay, Encode, GasPrice, LogicalKey, Metadata,
-    RoleLists, TransactionVersion, Triplet, TripletIndex, decode_exact, hash_encoded,
+    RoleLists, TokenId, TransactionVersion, Triplet, TripletIndex, decode_exact, hash_encoded,
     to_prefixed_hex,
 };
 use starknet_pq_ledger_core::{LedgerHash, LedgerHasher};
@@ -271,6 +271,7 @@ fn transfer_body(
         price: GasPrice(PRICE),
         action: Action::Transfer {
             triplet_index: TripletIndex::new(0).unwrap(),
+            token_id: TokenId::Strk,
             transfers: Transfers::new(vec![Transfer {
                 recipient,
                 amount: Amount(amount),
@@ -504,6 +505,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     let no_recipient = TxBody {
         action: Action::Transfer {
             triplet_index: TripletIndex::new(0).unwrap(),
+            token_id: TokenId::Strk,
             transfers: Transfers::new(Vec::new()).expect("no transfer is in bounds"),
         },
         ..transfer_body(&devnet_accounts, 0, recipient_address, AMOUNT)
@@ -718,6 +720,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "nonce": "0",
             "price": PRICE.to_string(),
             "triplet_index": 0,
+            "token_id": 0,
             "action": "transfer", "transfers": [{"recipient": recipient, "amount": AMOUNT.to_string()}],
             // The payer's transfers wait for nothing: the block paid it.
             // It carries no metadata.
@@ -1154,26 +1157,28 @@ async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
         ..transfer_body(&devnet_accounts, 0, recipient_address, AMOUNT)
     };
     let body_length = body.encoded_len();
-    assert_eq!(body_length, 141);
+    assert_eq!(body_length, 144);
     let sent = signed(&devnet_accounts, body);
     let sent_hash = to_prefixed_hex(sent.tx_hash(PARAMS.chain_id).as_bytes());
 
-    // A field whose first byte is neither 0, for none, nor 1, for some, is refused before any
-    // rule runs: the field begins 33 bytes before the end of the body, which the transaction
-    // starts with.
-    let mut unknown_field_byte = sent.encode();
-    let metadata_field_at = body_length - 33;
-    assert_eq!(unknown_field_byte[metadata_field_at], 1);
-    unknown_field_byte[metadata_field_at] = 2;
-    assert_eq!(
-        error(
-            api,
-            "spq_submitTransaction",
-            json!({"transaction": to_prefixed_hex(&unknown_field_byte)}),
-        )
-        .await,
-        (1, "MALFORMED_TRANSACTION".to_string(), Value::Null)
-    );
+    // Both fields must be rejected during decoding, before signature verification.
+    let token_at = 1 + 32 + 8 + 16 + 1 + 1;
+    let length_at = body_length - metadata_bytes.len() - 2;
+    for (offset, expected, invalid) in [(token_at, 0_u16, 1_u16), (length_at, 32, 33)] {
+        let mut malformed = sent.encode();
+        let field = &mut malformed[offset..offset + 2];
+        assert_eq!(field, expected.to_le_bytes());
+        field.copy_from_slice(&invalid.to_le_bytes());
+        assert_eq!(
+            error(
+                api,
+                "spq_submitTransaction",
+                json!({"transaction": to_prefixed_hex(&malformed)}),
+            )
+            .await,
+            (1, "MALFORMED_TRANSACTION".to_string(), Value::Null)
+        );
+    }
 
     // The node pools the transfer as it does any other.
     assert_eq!(
@@ -1207,16 +1212,17 @@ async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
             "nonce": "0",
             "price": PRICE.to_string(),
             "triplet_index": 0,
+            "token_id": 0,
             "action": "transfer", "transfers": [{"recipient": recipient, "amount": AMOUNT.to_string()}],
             "metadata": "0x404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
         })
     );
     // The block holds this transaction alone.
-    // One SHA2-128s signer, the 141-byte body and both list counts, the sender update
+    // One SHA2-128s signer, the 144-byte body and both list counts, the sender update
     // and policy read (1,500), the recipient credit (1,000) and one new account.
     assert_eq!(
         block["gas_used"],
-        json!((66_240 + 143 * 16 + 1_500 + 1_000 + 1_000_000).to_string())
+        json!((66_240 + 146 * 16 + 1_500 + 1_000 + 1_000_000).to_string())
     );
 
     api_server.stop().await;

@@ -1203,6 +1203,9 @@ export function parseBlockTx(value: unknown): BlockTx {
   const entry = asRecord(value, "transaction entry");
   const record = asRecord(entry.body, "transaction body");
   const action = asName(record.action, ACTION_NAMES, "action");
+  if (action === "transfer" && asNumber(record.token_id, "token ID") !== 0) {
+    throw new NodeApiError(-32603, "the wallet only supports STRK transfers", value);
+  }
   const transfers = action === "transfer" ? cappedList(record.transfers, "transfers", 16, parseTransfer) : [];
   if (action !== "transfer" && record.transfers !== undefined) {
     throw new NodeApiError(-32603, "unexpected transfers on this action", value);

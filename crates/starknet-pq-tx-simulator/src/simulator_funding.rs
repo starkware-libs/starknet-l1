@@ -7,8 +7,8 @@ use crate::simulator_keys::SimulatorKeys;
 use starknet_pq_ledger_core::transaction::MAX_RECIPIENTS;
 use starknet_pq_ledger_core::{
     AccountRecord, Action, Amount, BlockHash, DomainTag, Nonce, RoleLists, SignatureScheme,
-    SigningKey, Transaction, TransactionVersion, Transfer, Transfers, TripletIndex, TxBody,
-    UNIT_DECIMALS,
+    SigningKey, TokenId, Transaction, TransactionVersion, Transfer, Transfers, TripletIndex,
+    TxBody, UNIT_DECIMALS,
 };
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_p2p::node::SubmitOutcome;
@@ -116,6 +116,7 @@ impl Funding {
             price: self.params.fee_params.min_price(),
             action: Action::Transfer {
                 triplet_index: TripletIndex::new(0).expect("the initial transfer row"),
+                token_id: TokenId::Strk,
                 transfers: Transfers::new(transfers)
                     .expect("at most one payment per recipient slot"),
             },

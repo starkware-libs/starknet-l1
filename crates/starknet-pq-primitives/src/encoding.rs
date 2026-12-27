@@ -5,13 +5,14 @@
 //!
 //! 1. Integers are fixed-width little-endian.
 //! 2. Digests are their raw bytes.
-//! 3. Enums are a one-byte tag followed by the variant's fields; unknown tags are rejected.
+//! 3. Enums use a one-byte tag followed by the variant's fields, except for the two-byte
+//!    transfer token ID. Unknown tags are rejected.
 //! 4. A `BoundedVec` count is a `u8` for caps up to 255 and a `u16` for larger caps.
 //!    General lists and byte strings use a `u32`. Check the count against its cap
 //!    before reading or allocating items.
 //! 5. Structs are their fields in declaration order, with no padding. An optional field is one
 //!    byte, 0 for none or 1 for some, then the value when there is one; any other byte is
-//!    rejected.
+//!    rejected. Transaction metadata instead carries a two-byte length, zero for none.
 //! 6. A decoder must consume its whole input; trailing bytes are an error.
 //!
 //! These rules, each type's field order and caps, and the ledger's `domain_tags` define

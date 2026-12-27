@@ -268,10 +268,11 @@ through them (`Executor::apply_block`, item 34):
 33. **Bounds on a transaction** (item 30 has an action's gas).
     Besides the Gas rule of block validity, the encoding bounds a transaction's
     size. A transaction body holds up to 16 transfers, a policy change or an alert, and its optional
-    metadata (item 36). A one-byte transfer count precedes up to 16 entries of 48 bytes each.
+    metadata (item 36). A transfer carries one two-byte token ID for the batch,
+    then a one-byte count and up to 16 entries of 48 bytes each.
     The delayed row uses the same count. General lists and byte strings
     retain four-byte lengths. The largest body is a full proposal with metadata
-    (1,181 bytes). `Transaction::MAX_ENCODED_BYTES` adds two one-byte counts
+    (1,182 bytes). `Transaction::MAX_ENCODED_BYTES` adds two one-byte counts
     and up to twelve sender and six guardian authorizations at the largest
     supported size. A test checks that the resulting maximum fits in 1 MiB.
     The current schemes fit the separate default 1 MiB HTTP request limit
@@ -403,11 +404,13 @@ through them (`Executor::apply_block`, item 34):
     if a later copy has different signature bytes. Different keys have separate
     entries. A chain switch leaves all these rows in place (E4, E5).
 
-36. **A transaction may carry 32 bytes of metadata, which no rule reads.** The last field of an action's
-    body, on every action, is always one byte, 0 for none or 1 followed by the 32 bytes; any other value
-    fails to decode. It is signed, part of the transaction's hash, charged as bytes of the body and shown
-    by `spq_getBlock`; no state holds it. No version changed for it, of the body, the peer protocol or
-    the storage format: a devnet takes the field by starting over.
+36. **A transaction may carry 32 bytes of metadata, which no rule reads.** Every body ends
+    with a little-endian `u16` length followed by that many bytes. Only 0 (absent) and 32
+    decode. The length and bytes enter the signed hash and count toward gas.
+    `spq_getBlock` shows the metadata. No account state holds it. The new length and
+    transfer token ID change the encoding in place. Every node with pre-change chain data,
+    including testnet and devnet nodes, must restart with a fresh data directory. Rebuild
+    and re-sign pending transactions because their hashes change.
 37. **A header states its height** (decided 2026-12-16). `height` is a field of the header, after
     `parent_hash`: 0 for the genesis block and the parent's plus one for every other, so the block hash
     covers it. Bitcoin's header has none and a node there counts it; Ethereum's has `number`. It is here so
@@ -552,8 +555,9 @@ record, budgets for all of them being new.
 Storage format 1 uses a single `storage_format` row in `chain_meta`. Its value is the four bytes
 `SNPQ` followed by the version as a big-endian `u64`. Only an empty database can be initialized.
 Opening an existing database requires an exact marker match. During development a change
-to row encodings can keep version 1. The marker cannot detect such a change. Start the devnet
-with fresh data directories when the encoding changes.
+to row encodings can keep version 1. The marker cannot detect such a change. Reading a
+stored row that fails to decode aborts the node. Use a fresh data directory on every
+affected node when row encodings change.
 
 The proof and its prover are in
 `prover/crates/starknet-pq-circuit-proofs`, on the nightly toolchain, and its verifier in
@@ -867,7 +871,8 @@ validation, execution) is section 4.
   the scheme tag, the full public key and a signature over `tx_hash`. The keys in these two lists,
   in the same order, must match the block's `tx_entry`.
 - The body encodes the version, sender, nonce, `price`, action and optional metadata
-  (item 36), in that order. A transfer (tag 0) carries a one-byte triplet index and the transfers.
+  (item 36), in that order. A transfer (tag 0) carries a one-byte triplet index, a little-endian
+  `u16` `token_id` and the counted payments. Only token ID 0 (STRK) decodes.
   A policy change (tag 1) carries a one-byte triplet index and a complete proposed policy.
   The index selects a row of the corresponding list in the sender's policy in force. That row
   specifies the exact owner count, whether the guardian must sign and the base delay. An alert
@@ -3520,8 +3525,8 @@ holds the proof the prover last read from its node, and those it made since.
 
 ### 8.7 What a node keeps and serves
 
-- One chain proof, about 1.2 MB, and a row a range, in place of about 7.9 KB a covered signature: a transfer
-  to one recipient without metadata has a 109-byte body.
+- One chain proof, about 1.2 MB, and a row a range, in place of about 7.9 KB a covered signature.
+  A transfer to one recipient without metadata has a 112-byte body.
 - It serves the bodies it keeps, and the ranges and digests up to the end of the chain proof it holds, with
   that proof, within the caps of a reply (8.5). It lists no range past that end, and nothing without a chain
   proof (8.6). A node that prunes bodies has no verifier (5.6), so it holds none. A chain of more ranges than

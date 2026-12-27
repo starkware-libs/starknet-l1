@@ -74,8 +74,8 @@ pub use policy_execution::{
 pub use quantities::{GasAmount, GasPrice};
 pub use role_lists::{MAX_SIGNATURES, RoleListError, RoleLists, SignaturePosition};
 pub use transaction::{
-    Action, Amount, KeyHash, Nonce, Transaction, TransactionDecodeError, TransactionVersion,
-    Transfer, Transfers, TxBody, TxBodyError, TxHash, UNIT_DECIMALS,
+    Action, Amount, KeyHash, Nonce, TokenId, Transaction, TransactionDecodeError,
+    TransactionVersion, Transfer, Transfers, TxBody, TxBodyError, TxHash, UNIT_DECIMALS,
 };
 pub use triplet::{MAX_LOGICAL_KEYS, MAX_TRIPLETS, Triplet, TripletError, TripletIndex};
 pub use watcher_alert::{AlertTransitionError, WatcherAlert};

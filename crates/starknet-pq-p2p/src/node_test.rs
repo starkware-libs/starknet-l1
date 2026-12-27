@@ -3,8 +3,8 @@
 use starknet_pq_ledger_core::{
     AccountPolicy, AccountPolicyState, BLOCK_GAS_LIMIT, BoundedVec, ChainId, DecodeError, Delay,
     Encode as _, FeeParams, GasAmount, GasPrice, LogicalKey, MAX_TXS_PER_BLOCK, Metadata,
-    PreparationError, RoleLists, SignaturePosition, SignerError, SigningKey, Triplet, TripletIndex,
-    TxBodyError, decode_exact,
+    PreparationError, RoleLists, SignaturePosition, SignerError, SigningKey, TokenId, Triplet,
+    TripletIndex, TxBodyError, decode_exact,
     inclusion_gas::{self, InclusionGasContext},
 };
 use starknet_pq_test_utils::{FAKE_NETWORK, FakeTxGenerator};
@@ -10905,6 +10905,7 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
         Nonce(0),
         TxAction::Transfer {
             triplet_index: first_row(),
+            token_id: TokenId::Strk,
             transfers: guardian_transfers,
         },
     )));
@@ -10925,6 +10926,7 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
             Nonce(0),
             TxAction::Transfer {
                 triplet_index: first_row(),
+                token_id: TokenId::Strk,
                 transfers: transfers.clone(),
             },
         )),

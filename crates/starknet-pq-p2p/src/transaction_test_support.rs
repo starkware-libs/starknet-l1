@@ -171,6 +171,7 @@ pub(crate) fn body(from: u8, nonce: u64, price: u128, to: u8, amount: u128) -> T
         price: GasPrice(price),
         action: Action::Transfer {
             triplet_index: TripletIndex::new(0).unwrap(),
+            token_id: TokenId::Strk,
             transfers: Transfers::new(vec![Transfer {
                 recipient: address(to),
                 amount: Amount(amount),

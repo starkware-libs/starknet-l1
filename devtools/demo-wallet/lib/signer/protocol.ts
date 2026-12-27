@@ -196,6 +196,8 @@ export interface TransactionView {
   price: string;
   /** Who signs: `owner`, `both` (the owner and the guardian) or `guardian`. */
   tripletIndex: number | null;
+  /** The token shared by the batch, 0 for STRK. Null for other actions. */
+  tokenId: number | null;
   action: "transfer" | "change_policy" | "alert";
   transfers: { recipient: string; amount: string }[];
   proposedPolicy: PolicyView | null;

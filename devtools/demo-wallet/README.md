@@ -76,7 +76,7 @@ signing keys. Otherwise fees stay pending. It recalculates after verifying the a
 - **Addresses.** An address is the hash of the original public key. Genesis funds only
   the faucet and the simulator source. Other accounts start empty with one key,
   no guardian and no delay. A payment with one SLH-BLAKE2s-128s key to an existing
-  recipient costs 60,516 gas without metadata and 61,028 with it.
+  recipient costs 60,564 gas without metadata and 61,076 with it.
 - **Demo account numbers.** On a devnet, a number from `0` to `511` names a demo account wherever
   the wallet takes an address. Anyone can derive those accounts' keys. On a network whose
   `spq_getNetwork.funded_accounts` is null, the wallet refuses every number, loads none of those

@@ -10,8 +10,8 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use starknet_pq_ledger_core::{
-    GasAmount, GasPrice, PolicyRef, PublicKey, RoleLists, SignatureScheme, TransactionVersion,
-    TripletIndex, UNIT_DECIMALS,
+    GasAmount, GasPrice, PolicyRef, PublicKey, RoleLists, SignatureScheme, TokenId,
+    TransactionVersion, TripletIndex, UNIT_DECIMALS,
     inclusion_gas::{InclusionGasContext, calculate, upper_bound_with_signers},
 };
 use starknet_pq_p2p::hash::Address;
@@ -72,6 +72,7 @@ fn sample_payment() -> TxBody {
         price: GasPrice(1),
         action: Action::Transfer {
             triplet_index: TripletIndex::new(0).expect("the initial transfer row"),
+            token_id: TokenId::Strk,
             transfers: Transfers::new(vec![Transfer {
                 recipient: Address::from([1; 32]),
                 amount: MAX_PAYMENT_AMOUNT,

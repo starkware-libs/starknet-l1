@@ -9,7 +9,8 @@ use crate::transaction::{MAX_RECIPIENTS, total_amount};
 use crate::{
     AccountPolicyState, Action, Address, AlertTransitionError, Amount, CancelCount, Delay,
     DelayedTransfer, GasAmount, MAX_BLOCK_TIMESTAMP, MAX_WATCHERS, PolicyChangeError, PolicyRef,
-    PublicKey, RoleLists, SignatureScheme, SignerError, TxBody, WatcherAlert, WatcherState, due,
+    PublicKey, RoleLists, SignatureScheme, SignerError, TokenId, TxBody, WatcherAlert,
+    WatcherState, due,
 };
 
 /// What the action does at inclusion. The fee is separate for every action.
@@ -118,7 +119,11 @@ pub fn prepare_action<'a, 'w>(
         .map_err(PreparationError::Signers)?;
 
     let prepared = match &body.action {
-        Action::Transfer { transfers, .. } => {
+        Action::Transfer {
+            token_id: TokenId::Strk,
+            transfers,
+            ..
+        } => {
             if sender.is_some_and(|view| view.pending.is_some()) {
                 return Err(PreparationError::PendingChange);
             }

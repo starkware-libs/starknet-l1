@@ -10,7 +10,7 @@ use crate::metadata::{METADATA_BYTES, Metadata};
 use crate::transaction::{Action, MAX_RECIPIENTS, TransactionVersion, TxBody};
 use crate::{
     AccountPolicy, Delay, LogicalKey, MAX_GUARDIAN_SIGNATURES, MAX_LOGICAL_KEYS, MAX_WATCHERS,
-    PolicyRef, PublicKey, RoleLists, SignatureScheme, Triplet, TripletIndex,
+    PolicyRef, PublicKey, RoleLists, SignatureScheme, TokenId, Triplet, TripletIndex,
 };
 use crate::{Address, Amount, Digest, GasAmount, GasPrice, Nonce, Transfer, Transfers};
 
@@ -85,6 +85,7 @@ fn test_the_max_cost_of_an_action_is_its_transfers_and_its_gas_at_its_price() {
     // Transfers of 1 and 2, at a price of 5.
     let two = tx_body(Action::Transfer {
         triplet_index: first(),
+        token_id: TokenId::Strk,
         transfers: transfers(2),
     });
     assert_eq!(
@@ -93,8 +94,8 @@ fn test_the_max_cost_of_an_action_is_its_transfers_and_its_gas_at_its_price() {
     );
     let gas = upper_bound_with_signers(&two, &RoleLists::from_single_signers(Some(key(1)), None));
     // Both recipients absent, a delayed request and twelve distinct watchers.
-    assert_eq!(gas, GasAmount(2_230_284));
-    assert_eq!(action_max_cost(&two, gas), Some(Amount(3 + 2_230_284 * 5)));
+    assert_eq!(gas, GasAmount(2_230_332));
+    assert_eq!(action_max_cost(&two, gas), Some(Amount(3 + 2_230_332 * 5)));
     // A change and an alert move nothing: the gas at the price.
     let change = tx_body(Action::ChangePolicy {
         triplet_index: first(),
@@ -132,6 +133,7 @@ fn test_the_max_cost_of_an_action_that_overflows_is_none() {
     // The transfers alone overflow.
     let huge_transfers = tx_body(Action::Transfer {
         triplet_index: first(),
+        token_id: TokenId::Strk,
         transfers: Transfers::new(vec![transfer(1, u128::MAX), transfer(2, 1)])
             .expect("two transfers"),
     });
@@ -139,6 +141,7 @@ fn test_the_max_cost_of_an_action_that_overflows_is_none() {
     // Each fits, and their sum does not: u128::MAX transferred and a fee of 5.
     let at_the_limit = tx_body(Action::Transfer {
         triplet_index: first(),
+        token_id: TokenId::Strk,
         transfers: Transfers::new(vec![transfer(1, u128::MAX)]).expect("one transfer"),
     });
     assert_eq!(
@@ -152,6 +155,7 @@ fn arb_body() -> impl Strategy<Value = TxBody> {
     let action = prop_oneof![
         (0..=MAX_RECIPIENTS).prop_map(|count| Action::Transfer {
             triplet_index: first(),
+            token_id: TokenId::Strk,
             transfers: transfers(count)
         }),
         (1..=MAX_LOGICAL_KEYS).prop_map(|count| Action::ChangePolicy {
