@@ -35,10 +35,15 @@ data:
   # took, and a prover stops on a volume whose chain proof is of another format, so change it
   # with "Start over" (README).
   PROOFS: "standard"
+  # Producers only: what a producer keeps of the blocks behind its head, "pruned", "archive"
+  # or "full-archive" (docs/DEVNET.md, "Pruning by depth"). A node is pruned by default, and
+  # a pruned node has no proof verifier, so beside a proof format the producers are archive
+  # nodes. With PROOFS "none", leave it out for pruned producers.
+  RETENTION: "archive"
   # The producers, the transaction simulator and the syncer drop the 7.9 KB signature of each
-  # transaction a verified proof covers and keep its body, as a node does by default
-  # (docs/DEVNET.md); the prover keeps them. To have them keep them, set REPLACE_SIGNATURES:
-  # "false"; a restart applies it, but restores none already dropped.
+  # transaction a verified proof covers and keep its body, as a node with a proof verifier
+  # does by default (docs/DEVNET.md); the prover keeps them. To have them keep them, set
+  # REPLACE_SIGNATURES: "false"; a restart applies it, but restores none already dropped.
   # Prover and proving workers (deploy/k8s/prover): the prover's port that the workers
   # connect to; keep equal to the `workers` ports of prover.yaml.
   PROVER_WORKERS_PORT: "9100"

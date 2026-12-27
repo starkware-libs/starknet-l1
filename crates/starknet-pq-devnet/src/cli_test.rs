@@ -44,10 +44,11 @@ fn run_without_flags_is_a_node_that_produces_blocks() {
     assert_eq!(config.run_for, None);
     assert_eq!(config.metrics_listen, None);
     assert!(!config.verbose);
-    // A node verifies proofs of the standard format unless told otherwise, and drops
-    // the signatures they cover.
-    assert_eq!(config.proof_format, Some(ProofFormat::Standard));
-    assert!(config.replace_proven_signatures);
+    // A node is pruned unless told otherwise, and a pruned node has no proof verifier: it
+    // holds no proof to drop a signature for.
+    assert_eq!(config.retention, Retention::pruned(FINALITY_DEPTH_BLOCKS));
+    assert_eq!(config.proof_format, None);
+    assert!(!config.replace_proven_signatures);
 }
 
 fn config_of(args: &[&str]) -> DevnetConfig {
@@ -206,11 +207,21 @@ fn a_node_takes_another_proof_format_or_none() {
         other => panic!("a config, got {other:?}"),
     };
     for process in ["run", "non-producer"] {
-        assert_eq!(proof_format(&[process]), Some(ProofFormat::Standard));
-        assert_eq!(
-            proof_format(&[process, "--insecure-test-proofs"]),
-            Some(ProofFormat::InsecureTest)
-        );
+        // A node that keeps every body verifies the standard format unless told otherwise.
+        for preset in ["--archive", "--full-archive"] {
+            assert_eq!(
+                proof_format(&[process, preset]),
+                Some(ProofFormat::Standard)
+            );
+            assert_eq!(
+                proof_format(&[process, preset, "--insecure-test-proofs"]),
+                Some(ProofFormat::InsecureTest)
+            );
+            assert_eq!(proof_format(&[process, "--no-proofs", preset]), None);
+        }
+        // A pruned node, which a node is by default, has no verifier, and may say so.
+        assert_eq!(proof_format(&[process]), None);
+        assert_eq!(proof_format(&[process, "--pruned"]), None);
         assert_eq!(proof_format(&[process, "--no-proofs"]), None);
     }
 }
@@ -222,12 +233,15 @@ fn a_node_with_a_verifier_replaces_the_signatures_its_proofs_cover_unless_told_t
         other => panic!("a config, got {other:?}"),
     };
     for process in ["run", "non-producer"] {
-        assert!(replaces(&[process]));
-        assert!(!replaces(&[process, "--keep-signatures"]));
+        assert!(replaces(&[process, "--archive"]));
+        assert!(!replaces(&[process, "--archive", "--keep-signatures"]));
+        assert!(!replaces(&[process, "--keep-signatures", "--archive"]));
         // A node with no verifier keeps them with no flag, and may say so.
-        assert!(!replaces(&[process, "--no-proofs"]));
+        assert!(!replaces(&[process]));
+        assert!(!replaces(&[process, "--keep-signatures"]));
+        assert!(!replaces(&[process, "--archive", "--no-proofs"]));
         assert!(!replaces(&[process, "--no-proofs", "--keep-signatures"]));
-        assert!(replaces(&[process, "--insecure-test-proofs"]));
+        assert!(replaces(&[process, "--archive", "--insecure-test-proofs"]));
         // The flag that dropped them is gone: dropping them is the default.
         assert_eq!(
             parse(&[process, "--replace-signatures"]),
@@ -273,6 +287,7 @@ fn every_flag_applies() {
         "60",
         "--fixed-difficulty",
         "--verbose",
+        "--archive",
         "--insecure-test-proofs",
         "--keep-signatures",
         "--inbound-tx-wait-secs",
@@ -318,7 +333,7 @@ fn every_flag_applies() {
             proof_format: Some(ProofFormat::InsecureTest),
             replace_proven_signatures: false,
             inbound_tx_wait_secs: 9,
-            retention: Retention::unpruned(),
+            retention: Retention::archive(180),
             prune_batch_txs: PruneBatchTxs::DEFAULT,
         })))
     );
@@ -1077,11 +1092,24 @@ fn kept(num_blocks: u64) -> BlocksKept {
 }
 
 #[test]
-fn without_a_retention_flag_a_node_deletes_nothing_by_depth() {
+fn without_a_retention_flag_a_node_is_pruned() {
     for process in ["run", "non-producer"] {
-        let config = config_of(&[process]);
-        assert_eq!(config.retention, Retention::unpruned());
+        assert_eq!(retention_of(&[process]), Retention::pruned(180));
+        assert_eq!(
+            retention_of(&[process]),
+            retention_of(&[process, "--pruned"])
+        );
+        // The depth is the one given, as with the flag.
+        assert_eq!(
+            retention_of(&[process, "--finality-depth", "5"]),
+            Retention::pruned(5)
+        );
     }
+    // The presets a process that must keep more looks for are these three.
+    assert_eq!(
+        RETENTION_PRESET_FLAGS,
+        ["--pruned", "--archive", "--full-archive"]
+    );
 }
 
 #[test]
@@ -1181,17 +1209,32 @@ fn a_number_replaces_the_preset_s_wherever_it_stands() {
         ]),
         Retention::full_archive()
     );
-    // Without a preset the numbers replace those of a node that deletes nothing by depth.
+    // Without a preset the numbers replace those of a pruned node.
     assert_eq!(
-        retention_of(&["run", "--keep-undo-blocks", "180"]),
-        Retention::new(BlocksKept::All, false, kept(180), BlocksKept::All, 180).unwrap()
+        retention_of(&[
+            "run",
+            "--keep-body-blocks",
+            "300",
+            "--keep-signature-blocks",
+            "300"
+        ]),
+        Retention::new(kept(300), false, kept(180), kept(300), 180).unwrap()
+    );
+    // A pruned node told to keep everything deletes nothing by depth.
+    assert_eq!(
+        retention_of(&[
+            "run",
+            "--keep-signature-blocks",
+            "all",
+            "--keep-undo-blocks",
+            "all",
+            "--keep-body-blocks",
+            "all",
+        ]),
+        Retention::unpruned()
     );
     assert_eq!(
-        retention_of(&["run", "--wait-for-proof"]),
-        Retention::full_archive()
-    );
-    assert_eq!(
-        retention_of(&["run", "--wait-for-proof", "--keep-signature-blocks", "180"]),
+        retention_of(&["run", "--full-archive", "--keep-signature-blocks", "180"]),
         Retention::new(kept(180), true, BlocksKept::All, BlocksKept::All, 180).unwrap()
     );
 }
@@ -1262,7 +1305,13 @@ fn numbers_that_break_a_rule_of_the_retention_are_refused_with_the_rule() {
         RetentionError::WaitForProofWithoutAllBodies
     );
     assert_eq!(
-        refused(&["run", "--keep-signature-blocks", "200"]),
+        refused(&[
+            "run",
+            "--keep-body-blocks",
+            "all",
+            "--keep-signature-blocks",
+            "200"
+        ]),
         RetentionError::UnprovenBodyAlone
     );
     assert_eq!(
@@ -1314,8 +1363,8 @@ fn a_number_of_blocks_kept_is_a_whole_number_from_one_or_all() {
     // The largest number is taken.
     let most_blocks = u64::MAX.to_string();
     assert_eq!(
-        retention_of(&["run", "--keep-undo-blocks", &most_blocks]),
-        Retention::new(BlocksKept::All, false, kept(u64::MAX), BlocksKept::All, 180).unwrap()
+        retention_of(&["run", "--archive", "--keep-undo-blocks", &most_blocks]),
+        Retention::new(kept(180), true, kept(u64::MAX), BlocksKept::All, 180).unwrap()
     );
 }
 
@@ -1450,10 +1499,11 @@ fn a_pruning_batch_is_at_least_what_the_network_s_full_blocks_add_a_second() {
 fn a_node_with_a_proof_verifier_does_not_delete_bodies() {
     for process in ["run", "non-producer"] {
         for args in [
-            vec![process, "--pruned"],
+            vec![process, "--insecure-test-proofs"],
             vec![process, "--insecure-test-proofs", "--pruned"],
             vec![
                 process,
+                "--insecure-test-proofs",
                 "--keep-body-blocks",
                 "500",
                 "--keep-signature-blocks",
@@ -1468,12 +1518,15 @@ fn a_node_with_a_proof_verifier_does_not_delete_bodies() {
                 "{args:?}"
             );
         }
-        // With no verifier it may, whichever flag comes first.
+        // With no verifier it may, and has none unless given one.
         for args in [
-            [process, "--pruned", "--no-proofs"],
-            [process, "--no-proofs", "--pruned"],
+            vec![process, "--pruned"],
+            vec![process, "--pruned", "--no-proofs"],
+            vec![process, "--no-proofs", "--pruned"],
         ] {
-            assert_eq!(retention_of(&args), Retention::pruned(180));
+            let config = config_of(&args);
+            assert_eq!(config.retention, Retention::pruned(180));
+            assert_eq!(config.proof_format, None);
         }
         // A node that keeps every body has its verifier.
         for preset in ["--archive", "--full-archive"] {
@@ -1485,8 +1538,8 @@ fn a_node_with_a_proof_verifier_does_not_delete_bodies() {
     }
     assert_eq!(
         CliError::PrunedBodiesWithProofs.to_string(),
-        "a node that deletes bodies needs `--no-proofs`: with a proof verifier it reads the \
-         transaction lists of old blocks for its proven chain"
+        "a node that deletes bodies, as a pruned node does, takes no proof verifier: with one \
+         it reads the transaction lists of old blocks for its proven chain"
     );
 }
 

@@ -5,9 +5,10 @@ use core::fmt;
 use std::ffi::OsString;
 
 use starknet_pq_devnet::cli::{
-    CliError, Command, NON_PRODUCER_LISTEN, check_mining_password_placement,
-    parse_args as parse_devnet_args, parse_in_range,
+    CliError, Command, NON_PRODUCER_LISTEN, RETENTION_PRESET_FLAGS,
+    check_mining_password_placement, parse_args as parse_devnet_args, parse_in_range,
 };
+use starknet_pq_devnet::devnet_producer::PrunedBodiesWithProofs;
 use starknet_pq_proof_verifier::ProofFormat;
 
 use crate::chain_prover::{
@@ -35,6 +36,8 @@ range's proof onto one chain proof, and serves the result to the nodes that ask.
 cover signatures of SLH-DSA-SHA2-128s and SLH-BLAKE2s-128s; a transaction with a signature of
 another scheme is not proven, and nodes fetch it whole. The prover's own process proves
 nothing: without a worker, nothing is proven.
+A node is pruned by default; a prover's keeps everything (--full-archive) unless given another
+preset, and deletes no body: it proves from the signatures and verifies its own proofs.
 
 `work` runs a proving worker: a process without a node that connects to a prover, proves the
 ranges it is given and sends the proofs back. It takes every core. Under the standard format,
@@ -165,6 +168,7 @@ fn parse_prove_args(
     let mut devnet_args = vec![OsString::from("run")];
     let mut any_mining_flag = false;
     let mut is_listen_given = false;
+    let mut is_retention_given = false;
     while let Some(arg) = args.next() {
         let flag = arg.to_str().unwrap_or_default().to_string();
         match flag.as_str() {
@@ -210,9 +214,15 @@ fn parse_prove_args(
             _ => {
                 any_mining_flag |= flag.starts_with("--mining-");
                 is_listen_given |= flag == "--listen";
+                is_retention_given |= RETENTION_PRESET_FLAGS.contains(&flag.as_str());
                 devnet_args.push(arg);
             }
         }
+    }
+    // A node is pruned by default, and a pruned node deletes the signatures a prover proves
+    // from: a prover's node deletes nothing unless told what to keep.
+    if !is_retention_given {
+        devnet_args.push(OsString::from("--full-archive"));
     }
     let mut devnet = match parse_devnet_args(devnet_args)? {
         Command::Help => return Ok(ProverCommand::Help),
@@ -237,6 +247,9 @@ fn parse_prove_args(
     devnet.replace_proven_signatures = false;
     // Its node verifies what it proves, in its format.
     devnet.proof_format = Some(format);
+    // Which reads the transaction lists of old blocks, so it must delete no body.
+    PrunedBodiesWithProofs::check(&devnet)
+        .map_err(|PrunedBodiesWithProofs| CliError::PrunedBodiesWithProofs)?;
     Ok(ProverCommand::Prove(Box::new(ProveConfig {
         format,
         policy,

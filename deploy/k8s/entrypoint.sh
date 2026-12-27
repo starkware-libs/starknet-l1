@@ -66,19 +66,26 @@
 #                     account's own key is public too, see docs/DEVNET.md)
 #   API_PORT          (producer) the port that serves the JSON-RPC API, POST /v0 and
 #                     /v0/submit, and GET /health (default 9545)
-#   PROOFS            (every role but miner) the proof format: standard (the default),
-#                     insecure-test (no security at all, for trying the prover on small
-#                     machines) or none (a node that verifies no proof and asks for none; not
-#                     for the prover or its workers). Every node of a network must agree
+#   PROOFS            (every role but miner) the proof format: standard, insecure-test (no
+#                     security at all, for trying the prover on small machines) or none (a
+#                     node that verifies no proof and asks for none; not for the prover or
+#                     its workers). Every node of a network must agree. With a format the
+#                     nodes keep every body: the producer needs RETENTION archive or
+#                     full-archive, and the transaction simulator and the syncer are archive
+#                     nodes. Unset or empty: no flag, and the node's default: a pruned node,
+#                     as a node is by default, has no verifier, and a node that keeps every
+#                     body verifies the standard format. The prover and its workers need a
+#                     format named, so that they make no proof the nodes do not verify
 #   REPLACE_SIGNATURES
-#                     (producer, tx-simulator, sync) true (default): the node drops the
-#                     signatures its proven chain covers; false: it keeps them
-#                     (`--keep-signatures`). Ignored with PROOFS=none, where no node holds a
-#                     proof to replace them by.
+#                     (producer, tx-simulator, sync) true (default): a node with a proof
+#                     verifier drops the signatures its proven chain covers; false: it keeps
+#                     them (`--keep-signatures`). A node with no verifier, as a pruned node
+#                     is, holds no proof to replace them by, whatever the setting; with
+#                     PROOFS=none the flag is left out.
 #   RETENTION         (producer) what the producer's node keeps of the blocks behind its head:
 #                     pruned (`--pruned`, which the node takes with PROOFS=none only), archive
-#                     or full-archive. Unset or empty: no flag, and the node deletes nothing by
-#                     depth
+#                     or full-archive. Unset or empty: no flag, and the node is pruned, as a
+#                     node is by default
 #   FINALITY_DEPTH    (producer) the number of blocks after which a block is final,
 #                     `--finality-depth`, 1 or more. Unset or empty: the binary's, 180
 #   PRUNE_BATCH_TXS   (producer) the most transactions the node deletes in one batch of its
@@ -200,9 +207,9 @@ number_of_pod_producer() {
 }
 
 # The proof format, which every node of the network must agree on. A miner is no node.
-proofs=${PROOFS:-standard}
+proofs=${PROOFS:-}
 case "$proofs" in
-standard | insecure-test | none) ;;
+"" | standard | insecure-test | none) ;;
 *)
     echo "PROOFS must be standard, insecure-test or none, got $proofs" >&2
     exit 1
@@ -214,10 +221,19 @@ proof_format() {
     none) args+=(--no-proofs) ;;
     esac
 }
+# A node with a verifier reads the transaction lists of old blocks, so it keeps every body,
+# which a pruned node, as a node is by default, does not. The producer says what it keeps
+# (RETENTION); a node that does not is an archive node beside a verifier.
+archive_beside_proofs() {
+    case "$proofs" in
+    standard | insecure-test) args+=(--archive) ;;
+    esac
+}
 
-# Whether a node drops the signatures its proven chain covers, as a node does by default. Not
-# the prover's, which keeps them all. With PROOFS=none no node holds a proof, so there is
-# nothing to replace: the node keeps them without a flag, and is given none.
+# Whether a node with a proof verifier drops the signatures its proven chain covers, as such
+# a node does by default. Not the prover's, which keeps them all. A node with no verifier, as
+# a pruned node is, holds no proof and replaces nothing, with the flag or without: with
+# PROOFS=none it is given none.
 replace=${REPLACE_SIGNATURES:-true}
 case "$replace" in
 true | false) ;;
@@ -239,13 +255,22 @@ keep_signatures() {
 # producers alone.
 retention() {
     case "${RETENTION:-}" in
-    "") ;;
-    pruned | archive | full-archive) args+=("--$RETENTION") ;;
+    "" | pruned)
+        if [ "$proofs" = standard ] || [ "$proofs" = insecure-test ]; then
+            echo "PROOFS=$proofs: a pruned producer has no proof verifier, set RETENTION to" \
+                "archive or full-archive, or PROOFS to none" >&2
+            exit 1
+        fi
+        ;;
+    archive | full-archive) ;;
     *)
         echo "RETENTION must be pruned, archive or full-archive, got $RETENTION" >&2
         exit 1
         ;;
     esac
+    if [ -n "${RETENTION:-}" ]; then
+        args+=("--$RETENTION")
+    fi
     if [ -n "${FINALITY_DEPTH:-}" ]; then
         if ! [[ "$FINALITY_DEPTH" =~ ^[1-9][0-9]{0,18}$ ]]; then
             echo "FINALITY_DEPTH must be a number of blocks, 1 or more, got $FINALITY_DEPTH" >&2
@@ -262,12 +287,15 @@ retention() {
     fi
 }
 
-# The prover and its workers make proofs, so they need a format.
+# The prover and its workers make proofs, so they need a format, and one that is named: with
+# none set the nodes are pruned and verify no proof.
 needs_proofs() {
-    if [ "$proofs" = none ]; then
-        echo "PROOFS=none: a $role makes proofs, set PROOFS to standard or insecure-test" >&2
+    case "$proofs" in
+    "" | none)
+        echo "PROOFS=$proofs: a $role makes proofs, set PROOFS to standard or insecure-test" >&2
         exit 1
-    fi
+        ;;
+    esac
 }
 
 binary=spq-devnet
@@ -308,6 +336,7 @@ tx-simulator)
     binary=spq-tx-simulator
     command=
     proof_format
+    archive_beside_proofs
     replace_signatures
     if [ "${SPLIT_ACCOUNTS:-true}" = true ]; then
         args+=(--split-accounts)
@@ -335,6 +364,7 @@ sync)
     # where its peers hold them, and follows the chain.
     command=run
     proof_format
+    archive_beside_proofs
     replace_signatures
     dial_peers 0 "$producers"
     ;;

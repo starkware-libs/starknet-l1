@@ -126,21 +126,22 @@ macro_rules! run_and_proof_flags {
                         one: no security at all, for tests and local runs with a prover
                         started the same way. Every node of a network must agree
   --no-proofs           give the node no proof verifier: it accepts no proof and asks its
-                        peers for none. By default a node verifies proofs of the standard
-                        format and asks its peers for proven ranges (design section 8)
+                        peers for none. By default a node that keeps every body (--archive,
+                        --full-archive) verifies proofs of the standard format and asks its
+                        peers for proven ranges (design section 8), and a node that deletes
+                        bodies, as a pruned node does, has no verifier
   --keep-signatures     keep the signatures of the transactions a verified chain proof
                         covers, for a node that syncs by signatures. By default a node drops
                         them, about 7.9 KB each, and keeps their bodies (design section
                         8.7); a node with --no-proofs has no proof to drop them for
   --pruned | --archive | --full-archive
                         what the node keeps of the blocks behind its head, at
-                        most one of the three. --pruned deletes signatures, bodies, indexes
-                        and undo records once their block is final, and needs --no-proofs.
+                        most one of the three; with none the node is pruned. --pruned deletes
+                        signatures, bodies, indexes and undo records once their block is
+                        final, and has no proof verifier.
                         --archive keeps bodies and indexes, deletes a signature once it is
                         final and proven, and an undo record once final. --full-archive
-                        deletes nothing, a proven signature included. With none the node
-                        deletes nothing by depth, and replaces a signature by its proof at
-                        once (--keep-signatures keeps it)
+                        deletes nothing, a proven signature included
   --keep-signature-blocks N|all
   --keep-undo-blocks N|all
   --keep-body-blocks N|all
@@ -382,8 +383,8 @@ impl fmt::Display for CliError {
             ),
             Self::PrunedBodiesWithProofs => write!(
                 formatter,
-                "a node that deletes bodies needs `--no-proofs`: with a proof verifier it \
-                 reads the transaction lists of old blocks for its proven chain"
+                "a node that deletes bodies, as a pruned node does, takes no proof verifier: \
+                 with one it reads the transaction lists of old blocks for its proven chain"
             ),
             Self::NotUnicode { lossy } => write!(formatter, "argument `{lossy}` is not UTF-8"),
             Self::MiningPasswordNotUnicode => {
@@ -410,7 +411,7 @@ pub const DEFAULT_LISTEN: SocketAddr =
 pub const NON_PRODUCER_LISTEN: SocketAddr =
     SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
 
-/// The configuration `run` starts from before its flags apply.
+/// The configuration of `run` with no flag: a pruned node, which has no proof verifier.
 pub fn default_config() -> DevnetConfig {
     DevnetConfig {
         listen: DEFAULT_LISTEN,
@@ -428,10 +429,11 @@ pub fn default_config() -> DevnetConfig {
         status_interval: Duration::from_secs(DEFAULT_STATUS_SECS),
         run_for: None,
         verbose: false,
-        proof_format: Some(ProofFormat::Standard),
-        replace_proven_signatures: true,
+        // A pruned node deletes the bodies a verifier reads, so it has none.
+        proof_format: None,
+        replace_proven_signatures: false,
         inbound_tx_wait_secs: INBOUND_TX_WAIT_SECS,
-        retention: Retention::unpruned(),
+        retention: Retention::pruned(FINALITY_DEPTH_BLOCKS),
         prune_batch_txs: PruneBatchTxs::DEFAULT,
     }
 }
@@ -503,6 +505,9 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
     let mut storage_engine = None;
     let mut api_address = None;
     let mut api_idle_timeout = None;
+    let mut keep_signatures = false;
+    // `--insecure-test-proofs` or `--no-proofs`, whichever came last; `None` with neither.
+    let mut proof_flag = None;
     let mut retention_flags = RetentionFlags::default();
     let mut prune_batch_txs = None;
     let producer = node_flags == NodeFlags::WithProducer;
@@ -526,15 +531,15 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
             continue;
         }
         if flag == "--insecure-test-proofs" {
-            config.proof_format = Some(ProofFormat::InsecureTest);
+            proof_flag = Some(Some(ProofFormat::InsecureTest));
             continue;
         }
         if flag == "--no-proofs" {
-            config.proof_format = None;
+            proof_flag = Some(None);
             continue;
         }
         if flag == "--keep-signatures" {
-            config.replace_proven_signatures = false;
+            keep_signatures = true;
             continue;
         }
         if flag == "--wait-for-proof" {
@@ -710,14 +715,16 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
             .into_config(config.data_dir.as_deref())
             .map_err(CliError::Mining)?;
     }
-    // After every flag: `--no-proofs` may follow on the command line.
-    if config.proof_format.is_none() {
-        // A node with no verifier holds no proof to drop a signature for.
-        config.replace_proven_signatures = false;
-    }
-    // After every flag: a number may come before the preset it replaces a value of, and
-    // `--no-proofs` after the flags that need it.
+    // After every flag: a number may come before the preset it replaces a value of.
     config.retention = retention_flags.into_retention()?;
+    // After every flag: `--no-proofs` may follow on the command line. With no flag for the
+    // proofs, a node that keeps every body verifies the standard format and replaces the
+    // signatures it proves, and a node that deletes bodies, which a verifier reads, has none.
+    config.proof_format = proof_flag.unwrap_or_else(|| {
+        (config.retention.bodies() == BlocksKept::All).then_some(ProofFormat::Standard)
+    });
+    // A node with no verifier holds no proof to drop a signature for.
+    config.replace_proven_signatures = config.proof_format.is_some() && !keep_signatures;
     PrunedBodiesWithProofs::check(&config)
         .map_err(|PrunedBodiesWithProofs| CliError::PrunedBodiesWithProofs)?;
     // After every flag: the block interval may follow the batch it sets the least of. The
@@ -732,6 +739,15 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
     };
     Ok(Command::Run(Box::new(config)))
 }
+
+/// The flags of the presets of what a node keeps of the blocks behind its head, of which a
+/// command line gives at most one. With none a node is pruned, so a process built on the
+/// devnet's node that must keep more looks for them and gives one itself.
+pub const RETENTION_PRESET_FLAGS: [&str; 3] = [
+    RetentionPreset::Pruned.flag(),
+    RetentionPreset::Archive.flag(),
+    RetentionPreset::FullArchive.flag(),
+];
 
 /// A preset of what a node keeps of the blocks behind its head.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -798,8 +814,8 @@ impl RetentionFlags {
         }
     }
 
-    /// What the flags ask the node to keep: the preset's values, or with no preset those of a
-    /// node that deletes nothing by depth, each replaced by the number given for it.
+    /// What the flags ask the node to keep: the values of the preset, `--pruned` with none
+    /// given, each replaced by the number given for it.
     ///
     /// # Errors
     ///
@@ -814,9 +830,9 @@ impl RetentionFlags {
             finality_depth,
         } = self;
         let finality_depth = finality_depth.unwrap_or(FINALITY_DEPTH_BLOCKS);
-        let preset = preset.map_or(Retention::unpruned(), |preset| {
-            preset.retention(finality_depth)
-        });
+        let preset = preset
+            .unwrap_or(RetentionPreset::Pruned)
+            .retention(finality_depth);
         Retention::new(
             signatures.unwrap_or(preset.signatures()),
             wait_for_proof || preset.wait_for_proof(),

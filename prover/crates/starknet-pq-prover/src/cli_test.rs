@@ -3,6 +3,7 @@ use std::ffi::OsString;
 use starknet_pq_devnet::chain_params::{ChainParams, DEVNET_PARAMS};
 use starknet_pq_devnet::cli::{CliError, default_config};
 use starknet_pq_devnet::testnet_preset::NetworkChoice;
+use starknet_pq_p2p::retention::Retention;
 use starknet_pq_p2p::units::ChainId;
 use starknet_pq_proof_verifier::ProofFormat;
 
@@ -100,9 +101,12 @@ fn default_prove_config() -> ProveConfig {
     devnet.relay_txs = false;
     devnet.produce_blocks = false;
     devnet.listen = "127.0.0.1:0".parse().unwrap();
-    // Nor drops a signature: it proves from them.
+    // Nor drops a signature: it proves from them. A node is pruned by default, with no
+    // verifier; a prover's deletes nothing and verifies what it proves.
+    assert_eq!(devnet.retention, Retention::pruned(180));
+    devnet.retention = Retention::full_archive();
     devnet.replace_proven_signatures = false;
-    assert_eq!(devnet.proof_format, Some(ProofFormat::Standard));
+    devnet.proof_format = Some(ProofFormat::Standard);
     ProveConfig {
         format: ProofFormat::Standard,
         policy: RangePolicy::DEFAULT,
@@ -182,6 +186,31 @@ fn the_reorg_depth_follows_the_range_depth_unless_set() {
     assert_eq!(
         parse(&[&args[..], &["--reorg-depth", "7"]].concat()),
         Ok(ProverCommand::Prove(Box::new(expected)))
+    );
+}
+
+#[test]
+fn test_a_prover_s_node_keeps_every_body_whatever_it_is_told() {
+    let retention = |args: &[&str]| match parse(args) {
+        Ok(ProverCommand::Prove(config)) => config.devnet.retention,
+        other => panic!("{args:?}: a prover, got {other:?}"),
+    };
+    let prove = ["prove", "--workers-listen", "127.0.0.1:9100"];
+    assert_eq!(retention(&prove), Retention::full_archive());
+    // A preset that keeps every body is taken as given.
+    assert_eq!(
+        retention(&[&prove[..], &["--full-archive"]].concat()),
+        Retention::full_archive()
+    );
+    assert_eq!(
+        retention(&[&prove[..], &["--archive"]].concat()),
+        Retention::archive(180)
+    );
+    // One that deletes bodies is not: the prover's node verifies its proofs, and a verifier
+    // reads the transaction lists of old blocks.
+    assert_eq!(
+        parse(&[&prove[..], &["--pruned"]].concat()),
+        Err(ProverCliError::Flag(CliError::PrunedBodiesWithProofs))
     );
 }
 

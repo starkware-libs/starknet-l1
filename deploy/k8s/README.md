@@ -594,14 +594,18 @@ fetch it whole.
 `config.yaml` is the format every node verifies and the prover makes: `standard`, or
 `insecure-test`, which has no security and lets a worker prove in a few GB. With `none`
 the nodes verify every signature and ask for no proof, and the prover and its workers refuse
-to start. The prover keeps its chain proof on its volume and stops on a volume
-whose chain proof is of another format, so change `PROOFS` with "Start over". A chain proof of
+to start. A node with a verifier keeps every body, which a pruned node, as a node is by
+default, does not: `RETENTION` in `config.yaml` makes the producers archive nodes, and beside
+a format a producer's pod does not start without it. The prover keeps its chain proof on its
+volume and stops on a volume whose chain proof is of another format, so change `PROOFS` with
+"Start over". A chain proof of
 the same format made under other circuit keys, by an image whose format changed its circuits
 under the same tag, passes that check but nothing extends it: the prover retries the fold onto
 it without end, and a node with the new keys refuses it. Deploy such an image with "Start over"
 too.
 
-**Replacing signatures.** Unless `REPLACE_SIGNATURES` is `"false"` in `config.yaml`, the producers,
+**Replacing signatures.** With a proof format in `PROOFS`, as this devnet has, and unless
+`REPLACE_SIGNATURES` is `"false"` in `config.yaml`, the producers,
 the transaction simulator and the syncer drop the signature of each transaction their proven
 chain covers, and keep its body (`docs/DEVNET.md`). The prover's node keeps them to prove
 from, and serves them: a node that syncs proven blocks by signatures needs the prover, or a

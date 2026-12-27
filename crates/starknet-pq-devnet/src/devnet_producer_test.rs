@@ -83,8 +83,9 @@ async fn a_node_that_deletes_bodies_beside_a_proof_verifier_is_refused_before_it
     let parent = TempDir::new().unwrap();
     let data_dir = parent.path().join("data");
     let mut config = testnet_config();
-    assert_eq!(config.proof_format, Some(ProofFormat::Standard));
-    config.retention = Retention::pruned(180);
+    assert_eq!(config.retention, Retention::pruned(180));
+    config.proof_format = Some(ProofFormat::Standard);
+    config.replace_proven_signatures = true;
     config.data_dir = Some(data_dir.clone());
 
     let Err(RunError::Io(error)) = launch(&config).await else {
@@ -147,8 +148,10 @@ fn store_pruned_bodies(data_dir: &Path, engine: StorageEngine) {
 async fn a_database_bodies_were_deleted_from_is_refused_beside_a_proof_verifier() {
     for engine in StorageEngine::ALL {
         let data_dir = TempDir::new().unwrap();
-        let with_verifier = on_disk_config(data_dir.path(), engine);
-        assert_eq!(with_verifier.proof_format, Some(ProofFormat::Standard));
+        let mut with_verifier = on_disk_config(data_dir.path(), engine);
+        with_verifier.proof_format = Some(ProofFormat::Standard);
+        with_verifier.replace_proven_signatures = true;
+        with_verifier.retention = Retention::full_archive();
         launch(&with_verifier).await.unwrap().shutdown().await;
         store_pruned_bodies(data_dir.path(), engine);
 

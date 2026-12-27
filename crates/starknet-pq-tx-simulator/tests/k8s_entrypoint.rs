@@ -259,9 +259,16 @@ fn only_the_simulator_s_pod_is_given_the_source_key_file() {
         assert_eq!(parsed_simulator(env).source_key_file, None);
     }
     for role in ["producer", "miner", "sync", "prover", "prover-worker"] {
-        let env = [("ROLE", role), ("POD_NAME", "producer-0")];
+        // A format for the prover and its worker, which need one, and so a producer that
+        // keeps every body.
+        let env = [
+            ("ROLE", role),
+            ("POD_NAME", "producer-0"),
+            ("PROOFS", "standard"),
+            ("RETENTION", "archive"),
+        ];
         assert_eq!(
-            command_line(&[env[0], env[1], source_key]),
+            command_line(&[&env[..], &[source_key]].concat()),
             command_line(&env),
             "{role}"
         );
@@ -293,8 +300,8 @@ fn a_producer_pod_serves_the_api_and_no_other_pod_does() {
         assert_eq!(parsed(&env).api_listen, None);
     }
     for role in [
-        &[("ROLE", "prover")][..],
-        &[("ROLE", "prover-worker")],
+        &[("ROLE", "prover"), ("PROOFS", "standard")][..],
+        &[("ROLE", "prover-worker"), ("PROOFS", "standard")],
         &[("ROLE", "miner"), ("POD_NAME", "producer-0")],
     ] {
         let mut env = role.to_vec();
@@ -478,7 +485,7 @@ fn every_node_s_pod_takes_the_storage_engine_and_leaves_the_default_to_the_node(
         &[("ROLE", "producer"), ("POD_NAME", "producer-0")][..],
         &[("ROLE", "tx-simulator")],
         &[("ROLE", "sync")],
-        &[("ROLE", "prover")],
+        &[("ROLE", "prover"), ("PROOFS", "standard")],
     ] {
         for unset in [&[][..], &[("STORAGE_ENGINE", "")]] {
             let words = command_line(&[node, unset].concat()).unwrap();
@@ -592,6 +599,7 @@ fn test_the_network_configuration_sets_twenty_seconds_per_block_without_the_simu
             "METRICS_PORT",
             "API_PORT",
             "PROOFS",
+            "RETENTION",
             "PROVER_WORKERS_PORT",
         ]
     );
@@ -638,11 +646,11 @@ fn test_the_network_configuration_sets_twenty_seconds_per_block_without_the_simu
         assert!(node.replace_proven_signatures);
     }
     // The prover listens for its workers where the workers dial it.
-    let mut prover_env = vec![("ROLE", "prover")];
+    let mut prover_env = vec![("ROLE", "prover"), ("PROOFS", "standard")];
     prover_env.extend(entries.iter().copied());
     let prover = command_line(&prover_env).unwrap().join(" ");
     assert!(prover.contains("--workers-listen 0.0.0.0:9100"), "{prover}");
-    let mut worker_env = vec![("ROLE", "prover-worker")];
+    let mut worker_env = vec![("ROLE", "prover-worker"), ("PROOFS", "standard")];
     worker_env.extend(entries.iter().copied());
     assert_eq!(
         command_line(&worker_env).unwrap(),
@@ -686,26 +694,40 @@ fn a_sync_pod_follows_every_producer_and_serves_nothing() {
 }
 
 /// `PROOFS` is the format every node verifies, the same for all of them; a miner is no node
-/// and takes none.
+/// and takes none. A node with a verifier keeps every body: the producer by its `RETENTION`,
+/// the others as archive nodes. With no `PROOFS` a node is pruned, and has no verifier.
 #[test]
 fn every_node_takes_the_network_s_proof_format() {
     let nodes = [
-        &[("ROLE", "producer"), ("POD_NAME", "producer-1")][..],
+        &[
+            ("ROLE", "producer"),
+            ("POD_NAME", "producer-1"),
+            ("RETENTION", "archive"),
+        ][..],
         &[("ROLE", "tx-simulator")],
         &[("ROLE", "sync")],
     ];
     for (proofs, format) in [
-        (None, Some(ProofFormat::Standard)),
         (Some("standard"), Some(ProofFormat::Standard)),
         (Some("insecure-test"), Some(ProofFormat::InsecureTest)),
         (Some("none"), None),
+        (None, None),
     ] {
         for node in nodes {
             let mut env = node.to_vec();
             if let Some(proofs) = proofs {
                 env.push(("PROOFS", proofs));
+            } else {
+                env.retain(|(name, _)| *name != "RETENTION");
             }
-            assert_eq!(parsed(&env).proof_format, format, "{env:?}");
+            let config = parsed(&env);
+            assert_eq!(config.proof_format, format, "{env:?}");
+            let retention = match proofs {
+                Some("standard" | "insecure-test") => Retention::archive(180),
+                Some(_) if env.contains(&("RETENTION", "archive")) => Retention::archive(180),
+                _ => Retention::pruned(180),
+            };
+            assert_eq!(config.retention, retention, "{env:?}");
         }
         // The miner's command line takes no proof flag, whatever the setting.
         let mut miner = vec![("ROLE", "miner"), ("POD_NAME", "producer-0")];
@@ -720,6 +742,30 @@ fn every_node_takes_the_network_s_proof_format() {
             "{words:?}"
         );
     }
+    // A producer that keeps every body verifies the standard format with no `PROOFS`.
+    let archive = parsed(&[
+        ("ROLE", "producer"),
+        ("POD_NAME", "producer-1"),
+        ("RETENTION", "archive"),
+    ]);
+    assert_eq!(archive.proof_format, Some(ProofFormat::Standard));
+    // A pruned producer has no verifier: beside a format the pod does not start.
+    for proofs in ["standard", "insecure-test"] {
+        for retention in [None, Some("pruned")] {
+            let mut env = vec![
+                ("ROLE", "producer"),
+                ("POD_NAME", "producer-1"),
+                ("PROOFS", proofs),
+            ];
+            env.extend(retention.map(|retention| ("RETENTION", retention)));
+            assert!(
+                entrypoint(&env).unwrap_err().contains(&format!(
+                    "PROOFS={proofs}: a pruned producer has no proof verifier"
+                )),
+                "{env:?}"
+            );
+        }
+    }
     let other = entrypoint(&[("ROLE", "sync"), ("PROOFS", "fast")]);
     assert!(
         other
@@ -728,13 +774,14 @@ fn every_node_takes_the_network_s_proof_format() {
     );
 }
 
-/// Every node drops the signatures the proven chain covers unless `REPLACE_SIGNATURES` is
-/// false. The miner and the prover take no such flag.
+/// Every node with a verifier drops the signatures the proven chain covers unless
+/// `REPLACE_SIGNATURES` is false. The miner and the prover take no such flag.
 #[test]
 fn every_node_drops_signatures_unless_told_to_keep_them() {
     for (setting, replaces) in [(None, true), (Some("false"), false), (Some("true"), true)] {
         let with = |env: &[(&'static str, &'static str)]| {
             let mut env = env.to_vec();
+            env.extend([("PROOFS", "standard"), ("RETENTION", "archive")]);
             env.extend(setting.map(|setting| ("REPLACE_SIGNATURES", setting)));
             env
         };
@@ -752,7 +799,7 @@ fn every_node_drops_signatures_unless_told_to_keep_them() {
             );
         }
         for no_such_flag in [
-            &[("ROLE", "prover")][..],
+            &[("ROLE", "prover"), ("PROOFS", "standard")][..],
             &[("ROLE", "miner"), ("POD_NAME", "producer-0")],
         ] {
             let words = command_line(&with(no_such_flag)).unwrap();
@@ -819,13 +866,19 @@ fn a_producer_pod_keeps_and_prunes_what_its_environment_says() {
     ] {
         assert_eq!(retention_words(unset), Vec::<String>::new());
         let config = parsed(&producer(unset));
-        assert_eq!(config.retention, Retention::unpruned());
+        // A node is pruned by default.
+        assert_eq!(config.retention, Retention::pruned(180));
         assert_eq!(config.prune_batch_txs, PruneBatchTxs::DEFAULT);
     }
 
-    // A node that deletes bodies has no verifier, so the network's proofs are off for it.
-    let pruned = parsed(&producer(&[("RETENTION", "pruned"), ("PROOFS", "none")]));
-    assert_eq!(pruned.retention, Retention::pruned(180));
+    // A node that deletes bodies has no verifier, with the network's proofs off or unset.
+    for proofs in [&[][..], &[("PROOFS", "none")]] {
+        let mut env = vec![("RETENTION", "pruned")];
+        env.extend(proofs);
+        let pruned = parsed(&producer(&env));
+        assert_eq!(pruned.retention, Retention::pruned(180));
+        assert_eq!(pruned.proof_format, None);
+    }
     let archive = parsed(&producer(&[
         ("RETENTION", "archive"),
         ("FINALITY_DEPTH", "12"),
@@ -850,13 +903,7 @@ fn a_producer_pod_keeps_and_prunes_what_its_environment_says() {
     assert_eq!(larger_batches.retention, Retention::pruned(180));
     assert_eq!(larger_batches.prune_batch_txs.get(), 1_000);
 
-    // The node itself refuses to delete bodies beside a proof verifier: the pod does not start.
-    let words = entrypoint(&producer(&[("RETENTION", "pruned")])).unwrap();
-    assert_eq!(
-        parse_args(words.iter().map(Into::into)),
-        Err(CliError::PrunedBodiesWithProofs)
-    );
-    // And a batch of fewer transactions than the testnet's full blocks add each second.
+    // The node itself refuses a batch of fewer transactions than the testnet's full blocks add each second.
     let words = entrypoint(&producer(&[("PRUNE_BATCH_TXS", "1")])).unwrap();
     assert_eq!(
         parse_args(words.iter().map(Into::into)),
@@ -925,8 +972,8 @@ fn no_pod_but_a_producer_s_reads_the_retention_settings() {
     for role in [
         &[("ROLE", "tx-simulator")][..],
         &[("ROLE", "sync")],
-        &[("ROLE", "prover")],
-        &[("ROLE", "prover-worker")],
+        &[("ROLE", "prover"), ("PROOFS", "standard")],
+        &[("ROLE", "prover-worker"), ("PROOFS", "standard")],
         &[("ROLE", "miner"), ("POD_NAME", "producer-0")],
     ] {
         let mut with_settings = role.to_vec();
@@ -943,7 +990,7 @@ fn no_pod_but_a_producer_s_reads_the_retention_settings() {
 /// which `spq-devnet run` takes.
 #[test]
 fn the_prover_pod_proves_with_workers_and_dials_every_producer() {
-    let words = command_line(&[("ROLE", "prover")]).unwrap();
+    let words = command_line(&[("ROLE", "prover"), ("PROOFS", "standard")]).unwrap();
     assert_eq!(&words[..2], ["spq-prover", "prove"]);
     let at = words
         .iter()
@@ -974,6 +1021,7 @@ fn the_prover_pod_proves_with_workers_and_dials_every_producer() {
     // The range flags come from the environment, only when set; the format from `PROOFS`.
     let set = command_line(&[
         ("ROLE", "prover"),
+        ("PROOFS", "standard"),
         ("PROVER_WORKERS_PORT", "9200"),
         ("RANGE_SIGNATURES", "48"),
         ("RANGE_BLOCKS", "60"),
@@ -1000,20 +1048,32 @@ fn the_prover_pod_proves_with_workers_and_dials_every_producer() {
             .iter()
             .any(|word| word.starts_with("--range") || word == "--reorg-depth")
     );
-    let none = command_line(&[("ROLE", "prover"), ("PROOFS", "none")]);
-    assert!(none.unwrap_err().contains("a prover makes proofs"));
+    // With no format, or none named, the nodes verify no proof: the prover does not start.
+    for no_format in [&[][..], &[("PROOFS", "")], &[("PROOFS", "none")]] {
+        let refused = command_line(&[&[("ROLE", "prover")][..], no_format].concat());
+        assert!(
+            refused.unwrap_err().contains("a prover makes proofs"),
+            "{no_format:?}"
+        );
+    }
 }
 
 #[test]
 fn a_proving_worker_pod_dials_the_prover_alone() {
     assert_eq!(
         // The network's settings, which every pod reads, are not the worker's.
-        command_line(&[("ROLE", "prover-worker"), ("DEVNET", "true")]).unwrap(),
+        command_line(&[
+            ("ROLE", "prover-worker"),
+            ("PROOFS", "standard"),
+            ("DEVNET", "true")
+        ])
+        .unwrap(),
         ["spq-prover", "work", "--prover", "prover-0.provers:9100"]
     );
     assert_eq!(
         command_line(&[
             ("ROLE", "prover-worker"),
+            ("PROOFS", "standard"),
             ("PROVER_WORKERS_PORT", "9200"),
             ("PROOFS", "insecure-test"),
         ])
@@ -1026,8 +1086,15 @@ fn a_proving_worker_pod_dials_the_prover_alone() {
             "--insecure-test-proofs"
         ]
     );
-    let none = command_line(&[("ROLE", "prover-worker"), ("PROOFS", "none")]);
-    assert!(none.unwrap_err().contains("a prover-worker makes proofs"));
+    for no_format in [&[][..], &[("PROOFS", "")], &[("PROOFS", "none")]] {
+        let refused = command_line(&[&[("ROLE", "prover-worker")][..], no_format].concat());
+        assert!(
+            refused
+                .unwrap_err()
+                .contains("a prover-worker makes proofs"),
+            "{no_format:?}"
+        );
+    }
 }
 
 /// An address a miner is told to pay in place of its producer's: 1000, in 64 hex digits.
@@ -1235,12 +1302,14 @@ fn a_producer_pod_given_its_number_takes_its_place_whatever_its_pod() {
         let unnamed = parsed(&[("ROLE", "producer"), ("PRODUCER_NUMBER", number)]);
         assert_eq!(unnamed.peer_names, before, "{number}");
     }
-    // Every producer drops its signatures, whatever its number.
+    // Every producer with a verifier drops its signatures, whatever its number.
     for number in ["1", "2", "3"] {
         let producer = parsed(&[
             ("ROLE", "producer"),
             ("POD_NAME", "producer-0"),
             ("PRODUCER_NUMBER", number),
+            ("PROOFS", "standard"),
+            ("RETENTION", "archive"),
         ]);
         assert!(producer.replace_proven_signatures, "{number}");
     }
@@ -1298,7 +1367,8 @@ fn every_node_dials_exactly_the_peers_given() {
         );
     }
     // The prover is a node too; its line is `spq-prover prove`'s.
-    let words = command_line(&[("ROLE", "prover"), ("PEERS", peers)]).unwrap();
+    let words =
+        command_line(&[("ROLE", "prover"), ("PROOFS", "standard"), ("PEERS", peers)]).unwrap();
     let dialed: Vec<&str> = words
         .windows(2)
         .filter(|pair| pair[0] == "--peer")
@@ -1314,7 +1384,7 @@ fn every_node_dials_exactly_the_peers_given() {
     );
     // A proving worker and a miner are no nodes: they dial no peer.
     for not_a_node in [
-        &[("ROLE", "prover-worker")][..],
+        &[("ROLE", "prover-worker"), ("PROOFS", "standard")][..],
         &[("ROLE", "miner"), ("POD_NAME", "producer-0")],
     ] {
         let mut env = not_a_node.to_vec();

@@ -16,7 +16,9 @@ images:
 
 network:
   producers: 3
+  # The prover below needs a format named, and a format needs producers that keep every body.
   proofs: standard
+  retention: archive
 
 # The producers of the other two clusters.
 peers:

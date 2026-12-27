@@ -145,7 +145,8 @@ damaged place: start it on an empty directory.
 
 ## Pruning by depth
 
-With none of these flags a node deletes nothing by depth.
+A node is pruned unless told otherwise: it deletes signatures, bodies and undo records once
+their block is final, and has no proof verifier. A prover's node keeps everything.
 
 What a node keeps of the blocks behind its head is three numbers of blocks and one yes or no:
 for how many of the newest blocks it keeps signatures, undo records, and bodies with the
@@ -172,10 +173,11 @@ body stays, it goes when the node replaces it with its proof (see "Replacing sig
 proofs"), which a node that waits for the proof does only for the blocks past the signatures'
 depth, and `--keep-signatures` never.
 
-A node that deletes bodies (`--pruned`, or `--keep-body-blocks N`) must be given `--no-proofs`:
-with a proof verifier it reads the transaction lists of old blocks for its proven chain. Such a
-node follows the chain and produces blocks beside nodes that verify proofs, but it syncs by
-signatures alone, so it cannot sync the blocks whose signatures its peers already dropped
+A node that deletes bodies (`--pruned`, or `--keep-body-blocks N`) has no proof verifier, and
+refuses `--insecure-test-proofs`: with a verifier it reads the transaction lists of old blocks
+for its proven chain. A node that keeps every body (`--archive`, `--full-archive`) verifies the
+standard format unless given `--no-proofs`. A node that deletes bodies follows the chain and
+produces blocks beside nodes that verify proofs, but it syncs by signatures alone, so it cannot sync the blocks whose signatures its peers already dropped
 (see "Replacing signatures with proofs").
 
 The node deletes on its one-second tick, in a write of its own: one batch of at most
@@ -185,8 +187,8 @@ transactions a second the node can delete. Without the flag N is 384, about 0.1 
 measured on a development network on redb, or what the network's full blocks add each second
 where that is more (blocks of 4,096 transactions 20 seconds apart add 205). The node refuses an N
 below that number, 0 included, since it could never keep up with full blocks. It checks the flag
-on every node, and a node that deletes nothing by depth does not use it, as with
-`--finality-depth`.
+on every node, and a node that deletes nothing by depth (`--full-archive`) does not use it, as
+with `--finality-depth`.
 
 A block is pruned from its first batch on: its list of transactions goes then, and the node
 answers for the block as for one whose bodies are gone, while the transactions the batch did not

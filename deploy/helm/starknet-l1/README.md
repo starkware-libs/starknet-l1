@@ -125,6 +125,13 @@ derive the simulator source and genesis faucet keys. Update their secrets
 independent key instead, fund its address on the new chain. Restart affected pods once the
 secrets have synced.
 
+A producer is pruned by default: it deletes signatures, bodies and undo records once their
+block is 180 blocks deep, and has no proof verifier (`docs/DEVNET.md`, "Pruning by depth").
+`network.retention` (`archive` or `full-archive`) has the producers keep every body, and
+`network.proofs` (`standard` or `insecure-test`) needs it: with a format and pruned producers
+their pods do not start. The prover (`prover.enabled`) needs a format named, and its pods do
+not start without one.
+
 ## The faucet
 
 `faucet.enabled` deploys [`spq-faucet`](../../../docs/DEVNET.md#a-faucet), which pays 10 STRK to

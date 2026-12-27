@@ -24,7 +24,14 @@ data:
   {{- end }}
   {{- end }}
   PRODUCERS: {{ .Values.network.producers | quote }}
-  PROOFS: {{ .Values.network.proofs | quote }}
+  {{- /* Unset, each is the node's default: a pruned producer with no proof verifier, final
+  180 blocks deep. */}}
+  {{- range $variable, $key := dict "PROOFS" "proofs" "RETENTION" "retention" "FINALITY_DEPTH" "finalityDepth" "PRUNE_BATCH_TXS" "pruneBatchTxs" }}
+  {{- $value := index $.Values.network $key }}
+  {{- if not (kindIs "invalid" $value) }}
+  {{ $variable }}: {{ $value | quote }}
+  {{- end }}
+  {{- end }}
   {{- if not (kindIs "invalid" .Values.network.replaceSignatures) }}
   REPLACE_SIGNATURES: {{ .Values.network.replaceSignatures | quote }}
   {{- end }}

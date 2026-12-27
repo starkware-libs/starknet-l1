@@ -1575,7 +1575,8 @@ What this relies on:
 
 - **A block can be reverted only while its undo record is kept.** The transactions alone are not enough: a
   policy change does not hold the row it replaces, and nothing in a block lists what its release phase did. A node keeps the
-  records its retention says (5.6), all of them by default, and can follow a reorg no deeper.
+  records its retention says (5.6), those of its last 180 blocks on a devnet node by default, and can follow a reorg no
+  deeper.
 - Two nodes hold the same state because they applied the same blocks. Nothing in the protocol lets them compare it;
   a bug in one executor shows up as a disagreement on a block's validity.
 - The reward is minted **after** the block's transactions, so a producer cannot spend it in
@@ -2078,7 +2079,7 @@ can change without rewriting the index.
   current chain includes it.
 
 A transaction included in a block of the current chain is deleted only by a
-node whose retention says so (5.6); by default never. Side-chain retention is
+node whose retention says so (5.6), as the devnet node's does by default. Side-chain retention is
 open. A `txs` entry is needed as long as any stored block lists that hash with
 those keys. The body is needed as long as any stored block lists the hash.
 
@@ -2370,15 +2371,19 @@ unproven signature only with its body. Three presets:
 | archive | finality depth | finality depth | all | yes |
 | full archive | all | all | all | yes |
 
-A node given none keeps every undo record and every body, and where it replaces signatures
-(8.7) does so as soon as a proof covers them. A node that deletes bodies must have no proof
+A `NodeConfig` with the retention of none of them (`Retention::unpruned`) keeps every undo
+record and every body, and where it replaces signatures (8.7) does so as soon as a proof covers
+them. A node that deletes bodies must have no proof
 verifier, since its proven chain reads the lists of old blocks (8.4), and must not replace
 proven signatures (`NodeConfig::replace_proven_signatures`, 8.7), which reads the lists of the
 blocks a stored range covers; `starknet-pq-p2p` checks neither. The devnet node takes the
 presets, each value and the bound of a batch from its command line (`docs/DEVNET.md`). It
 refuses a retention that deletes bodies beside a proof verifier or the replacing of proven
 signatures, and either on a database an earlier run deleted bodies from
-(`PrunedBodiesWithProofs`); its command line turns the replacing off with the verifier.
+(`PrunedBodiesWithProofs`); its command line turns the replacing off with the verifier. With
+no preset on its command line the devnet node is pruned, and with no flag for the proofs it has
+the verifier of the standard format only if it keeps every body. A prover's node
+(`spq-prover prove`) is a full archive unless given another preset.
 
 **The pass.** On each tick the node deletes one batch, in a write of its own
 (`Node::prune_by_depth_tick`). `chain_meta.prune_floors` holds two heights, one for undo records
@@ -3348,8 +3353,10 @@ what its peers list, over blocks it already holds and verified by their signatur
   again. A request to a peer that left is forgotten with it.
 - The node keeps the signatures of these blocks, which it verified itself, unless it is set to replace
   them (8.7).
-- **A node of the devnet** has the verifier of the standard format unless it is started with
-  `--insecure-test-proofs` or `--no-proofs`, so it asks. A miner has none.
+- **A node of the devnet** that keeps every body (`--archive`, `--full-archive`) has the verifier of
+  the standard format unless it is started with `--insecure-test-proofs` or `--no-proofs`, so it
+  asks. A node that deletes bodies, as a pruned node does and a node is by default (5.6), has none,
+  and neither has a miner.
 
 **Syncing an interval** (`interval_sync`), for blocks the node does not hold yet.
 
@@ -3534,8 +3541,8 @@ can replace signatures covered by its proven chain (8.4, 8.5).
 - Replace only the `txs` entry for the hash and signer keys the covered block
   lists. Every block sharing that entry uses the mark. The body and entries
   for other keys stay unchanged. Skip entries already marked.
-- Replacement is local and leaves blocks and state unchanged. The devnet node
-  replaces by default. `--keep-signatures` and `--no-proofs` disable replacement.
+- Replacement is local and leaves blocks and state unchanged. A devnet node with a
+  verifier replaces by default. `--keep-signatures` and `--no-proofs` disable replacement.
   A prover's node (`spq-prover prove`) always disables replacement so it can
   prove reverted ranges again after a reorg (8.6).
 - Uncovered entries keep their signatures. The node's verifier says which those are (8.2), so a
