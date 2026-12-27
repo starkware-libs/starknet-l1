@@ -221,6 +221,12 @@ pub(crate) struct IntervalSync {
 }
 
 impl IntervalSync {
+    /// Whether the node waits to be told whether a proof verifies, and for nothing of the
+    /// peer.
+    const fn awaits_verdict(&self) -> bool {
+        matches!(self.stage, Stage::Verdict | Stage::DigestsVerdict(_))
+    }
+
     /// The last block held, or the block the interval starts after.
     fn last_hash(&self) -> BlockHash {
         self.blocks
@@ -538,18 +544,27 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    /// Forgets the interval being synced from `peer`, which is gone; but not one that is
-    /// complete and waits for the verdict of its proof, which needs nothing more of the peer.
+    /// Forgets the interval being synced from `peer`, which is gone; but not one that waits
+    /// for the verdict of a proof. A complete interval needs nothing more of the peer, and one
+    /// whose digests' proof is being verified ends with the verdict: until then no other
+    /// interval starts, so the syncs of intervals have one proof verified at a time.
     pub(crate) fn forget_interval_sync_peer(&mut self, peer: PeerId, now: u64) {
         if self
             .interval_sync
             .as_ref()
-            .is_some_and(|sync| sync.peer == peer && sync.stage != Stage::Verdict)
+            .is_some_and(|sync| sync.peer == peer && !sync.awaits_verdict())
         {
-            self.interval_sync = None;
-            self.metrics.intervals_abandoned += 1;
-            self.start_deferred_syncs(now);
+            self.abandon_interval_sync(now);
         }
+    }
+
+    /// Ends a sync whose peer left before the interval was fetched. The syncs that waited for
+    /// it start.
+    fn abandon_interval_sync(&mut self, now: u64) {
+        self.interval_sync = None;
+        self.metrics.intervals_abandoned += 1;
+        self.start_deferred_syncs(now);
+        self.resume_production(now);
     }
 
     /// On a tick: a peer that let the sync wait past its deadline. One that did not list its
@@ -561,7 +576,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let Some(sync) = &self.interval_sync else {
             return;
         };
-        if sync.deadline > now || matches!(sync.stage, Stage::Verdict | Stage::DigestsVerdict(_)) {
+        if sync.deadline > now || sync.awaits_verdict() {
             return;
         }
         let (peer, stage) = (sync.peer, sync.stage);
@@ -674,7 +689,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// The verdict of the proof ahead named `check`, if the interval's sync waits for it:
     /// `true` if it does. With a proof that verifies the sync goes on to the headers, if the
-    /// node kept the proof ahead; one that does not verify is the peer's fault.
+    /// node kept the proof ahead, and ends if the peer left meanwhile; one that does not
+    /// verify is the peer's fault.
     pub(crate) fn interval_proof_ahead_verified(
         &mut self,
         check: ProofCheckId,
@@ -687,6 +703,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         else {
             return false;
         };
+        if verifies && !self.peers.contains_key(&sync.peer) {
+            // The ranges under the proof were that peer's to give.
+            self.abandon_interval_sync(now);
+            return true;
+        }
         let result = if verifies {
             self.ask_interval_headers_under_proof_ahead(&mut sync, now)
         } else {

@@ -3222,12 +3222,10 @@ it writes, if its chain is still the one the listing was derived on:
   meanwhile changes nothing else: a listing whose proof verifies is written whoever sent it.
 - While a listing, or the proof a peer sent with its digests (8.5), waits for its verdict the node asks nobody
   for proven ranges, so at most one proof of a peer over blocks the node holds is being verified at a time.
-  The sync of an interval (8.5) is not held back by it and has a proof of its own, one at a time, so two
-  peers' proofs are being verified at once, and more only where the peer of an interval left while the
-  proof it sent with its digests was verified: the sync ends, the next may start, and the verdict of the
-  first is still to come. A head has at most `MAX_INTERVAL_SYNCS_PER_HEAD` such syncs, each holding its
-  digests until its verdict. If one proof's ranges are written first, the others' are not: the proven chain
-  changed under them. A prover's own node may be given a listing before the last one's verdict.
+  The sync of an interval (8.5) is not held back by it and has a proof of its own, one at a time: it does not
+  end before the verdict, even if its peer leaves. So at most two peers' proofs are being verified at once.
+  If one proof's ranges are written first, the other's are not: the proven chain changed under them. A
+  prover's own node may be given a listing before the last one's verdict.
 - The wait has no deadline: no peer owes anything. A node that stops before the verdict wrote nothing, and
   asks again when it starts.
 
@@ -3412,9 +3410,12 @@ In the code:
   sent the listing, and is held in memory. A reply that brings nothing the node waits for does not move the
   deadline of what it does wait for.
 - **Ranges without a proof.** If the listing comes without a proof and the node holds no proof ahead of that
-  peer, it asks for the digests before the headers and waits for the verdict of their proof, with no
-  deadline ("A proof ahead"). It then fetches the ranges it was listed, and the intervals after them under the
-  same proof: each is committed as soon as its blocks are executed and its ranges are those of their digests.
+  peer, it asks for the digests before the headers ("A proof ahead"). Once the digests are in and their proof
+  is being verified, the node waits for the verdict with no deadline, and no other interval starts before it,
+  even if the peer leaves. The sync ends with the verdict if the proof does not verify (the peer, if it is
+  still connected, is disconnected), if the peer has left, or if the proven chain changed meanwhile. Otherwise
+  the node fetches the ranges it was listed, and the intervals after them under the same proof: each is
+  committed as soon as its blocks are executed and its ranges are those of their digests.
 - **Executing, verifying and committing.** With every transaction held, the node applies the blocks in order
   to a copy of its state that lives in memory, each block reading the rows the ones before it wrote. Each
   transaction executes under the keys its block's list names, which the header commits to, a covered body and

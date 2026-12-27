@@ -1976,23 +1976,63 @@ fn the_proof_of_an_interval_s_digests_is_awaited_with_no_deadline_and_no_block_i
 fn the_verdict_of_an_interval_s_digests_whose_peer_left_keeps_no_proof_and_fetches_nothing() {
     for verifies in [true, false] {
         let (mut lister, _, _) = lister_whose_ranges_pass_one_reply();
-        let (mut syncer, first) = syncer_meeting(&lister);
+        let (mut syncer, first) =
+            meet_lister(node_with(with_producer(funded(&FUNDED_ACCOUNTS))), &lister);
         let exchange = exchange_draining(&mut syncer, &mut lister, first, TestNode::drain_actions);
         let [check] = exchange.unchecked_proofs[..] else {
             panic!("one proof to verify, got {:?}", exchange.unchecked_proofs);
         };
         // The ranges under the proof were that peer's to give.
         syncer.peer_disconnected(LISTER, NOW);
-        syncer.drain_actions();
-        assert_eq!(syncer.metrics().intervals_abandoned, 1);
+        assert_eq!(syncer.drain_actions(), vec![]);
+        assert!(!syncer.is_synced());
+        // A miner asks for work, which the node gives once it no longer syncs.
+        assert!(syncer.request_template(NOW).is_none());
         assert_eq!(syncer.proof_verified(check, verifies, NOW), None);
         assert_eq!(syncer.drain_actions(), vec![], "verifies: {verifies}");
+        assert!(syncer.is_synced());
+        assert!(syncer.template().is_some(), "verifies: {verifies}");
+        let metrics = syncer.metrics();
+        assert_eq!(
+            (metrics.intervals_abandoned, metrics.intervals_faulted),
+            if verifies { (1, 0) } else { (0, 1) }
+        );
         assert_eq!(
             syncer.proven_end_proof(),
             ProvenEndProof::NotHeld,
             "verifies: {verifies}"
         );
         assert_nothing_written(&syncer);
+    }
+}
+
+#[test]
+fn no_interval_starts_before_the_verdict_of_the_digests_of_a_peer_that_left() {
+    for verifies in [true, false] {
+        let (mut lister, hashes, _) = lister_whose_ranges_pass_one_reply();
+        let (mut syncer, first) = syncer_meeting(&lister);
+        let exchange = exchange_draining(&mut syncer, &mut lister, first, TestNode::drain_actions);
+        let [check] = exchange.unchecked_proofs[..] else {
+            panic!("one proof to verify, got {:?}", exchange.unchecked_proofs);
+        };
+        let second = PeerId(2);
+        let actions = connect_with_work(&mut syncer, second.0, true, lister.head().total_work);
+        assert_eq!(kinds_sent_to(&actions, second), vec!["Handshake"]);
+
+        syncer.peer_disconnected(LISTER, NOW);
+        syncer.tick(NOW + INTERVAL_REPLY_TIMEOUT_SECS);
+        assert_eq!(syncer.drain_actions(), vec![]);
+
+        // With the verdict, whichever it is, the peer that waited is asked for an interval.
+        let verdict_at = NOW + INTERVAL_REPLY_TIMEOUT_SECS;
+        assert_eq!(syncer.proof_verified(check, verifies, verdict_at), None);
+        let actions = syncer.drain_actions();
+        assert_eq!(
+            messages_to(&actions, second),
+            vec![Message::GetProvenRanges(hashes[0])],
+            "verifies: {verifies}"
+        );
+        assert_eq!(disconnects(&actions), vec![]);
     }
 }
 
