@@ -1,7 +1,7 @@
 use super::*;
 use starknet_pq_api::aux_calls::TargetName;
 use starknet_pq_p2p::pruning::{PRUNE_TXS_PER_BATCH, PruneBatchTxs, min_prune_batch_txs};
-use starknet_pq_p2p::retention::Retention;
+use starknet_pq_p2p::retention::{ARCHIVE_UNDO_BLOCKS, Retention};
 
 use crate::chain_params::{
     ChainParams, DEFAULT_BLOCK_INTERVAL_SECS, DEFAULT_GENESIS_TIMESTAMP, DEVNET_PARAMS,
@@ -1104,6 +1104,8 @@ fn a_preset_is_its_retention_at_the_finality_depth() {
     }
     assert_eq!(FINALITY_DEPTH_BLOCKS, 180);
     assert!(USAGE.contains(&format!("(default {FINALITY_DEPTH_BLOCKS})")));
+    assert_eq!(ARCHIVE_UNDO_BLOCKS, 129_600);
+    assert!(USAGE.contains(&format!("the newest {ARCHIVE_UNDO_BLOCKS}\n")));
     assert_eq!(PRUNE_TXS_PER_BATCH, 384);
     assert!(USAGE.contains(&format!("(default {PRUNE_TXS_PER_BATCH},")));
 }
@@ -1206,7 +1208,7 @@ fn numbers_that_break_a_rule_of_the_retention_are_refused_with_the_rule() {
     // The finality depth itself is kept, and one block fewer is not.
     assert_eq!(
         retention_of(&["run", "--archive", "--keep-undo-blocks", "180"]),
-        Retention::archive(180)
+        Retention::new(kept(180), true, kept(180), BlocksKept::All, 180).unwrap()
     );
     assert_eq!(
         refused(&["run", "--archive", "--keep-undo-blocks", "179"]),
@@ -1221,7 +1223,7 @@ fn numbers_that_break_a_rule_of_the_retention_are_refused_with_the_rule() {
             "--keep-undo-blocks",
             "5"
         ]),
-        Retention::archive(5)
+        Retention::new(kept(5), true, kept(5), BlocksKept::All, 5).unwrap()
     );
     assert_eq!(
         refused(&[

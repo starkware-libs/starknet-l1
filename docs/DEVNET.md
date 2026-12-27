@@ -150,11 +150,14 @@ at most one of:
 | Flag | Signatures | Undo records | Bodies and indexes |
 |---|---|---|---|
 | `--pruned` | until final | until final | until final |
-| `--archive` | until final and proven | until final | all |
+| `--archive` | until final and proven | the newest 129,600 blocks, or until final where that is more | all |
 | `--full-archive` | all | all | all |
 
 A block is final `--finality-depth N` blocks deep, 180 unless told otherwise (finality is not
-in the protocol yet); a small N lets a local run prune after a few blocks.
+in the protocol yet); a small N lets a local run prune after a few blocks. An archive node keeps
+undo records for 30 days of 20-second blocks, far past that depth, so that it can still follow a
+deep reorg if a fault of finality ever forces one. They take an estimated 60 GB at 100
+transactions a second; `--keep-undo-blocks` keeps fewer.
 `--keep-signature-blocks N|all`, `--keep-undo-blocks N|all` and `--keep-body-blocks N|all` each
 replace one number of the preset, and `--wait-for-proof` makes a signature wait for both its
 depth and its proof. The flags come in any order. The node refuses numbers that do not go

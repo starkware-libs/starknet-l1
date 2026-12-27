@@ -132,8 +132,10 @@ macro_rules! run_and_proof_flags {
                         signatures, bodies, indexes and undo records once their block is
                         final, and has no proof verifier.
                         --archive keeps bodies and indexes, deletes a signature once it is
-                        final and proven, and an undo record once final. --full-archive
-                        deletes nothing, a proven signature included
+                        final and proven, and keeps the undo records of the newest 129600
+                        blocks, 30 days of 20-second blocks, or of the finality depth where
+                        that is more. --full-archive deletes nothing, a proven signature
+                        included
   --keep-signature-blocks N|all
   --keep-undo-blocks N|all
   --keep-body-blocks N|all
@@ -145,8 +147,9 @@ macro_rules! run_and_proof_flags {
                         --keep-signature-blocks and a proof covers it, not at the first of
                         the two; needs every body kept
   --finality-depth N    the number of blocks after which a block is taken as
-                        final, 1 or more (default 180); the presets keep that many, and no
-                        undo record or signature may be kept for fewer
+                        final, 1 or more (default 180); the presets keep that many, but for
+                        the undo records of --archive, and no undo record or signature may
+                        be kept for fewer
   --prune-batch-txs N   the most transactions the node deletes in one batch of
                         its pruning by depth. A node that prunes by depth deletes
                         one batch a second, so N is both the most rows one stop of

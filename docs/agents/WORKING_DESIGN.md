@@ -2372,8 +2372,11 @@ unproven signature only with its body. Three presets:
 | Preset | Signatures | Undo | Bodies | Waits for the proof |
 |---|---|---|---|---|
 | pruned | finality depth | finality depth | finality depth | no |
-| archive | finality depth | finality depth | all | yes |
+| archive | finality depth | 129,600 blocks, or the finality depth where that is more | all | yes |
 | full archive | all | all | all | yes |
+
+An archive node keeps the undo records of 30 days of 20-second blocks (`ARCHIVE_UNDO_BLOCKS`), so
+that it can still follow a deep reorg if a fault of finality ever forces one.
 
 A `NodeConfig` with the retention of none of them (`Retention::unpruned`) keeps every undo
 record and every body, and where it replaces signatures (8.7) does so as soon as a proof covers
@@ -2442,7 +2445,8 @@ may be in one below it. It is 1 on a node that deleted no body.
   and asks again without end. It needs a peer that kept them.
 - A node cannot revert a block whose undo record it deleted. Fork choice does not check for
   it: a chain with more work that forks off below the undo floor stops the node at the missing
-  record. Such a reorg is deeper than the finality depth.
+  record. Such a reorg is deeper than the number of blocks whose undo records the node keeps,
+  which is at least the finality depth.
 - Side-chain blocks, and the rows of `block_releases` and `transfer_status`, are not deleted.
 
 ---

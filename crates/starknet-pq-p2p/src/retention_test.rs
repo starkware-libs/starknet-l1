@@ -162,7 +162,7 @@ fn each_preset_is_what_the_rules_accept_for_its_values() {
     );
     assert_eq!(
         Ok(Retention::archive(DEPTH)),
-        Retention::new(final_blocks, true, final_blocks, BlocksKept::All, DEPTH)
+        Retention::new(final_blocks, true, newest(129_600), BlocksKept::All, DEPTH)
     );
     assert_eq!(
         Ok(Retention::full_archive()),
@@ -174,6 +174,30 @@ fn each_preset_is_what_the_rules_accept_for_its_values() {
             DEPTH
         )
     );
+}
+
+#[test]
+fn an_archive_keeps_undo_records_for_30_days_or_the_finality_depth_if_that_is_more() {
+    for (finality_depth, num_undo_blocks) in [
+        (1, 129_600),
+        (FINALITY_DEPTH_BLOCKS, 129_600),
+        (129_599, 129_600),
+        (129_600, 129_600),
+        (129_601, 129_601),
+        (u64::MAX, u64::MAX),
+    ] {
+        assert_eq!(
+            Ok(Retention::archive(finality_depth)),
+            Retention::new(
+                newest(finality_depth),
+                true,
+                newest(num_undo_blocks),
+                BlocksKept::All,
+                finality_depth
+            ),
+            "a finality depth of {finality_depth}"
+        );
+    }
 }
 
 #[test]

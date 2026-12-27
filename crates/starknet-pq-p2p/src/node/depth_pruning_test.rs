@@ -12,6 +12,7 @@ use crate::node::node_test::{
     pool_peer, txs_reply,
 };
 use crate::node::{Node, Refusal, SubmitOutcome};
+use crate::pruning::test_support::keeping_every_body;
 use crate::pruning::{PruneBatchTxs, PruneMetrics};
 use crate::retention::Retention;
 use crate::rules::test_support::rules;
@@ -224,8 +225,8 @@ fn a_node_that_keeps_everything_deletes_nothing_on_a_tick() {
 }
 
 #[test]
-fn an_archive_node_deletes_undo_records_and_keeps_every_body() {
-    let mut node = node_with(pruning_config(Retention::archive(2)));
+fn a_node_that_keeps_every_body_deletes_undo_records_alone() {
+    let mut node = node_with(pruning_config(keeping_every_body(2)));
     let peer = pool_peer(&mut node, 1);
     let blocks = blocks_on(node.head().hash, 1, 0, &SIX_BLOCKS);
     feed(&mut node, peer, &blocks);

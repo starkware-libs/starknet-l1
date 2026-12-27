@@ -61,7 +61,8 @@ network:
   # Unset, the node's default, pruned: it deletes signatures, bodies and undo records once
   # their block is final. An archive producer deletes a signature only once a proof covers
   # it, and a full-archive one never: without a format named and a prover, every signature
-  # stays, about 7.9 KB a transaction, until the volume is full.
+  # stays, about 7.9 KB a transaction, until the volume is full. An archive producer keeps the
+  # undo records of its newest 129600 blocks, an estimated 60 GB at 100 transactions a second.
   # retention: archive
   # The number of blocks after which a block is final, and the most transactions a producer
   # deletes in one pruning batch. The producer alone reads the two; the simulator and the

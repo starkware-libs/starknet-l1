@@ -4,7 +4,7 @@ use proptest::prelude::*;
 
 use starknet_pq_ledger_core::MAX_TXS_PER_BLOCK;
 
-use super::test_support::{StoredChain, tx_hash_at};
+use super::test_support::{StoredChain, keeping_every_body, tx_hash_at};
 use super::*;
 use crate::duration_counts::DurationCounts;
 use crate::hash::TxHash;
@@ -184,9 +184,9 @@ fn undo_records_and_bodies_each_go_below_their_own_cut_off() {
 }
 
 #[test]
-fn an_archive_deletes_undo_records_and_no_body() {
+fn a_retention_that_keeps_every_body_deletes_undo_records_alone() {
     let mut chain = StoredChain::new(&[1; 5]);
-    let plan = prune(&mut chain, &Retention::archive(2), UNBOUNDED);
+    let plan = prune(&mut chain, &keeping_every_body(2), UNBOUNDED);
     assert_eq!(
         plan,
         PrunePlan {
@@ -210,8 +210,8 @@ fn an_archive_deletes_undo_records_and_no_body() {
 #[test]
 fn a_floor_at_its_end_is_left_and_the_lag_counts_only_the_blocks_left_to_prune() {
     let mut chain = StoredChain::new(&[1; 8]);
-    // The node was an archive first: its undo records are gone below height 7, no body is.
-    prune(&mut chain, &Retention::archive(2), UNBOUNDED);
+    // The node kept every body first: its undo records are gone below height 7, no body is.
+    prune(&mut chain, &keeping_every_body(2), UNBOUNDED);
     assert_eq!(chain.storage.prune_floors(), floors(7, 1));
 
     // It now keeps four blocks of each kind: bodies go below height 5, and the undo records
@@ -275,8 +275,8 @@ fn a_batch_steps_over_the_heights_between_its_two_stretches() {
 #[test]
 fn a_batch_goes_on_at_the_later_stretch_after_the_heights_between_the_two() {
     let mut chain = StoredChain::new(&[1; 8]);
-    // The node was an archive first: its undo records are gone below height 7, no body is.
-    prune(&mut chain, &Retention::archive(2), UNBOUNDED);
+    // The node kept every body first: its undo records are gone below height 7, no body is.
+    prune(&mut chain, &keeping_every_body(2), UNBOUNDED);
     assert_eq!(chain.storage.prune_floors(), floors(7, 1));
 
     // It now keeps the undo record of the head alone and four bodies: the bodies of heights 1
@@ -349,10 +349,10 @@ fn a_block_without_transactions_counts_for_one_in_a_batch() {
         }
     );
     // And so does one that only loses its undo record.
-    let mut archive = StoredChain::new(&[4; 10]);
-    let plan = prune(&mut archive, &Retention::archive(2), 3);
+    let mut chain = StoredChain::new(&[4; 10]);
+    let plan = prune(&mut chain, &keeping_every_body(2), 3);
     assert_eq!((plan.num_blocks, plan.num_txs, plan.lag_blocks), (3, 0, 5));
-    assert_eq!(archive.storage.prune_floors(), floors(4, 1));
+    assert_eq!(chain.storage.prune_floors(), floors(4, 1));
 }
 
 #[test]

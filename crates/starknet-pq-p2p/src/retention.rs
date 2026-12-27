@@ -15,6 +15,11 @@ use crate::units::Height;
 /// 20-second blocks.
 pub const FINALITY_DEPTH_BLOCKS: u64 = 180;
 
+/// For how many of the newest blocks an archive node keeps undo records at least: 30 days of
+/// 20-second blocks. That is far past the finality depth, so that archive nodes can still
+/// follow a deep reorg if a fault of finality ever forces one.
+pub const ARCHIVE_UNDO_BLOCKS: u64 = 30 * 24 * 60 * 60 / 20;
+
 /// For how many of the newest blocks of the current chain a node keeps one kind of data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlocksKept {
@@ -136,13 +141,18 @@ impl Retention {
     }
 
     /// An archive node: bodies and indexes stay, a signature goes once final and proven, and
-    /// an undo record once final.
+    /// an undo record once its block is past the newest [`ARCHIVE_UNDO_BLOCKS`], or once final
+    /// where `finality_depth` is larger.
     pub const fn archive(finality_depth: u64) -> Self {
-        let final_blocks = BlocksKept::Newest(finality_depth);
+        let num_undo_blocks = if finality_depth > ARCHIVE_UNDO_BLOCKS {
+            finality_depth
+        } else {
+            ARCHIVE_UNDO_BLOCKS
+        };
         Self {
-            signatures: final_blocks,
+            signatures: BlocksKept::Newest(finality_depth),
             wait_for_proof: true,
-            undo: final_blocks,
+            undo: BlocksKept::Newest(num_undo_blocks),
             bodies: BlocksKept::All,
         }
     }

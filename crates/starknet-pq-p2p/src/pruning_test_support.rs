@@ -7,6 +7,7 @@ use starknet_pq_pow::work::Work;
 use crate::block::BlockHeader;
 use crate::block::test_support::header;
 use crate::hash::{BlockHash, Digest, TxHash};
+use crate::retention::{BlocksKept, Retention};
 use crate::storage::{
     BlockStatus, BlockTx, BlockUndo, ChainHead, MemoryStorage, Storage, StoredHeader, WriteOp,
 };
@@ -16,6 +17,13 @@ use crate::units::Height;
 
 /// The salt of the headers of side blocks, which no block of a current chain uses.
 const SIDE_BLOCK_SALT: u64 = 1 << 32;
+
+/// A retention that keeps every body and the undo records of `num_undo_blocks` blocks: an
+/// archive's, with fewer undo records than the preset keeps.
+pub(crate) fn keeping_every_body(num_undo_blocks: u64) -> Retention {
+    let undo = BlocksKept::Newest(num_undo_blocks);
+    Retention::new(undo, true, undo, BlocksKept::All, num_undo_blocks).unwrap()
+}
 
 /// The hash of the transaction at `position` of the current chain's block at `height`.
 pub(crate) fn tx_hash_at(height: u64, position: usize) -> TxHash {
