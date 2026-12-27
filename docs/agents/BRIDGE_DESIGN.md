@@ -415,6 +415,15 @@ an entry's `body` or the `releases` list comes back `null`.
 - **Locks that wait.** A transfer waits for the delay of the row it names or for an alert of a watcher its
   account names. This draft counts such a lock when it is released. The alternative is to count only
   transfers paid at once.
+- **What a signer's node keeps.** A signer reads final blocks with their transactions, and reads a lock
+  that waited from the block that included it. A watcher's alert holds a lock up to two weeks after its
+  request, and a lock that is due then waits for the release budget with no cap (`ACCOUNT_TX_DESIGN.md`,
+  2.5), so nothing bounds how far that block is behind the one that credits the lock. A node that prunes
+  answers `BLOCK_PRUNED` past its depth, and the `--pruned` preset keeps 180 blocks, about an hour: too
+  few. `--keep-body-blocks` sets a depth and `--archive` keeps every block's transactions
+  (`../DEVNET.md`). A pod's entrypoint sets retention for a producer's node only, and its depth by a
+  preset and the finality depth, not by `--keep-body-blocks`. How deep a signer's node keeps is not
+  settled. It goes with the first point and with locks that wait.
 - **The fee on a lock (Q-i).** Whether the SNBL2 mints the full amount is not decided here.
 
 ---
