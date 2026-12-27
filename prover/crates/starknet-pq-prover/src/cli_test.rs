@@ -33,25 +33,12 @@ fn test_commands_and_help() {
 }
 
 #[test]
-fn test_a_worker_takes_its_prover_and_the_proof_format_and_nothing_else() {
+fn test_a_worker_takes_its_prover_and_nothing_else() {
     assert_eq!(
         parse(&["work", "--prover", "prover-0.provers:9100"]),
         Ok(ProverCommand::Work(WorkerConfig {
             prover: "prover-0.provers:9100".to_string(),
             format: ProofFormat::Standard,
-            redial_interval: DEFAULT_REDIAL_INTERVAL,
-        }))
-    );
-    assert_eq!(
-        parse(&[
-            "work",
-            "--insecure-test-proofs",
-            "--prover",
-            "127.0.0.1:9100"
-        ]),
-        Ok(ProverCommand::Work(WorkerConfig {
-            prover: "127.0.0.1:9100".to_string(),
-            format: ProofFormat::InsecureTest,
             redial_interval: DEFAULT_REDIAL_INTERVAL,
         }))
     );
@@ -72,6 +59,18 @@ fn test_a_worker_takes_its_prover_and_the_proof_format_and_nothing_else() {
             "0.0.0.0:9000"
         ]),
         Err(ProverCliError::NotForWork("--listen".to_string()))
+    );
+    // The test proof format is for tests alone: no flag selects it.
+    assert_eq!(
+        parse(&[
+            "work",
+            "--insecure-test-proofs",
+            "--prover",
+            "127.0.0.1:9100"
+        ]),
+        Err(ProverCliError::NotForWork(
+            "--insecure-test-proofs".to_string()
+        ))
     );
 }
 
@@ -124,8 +123,6 @@ fn test_a_prover_takes_its_own_flags_and_gives_the_rest_to_its_node() {
         Ok(ProverCommand::Prove(Box::new(default_prove_config())))
     );
     let mut expected = default_prove_config();
-    expected.format = ProofFormat::InsecureTest;
-    expected.devnet.proof_format = Some(ProofFormat::InsecureTest);
     expected.policy = RangePolicy {
         max_signatures: 16_384,
         max_blocks: 1_024,
@@ -149,7 +146,6 @@ fn test_a_prover_takes_its_own_flags_and_gives_the_rest_to_its_node() {
             "DEV_7",
             "--range-signatures",
             "16384",
-            "--insecure-test-proofs",
             "--peer",
             "127.0.0.1:9000",
             "--range-depth",
@@ -262,6 +258,13 @@ fn test_a_prover_does_not_mine_and_keeps_its_node_s_verifier() {
         parse(&[&["prove"][..], &listen, &["--producer", "1"]].concat()),
         Err(ProverCliError::Flag(CliError::UnknownFlag(
             "--producer".to_string()
+        )))
+    );
+    // The test proof format is for tests alone: no flag selects it.
+    assert_eq!(
+        parse(&[&["prove"][..], &listen, &["--insecure-test-proofs"]].concat()),
+        Err(ProverCliError::Flag(CliError::UnknownFlag(
+            "--insecure-test-proofs".to_string()
         )))
     );
     // The node's flag for no verifier is not a prover's: its node verifies its listings.

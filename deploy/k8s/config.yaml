@@ -27,13 +27,11 @@ data:
   # Producers only: the port of the JSON-RPC API; keep equal to the `api` container port of
   # producers.yaml and to the Services' target port.
   API_PORT: "9545"
-  # Every node: the proof format, "standard", "insecure-test" or "none". A node
-  # verifies the proofs of its format and asks its peers for proven ranges; with "none" it
-  # verifies every signature. "insecure-test" has no security at all: it is for trying the
-  # prover on small machines (a worker proves in a few GB; the standard format takes about
-  # 105 GiB). Every node and the prover must agree. A node's volume keeps the chain proof it
-  # took, and a prover stops on a volume whose chain proof is of another format, so change it
-  # with "Start over" (README).
+  # Every node: the proof format, "standard" or "none". With "standard" a node verifies
+  # proofs and asks its peers for proven ranges; with "none" it verifies every signature.
+  # Every node must agree, and the prover needs "standard". With "none" the transaction
+  # simulator is pruned, and a node whose volume has had bodies deleted does not start with a
+  # proof verifier, so change it with "Start over" (README).
   PROOFS: "standard"
   # Producers only: what a producer keeps of the blocks behind its head, "pruned", "archive"
   # or "full-archive" (docs/DEVNET.md, "Pruning by depth"). A node is pruned by default, and

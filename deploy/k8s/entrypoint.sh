@@ -63,16 +63,15 @@
 #                     account's own key is public too, see docs/DEVNET.md)
 #   API_PORT          (producer) the port that serves the JSON-RPC API, POST /v0 and
 #                     /v0/submit, and GET /health (default 9545)
-#   PROOFS            (every role but miner) the proof format: standard, insecure-test (no
-#                     security at all, for trying the prover on small machines) or none (a
-#                     node that verifies no proof and asks for none; not for the prover or
-#                     its workers). Every node of a network must agree. With a format the
-#                     nodes keep every body: the producer needs RETENTION archive or
-#                     full-archive, and the transaction simulator and the syncer are archive
-#                     nodes. Unset or empty: no flag, and the node's default: a pruned node,
-#                     as a node is by default, has no verifier, and a node that keeps every
-#                     body verifies the standard format. The prover and its workers need a
-#                     format named, so that they make no proof the nodes do not verify
+#   PROOFS            (every role but miner) the proof format: standard or none (a node that
+#                     verifies no proof and asks for none; not for the prover or its
+#                     workers). Every node of a network must agree. With standard the nodes
+#                     keep every body: the producer needs RETENTION archive or full-archive,
+#                     and the transaction simulator and the syncer are archive nodes. Unset
+#                     or empty: no flag, and the node's default: a pruned node, as a node is
+#                     by default, has no verifier, and a node that keeps every body verifies
+#                     the standard format. The prover and its workers need standard named, so
+#                     that they make no proof the nodes do not verify
 #   REPLACE_SIGNATURES
 #                     (producer, tx-simulator, sync) true (default): a node with a proof
 #                     verifier drops the signatures its proven chain covers; false: it keeps
@@ -205,25 +204,20 @@ number_of_pod_producer() {
 # The proof format, which every node of the network must agree on. A miner is no node.
 proofs=${PROOFS:-}
 case "$proofs" in
-"" | standard | insecure-test | none) ;;
+"" | standard | none) ;;
 *)
-    echo "PROOFS must be standard, insecure-test or none, got $proofs" >&2
+    echo "PROOFS must be standard or none, got $proofs" >&2
     exit 1
     ;;
 esac
 proof_format() {
-    case "$proofs" in
-    insecure-test) args+=(--insecure-test-proofs) ;;
-    none) args+=(--no-proofs) ;;
-    esac
+    [ "$proofs" != none ] || args+=(--no-proofs)
 }
 # A node with a verifier reads the transaction lists of old blocks, so it keeps every body,
 # which a pruned node, as a node is by default, does not. The producer says what it keeps
 # (RETENTION); a node that does not is an archive node beside a verifier.
 archive_beside_proofs() {
-    case "$proofs" in
-    standard | insecure-test) args+=(--archive) ;;
-    esac
+    [ "$proofs" != standard ] || args+=(--archive)
 }
 
 # Whether a node with a proof verifier drops the signatures its proven chain covers, as such
@@ -252,7 +246,7 @@ keep_signatures() {
 retention() {
     case "${RETENTION:-}" in
     "" | pruned)
-        if [ "$proofs" = standard ] || [ "$proofs" = insecure-test ]; then
+        if [ "$proofs" = standard ]; then
             echo "PROOFS=$proofs: a pruned producer has no proof verifier, set RETENTION to" \
                 "archive or full-archive, or PROOFS to none" >&2
             exit 1
@@ -283,15 +277,13 @@ retention() {
     fi
 }
 
-# The prover and its workers make proofs, so they need a format, and one that is named: with
-# none set the nodes are pruned and verify no proof.
+# The prover and its workers make proofs, so they need the format named: with none set the
+# nodes are pruned and verify no proof.
 needs_proofs() {
-    case "$proofs" in
-    "" | none)
-        echo "PROOFS=$proofs: a $role makes proofs, set PROOFS to standard or insecure-test" >&2
+    if [ "$proofs" != standard ]; then
+        echo "PROOFS=$proofs: a $role makes proofs, set PROOFS to standard" >&2
         exit 1
-        ;;
-    esac
+    fi
 }
 
 binary=spq-devnet
@@ -368,7 +360,6 @@ prover)
     needs_proofs
     binary=spq-prover
     command=prove
-    proof_format
     args+=(--workers-listen "0.0.0.0:${PROVER_WORKERS_PORT:-9100}")
     optional_flag --range-signatures RANGE_SIGNATURES
     optional_flag --range-blocks RANGE_BLOCKS
@@ -383,7 +374,6 @@ prover-worker)
     command=work
     # A worker is not a node: none of the node's flags.
     args=(--prover "${PROVER_PREFIX:-prover}-0.${PROVER_DOMAIN:-provers}:${PROVER_WORKERS_PORT:-9100}")
-    proof_format
     ;;
 *)
     echo "ROLE must be producer, miner, tx-simulator, sync, prover or prover-worker, got $role" >&2

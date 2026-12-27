@@ -201,7 +201,7 @@ fn a_missing_devnet_names_the_first_rule_and_leaves_help() {
 }
 
 #[test]
-fn a_node_takes_another_proof_format_or_none() {
+fn a_node_verifies_the_standard_proof_format_or_none() {
     let proof_format = |args: &[&str]| match parse(args) {
         Ok(Command::Run(config)) => config.proof_format,
         other => panic!("a config, got {other:?}"),
@@ -213,16 +213,17 @@ fn a_node_takes_another_proof_format_or_none() {
                 proof_format(&[process, preset]),
                 Some(ProofFormat::Standard)
             );
-            assert_eq!(
-                proof_format(&[process, preset, "--insecure-test-proofs"]),
-                Some(ProofFormat::InsecureTest)
-            );
             assert_eq!(proof_format(&[process, "--no-proofs", preset]), None);
         }
         // A pruned node, which a node is by default, has no verifier, and may say so.
         assert_eq!(proof_format(&[process]), None);
         assert_eq!(proof_format(&[process, "--pruned"]), None);
         assert_eq!(proof_format(&[process, "--no-proofs"]), None);
+        // The test format is for tests alone: no flag selects it.
+        assert_eq!(
+            parse(&[process, "--archive", "--insecure-test-proofs"]),
+            Err(CliError::UnknownFlag("--insecure-test-proofs".to_string()))
+        );
     }
 }
 
@@ -241,7 +242,6 @@ fn a_node_with_a_verifier_replaces_the_signatures_its_proofs_cover_unless_told_t
         assert!(!replaces(&[process, "--keep-signatures"]));
         assert!(!replaces(&[process, "--archive", "--no-proofs"]));
         assert!(!replaces(&[process, "--no-proofs", "--keep-signatures"]));
-        assert!(replaces(&[process, "--archive", "--insecure-test-proofs"]));
         // The flag that dropped them is gone: dropping them is the default.
         assert_eq!(
             parse(&[process, "--replace-signatures"]),
@@ -286,7 +286,6 @@ fn every_flag_applies() {
         "--fixed-difficulty",
         "--verbose",
         "--archive",
-        "--insecure-test-proofs",
         "--keep-signatures",
         "--inbound-tx-wait-secs",
         "9",
@@ -327,7 +326,7 @@ fn every_flag_applies() {
             status_interval: Duration::from_secs(2),
             run_for: Some(Duration::from_secs(60)),
             verbose: true,
-            proof_format: Some(ProofFormat::InsecureTest),
+            proof_format: Some(ProofFormat::Standard),
             replace_proven_signatures: false,
             inbound_tx_wait_secs: 9,
             retention: Retention::archive(180),
@@ -1455,29 +1454,8 @@ fn a_pruning_batch_is_at_least_what_the_network_s_full_blocks_add_a_second() {
 }
 
 #[test]
-fn a_node_with_a_proof_verifier_does_not_delete_bodies() {
+fn a_node_that_deletes_bodies_has_no_proof_verifier() {
     for process in ["run", "non-producer"] {
-        for args in [
-            vec![process, "--insecure-test-proofs"],
-            vec![process, "--insecure-test-proofs", "--pruned"],
-            vec![
-                process,
-                "--insecure-test-proofs",
-                "--keep-body-blocks",
-                "500",
-                "--keep-signature-blocks",
-                "500",
-                "--keep-undo-blocks",
-                "200",
-            ],
-        ] {
-            assert_eq!(
-                parse(&args),
-                Err(CliError::PrunedBodiesWithProofs),
-                "{args:?}"
-            );
-        }
-        // With no verifier it may, and has none unless given one.
         for args in [
             vec![process, "--pruned"],
             vec![process, "--pruned", "--no-proofs"],
@@ -1487,6 +1465,18 @@ fn a_node_with_a_proof_verifier_does_not_delete_bodies() {
             assert_eq!(config.retention, Retention::pruned(180));
             assert_eq!(config.proof_format, None);
         }
+        // Numbers that delete bodies are as good as the preset.
+        let config = config_of(&[
+            process,
+            "--keep-body-blocks",
+            "500",
+            "--keep-signature-blocks",
+            "500",
+            "--keep-undo-blocks",
+            "200",
+        ]);
+        assert_eq!(config.retention.bodies(), BlocksKept::Newest(500));
+        assert_eq!(config.proof_format, None);
         // A node that keeps every body has its verifier.
         for preset in ["--archive", "--full-archive"] {
             assert_eq!(

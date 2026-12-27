@@ -22,9 +22,8 @@ pub enum ProofFormat {
     /// One signature per leaf of either scheme, the SLH-BLAKE2s-128s leaf padded to 2^19 G-gate
     /// rows and the SLH-DSA-SHA2-128s one to 2^16 `sha256_rounds` rows, folds padded to 2^18
     /// G-gate rows, and 4 FRI queries with 10 bits of grinding: **no security at all**. The same
-    /// circuits and tree, each leaf on a layout of its own, for tests and local runs
-    /// on a laptop; never for a network that settles anything. A prover holds the five
-    /// circuits' commitments. Its proof is 33,032 bytes.
+    /// circuits and tree, each leaf on a layout of its own, for tests alone: no binary offers
+    /// it. A prover holds the five circuits' commitments. Its proof is 33,032 bytes.
     InsecureTest,
 }
 

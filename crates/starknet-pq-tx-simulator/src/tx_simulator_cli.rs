@@ -38,8 +38,8 @@ usage: spq-tx-simulator [--listen ADDR] [--peer ADDR]... [--txs-per-block N]
                         [--fixed-difficulty] [--min-price N] [--max-price N]
                         [--chain-id ID] [--genesis-timestamp N] [--metrics-listen ADDR]
                         [--api-listen ADDR] [--api-idle-timeout-secs N]
-                        [--status-secs N] [--run-secs N] [--verbose]
-                        [--insecure-test-proofs | --no-proofs] [--keep-signatures]
+                        [--status-secs N] [--run-secs N] [--verbose] [--no-proofs]
+                        [--keep-signatures]
 
 `spq-tx-simulator` runs the transaction simulator of a Starknet L1 development network: a node
 that follows the chain, keeps no pool of other people's transactions, and sends fabricated

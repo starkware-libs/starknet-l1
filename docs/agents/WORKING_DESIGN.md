@@ -3071,7 +3071,7 @@ fold output   BLAKE2s(circuit_hash_left ‖ output_left ‖ circuit_hash_right �
   layout holds the fold of two of its proofs (7,893,440 G-gate rows of the 2^23). Tag 255
   (`crates/starknet-pq-proof-verifier`) is an insecure test format (one signature per leaf of
   either scheme, each leaf on a layout of its own, 4 queries) that proves in seconds on
-  a laptop, for tests and local runs only.
+  a laptop, for tests alone: no binary offers it.
 - **Signature circuit.** The library checks both BLAKE2s parameter sets and SLH-DSA-SHA2-128s.
   The builder fixes the hash suite, parameters and signature length. Both 128s circuits use
   30 digest bytes. BLAKE2s-128f uses 34 bytes from two MGF1 blocks. SHA2-128s uses MGF1 even
@@ -3354,9 +3354,8 @@ what its peers list, over blocks it already holds and verified by their signatur
 - The node keeps the signatures of these blocks, which it verified itself, unless it is set to replace
   them (8.7).
 - **A node of the devnet** that keeps every body (`--archive`, `--full-archive`) has the verifier of
-  the standard format unless it is started with `--insecure-test-proofs` or `--no-proofs`, so it
-  asks. A node that deletes bodies, as a pruned node does and a node is by default (5.6), has none,
-  and neither has a miner.
+  the standard format unless it is started with `--no-proofs`, so it asks. A node that deletes bodies, as a
+  pruned node does and a node is by default (5.6), has none, and neither has a miner.
 
 **Syncing an interval** (`interval_sync`), for blocks the node does not hold yet.
 

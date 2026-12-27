@@ -26,9 +26,8 @@ const MAX_RANGE_DEPTH: u64 = 10_000;
 pub const USAGE: &str = "\
 usage: spq-prover prove --workers-listen ADDR [--range-signatures N] [--range-blocks K]
                         [--range-depth D] [--ranges-in-flight M] [--reorg-depth R]
-                        [--insecure-test-proofs]
                         [spq-devnet run flags, without --no-proofs]
-       spq-prover work --prover HOST:PORT [--insecure-test-proofs]
+       spq-prover work --prover HOST:PORT
 
 `prove` runs a prover of a Starknet L1 development network (design section 8.9): a node that
 does not mine. It follows the chain, has its proving workers prove ranges of it, folds each
@@ -64,10 +63,6 @@ The connection is not authenticated or encrypted; the prover's node verifies eve
                          proof, or to genesis after a reorg below that end
   --prover HOST:PORT     (work) the --workers-listen address of the prover to work for; the
                          name is resolved at every dial
-  --insecure-test-proofs make and check proofs of the insecure test format: one signature per
-                         leaf, a small trace and 4 queries, so no security at all, in a few
-                         GB. For tests and local runs only. A prover and its workers must
-                         agree
 
 The other flags of `prove` are those of `spq-devnet run`, but `--no-proofs`, since a prover's
 node verifies what its prover gives it. Its node keeps every signature its prover proves
@@ -160,7 +155,6 @@ pub fn parse_args(
 fn parse_prove_args(
     mut args: impl Iterator<Item = OsString>,
 ) -> Result<ProverCommand, ProverCliError> {
-    let mut format = ProofFormat::Standard;
     let mut policy = RangePolicy::DEFAULT;
     let mut workers_listen = None;
     let mut max_ranges_in_flight = DEFAULT_RANGES_IN_FLIGHT;
@@ -172,7 +166,6 @@ fn parse_prove_args(
     while let Some(arg) = args.next() {
         let flag = arg.to_str().unwrap_or_default().to_string();
         match flag.as_str() {
-            "--insecure-test-proofs" => format = ProofFormat::InsecureTest,
             // A prover's node verifies what its prover gives it.
             "--no-proofs" => {
                 return Err(ProverCliError::NotForProve(flag));
@@ -246,12 +239,12 @@ fn parse_prove_args(
     // block may be reorged out; once blocks become final, those below it could go.
     devnet.replace_proven_signatures = false;
     // Its node verifies what it proves, in its format.
-    devnet.proof_format = Some(format);
+    devnet.proof_format = Some(ProofFormat::Standard);
     // Which reads the transaction lists of old blocks, so it must delete no body.
     PrunedBodiesWithProofs::check(&devnet)
         .map_err(|PrunedBodiesWithProofs| CliError::PrunedBodiesWithProofs)?;
     Ok(ProverCommand::Prove(Box::new(ProveConfig {
-        format,
+        format: ProofFormat::Standard,
         policy,
         workers_listen: workers_listen.ok_or(ProverCliError::MissingWorkersListen)?,
         max_ranges_in_flight,
@@ -276,12 +269,10 @@ fn parse_count(flag: &str, value: &str, max: usize) -> Result<usize, CliError> {
 fn parse_work_args(
     mut args: impl Iterator<Item = OsString>,
 ) -> Result<ProverCommand, ProverCliError> {
-    let mut format = ProofFormat::Standard;
     let mut prover = None;
     while let Some(arg) = args.next() {
         let flag = arg.to_string_lossy().into_owned();
         match flag.as_str() {
-            "--insecure-test-proofs" => format = ProofFormat::InsecureTest,
             "--prover" => {
                 // `--mining-password` in the place of a value would leave the password
                 // after it to be read, and shown, as an argument: the value is missing.
@@ -300,7 +291,7 @@ fn parse_work_args(
     }
     Ok(ProverCommand::Work(WorkerConfig {
         prover: prover.ok_or(ProverCliError::MissingProver)?,
-        format,
+        format: ProofFormat::Standard,
         redial_interval: DEFAULT_REDIAL_INTERVAL,
     }))
 }

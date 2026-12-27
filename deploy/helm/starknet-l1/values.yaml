@@ -48,14 +48,14 @@ network:
   # Number of producers in the whole network, one per cluster. Each cluster's producer.number
   # is one of 1 to producers.
   producers: 3
-  # The proof format: standard, insecure-test or none. Every node and the prover must agree.
+  # The proof format: standard or none. Every node must agree, and the prover needs standard.
   # Unset, each node's default by what it keeps: a pruned node has no proof verifier, and a
   # producer of retention archive or full-archive verifies the standard format, while the
   # simulator and the syncer stay pruned; name the format beside such a retention so that
-  # they agree. standard and insecure-test need retention archive or full-archive, and the
-  # prover's pods do not start without one of the two. A node whose volume has had bodies
-  # deleted does not start beside a verifier: naming one of the two, or giving a producer
-  # that ran pruned retention archive or full-archive, needs fresh volumes.
+  # they agree. standard needs retention archive or full-archive, and the prover's pods do not
+  # start without it named. A node whose volume has had bodies deleted does not start beside a
+  # verifier: naming standard, or giving a producer that ran pruned retention archive or
+  # full-archive, needs fresh volumes.
   # proofs: standard
   # What a producer keeps of the blocks behind its head: pruned, archive or full-archive.
   # Unset, the node's default, pruned: it deletes signatures, bodies and undo records once

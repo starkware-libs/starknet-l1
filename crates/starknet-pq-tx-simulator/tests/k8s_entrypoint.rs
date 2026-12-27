@@ -682,7 +682,6 @@ fn every_node_takes_the_network_s_proof_format() {
     ];
     for (proofs, format) in [
         (Some("standard"), Some(ProofFormat::Standard)),
-        (Some("insecure-test"), Some(ProofFormat::InsecureTest)),
         (Some("none"), None),
         (None, None),
     ] {
@@ -696,7 +695,7 @@ fn every_node_takes_the_network_s_proof_format() {
             let config = parsed(&env);
             assert_eq!(config.proof_format, format, "{env:?}");
             let retention = match proofs {
-                Some("standard" | "insecure-test") => Retention::archive(180),
+                Some("standard") => Retention::archive(180),
                 Some(_) if env.contains(&("RETENTION", "archive")) => Retention::archive(180),
                 _ => Retention::pruned(180),
             };
@@ -708,12 +707,7 @@ fn every_node_takes_the_network_s_proof_format() {
             miner.push(("PROOFS", proofs));
         }
         let words = miner_entrypoint(&miner);
-        assert!(
-            !words
-                .iter()
-                .any(|word| word == "--insecure-test-proofs" || word == "--no-proofs"),
-            "{words:?}"
-        );
+        assert!(!words.iter().any(|word| word == "--no-proofs"), "{words:?}");
     }
     // A producer that keeps every body verifies the standard format with no `PROOFS`.
     let archive = parsed(&[
@@ -723,28 +717,28 @@ fn every_node_takes_the_network_s_proof_format() {
     ]);
     assert_eq!(archive.proof_format, Some(ProofFormat::Standard));
     // A pruned producer has no verifier: beside a format the pod does not start.
-    for proofs in ["standard", "insecure-test"] {
-        for retention in [None, Some("pruned")] {
-            let mut env = vec![
-                ("ROLE", "producer"),
-                ("POD_NAME", "producer-1"),
-                ("PROOFS", proofs),
-            ];
-            env.extend(retention.map(|retention| ("RETENTION", retention)));
-            assert!(
-                entrypoint(&env).unwrap_err().contains(&format!(
-                    "PROOFS={proofs}: a pruned producer has no proof verifier"
-                )),
-                "{env:?}"
-            );
-        }
+    for retention in [None, Some("pruned")] {
+        let mut env = vec![
+            ("ROLE", "producer"),
+            ("POD_NAME", "producer-1"),
+            ("PROOFS", "standard"),
+        ];
+        env.extend(retention.map(|retention| ("RETENTION", retention)));
+        assert!(
+            entrypoint(&env)
+                .unwrap_err()
+                .contains("PROOFS=standard: a pruned producer has no proof verifier"),
+            "{env:?}"
+        );
     }
-    let other = entrypoint(&[("ROLE", "sync"), ("PROOFS", "fast")]);
-    assert!(
-        other
-            .unwrap_err()
-            .contains("PROOFS must be standard, insecure-test or none")
-    );
+    // The test format is for tests alone: no pod takes it.
+    for other in ["fast", "insecure-test"] {
+        let refused = entrypoint(&[("ROLE", "sync"), ("PROOFS", other)]);
+        assert_eq!(
+            refused.unwrap_err().trim_end(),
+            format!("PROOFS must be standard or none, got {other}")
+        );
+    }
 }
 
 /// Every node with a verifier drops the signatures the proven chain covers unless
@@ -991,7 +985,7 @@ fn the_prover_pod_proves_with_workers_and_dials_every_producer() {
     let producer = parsed(&[("ROLE", "producer"), ("POD_NAME", "producer-0")]);
     assert_eq!(node.params, producer.params);
 
-    // The range flags come from the environment, only when set; the format from `PROOFS`.
+    // The range flags come from the environment, only when set.
     let set = command_line(&[
         ("ROLE", "prover"),
         ("PROOFS", "standard"),
@@ -1001,7 +995,6 @@ fn the_prover_pod_proves_with_workers_and_dials_every_producer() {
         ("RANGE_DEPTH", "3"),
         ("RANGES_IN_FLIGHT", "8"),
         ("REORG_DEPTH", "50"),
-        ("PROOFS", "insecure-test"),
     ])
     .unwrap()
     .join(" ");
@@ -1012,7 +1005,6 @@ fn the_prover_pod_proves_with_workers_and_dials_every_producer() {
         "--range-depth 3",
         "--ranges-in-flight 8",
         "--reorg-depth 50",
-        "--insecure-test-proofs",
     ] {
         assert!(set.contains(flags), "{flags} in {set}");
     }
@@ -1048,16 +1040,9 @@ fn a_proving_worker_pod_dials_the_prover_alone() {
             ("ROLE", "prover-worker"),
             ("PROOFS", "standard"),
             ("PROVER_WORKERS_PORT", "9200"),
-            ("PROOFS", "insecure-test"),
         ])
         .unwrap(),
-        [
-            "spq-prover",
-            "work",
-            "--prover",
-            "prover-0.provers:9200",
-            "--insecure-test-proofs"
-        ]
+        ["spq-prover", "work", "--prover", "prover-0.provers:9200"]
     );
     for no_format in [&[][..], &[("PROOFS", "")], &[("PROOFS", "none")]] {
         let refused = command_line(&[&[("ROLE", "prover-worker")][..], no_format].concat());

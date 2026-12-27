@@ -128,9 +128,8 @@ secrets have synced.
 A producer is pruned by default: it deletes signatures, bodies and undo records once their
 block is 180 blocks deep, and has no proof verifier (`docs/DEVNET.md`, "Pruning by depth").
 `network.retention` (`archive` or `full-archive`) has the producers keep every body, and
-`network.proofs` (`standard` or `insecure-test`) needs it: with a format and pruned producers
-their pods do not start. The prover (`prover.enabled`) needs a format named, and its pods do
-not start without one.
+`network.proofs: standard` needs it: the pods of pruned producers do not start beside it. The
+prover (`prover.enabled`) needs `network.proofs: standard`, and its pods do not start without it.
 
 ## The API's firewall
 

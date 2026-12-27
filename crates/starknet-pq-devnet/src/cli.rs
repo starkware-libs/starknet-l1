@@ -18,7 +18,7 @@ use starknet_pq_proof_verifier::ProofFormat;
 use crate::chain_params::{
     DEVNET_PARAMS, INBOUND_TX_WAIT_SECS, MAX_BLOCK_INTERVAL_SECS, MIN_DIFFICULTY,
 };
-use crate::devnet_producer::{ApiListen, DevnetConfig, PrunedBodiesWithProofs};
+use crate::devnet_producer::{ApiListen, DevnetConfig};
 use crate::mining_rpc_config::{MiningFlags, MiningFlagsError, MiningPassword};
 use crate::testnet_preset::{NetworkChoice, TESTNET_PARAMS};
 
@@ -117,10 +117,6 @@ macro_rules! run_and_proof_flags {
         "  --status-secs N       seconds between status lines, 1 to 3600 (default 5)
   --run-secs N          stop after N seconds; 0 runs until Ctrl-C (default 0)
   --verbose             log at debug level
-  --insecure-test-proofs
-                        take proofs of the insecure test format in place of the standard
-                        one: no security at all, for tests and local runs with a prover
-                        started the same way. Every node of a network must agree
   --no-proofs           give the node no proof verifier: it accepts no proof and asks its
                         peers for none. By default a node that keeps every body (--archive,
                         --full-archive) verifies proofs of the standard format and asks its
@@ -186,8 +182,7 @@ usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--data-dir DIR]
                       [--mining-listen ADDR] [--mining-user USER --mining-password PW]
                       [--mining-auth ENTRY]... [--mining-cookie-file PATH] [--mining-no-auth]
                       [--mining-target-name NAME]
-                      [--run-secs N] [--verbose] [--insecure-test-proofs | --no-proofs]
-                      [--keep-signatures]
+                      [--run-secs N] [--verbose] [--no-proofs] [--keep-signatures]
                       [--pruned | --archive | --full-archive] [--keep-signature-blocks N|all]
                       [--keep-undo-blocks N|all] [--keep-body-blocks N|all] [--wait-for-proof]
                       [--finality-depth N] [--prune-batch-txs N]
@@ -290,7 +285,8 @@ pub enum CliError {
     /// What the retention flags ask for together breaks this rule.
     Retention(RetentionError),
     /// A retention that deletes bodies on a node with a proof verifier, whose proven chain
-    /// reads the transaction lists of old blocks.
+    /// reads the transaction lists of old blocks: a prover's node, since `spq-devnet run`
+    /// gives a node that deletes bodies no verifier.
     PrunedBodiesWithProofs,
     /// `--prune-batch-txs` is below what the network's full blocks add each second.
     PruneBatch(PruneBatchError),
@@ -485,8 +481,7 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
     let mut api_address = None;
     let mut api_idle_timeout = None;
     let mut keep_signatures = false;
-    // `--insecure-test-proofs` or `--no-proofs`, whichever came last; `None` with neither.
-    let mut proof_flag = None;
+    let mut no_proofs = false;
     let mut retention_flags = RetentionFlags::default();
     let mut prune_batch_txs = None;
     let producer = node_flags == NodeFlags::WithProducer;
@@ -509,12 +504,8 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
             config.verbose = true;
             continue;
         }
-        if flag == "--insecure-test-proofs" {
-            proof_flag = Some(Some(ProofFormat::InsecureTest));
-            continue;
-        }
         if flag == "--no-proofs" {
-            proof_flag = Some(None);
+            no_proofs = true;
             continue;
         }
         if flag == "--keep-signatures" {
@@ -684,16 +675,13 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
     }
     // After every flag: a number may come before the preset it replaces a value of.
     config.retention = retention_flags.into_retention()?;
-    // After every flag: `--no-proofs` may follow on the command line. With no flag for the
-    // proofs, a node that keeps every body verifies the standard format and replaces the
-    // signatures it proves, and a node that deletes bodies, which a verifier reads, has none.
-    config.proof_format = proof_flag.unwrap_or_else(|| {
-        (config.retention.bodies() == BlocksKept::All).then_some(ProofFormat::Standard)
-    });
+    // After every flag: `--no-proofs` may follow on the command line. Without it, a node that
+    // keeps every body verifies the standard format and replaces the signatures it proves. A
+    // node that deletes bodies, which a verifier reads, has none.
+    config.proof_format = (!no_proofs && config.retention.bodies() == BlocksKept::All)
+        .then_some(ProofFormat::Standard);
     // A node with no verifier holds no proof to drop a signature for.
     config.replace_proven_signatures = config.proof_format.is_some() && !keep_signatures;
-    PrunedBodiesWithProofs::check(&config)
-        .map_err(|PrunedBodiesWithProofs| CliError::PrunedBodiesWithProofs)?;
     // After every flag: the block interval may follow the batch it sets the least of. The
     // batch is checked on every node, one that deletes nothing by depth included, which never
     // reads it.

@@ -591,18 +591,18 @@ machines, some of which lack AVX2. The proofs cover signatures of `SLH-DSA-SHA2-
 `SLH-BLAKE2s-128s`; a transaction signed under another scheme is not proven, and nodes keep and
 fetch it whole.
 `PROOFS` in
-`config.yaml` is the format every node verifies and the prover makes: `standard`, or
-`insecure-test`, which has no security and lets a worker prove in a few GB. With `none`
+`config.yaml` is the format every node verifies and the prover makes, `standard`. With `none`
 the nodes verify every signature and ask for no proof, and the prover and its workers refuse
 to start. A node with a verifier keeps every body, which a pruned node, as a node is by
 default, does not: `RETENTION` in `config.yaml` makes the producers archive nodes, and beside
-a format a producer's pod does not start without it. The prover keeps its chain proof on its
-volume and stops on a volume whose chain proof is of another format, so change `PROOFS` with
-"Start over". A chain proof of
-the same format made under other circuit keys, by an image whose format changed its circuits
-under the same tag, passes that check but nothing extends it: the prover retries the fold onto
-it without end, and a node with the new keys refuses it. Deploy such an image with "Start over"
-too.
+a format a producer's pod does not start without it. With `none` the transaction simulator is
+pruned, and a node whose volume has had bodies deleted does not start with a verifier, so change
+`PROOFS` with "Start over". The prover keeps its chain proof on its volume and stops on a volume
+whose chain proof is of another format than the image makes. A chain proof of the same format
+made under other circuit keys, by an image whose format changed its circuits under the same tag,
+passes that check but nothing extends it: the prover retries the fold onto it without end, and a
+node with the new keys refuses it. Deploy an image that changes the format or its circuits with
+"Start over" too.
 
 **Replacing signatures.** With a proof format in `PROOFS`, as this devnet has, and unless
 `REPLACE_SIGNATURES` is `"false"` in `config.yaml`, the producers,
@@ -720,9 +720,8 @@ proof, which it verifies first (design section 8.5, "A proof ahead").
   proven again. A worker dials the prover again within 10 seconds of losing it.
 - **More or fewer workers:** `kubectl scale -n <namespace> deployment prover-worker
   --replicas=N`.
-- **Start the prover over** (after the devnet started over, or for another `PROOFS`): with
-  the devnet, `start-devnet-over.sh --with-prover` ("Deploy"); alone, from the repository
-  root:
+- **Start the prover over** (after the devnet started over): with the devnet,
+  `start-devnet-over.sh --with-prover` ("Deploy"); alone, from the repository root:
   ```
   kubectl delete -n <namespace> -k deploy/k8s/prover
   kubectl delete -n <namespace> pvc -l app=spq-prover

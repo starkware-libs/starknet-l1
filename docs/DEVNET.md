@@ -167,12 +167,12 @@ body stays, it goes when the node replaces it with its proof (see "Replacing sig
 proofs"), which a node that waits for the proof does only for the blocks past the signatures'
 depth, and `--keep-signatures` never.
 
-A node that deletes bodies (`--pruned`, or `--keep-body-blocks N`) has no proof verifier, and
-refuses `--insecure-test-proofs`: with a verifier it reads the transaction lists of old blocks
-for its proven chain. A node that keeps every body (`--archive`, `--full-archive`) verifies the
-standard format unless given `--no-proofs`. A node that deletes bodies follows the chain and
-produces blocks beside nodes that verify proofs, but it syncs by signatures alone, so it cannot sync the blocks whose signatures its peers already dropped
-(see "Replacing signatures with proofs").
+A node that deletes bodies (`--pruned`, or `--keep-body-blocks N`) has no proof verifier: a node
+with one reads the transaction lists of old blocks for its proven chain. A node that keeps every
+body (`--archive`, `--full-archive`) verifies the standard format unless given `--no-proofs`. A
+node that deletes bodies follows the chain and produces blocks beside nodes that verify proofs,
+but it syncs by signatures alone, so it cannot sync the blocks whose signatures its peers already
+dropped (see "Replacing signatures with proofs").
 
 The node deletes on its one-second tick, in a write of its own: one batch of at most
 `--prune-batch-txs N` transactions, which may stop inside a block and go on at the next tick.
