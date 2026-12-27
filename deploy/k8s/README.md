@@ -25,7 +25,9 @@ the same chain and carry on. On GKE a miner does about 564,000 hashes a second o
 which the node's default starting difficulty, the testnet's, is set for.
 
 **An image that changes the chain or the storage format cannot be rolled out over a running
-devnet**: deploy it with "Start over" under Operate, which says why and what a pod logs.
+devnet**: deploy it with "Start over" under Operate, which says why and what a pod logs. The one
+exception is an image that changes the rules from a height on: roll it out over every pod before the
+chain reaches the height. See "Upgrading a network" in [`docs/DEVNET.md`](../../docs/DEVNET.md).
 
 ## How the pods find each other
 
@@ -838,9 +840,7 @@ kubectl delete -n <namespace> statefulset rpc-miner --ignore-not-found
   wrong target, again at every redial. Every pod takes its parameters from the one ConfigMap, which is what keeps this from happening.
 - The miner has no probe: its log and its metrics are the only view of it.
 - The liveness probe only checks that the port accepts connections.
-- A node reads its chain back from its volume before it opens its port, and that grows with
-  the chain: expect 2.5 to 3 minutes at height 1,790. The startup probe allows 15 minutes, so
-  a devnet that runs long enough outgrows it, and its pods restart in a loop until it is
-  raised.
+- A node reads the headers of its chain back from its volume before it opens its port, which
+  takes longer as the chain grows. The startup probe allows 15 minutes.
 - The metrics endpoint is not authenticated or encrypted either, and there is no Service for
   it: it is reached at a pod's address, inside the cluster.

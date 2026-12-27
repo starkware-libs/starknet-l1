@@ -194,8 +194,8 @@ where
 ///
 /// # Errors
 ///
-/// The stored chain is inconsistent, the listen socket could not be bound, or the service
-/// stopped before the peers were offered to it.
+/// The stored chain is inconsistent or follows other upgrades than `config` has, the listen
+/// socket could not be bound, or the service stopped before the peers were offered to it.
 pub async fn launch_on_storage<S, R>(
     config: NodeConfig,
     storage: S,

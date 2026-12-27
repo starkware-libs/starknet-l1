@@ -497,6 +497,44 @@ mining RPC" above:
 
 `--verbose` adds the per-transaction and per-connection detail.
 
+## Upgrading a network
+
+A release that changes the rules carries an upgrade: a height from which the new rules hold, and
+an ID that every block from that height on names. Below the height nothing changes, so nodes of the
+old release and of the new one run side by side on the same chain, with their data directories.
+
+Update every node before the height. Watch the height, not a date: blocks do not come exactly on
+schedule. `new head height=H` in the log gives the current one. A node that is still outdated logs
+`most peers this node dials run a newer version: update your node`, if it dials enough updated
+peers. From the last block before the height on, an updated node refuses an outdated one that
+connects, and it drops one that was connected before at the first block of the other rules. The
+outdated nodes then stay alone on a chain of the old rules.
+
+A new node that joins later syncs the whole chain with the new release. Give it only updated
+nodes as `--peer`, and among them one that can serve the chain from genesis: one that still has
+every transaction ("Pruning by depth"), each with its signatures or with a proof that the new
+release verifies ("Replacing signatures with proofs"). For a new node with `--no-proofs` it must
+have every signature. Without such a peer the sync never ends.
+
+A node refuses to start, with `the stored block at height H follows upgrade …, and this release
+has … there`, when its stored chain missed the upgrade. Its release is older than its chain, or it
+was updated after the height. What to do depends on whether any node stores a block that follows the
+upgrade. An updated node whose head is at `H` or above does. One whose head is lower can hold such a
+block on a side branch: start the previous release on a copy of its data directory, and it refuses
+with the same message if there is one.
+
+- **One does**, however many are late. Install the current release. If the node still refuses, it
+  has to sync like a new node, from an updated node that can serve the chain from genesis (above).
+  If there is none, stop here and keep the data directory: it may hold the only full copy of the
+  blocks below `H`. Otherwise start the node with an empty data directory. Delete the old one only
+  once the node has caught up, and keep it if this node kept signatures that the others replaced by
+  proofs (the prover's node, or one with `--keep-signatures` or `--no-proofs`): no other node can
+  give them back.
+- **None does: the whole network missed the height.** Delete nothing, since the chain exists only in
+  these directories. Go back to the previous release, on which the nodes start as before, and wait
+  for one that sets the upgrade at a height above every block they will store when they are updated
+  to it, those on side branches included: these blocks are valid under it.
+
 ## Metrics
 
 With `--metrics-listen ADDR` a process answers `GET /metrics` on `ADDR` with its figures in the

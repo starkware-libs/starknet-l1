@@ -771,7 +771,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     ///
     /// # Errors
     ///
-    /// The stored chain is inconsistent.
+    /// The stored chain is inconsistent, or one of its blocks follows another upgrade than
+    /// `config` has at its height.
     ///
     /// # Panics
     ///
@@ -784,7 +785,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     ) -> Result<Self, ChainRecoveryError> {
         config.validate().expect("invalid node config");
         let chain = match ChainIndex::from_storage(&storage)? {
-            Some(chain) => chain,
+            Some(chain) => {
+                // Before fork choice, which could mark blocks of another upgrade invalid for good.
+                chain.check_upgrades(config.upgrades)?;
+                chain
+            }
             None => {
                 let genesis = config.genesis_header();
                 let chain = ChainIndex::new(genesis);

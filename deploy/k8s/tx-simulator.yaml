@@ -85,10 +85,9 @@ spec:
             limits:
               memory: 2Gi
           # Worker keys are derived after startup as the load grows. Before opening the
-          # port the node derives only the two genesis keys and reads
-          # its chain back from its volume first, which takes longer as the chain grows (2.5 to
-          # 3 minutes at height 1,790). Until then the pod is not ready and the
-          # liveness probe waits; after 15 minutes the kubelet restarts it.
+          # port the node derives only the two genesis keys and reads its chain back from its
+          # volume, which takes longer as the chain grows. Until then the pod is not ready and
+          # the liveness probe waits; after 15 minutes the kubelet restarts it.
           startupProbe:
             tcpSocket:
               port: p2p

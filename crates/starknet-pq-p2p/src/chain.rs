@@ -10,6 +10,7 @@ use crate::block::BlockHeader;
 use crate::hash::{BlockHash, DIGEST_BYTES};
 use crate::storage::{BlockStatus, ChainHead, Storage, StoredHeader};
 use crate::units::Height;
+use crate::upgrades::{UpgradeId, Upgrades};
 
 /// Dense entries at the start of a locator before the step starts doubling (design §3.2).
 pub const LOCATOR_DENSE_ENTRIES: usize = 10;
@@ -23,18 +24,27 @@ pub struct Reorg {
     pub connect: Vec<BlockHash>,
 }
 
-/// Inconsistent chain records found at startup.
+/// Why a node cannot start from the chain it has stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChainRecoveryError {
     MissingHead,
     MissingHeight(Height),
     InvalidHeader(Height),
     HeadMismatch(Height),
+    /// The stored block at `height` follows another upgrade than this release has there, and
+    /// none below it does. The node, or the release it runs, missed an upgrade.
+    OtherUpgrade {
+        height: Height,
+        stored_id: UpgradeId,
+        expected_id: UpgradeId,
+    },
 }
 
 impl fmt::Display for ChainRecoveryError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("inconsistent stored chain: ")?;
+        if !matches!(self, Self::OtherUpgrade { .. }) {
+            formatter.write_str("inconsistent stored chain: ")?;
+        }
         match self {
             Self::MissingHead => formatter.write_str("missing head"),
             Self::MissingHeight(height) => write!(formatter, "missing main_chain height {height}"),
@@ -45,6 +55,16 @@ impl fmt::Display for ChainRecoveryError {
             Self::HeadMismatch(height) => write!(
                 formatter,
                 "main_chain does not match the stored head at height {height}"
+            ),
+            Self::OtherUpgrade {
+                height,
+                stored_id,
+                expected_id,
+            } => write!(
+                formatter,
+                "the stored block at height {height} follows upgrade {stored_id}, and this release \
+                 has {expected_id} there: read \"Upgrading a network\" in docs/DEVNET.md before \
+                 deleting any data"
             ),
         }
     }
@@ -182,6 +202,28 @@ impl ChainIndex {
             }
         }
         Ok(Some(index))
+    }
+
+    /// Checks that every stored block, on a side branch too, follows the upgrade that
+    /// `upgrades` has at its height.
+    ///
+    /// # Errors
+    ///
+    /// [`ChainRecoveryError::OtherUpgrade`] for a lowest block that does not.
+    pub(crate) fn check_upgrades(&self, upgrades: Upgrades) -> Result<(), ChainRecoveryError> {
+        let lowest_other_block = self
+            .blocks
+            .values()
+            .filter(|block| block.header.upgrade_id != upgrades.at(block.height).id)
+            .min_by_key(|block| block.height);
+        match lowest_other_block {
+            Some(block) => Err(ChainRecoveryError::OtherUpgrade {
+                height: block.height,
+                stored_id: block.header.upgrade_id,
+                expected_id: upgrades.at(block.height).id,
+            }),
+            None => Ok(()),
+        }
     }
 
     pub fn genesis_hash(&self) -> BlockHash {

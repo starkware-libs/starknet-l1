@@ -111,9 +111,9 @@ spec:
             limits:
               memory: 2Gi
           # The port opens once the node is up: it derives the two genesis keys and reads
-          # its chain back from its volume first, which takes longer as the chain grows (2.5 to
-          # 3 minutes at height 1,790). Until then the pod is not ready and the
-          # liveness probe waits; after 15 minutes the kubelet restarts it.
+          # its chain back from its volume first, which takes longer as the chain grows. Until
+          # then the pod is not ready and the liveness probe waits; after 15 minutes the
+          # kubelet restarts it.
           startupProbe:
             tcpSocket:
               port: p2p

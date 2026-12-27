@@ -7609,6 +7609,47 @@ fn a_restart_rejects_a_missing_height_before_writing_anything() {
 }
 
 #[test]
+fn a_node_restarts_on_the_upgrades_of_its_chain_and_is_refused_on_others() {
+    let mut node = node_with(upgraded(config()));
+    let peer = pool_peer(&mut node, 1);
+    extend_to(&mut node, peer, SECOND_UPGRADE.height.plus(2));
+    let head = node.head();
+    let node = Node::new(upgraded(config()), node.into_storage(), rules(), NOW).unwrap();
+    assert_eq!(node.head(), head);
+
+    let refusal = Node::new(config(), node.into_storage(), rules(), NOW).err();
+    assert_eq!(
+        refusal.unwrap().to_string(),
+        "the stored block at height 3 follows upgrade 0x01020304, and this release has \
+         0xc427aef6 there: read \"Upgrading a network\" in docs/DEVNET.md before deleting any data"
+    );
+}
+
+#[test]
+fn a_side_branch_of_another_upgrade_is_refused_before_anything_is_written() {
+    let mut node = node_with(config());
+    let peer = pool_peer(&mut node, 1);
+    extend_to(&mut node, peer, SECOND_UPGRADE.height.minus(1).unwrap());
+    // Stored without fork choice, as by a stop between the two: more work than the head.
+    let side_block = block_on(node.head().hash, &[], 77);
+    store_unconnected(&mut node.storage, &side_block);
+    let storage = CountingStorage {
+        inner: node.into_storage(),
+        read_only: true,
+        ..CountingStorage::default()
+    };
+    let refusal = Node::new(upgraded(config()), storage, rules(), NOW).err();
+    assert_eq!(
+        refusal,
+        Some(ChainRecoveryError::OtherUpgrade {
+            height: SECOND_UPGRADE.height,
+            stored_id: Upgrade::LAUNCH.id,
+            expected_id: SECOND_UPGRADE.id,
+        })
+    );
+}
+
+#[test]
 fn test_new_node_stores_the_genesis_header_of_its_config() {
     let config = funded(&[(1, 500)]);
     let genesis = config.genesis_header();

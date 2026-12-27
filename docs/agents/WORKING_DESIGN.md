@@ -440,6 +440,12 @@ through them (`Executor::apply_block`, item 34):
     of the connected peers it dialed announced a newer version than its own. Peers that dialed it do not count,
     since anyone can open many such connections.
 
+    A node that upgrades late has stored blocks of the old rules from the upgrade's height on. It refuses to start
+    on them (E9), and so does a node put back on an older release after the height. No code undoes the blocks, and
+    a running node never stops itself. `docs/DEVNET.md` ("Upgrading a network") says what the operator does. If the
+    whole network missed the height, the next release sets a new ID at a height above every stored block, so that
+    those blocks are valid under it.
+
     An upgrade names the signature schemes that should no longer sign, because one of them may be broken
     (`unsafe_schemes`). From the upgrade's height on, a key signs with its first slot of a safe scheme, or
     with its first slot if none is safe ([logical keys](ACCOUNT_TX_DESIGN.md#logical-keys)). A waiting
@@ -2262,7 +2268,9 @@ newest first).
 1. Load the headers and scan `main_chain` once in height order. The entries must form a
    continuous chain from genesis to the height, hash and total work in `chain_meta.head`. A gap or
    mismatch stops startup before any genesis writes. Initialize genesis only when the head,
-   headers and height index are all absent. Recover proof progress using the loaded index.
+   headers and height index are all absent. Every stored header, on a side branch too, must have the
+   `upgrade_id` of its height (item 38). One with another stops startup before anything is written, with the lowest
+   such height and both IDs. Recover proof progress using the loaded index.
 2. **State:** nothing to rebuild. Table `accounts` is the state after the head, since E4 and E5 write both in one
    batch; a crash in the middle of a fork switch leaves the head and the state at the same intermediate block, and
    fork choice continues from there. The account cache starts empty and fills as blocks are connected or disconnected.
