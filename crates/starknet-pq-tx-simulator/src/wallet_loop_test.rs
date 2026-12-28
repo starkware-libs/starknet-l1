@@ -100,6 +100,39 @@ async fn test_the_loop_follows_its_delayed_transfers_in_one_round_trip_a_refresh
 }
 
 #[tokio::test]
+async fn test_payments_in_a_pruned_block_stay_confirmed_until_released() {
+    let (wallet, transfers) = wallet_with_two_delayed_transfers();
+    let mut node = ScriptedNode {
+        record: record(2),
+        ..ScriptedNode::default()
+    };
+    for transfer in transfers {
+        node.statuses
+            .insert(transfer, Ok(status_of(DelayedState::Waiting)));
+    }
+    assert!(refresh(&node, &wallet, &mut None).await.unwrap());
+    let counts = |stats: WalletStats| (stats.confirmed, stats.reverted);
+    assert_eq!(counts(stats(&wallet)), (2, 0));
+    assert_eq!(ends(&wallet), (2, 0, 0));
+
+    // The node prunes the block of both, and no longer reports their inclusion.
+    node.pruned_up_to = Height(1);
+    assert!(refresh(&node, &wallet, &mut None).await.unwrap());
+    assert_eq!(counts(stats(&wallet)), (2, 0));
+    assert_eq!(ends(&wallet), (2, 0, 0));
+
+    // The transfers still end as the node reports.
+    let released = DelayedState::Released {
+        block_hash: END_BLOCK,
+        height: Height(2),
+    };
+    node.statuses.insert(transfers[0], Ok(status_of(released)));
+    assert!(refresh(&node, &wallet, &mut None).await.unwrap());
+    assert_eq!(counts(stats(&wallet)), (2, 0));
+    assert_eq!(ends(&wallet), (1, 1, 0));
+}
+
+#[tokio::test]
 async fn test_a_different_hash_at_the_same_nonce_does_not_hold_the_sender() {
     let mut wallet = Wallet::new(vec![delayed_account()], CONFIG);
     wallet.observe_policy_state(0, observed(delayed_account().policy().clone()));
@@ -380,6 +413,9 @@ struct ScriptedNode {
     /// hold.
     statuses: HashMap<TxHash, Result<DelayedStatus, DelayedStatusError>>,
     displaced: Option<TxHash>,
+    /// The highest block whose transactions the node pruned. Every transaction it includes is
+    /// in block 1.
+    pruned_up_to: Height,
     account_head: BlockHash,
     status_head: BlockHash,
     /// The hashes of each `tx_statuses` call, in order.
@@ -408,12 +444,13 @@ impl NodeReads for ScriptedNode {
             .iter()
             .map(|tx_hash| TxStatus {
                 head: head(self.status_head),
-                txs_kept_from_height: Height(1),
-                inclusion: (Some(*tx_hash) != self.displaced).then_some(TxInclusion {
-                    block_hash: self.status_head,
-                    height: Height(1),
-                    position: 0,
-                }),
+                txs_kept_from_height: self.pruned_up_to.plus(1),
+                inclusion: (Some(*tx_hash) != self.displaced && self.pruned_up_to < Height(1))
+                    .then_some(TxInclusion {
+                        block_hash: self.status_head,
+                        height: Height(1),
+                        position: 0,
+                    }),
                 delayed: self.statuses.get(tx_hash).copied().transpose(),
             })
             .collect();

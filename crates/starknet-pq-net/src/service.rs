@@ -190,9 +190,9 @@ pub struct TxStatus {
     /// includes it. While the pruning pass is inside a block, its transactions that no batch
     /// got to yet are still included, below `txs_kept_from_height`.
     pub inclusion: Option<TxInclusion>,
-    /// For an included transaction, where the transfer it requested stands
-    /// ([`Node::delayed_status`]); `Ok(None)` for one that requested no delayed transfer, and
-    /// for a transaction no block of the current chain includes.
+    /// Where the transfer it requested stands ([`Node::delayed_status`]). It outlives the
+    /// `inclusion`: pruning a block keeps the status of the transfers requested in it. `Ok(None)`
+    /// for a transaction that requested no delayed transfer on the current chain.
     pub delayed: Result<Option<DelayedStatus>, DelayedStatusError>,
 }
 
@@ -1315,17 +1315,11 @@ where
     }
 
     fn tx_status(&self, tx_hash: TxHash) -> TxStatus {
-        let inclusion = self.node.tx_inclusion(tx_hash);
-        let delayed = if inclusion.is_some() {
-            self.node.delayed_status(tx_hash)
-        } else {
-            Ok(None)
-        };
         TxStatus {
             head: self.node.head(),
             txs_kept_from_height: self.node.storage().prune_floors().bodies,
-            inclusion,
-            delayed,
+            inclusion: self.node.tx_inclusion(tx_hash),
+            delayed: self.node.delayed_status(tx_hash),
         }
     }
 

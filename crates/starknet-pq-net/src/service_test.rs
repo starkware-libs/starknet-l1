@@ -8,6 +8,7 @@ use starknet_pq_p2p::rules::FixedTargetRules;
 use starknet_pq_p2p::storage::{
     Arrival, BlockStatus, MemoryStorage, PruneFloors, PruneLeftover, WriteOp,
 };
+use starknet_pq_p2p::transfer_status::{DelayedState, TransferStatusEntry};
 use starknet_pq_p2p::upgrades::Upgrade;
 use starknet_pq_pow::compact_target::CompactTarget;
 use tokio::io::AsyncWriteExt;
@@ -1000,6 +1001,31 @@ async fn an_address_of_a_banned_ip_that_the_book_chooses_is_not_dialed() {
 
     service.refill_dials();
     assert_eq!(service.manager.outbound_and_dialing().count(), 0);
+}
+
+#[tokio::test]
+async fn a_delayed_transfer_keeps_its_status_when_the_block_of_its_request_is_pruned() {
+    // Pruning leaves the entry in the status index, and nothing that says which block includes
+    // the transaction. Genesis stands in for the pruned block.
+    let release_time = 1_700_000_600;
+    let mut storage = MemoryStorage::new();
+    storage.write(vec![WriteOp::PutTransferStatus {
+        tx_hash: tx_hash(1),
+        block_hash: test_config::default_node_config().genesis_header().hash(),
+        entry: TransferStatusEntry::Requested { release_time },
+    }]);
+    let (service, _handle) = service_on(storage).await;
+
+    let status = service.tx_status(tx_hash(1));
+    assert_eq!(status.inclusion, None);
+    assert_eq!(
+        status.delayed,
+        Ok(Some(DelayedStatus {
+            state: DelayedState::Waiting,
+            release_time,
+        }))
+    );
+    assert_eq!(service.tx_status(tx_hash(2)).delayed, Ok(None));
 }
 
 #[tokio::test]

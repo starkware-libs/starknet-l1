@@ -23,6 +23,7 @@ use starknet_pq_ledger_core::{
 use starknet_pq_metrics::histogram::Histogram;
 use starknet_pq_p2p::node::PolicyStateAtHead;
 use starknet_pq_p2p::transfer_status::{DelayedState, DelayedStatus};
+use starknet_pq_p2p::units::Height;
 
 /// The buckets of [`WalletTimings::inclusion`], in milliseconds: 1 second to 10 minutes.
 pub const INCLUSION_BOUNDS_MS: &[u64] = &[
@@ -239,6 +240,9 @@ struct Sent {
     last_broadcast: u64,
     /// Whether the current chain includes this exact transaction hash.
     confirmed: bool,
+    /// The height of the last block the node reported to include it. Of no use while it is not
+    /// `confirmed`.
+    included_at: Option<Height>,
     /// Whether its time to inclusion is in the wallet's timings.
     inclusion_timed: bool,
     /// A nonzero base delay guarantees a queue entry even without watcher alerts.
@@ -1126,6 +1130,7 @@ impl Wallet {
             first_sent: now,
             last_broadcast: now,
             confirmed: false,
+            included_at: None,
             inclusion_timed: false,
             base_delayed: is_transfer
                 && self.accounts[account].policy_in_force().transfer_triplets()[0].delay()
@@ -1160,6 +1165,25 @@ impl Wallet {
                     })
             })
             .collect()
+    }
+
+    /// Records that the block at `height` includes the transaction sent from `account` at
+    /// `nonce`, if the wallet still remembers it.
+    pub(crate) fn observe_inclusion(&mut self, account: usize, nonce: Nonce, height: Height) {
+        if let Some(sent) = self.accounts[account].sent.get_mut(&nonce) {
+            sent.included_at = Some(height);
+        }
+    }
+
+    /// Whether the transaction sent from `account` at `nonce` is confirmed in a block below
+    /// `height`.
+    pub(crate) fn confirmed_below(&self, account: usize, nonce: Nonce, height: Height) -> bool {
+        self.accounts[account].sent.get(&nonce).is_some_and(|sent| {
+            sent.confirmed
+                && sent
+                    .included_at
+                    .is_some_and(|included_at| included_at < height)
+        })
     }
 
     /// Update a confirmed transfer's reservation and report a new outcome once.

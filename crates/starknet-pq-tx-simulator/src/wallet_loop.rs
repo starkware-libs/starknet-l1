@@ -417,13 +417,18 @@ async fn refresh(
     if statuses.iter().any(|status| status.head.hash != head) {
         return Ok(false);
     }
+    let mut wallet = lock(wallet);
+    // A node that prunes stops reporting the inclusion of a transaction below the height it
+    // keeps. No reorg took it out: a node keeps no undo record of a block it pruned.
     let displaced: HashSet<_> = followed
         .iter()
         .zip(&statuses)
-        .filter(|(_, status)| status.inclusion.is_none())
+        .filter(|&(&(account, nonce, _), status)| {
+            status.inclusion.is_none()
+                && !wallet.confirmed_below(account, nonce, status.txs_kept_from_height)
+        })
         .map(|(&(account, nonce, _), _)| (account, nonce))
         .collect();
-    let mut wallet = lock(wallet);
     let now = now_secs();
     for (account, reading) in readings.into_iter().enumerate() {
         wallet.observe_account(account, reading.record, now, |nonce| {
@@ -432,6 +437,9 @@ async fn refresh(
         wallet.observe_policy_state(account, reading.policy_state);
     }
     for ((account, nonce, tx_hash), status) in followed.into_iter().zip(statuses) {
+        if let Some(inclusion) = status.inclusion {
+            wallet.observe_inclusion(account, nonce, inclusion.height);
+        }
         let status = match status.delayed {
             Ok(status) => status,
             Err(error) => {
