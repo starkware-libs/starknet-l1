@@ -1,8 +1,10 @@
 use std::net::{Ipv4Addr, SocketAddr};
 
-use tempfile::TempDir;
-
+use serde_json::{Value, json};
+use starknet_pq_json_rpc_client::json_rpc_client::{LEAST_MAX_RESPONSE_BYTES, exchange};
+use starknet_pq_json_rpc_client::json_rpc_endpoint::JsonRpcEndpoint;
 use starknet_pq_p2p::storage::WriteOp;
+use tempfile::TempDir;
 
 use super::*;
 use crate::chain_params::DEVNET_PARAMS;
@@ -23,12 +25,26 @@ async fn a_testnet_node_starts_from_the_preset_genesis() {
     assert_eq!(producer.status().await.unwrap().head, TESTNET_GENESIS_HASH);
     assert_eq!(*producer.genesis_accounts, TESTNET_GENESIS_ACCOUNTS);
     // A count would have a wallet offer the demo accounts, which this genesis does not fund.
-    let info = api_network_info(
-        producer.network,
-        &TESTNET_PARAMS,
-        &producer.genesis_accounts,
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let api_server = producer.serve_api(&TESTNET_PARAMS, listener).unwrap();
+    let endpoint =
+        JsonRpcEndpoint::from_url(&format!("http://{}/v0", api_server.local_addr())).unwrap();
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": "spq_getNetwork", "params": {}});
+    let (_, answer) = exchange(
+        &endpoint,
+        None,
+        request.to_string(),
+        LEAST_MAX_RESPONSE_BYTES,
+    )
+    .await
+    .unwrap();
+    let answer: Value = serde_json::from_slice(&answer.unwrap()).unwrap();
+    assert_eq!(answer["result"]["chain_id"], "SNL1_TESTNET");
+    assert_eq!(
+        answer["result"].get("funded_accounts"),
+        Some(&Value::Null),
+        "{answer}"
     );
-    assert_eq!(info.funded_accounts, None);
     producer.shutdown().await;
 }
 

@@ -207,8 +207,9 @@ prover:
       limits: {memory: 2Gi}
 
 # The faucet, which pays test STRK to each address that asks, through this cluster's API
-# (docs/DEVNET.md, "A faucet"), behind a GKE Ingress of its own. One faucet per key: enable it in
-# one cluster only. README.md, "The faucet", lists what must exist first.
+# (docs/DEVNET.md, "A faucet"), behind a GKE Ingress of its own unless loadBalancer.enabled is
+# true. One faucet per key: enable it in one cluster only. README.md, "The faucet", lists what
+# must exist first.
 faucet:
   enabled: false
   # The namespace of everything of the faucet's, which you create.

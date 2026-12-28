@@ -149,7 +149,10 @@ mining calls".
 
 `config.yaml` sets `DEVNET: "true"`: the network is a development network, of the node's
 default values. With `DEVNET: "false"`, or without it, the
-nodes join the testnet and do not start if one of the settings below is set. For a devnet of
+nodes join the testnet and do not start if one of the settings below is set. The simulator then
+does not start without its source account's key, which `tx-simulator.yaml` does not mount: mount
+it and set `SOURCE_KEY_FILE` to its path, or take `tx-simulator.yaml` out of
+`kustomization.yaml`. The Helm chart (`deploy/helm/starknet-l1`) mounts it from a secret store. For a devnet of
 other values, add any of these to `config.yaml`; each must be the same on every node, and
 changing one starts a different chain:
 

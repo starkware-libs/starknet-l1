@@ -58,7 +58,7 @@ pub const TESTNET_PARAMS: ChainParams = ChainParams {
 };
 
 /// What each account of [`TESTNET_GENESIS_ACCOUNTS`] starts with: 1 billion STRK.
-pub const TESTNET_FUNDED_BALANCE: Amount = Amount(1_000_000_000 * 10_u128.pow(UNIT_DECIMALS));
+const TESTNET_FUNDED_BALANCE: Amount = Amount(1_000_000_000 * 10_u128.pow(UNIT_DECIMALS));
 
 /// What the testnet's genesis funds. The keys were made in secret, unlike a devnet's, and only
 /// their addresses are here.

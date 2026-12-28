@@ -357,9 +357,9 @@ through them (`Executor::apply_block`, item 34):
       submitting outgoing transfers. After rollback the wallet reads the
       restored policy before selecting keys.
     - **Signature schemes.** `spq_getNetwork.unsafe_schemes` lists those that
-      are unsafe in the block after the head (item 38). Funded accounts take the
-      four schemes in turn, in the order of their tags, using their index within
-      a scheme for key derivation.
+      are unsafe in the block after the head (item 38). A devnet's funded
+      accounts take the four schemes in turn, in the order of their tags, using
+      their index within a scheme for key derivation.
     - **API.** `spq_getNetwork.tx_versions` lists accepted versions, currently
       `[1]`. `spq_getBlock` returns ordered transaction entries. With the default
       network parameters, a full block with decoded bodies, raw encodings and

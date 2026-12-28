@@ -32,8 +32,9 @@ Required, with no default. The render fails without them:
   `api.tls.secretName` with `api.tls.enabled`. With `api.tls.clusterIssuer`, a cert-manager
   ClusterIssuer fills that Secret for `api.tls.hosts`, which it then requires.
 - `externalSecrets.store`, with `simulator.sourceKeySecret` or `faucet.enabled`.
-- `faucet.namespace`, `faucet.keySecret` and, under `faucet.ingress`, `globalStaticIPName`,
-  `cloudArmorPolicy`, `host` and `tlsSecretName`, with `faucet.enabled`.
+- `faucet.namespace` and `faucet.keySecret`, with `faucet.enabled`; and, under `faucet.ingress`,
+  `globalStaticIPName`, `cloudArmorPolicy`, `host` and `tlsSecretName`, unless
+  `faucet.loadBalancer.enabled` is `true`.
 
 Usually set: `peers`, the `IPv4:port` P2P addresses of the other clusters' producers.
 

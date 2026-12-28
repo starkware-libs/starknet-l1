@@ -68,7 +68,7 @@ Sign with a key's first slot whose scheme is not in `unsafe_schemes`, or with it
 all are. The node refuses a signature by another slot with `WRONG_SIGNATURE_SCHEME`.
 
 Scheme order is `slh_dsa_sha2_128s`, `slh_blake2s_128s`, `slh_blake2s_128f`, `slh_dsa_sha2_128f`.
-The funded accounts take the schemes in turn: index `i` of scheme `j` in this order, both from 0,
+A devnet's funded accounts take the schemes in turn: index `i` of scheme `j` in this order, both from 0,
 is funded when `4 * i + j < funded_accounts`. See [gas pricing](agents/GAS_PRICING.md) for block
 limits and fees.
 
