@@ -98,6 +98,9 @@ pub struct ServiceConfig {
     /// A mean near that of the waits between two `Addr`s of forwarded addresses to one peer,
     /// which are drawn without floating point and average 4% longer.
     pub address_forward_interval: Duration,
+    /// A mean near that of the waits between two announcements of the node's own address to
+    /// one peer, which are drawn as those of `address_forward_interval`.
+    pub self_announcement_interval: Duration,
 }
 
 impl ServiceConfig {
@@ -114,8 +117,9 @@ impl ServiceConfig {
             ping_interval: Duration::from_secs(2 * 60),
             ping_timeout: Duration::from_secs(20 * 60),
             address_policy: AddressPolicy::Internet,
-            // Bitcoin Core's.
+            // Bitcoin Core's: 30 seconds, and a day.
             address_forward_interval: Duration::from_secs(30),
+            self_announcement_interval: Duration::from_secs(24 * 60 * 60),
         }
     }
 }
@@ -882,6 +886,9 @@ struct ConnectedPeer {
     /// When the last `Ping` was sent to the peer, or when it connected if none was.
     last_ping: Instant,
     address_exchange: AddressExchange,
+    /// The node's address as the peer sees it, from the peer's handshake once the node has
+    /// taken it.
+    observed_own_address: Option<PeerAddress>,
 }
 
 impl ConnectedPeer {
@@ -967,6 +974,7 @@ where
         proof_checks: JoinSet::new(),
         listing_replies: HashMap::new(),
         address_book,
+        listen_address: local_addr.map(PeerAddress::new),
     };
     let handle = NodeHandle {
         admission_rules,
@@ -1010,6 +1018,8 @@ struct Service<S, R> {
     /// The addresses of nodes the service heard of from its peers (design §1.5). It starts
     /// empty with a new key: nothing stores it yet.
     address_book: AddressBook,
+    /// The address the service listens at, or `None` if it takes no connections.
+    listen_address: Option<PeerAddress>,
 }
 
 impl<S, R> Service<S, R>
@@ -1066,6 +1076,7 @@ where
                     self.node.tick(now);
                     self.refill_dials();
                     self.ping_peers();
+                    self.announce_own_address();
                     self.send_forwarded_addresses();
                     None
                 }
@@ -1086,8 +1097,19 @@ where
         let sole_scheme = sole_scheme(&message);
         let before = HandlingSnapshot::of(&self.node);
         let started = Instant::now();
+        let observed_own_address = match &message {
+            Message::Handshake(handshake) => Some(handshake.observed_address),
+            _ => None,
+        };
         if !self.handle_keepalive(peer, &message) && !self.handle_address_message(peer, &message) {
             self.node.handle_message(peer, message, now_secs());
+        }
+        // The address of a handshake the node took: a second handshake disconnects the peer.
+        if let Some(address) = observed_own_address
+            && self.node.peer(peer).is_some_and(Peer::is_handshaken)
+            && let Some(connected) = self.peers.get_mut(&peer)
+        {
+            connected.observed_own_address = Some(address);
         }
         let elapsed = started.elapsed();
         self.message_stats.record_handling(kind, elapsed);
@@ -1438,6 +1460,7 @@ where
                 ping_in_flight: None,
                 last_ping: Instant::now(),
                 address_exchange: AddressExchange::new(link.direction, Instant::now()),
+                observed_own_address: None,
             },
         );
         debug!(target: "net::service", %peer, addr = %link.addr, direction = ?link.direction, "connected");
@@ -1448,7 +1471,7 @@ where
         });
         self.node.peer_connected(
             peer,
-            link.addr.ip(),
+            link.addr,
             link.direction,
             connection_nonce,
             now_secs(),
@@ -1663,22 +1686,94 @@ where
         }
     }
 
+    /// Queues the node's own address to each peer whose announcement is due, to go with the
+    /// peer's next `Addr` of forwarded addresses, and draws the time of the next announcement
+    /// (design §1.5). A peer for which the node has no address of its own is told none, and
+    /// its next announcement waits as any other.
+    fn announce_own_address(&mut self) {
+        let now = Instant::now();
+        let mean_delay = self.config.self_announcement_interval;
+        let due_peers = self.handshaken_peers_in_order(|address_exchange| {
+            address_exchange.is_announcement_due(now)
+        });
+        for peer in due_peers {
+            // The delay to the next announcement, and the address that gives way in a full
+            // queue.
+            let (delay_random, queue_random) = match (getrandom::u64(), getrandom::u64()) {
+                (Ok(delay_random), Ok(queue_random)) => (delay_random, queue_random),
+                (Err(error), _) | (_, Err(error)) => {
+                    error!(target: "net::service", %peer, %error, "no random numbers to announce the node's address with: tried again next tick");
+                    continue;
+                }
+            };
+            let own_address = self.own_address_for(peer);
+            let Some(connected) = self.peers.get_mut(&peer) else {
+                continue;
+            };
+            let delay_to_next = forward_delay(mean_delay, delay_random);
+            let Some(address) = own_address else {
+                connected
+                    .address_exchange
+                    .put_off_announcement(now, delay_to_next);
+                continue;
+            };
+            connected
+                .address_exchange
+                .note_announcement(now, delay_to_next);
+            let announced = SeenAddress {
+                address,
+                last_seen: now_secs(),
+            };
+            connected
+                .address_exchange
+                .queue_to_forward(announced, queue_random);
+        }
+    }
+
+    /// The peers whose handshake is done and whose address exchange `is_due` holds of, in the
+    /// order of their numbers, as the pings are, so that a tick treats them in one order.
+    fn handshaken_peers_in_order(&self, is_due: impl Fn(&AddressExchange) -> bool) -> Vec<PeerId> {
+        let mut due_peers: Vec<PeerId> = self
+            .peers
+            .iter()
+            .filter(|(peer, connected)| {
+                is_due(&connected.address_exchange)
+                    && self.node.peer(**peer).is_some_and(Peer::is_handshaken)
+            })
+            .map(|(peer, _)| *peer)
+            .collect();
+        due_peers.sort_unstable();
+        due_peers
+    }
+
+    /// The node's own address to announce to `peer`, or `None` if it has none for that peer:
+    /// the address the peer's handshake said it sees the node at, if the node listens and its
+    /// address policy takes the address. A peer that dialed the node sees the address it
+    /// dialed. One the node dialed sees the port the node dialed from, so the node announces
+    /// that address at the port it listens at, as Bitcoin Core does, if it listens on that
+    /// IP version, and not on a loopback address alone while the peer sees it at another. The
+    /// address comes from the peer and goes to no other peer.
+    fn own_address_for(&self, peer: PeerId) -> Option<PeerAddress> {
+        let listen_address = self.listen_address?;
+        let connected = self.peers.get(&peer)?;
+        let observed_own_address = connected.observed_own_address?;
+        let own_address = match self.node.peer(peer)?.direction {
+            Direction::Inbound => observed_own_address,
+            Direction::Outbound => observed_own_address.at_port_of(listen_address)?,
+        };
+        self.config
+            .address_policy
+            .accepts(own_address)
+            .then_some(own_address)
+    }
+
     /// Sends each peer whose time has come the addresses queued to forward to it, in one
     /// `Addr`, and draws the time of its next (design §1.5).
     fn send_forwarded_addresses(&mut self) {
         let now = Instant::now();
         let mean_delay = self.config.address_forward_interval;
-        let mut due_peers: Vec<PeerId> = self
-            .peers
-            .iter()
-            .filter(|(peer, connected)| {
-                connected.address_exchange.is_forward_due(now)
-                    && self.node.peer(**peer).is_some_and(Peer::is_handshaken)
-            })
-            .map(|(peer, _)| *peer)
-            .collect();
-        // In the order of the peers' numbers, as the pings are.
-        due_peers.sort_unstable();
+        let due_peers =
+            self.handshaken_peers_in_order(|address_exchange| address_exchange.is_forward_due(now));
         for peer in due_peers {
             // A local timer: without a random number the next `Addr` waits the mean.
             let delay_to_next =

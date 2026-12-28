@@ -3,6 +3,7 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use starknet_pq_discovery::PeerAddress;
 use starknet_pq_net::framing::{read_message, write_message};
 use starknet_pq_net::service::{NodeHandle, ServiceConfig, start};
 use starknet_pq_net::transport::dial;
@@ -46,17 +47,18 @@ pub(super) async fn spawn_node(configure: impl FnOnce(&mut ServiceConfig)) -> No
 
 /// A peer that dials `node`, with the handshakes exchanged.
 pub(super) async fn dialing_peer(node: &NodeHandle) -> (OwnedReadHalf, OwnedWriteHalf) {
-    let link = dial(node.local_addr().unwrap(), NETWORK, WAIT)
-        .await
-        .unwrap();
+    let node_address = node.local_addr().unwrap();
+    let link = dial(node_address, NETWORK, WAIT).await.unwrap();
     let (from_node, to_node) = link.stream.into_split();
-    exchange_handshakes(from_node, to_node).await
+    exchange_handshakes(from_node, to_node, node_address).await
 }
 
-/// Reads the node's handshake and answers it with one of the same head.
+/// Reads the node's handshake and answers it with one of the same head, which tells the node
+/// that the peer sees it at `node_address`.
 pub(super) async fn exchange_handshakes(
     mut from_node: OwnedReadHalf,
     mut to_node: OwnedWriteHalf,
+    node_address: SocketAddr,
 ) -> (OwnedReadHalf, OwnedWriteHalf) {
     let Message::Handshake(node_handshake) = next_message(&mut from_node).await else {
         panic!("the node's first message is not its handshake");
@@ -68,6 +70,7 @@ pub(super) async fn exchange_handshakes(
         head: node_handshake.head,
         work: Work::default(),
         nonce: ConnectionNonce(1),
+        observed_address: PeerAddress::new(node_address),
     });
     write_message(&mut to_node, &handshake).await.unwrap();
     (from_node, to_node)

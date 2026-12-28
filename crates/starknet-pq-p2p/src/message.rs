@@ -11,7 +11,7 @@ use crate::transaction::{MAX_TX_BODY_BYTES, Transaction, TxBody};
 use crate::tx_list_entry::TxListEntry;
 use crate::units::{ChainId, ConnectionNonce, PingNonce, ProtocolVersion};
 use starknet_pq_authorization_proof::MAX_AUTHORIZATION_PROOF_BYTES;
-use starknet_pq_discovery::SeenAddress;
+use starknet_pq_discovery::{PeerAddress, SeenAddress};
 use starknet_pq_ledger_core::{
     Decode, DecodeError, Encode, Reader, decode_list, decode_option, encode_list, encode_option,
 };
@@ -63,6 +63,10 @@ pub struct Handshake {
     pub work: Work,
     /// A random number of this connection, by which the sender knows a connection to itself.
     pub nonce: ConnectionNonce,
+    /// The receiver's address as the sender sees it: the other end of this connection. A node
+    /// learns from it the address others have for it (design §1.5), and trusts it no further
+    /// than the peer that sent it.
+    pub observed_address: PeerAddress,
 }
 
 impl Encode for Handshake {
@@ -74,6 +78,7 @@ impl Encode for Handshake {
             head,
             work,
             nonce,
+            observed_address,
         } = self;
         version.encode_to(out);
         chain_id.encode_to(out);
@@ -81,6 +86,7 @@ impl Encode for Handshake {
         head.encode_to(out);
         work.encode_to(out);
         nonce.encode_to(out);
+        observed_address.encode_to(out);
     }
 }
 
@@ -93,6 +99,7 @@ impl Decode for Handshake {
             head: BlockHash::decode_from(reader)?,
             work: Work::decode_from(reader)?,
             nonce: ConnectionNonce::decode_from(reader)?,
+            observed_address: PeerAddress::decode_from(reader)?,
         })
     }
 }

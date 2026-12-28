@@ -210,18 +210,19 @@ fn address_is_forwarded_to_a_peer_once() {
     let now = Instant::now();
     let mut exchange = AddressExchange::new(Direction::Outbound, now);
     exchange.queue_to_forward(seen(1), 0);
-    // The same address with another time, queued before the first is sent.
-    exchange.queue_to_forward(
-        SeenAddress {
-            last_seen: 8,
-            ..seen(1)
-        },
-        0,
-    );
-    assert_eq!(
-        exchange.take_addresses_to_forward(now, DELAY),
-        vec![seen(1)]
-    );
+    // The same address with a later time and then an earlier one, queued before the first
+    // is sent: it goes once, with the latest of the times.
+    let later = SeenAddress {
+        last_seen: 8,
+        ..seen(1)
+    };
+    let earlier = SeenAddress {
+        last_seen: 6,
+        ..seen(1)
+    };
+    exchange.queue_to_forward(later, 0);
+    exchange.queue_to_forward(earlier, 0);
+    assert_eq!(exchange.take_addresses_to_forward(now, DELAY), vec![later]);
     exchange.queue_to_forward(seen(1), 0);
     assert_eq!(exchange.take_addresses_to_forward(now, DELAY), vec![]);
 }
@@ -360,6 +361,70 @@ fn told(num_addresses: usize) -> Vec<SeenAddress> {
     (0..u16::try_from(num_addresses).unwrap())
         .map(seen)
         .collect()
+}
+
+#[test]
+fn announcement_to_a_dialed_peer_is_due_from_the_start_and_then_after_its_delay() {
+    let connected_at = Instant::now();
+    let mut exchange = AddressExchange::new(Direction::Outbound, connected_at);
+    assert!(exchange.is_announcement_due(connected_at));
+
+    exchange.note_announcement(connected_at, DELAY);
+    assert!(!exchange.is_announcement_due(connected_at + DELAY - Duration::from_nanos(1)));
+    assert!(exchange.is_announcement_due(connected_at + DELAY));
+}
+
+#[test]
+fn announcement_to_a_peer_that_dialed_waits_until_it_is_forwarded_addresses() {
+    let connected_at = Instant::now();
+    let mut exchange = AddressExchange::new(Direction::Inbound, connected_at);
+    assert!(!exchange.is_announcement_due(connected_at + DELAY));
+    assert!(exchange.take_answer());
+    assert!(exchange.is_announcement_due(connected_at));
+}
+
+/// The first announcement keeps what the peer knows, and each later one forgets it, so the
+/// peer is forwarded an address it was told before.
+#[test]
+fn announcements_after_the_first_forget_what_the_peer_knows() {
+    let now = Instant::now();
+    let mut exchange = AddressExchange::new(Direction::Outbound, now);
+    exchange.queue_to_forward(seen(1), 0);
+    assert_eq!(
+        exchange.take_addresses_to_forward(now, DELAY),
+        vec![seen(1)]
+    );
+
+    exchange.note_announcement(now, DELAY);
+    exchange.queue_to_forward(seen(1), 0);
+    assert_eq!(exchange.take_addresses_to_forward(now, DELAY), vec![]);
+
+    exchange.note_announcement(now, DELAY);
+    exchange.queue_to_forward(seen(1), 0);
+    assert_eq!(
+        exchange.take_addresses_to_forward(now, DELAY),
+        vec![seen(1)]
+    );
+}
+
+/// An announcement put off, for want of an address to announce, waits as one made and leaves
+/// what the peer knows, also after an announcement was made.
+#[test]
+fn announcement_put_off_waits_and_forgets_nothing_the_peer_knows() {
+    let now = Instant::now();
+    let mut exchange = AddressExchange::new(Direction::Outbound, now);
+    exchange.note_announcement(now, DELAY);
+    exchange.queue_to_forward(seen(1), 0);
+    assert_eq!(
+        exchange.take_addresses_to_forward(now, DELAY),
+        vec![seen(1)]
+    );
+
+    exchange.put_off_announcement(now, DELAY);
+    assert!(!exchange.is_announcement_due(now + DELAY - Duration::from_nanos(1)));
+    assert!(exchange.is_announcement_due(now + DELAY));
+    exchange.queue_to_forward(seen(1), 0);
+    assert_eq!(exchange.take_addresses_to_forward(now, DELAY), vec![]);
 }
 
 const DELAY: Duration = Duration::from_secs(30);

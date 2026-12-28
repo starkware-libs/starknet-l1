@@ -1,5 +1,6 @@
 use std::collections::{HashSet, VecDeque};
 use std::env;
+use std::net::SocketAddr;
 use std::os::unix::process::ExitStatusExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::process::Command;
@@ -8,6 +9,7 @@ use std::time::Duration;
 
 use proptest::prelude::*;
 use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
+use starknet_pq_discovery::PeerAddress;
 use starknet_pq_ledger_core::transaction::{Transfer, Transfers};
 use starknet_pq_ledger_core::{
     AccountPolicy, Action, Amount, Authorization, BLOCK_GAS_LIMIT, BoundedVec, ChainId, Delay,
@@ -980,7 +982,7 @@ fn test_a_node_serves_both_listed_copies_across_a_chain_switch_and_reopen() {
         let peer = PeerId(1);
         node.peer_connected(
             peer,
-            IpAddr::from([127, 0, 0, 1]),
+            SocketAddr::from(([127, 0, 0, 1], 9000)),
             Direction::Outbound,
             ConnectionNonce(1),
             now,
@@ -994,6 +996,7 @@ fn test_a_node_serves_both_listed_copies_across_a_chain_switch_and_reopen() {
                 head,
                 work: node.head().total_work,
                 nonce: ConnectionNonce(2),
+                observed_address: PeerAddress::new(SocketAddr::from(([127, 0, 0, 1], 9001))),
             }),
             now,
         );

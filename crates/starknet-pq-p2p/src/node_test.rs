@@ -9,7 +9,7 @@ use starknet_pq_ledger_core::{
 };
 use starknet_pq_test_utils::{FAKE_NETWORK, FakeTxGenerator};
 use std::collections::{HashSet, VecDeque};
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tracing::subscriber::with_default;
 use tracing::{Event, Level, Subscriber, span};
@@ -132,6 +132,16 @@ pub(super) fn ip(id: u64) -> IpAddr {
     IpAddr::V4(Ipv4Addr::new(10, 0, 0, u8::try_from(id).unwrap()))
 }
 
+/// The address a test's peers see the node at.
+fn node_address() -> PeerAddress {
+    PeerAddress::new(SocketAddr::from(([10, 0, 1, 1], 9000)))
+}
+
+/// The address a test's node sees peer `id` at: [`ip`] and one port.
+pub(super) fn peer_socket_addr(id: u64) -> SocketAddr {
+    SocketAddr::new(ip(id), 9000)
+}
+
 pub(super) fn handshake<S: Storage>(
     node: &Node<S, FixedTargetRules>,
     relay_txs: bool,
@@ -144,6 +154,7 @@ pub(super) fn handshake<S: Storage>(
         head: node.head().hash,
         work,
         nonce: PEER_NONCE,
+        observed_address: node_address(),
     })
 }
 
@@ -155,7 +166,13 @@ pub(super) fn connect_with_work<S: Storage>(
     work: Work,
 ) -> Vec<Action> {
     let peer = PeerId(id);
-    node.peer_connected(peer, ip(id), Direction::Outbound, OUR_NONCE, NOW);
+    node.peer_connected(
+        peer,
+        peer_socket_addr(id),
+        Direction::Outbound,
+        OUR_NONCE,
+        NOW,
+    );
     node.handle_message(peer, handshake(node, relay_txs, work), NOW);
     node.drain_actions()
 }
@@ -403,7 +420,13 @@ fn a_pool_peer_counts_from_its_relay_handshake_until_disconnect() {
     let mut node = new_node();
     plain_peer(&mut node, 1);
     let peer = PeerId(2);
-    node.peer_connected(peer, ip(2), Direction::Inbound, OUR_NONCE, NOW);
+    node.peer_connected(
+        peer,
+        peer_socket_addr(2),
+        Direction::Inbound,
+        OUR_NONCE,
+        NOW,
+    );
     assert!(!node.has_pool_peer());
     node.handle_message(peer, handshake(&node, true, Work::from(2)), NOW);
     assert!(node.has_pool_peer());
@@ -436,14 +459,14 @@ fn handshake_with_a_number_sent_on_an_outbound_connection_is_a_self_connection()
     let mut node = new_node();
     node.peer_connected(
         PeerId(1),
-        ip(1),
+        peer_socket_addr(1),
         Direction::Outbound,
         ConnectionNonce(7),
         NOW,
     );
     node.peer_connected(
         PeerId(2),
-        ip(2),
+        peer_socket_addr(2),
         Direction::Inbound,
         ConnectionNonce(8),
         NOW,
@@ -476,14 +499,14 @@ fn handshake_with_a_number_sent_on_an_inbound_connection_is_accepted() {
     let mut node = new_node();
     node.peer_connected(
         PeerId(1),
-        ip(1),
+        peer_socket_addr(1),
         Direction::Inbound,
         ConnectionNonce(7),
         NOW,
     );
     node.peer_connected(
         PeerId(2),
-        ip(2),
+        peer_socket_addr(2),
         Direction::Inbound,
         ConnectionNonce(8),
         NOW,
@@ -524,7 +547,13 @@ fn address_messages_that_reach_the_node_change_nothing() {
 #[test]
 fn get_addr_before_the_handshake_disconnects() {
     let mut node = new_node();
-    node.peer_connected(PeerId(1), ip(1), Direction::Inbound, OUR_NONCE, NOW);
+    node.peer_connected(
+        PeerId(1),
+        peer_socket_addr(1),
+        Direction::Inbound,
+        OUR_NONCE,
+        NOW,
+    );
     node.drain_actions();
     node.handle_message(PeerId(1), Message::GetAddr, NOW);
     assert_eq!(
@@ -536,7 +565,13 @@ fn get_addr_before_the_handshake_disconnects() {
 #[test]
 fn ping_before_the_handshake_disconnects() {
     let mut node = new_node();
-    node.peer_connected(PeerId(1), ip(1), Direction::Inbound, OUR_NONCE, NOW);
+    node.peer_connected(
+        PeerId(1),
+        peer_socket_addr(1),
+        Direction::Inbound,
+        OUR_NONCE,
+        NOW,
+    );
     node.drain_actions();
     node.handle_message(PeerId(1), Message::Ping(PingNonce(7)), NOW);
     assert_eq!(
@@ -550,7 +585,13 @@ fn peer_that_sends_no_handshake_is_dropped_at_the_deadline() {
     let mut node = new_node();
     let timeout_secs = node.config().request_timeout_secs;
     let silent_peer = PeerId(1);
-    node.peer_connected(silent_peer, ip(1), Direction::Inbound, OUR_NONCE, NOW);
+    node.peer_connected(
+        silent_peer,
+        peer_socket_addr(1),
+        Direction::Inbound,
+        OUR_NONCE,
+        NOW,
+    );
     let handshaken_peer = pool_peer(&mut node, 2);
     node.drain_actions();
 
@@ -570,7 +611,13 @@ fn peer_that_sends_no_handshake_is_dropped_at_the_deadline() {
 #[test]
 fn handshake_is_sent_first_and_mismatches_disconnect() {
     let mut node = new_node();
-    node.peer_connected(PeerId(1), ip(1), Direction::Inbound, OUR_NONCE, NOW);
+    node.peer_connected(
+        PeerId(1),
+        peer_socket_addr(1),
+        Direction::Inbound,
+        OUR_NONCE,
+        NOW,
+    );
     let sent = messages_to(&node.drain_actions(), PeerId(1));
     // The node says the one version it speaks.
     let Message::Handshake(mut expected) = handshake(&node, true, Work::from(2)) else {
@@ -578,6 +625,8 @@ fn handshake_is_sent_first_and_mismatches_disconnect() {
     };
     expected.version = ProtocolVersion::V1;
     expected.nonce = OUR_NONCE;
+    // The node tells the peer the address it sees it at.
+    expected.observed_address = PeerAddress::new(peer_socket_addr(1));
     assert_eq!(sent, vec![Message::Handshake(expected)]);
 
     // A message before the handshake.
@@ -587,7 +636,13 @@ fn handshake_is_sent_first_and_mismatches_disconnect() {
         vec![(PeerId(1), DisconnectReason::MessageBeforeHandshake)]
     );
 
-    node.peer_connected(PeerId(2), ip(2), Direction::Inbound, OUR_NONCE, NOW);
+    node.peer_connected(
+        PeerId(2),
+        peer_socket_addr(2),
+        Direction::Inbound,
+        OUR_NONCE,
+        NOW,
+    );
     let wrong_network = Message::Handshake(Handshake {
         version: ProtocolVersion::V1,
         chain_id: ChainId::from_static("DEV_99"),
@@ -595,6 +650,7 @@ fn handshake_is_sent_first_and_mismatches_disconnect() {
         head: node.head().hash,
         work: Work::from(2),
         nonce: PEER_NONCE,
+        observed_address: node_address(),
     });
     node.handle_message(PeerId(2), wrong_network, NOW);
     assert_eq!(
@@ -620,7 +676,13 @@ fn handshake_is_sent_first_and_mismatches_disconnect() {
 fn a_peer_older_than_the_launch_rules_is_refused_and_one_of_a_later_version_accepted() {
     let mut node = new_node();
     let earlier = PeerId(1);
-    node.peer_connected(earlier, ip(1), Direction::Inbound, OUR_NONCE, NOW);
+    node.peer_connected(
+        earlier,
+        peer_socket_addr(1),
+        Direction::Inbound,
+        OUR_NONCE,
+        NOW,
+    );
     node.drain_actions();
     let theirs = ProtocolVersion(ProtocolVersion::V1.0 - 1);
     let message = handshake_with_version(&node, theirs);
@@ -632,7 +694,13 @@ fn a_peer_older_than_the_launch_rules_is_refused_and_one_of_a_later_version_acce
     assert_eq!(node.num_peers(), 0);
 
     let later = PeerId(2);
-    node.peer_connected(later, ip(2), Direction::Inbound, OUR_NONCE, NOW);
+    node.peer_connected(
+        later,
+        peer_socket_addr(2),
+        Direction::Inbound,
+        OUR_NONCE,
+        NOW,
+    );
     node.drain_actions();
     let later_version = ProtocolVersion(ProtocolVersion::V1.0 + 1);
     let message = handshake_with_version(&node, later_version);
@@ -647,8 +715,20 @@ fn a_peer_older_than_the_launch_rules_is_refused_and_one_of_a_later_version_acce
             num_outbound: 0
         }
     );
-    node.peer_connected(PeerId(3), ip(3), Direction::Outbound, OUR_NONCE, NOW);
-    node.peer_connected(PeerId(4), ip(4), Direction::Outbound, OUR_NONCE, NOW);
+    node.peer_connected(
+        PeerId(3),
+        peer_socket_addr(3),
+        Direction::Outbound,
+        OUR_NONCE,
+        NOW,
+    );
+    node.peer_connected(
+        PeerId(4),
+        peer_socket_addr(4),
+        Direction::Outbound,
+        OUR_NONCE,
+        NOW,
+    );
     node.drain_actions();
     assert_eq!(
         node.peer_counts(),
@@ -1242,7 +1322,13 @@ fn an_invalid_authorization_bans_the_peer_and_the_next_announcer_is_asked() {
     assert!(node.pool().contains(tx.tx_hash(TEST_NETWORK)));
 
     // A banned address is refused at connection.
-    node.peer_connected(PeerId(9), ip(1), Direction::Inbound, OUR_NONCE, NOW);
+    node.peer_connected(
+        PeerId(9),
+        peer_socket_addr(1),
+        Direction::Inbound,
+        OUR_NONCE,
+        NOW,
+    );
     assert_eq!(
         disconnects(&node.drain_actions()),
         vec![(PeerId(9), DisconnectReason::Banned)]
@@ -1401,7 +1487,13 @@ fn a_fault_disconnects_its_connection_and_leaves_others_at_the_address() {
     let mut node = new_node();
     let liar = pool_peer(&mut node, 1);
     let honest = PeerId(2);
-    node.peer_connected(honest, ip(1), Direction::Inbound, OUR_NONCE, NOW);
+    node.peer_connected(
+        honest,
+        peer_socket_addr(1),
+        Direction::Inbound,
+        OUR_NONCE,
+        NOW,
+    );
     node.handle_message(honest, handshake(&node, true, Work::from(2)), NOW);
     node.drain_actions();
 
@@ -1419,7 +1511,13 @@ fn a_fault_disconnects_its_connection_and_leaves_others_at_the_address() {
     assert_eq!(node.peer_counts().num_inbound, 1);
     // Once gone, it cannot come back until the refusal ends.
     node.peer_disconnected(honest, NOW);
-    node.peer_connected(PeerId(3), ip(1), Direction::Inbound, OUR_NONCE, NOW);
+    node.peer_connected(
+        PeerId(3),
+        peer_socket_addr(1),
+        Direction::Inbound,
+        OUR_NONCE,
+        NOW,
+    );
     assert_eq!(
         disconnects(&node.drain_actions()),
         vec![(PeerId(3), DisconnectReason::Banned)]
@@ -2256,7 +2354,13 @@ fn test_requests_for_listed_copies_join_up_to_the_request_limit_and_never_other_
 /// Connects a pool peer that opened the connection itself.
 fn inbound_pool_peer(node: &mut TestNode, id: u64) -> PeerId {
     let peer = PeerId(id);
-    node.peer_connected(peer, ip(id), Direction::Inbound, OUR_NONCE, NOW);
+    node.peer_connected(
+        peer,
+        peer_socket_addr(id),
+        Direction::Inbound,
+        OUR_NONCE,
+        NOW,
+    );
     node.handle_message(peer, handshake(node, true, Work::from(2)), NOW);
     node.drain_actions();
     peer
@@ -6000,7 +6104,13 @@ fn an_older_peer_is_synced_from_at_head_h_minus_2_and_refused_at_h_minus_1() {
     ] {
         extend_to(&mut node, source, head_height);
         let peer = PeerId(id);
-        node.peer_connected(peer, ip(id), Direction::Outbound, OUR_NONCE, NOW);
+        node.peer_connected(
+            peer,
+            peer_socket_addr(id),
+            Direction::Outbound,
+            OUR_NONCE,
+            NOW,
+        );
         let [Message::Handshake(own_handshake)] = &messages_to(&node.drain_actions(), peer)[..]
         else {
             panic!("the node sends its handshake alone");
@@ -6063,7 +6173,7 @@ fn one_warning_is_logged_once_more_than_half_of_the_dialed_peers_are_newer() {
         (Direction::Outbound, newer_version, 1),
     ];
     for (id, (direction, ..)) in (1..).zip(peers) {
-        node.peer_connected(PeerId(id), ip(id), direction, OUR_NONCE, NOW);
+        node.peer_connected(PeerId(id), peer_socket_addr(id), direction, OUR_NONCE, NOW);
     }
     let warnings = PeerWarnings::default();
     for (id, (_, version, num_warnings)) in (1..).zip(peers) {
@@ -8623,7 +8733,13 @@ fn a_listing_that_stops_at_a_header_whose_target_the_rule_cannot_say_costs_nothi
     )
     .unwrap();
     let peer = PeerId(1);
-    node.peer_connected(peer, ip(1), Direction::Outbound, OUR_NONCE, NOW);
+    node.peer_connected(
+        peer,
+        peer_socket_addr(1),
+        Direction::Outbound,
+        OUR_NONCE,
+        NOW,
+    );
     node.handle_message(peer, peer_handshake, NOW);
     node.drain_actions();
     let parent = block_on(node.head().hash, &[], 1);
@@ -10576,7 +10692,13 @@ fn node_that_knows_no_target_syncing() -> (Node<MemoryStorage, KnowsNoTarget>, P
     node.drain_actions();
     let genesis = node.head().hash;
     let peer = PeerId(1);
-    node.peer_connected(peer, ip(1), Direction::Outbound, OUR_NONCE, NOW);
+    node.peer_connected(
+        peer,
+        peer_socket_addr(1),
+        Direction::Outbound,
+        OUR_NONCE,
+        NOW,
+    );
     node.handle_message(
         peer,
         Message::Handshake(Handshake {
@@ -10586,6 +10708,7 @@ fn node_that_knows_no_target_syncing() -> (Node<MemoryStorage, KnowsNoTarget>, P
             head: genesis,
             work: Work::from(u128::MAX),
             nonce: PEER_NONCE,
+            observed_address: node_address(),
         }),
         NOW,
     );
@@ -13384,7 +13507,13 @@ fn a_new_inbound_peer_is_asked_at_once_for_the_transactions_of_a_block_it_announ
 fn a_new_inbound_peer_that_claims_more_work_is_synced_from_at_once() {
     let mut node = node_with_inbound_wait();
     let inbound = PeerId(1);
-    node.peer_connected(inbound, ip(1), Direction::Inbound, OUR_NONCE, NOW);
+    node.peer_connected(
+        inbound,
+        peer_socket_addr(1),
+        Direction::Inbound,
+        OUR_NONCE,
+        NOW,
+    );
     node.drain_actions();
     let more_work = Work::from(1_000);
     assert!(more_work > node.head().total_work);
@@ -13437,7 +13566,13 @@ fn what_a_peer_announced_while_new_is_dropped_when_it_disconnects() {
     node.peer_disconnected(inbound, NOW);
     // The same address again, under the new ID its new connection gets.
     let reconnected = PeerId(2);
-    node.peer_connected(reconnected, ip(1), Direction::Inbound, OUR_NONCE, NOW);
+    node.peer_connected(
+        reconnected,
+        peer_socket_addr(1),
+        Direction::Inbound,
+        OUR_NONCE,
+        NOW,
+    );
     node.handle_message(reconnected, handshake(&node, true, Work::from(2)), NOW);
     node.drain_actions();
     node.tick(NOW + INBOUND_WAIT_SECS + 1);

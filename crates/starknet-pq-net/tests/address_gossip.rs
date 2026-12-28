@@ -1,6 +1,6 @@
 //! Address gossip over localhost (design §1.5): a node asks the peers it dials for addresses,
-//! records what its peers tell it, tells a peer that dials it and asks, and forwards news of
-//! an address to other peers.
+//! records what its peers tell it, tells a peer that dials it and asks, forwards news of an
+//! address to other peers, and announces its own address as a peer sees it.
 
 #![expect(
     clippy::unwrap_used,
@@ -12,13 +12,13 @@ mod test_config;
 #[path = "common/test_peer.rs"]
 mod test_peer;
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use starknet_pq_discovery::{AddressPolicy, PeerAddress, SeenAddress};
 use starknet_pq_net::framing::{read_message, write_message};
 use starknet_pq_net::service::NodeHandle;
-use starknet_pq_net::transport::accept_peer;
+use starknet_pq_net::transport::{accept_peer, dial};
 use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::message::Message;
 use starknet_pq_p2p::units::PingNonce;
@@ -36,6 +36,13 @@ const TWO_HOURS_SECS: u64 = 2 * 60 * 60;
 const TEN_MINUTES_SECS: u64 = 10 * 60;
 /// The mean wait of a test's node between two `Addr`s of forwarded addresses to one peer.
 const FORWARD_INTERVAL: Duration = Duration::from_millis(20);
+/// A mean wait between two announcements of a node's own address under which no second one
+/// comes within a test: the shortest wait the node draws is the mean times the logarithm of 2
+/// over 2^32, here nearly 3 seconds, longer than the silence a test waits for.
+const NO_SECOND_ANNOUNCEMENT: Duration = Duration::from_secs(1 << 34);
+/// An address no policy takes. A peer whose handshake carries it tells the node nothing of
+/// where it is seen, so the node announces no address to it.
+const NO_ADDRESS: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn node_asks_a_peer_it_dials_and_does_not_answer_it() {
@@ -60,7 +67,7 @@ async fn node_tells_a_peer_that_asks_the_address_another_told_it_once() {
         .unwrap();
     assert_nothing_before_the_pong(&mut from_node, &mut to_node).await;
 
-    let (mut from_node, mut to_node) = dialing_peer(&node).await;
+    let (mut from_node, mut to_node) = quiet_dialing_peer(&node).await;
     write_message(&mut to_node, &Message::GetAddr)
         .await
         .unwrap();
@@ -82,7 +89,7 @@ async fn node_tells_a_peer_that_asks_the_address_another_told_it_once() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn node_takes_one_address_from_a_peer_it_did_not_ask() {
     let node = spawn_node_with_policy(AddressPolicy::PrivateNetwork).await;
-    let (mut from_node, mut to_node) = dialing_peer(&node).await;
+    let (mut from_node, mut to_node) = quiet_dialing_peer(&node).await;
     let now = now_secs();
     let told = vec![seen_address(1, now), seen_address(2, now)];
     write_message(&mut to_node, &Message::Addr(told.clone()))
@@ -90,7 +97,7 @@ async fn node_takes_one_address_from_a_peer_it_did_not_ask() {
         .unwrap();
     assert_nothing_before_the_pong(&mut from_node, &mut to_node).await;
 
-    let (mut from_node, mut to_node) = dialing_peer(&node).await;
+    let (mut from_node, mut to_node) = quiet_dialing_peer(&node).await;
     write_message(&mut to_node, &Message::GetAddr)
         .await
         .unwrap();
@@ -133,7 +140,7 @@ async fn node_on_the_internet_tells_a_share_of_the_routed_addresses_it_was_told(
         .unwrap();
     assert_nothing_before_the_pong(&mut from_node_to_source, &mut source_to_node).await;
 
-    let (mut from_node, mut to_node) = dialing_peer(&node).await;
+    let (mut from_node, mut to_node) = quiet_dialing_peer(&node).await;
     write_message(&mut to_node, &Message::GetAddr)
         .await
         .unwrap();
@@ -156,11 +163,11 @@ async fn node_on_the_internet_tells_a_share_of_the_routed_addresses_it_was_told(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn node_forwards_news_to_its_other_peers_that_asked_and_not_back() {
     let node = spawn_forwarding_node().await;
-    let (mut from_node_to_source, mut source_to_node) = dialing_peer(&node).await;
-    let (mut from_node_to_silent, _silent_to_node) = dialing_peer(&node).await;
+    let (mut from_node_to_source, mut source_to_node) = quiet_dialing_peer(&node).await;
+    let (mut from_node_to_silent, _silent_to_node) = quiet_dialing_peer(&node).await;
     let mut asking_peers = Vec::new();
     for _ in 0..2 {
-        let (mut from_node, mut to_node) = dialing_peer(&node).await;
+        let (mut from_node, mut to_node) = quiet_dialing_peer(&node).await;
         write_message(&mut to_node, &Message::GetAddr)
             .await
             .unwrap();
@@ -187,7 +194,7 @@ async fn node_forwards_news_to_its_other_peers_that_asked_and_not_back() {
 async fn node_forwards_no_address_last_seen_ten_minutes_ago() {
     let node = spawn_forwarding_node().await;
     let (mut from_node_to_source, mut source_to_node) = answering_dialed_peer(&node, vec![]).await;
-    let (mut from_node, mut to_node) = dialing_peer(&node).await;
+    let (mut from_node, mut to_node) = quiet_dialing_peer(&node).await;
     write_message(&mut to_node, &Message::GetAddr)
         .await
         .unwrap();
@@ -214,7 +221,7 @@ async fn node_forwards_no_address_last_seen_ten_minutes_ago() {
 async fn node_forwards_no_address_of_the_answer_to_its_question() {
     let node = spawn_forwarding_node().await;
     // The peer asks while the book is empty, so it knows no address the source tells.
-    let (mut from_node, mut to_node) = dialing_peer(&node).await;
+    let (mut from_node, mut to_node) = quiet_dialing_peer(&node).await;
     write_message(&mut to_node, &Message::GetAddr)
         .await
         .unwrap();
@@ -242,12 +249,12 @@ async fn node_forwards_no_address_to_a_peer_that_told_it_past_its_allowance() {
     let now = now_secs();
     let (taken, not_taken) = (seen_address(1, now), seen_address(2, now));
     // A peer that dialed the node may tell one address unasked.
-    let (mut from_node_to_teller, mut teller_to_node) = dialing_peer(&node).await;
+    let (mut from_node_to_teller, mut teller_to_node) = quiet_dialing_peer(&node).await;
     write_message(&mut teller_to_node, &Message::Addr(vec![taken, not_taken]))
         .await
         .unwrap();
     assert_nothing_before_the_pong(&mut from_node_to_teller, &mut teller_to_node).await;
-    let (mut from_node, mut to_node) = dialing_peer(&node).await;
+    let (mut from_node, mut to_node) = quiet_dialing_peer(&node).await;
     write_message(&mut to_node, &Message::GetAddr)
         .await
         .unwrap();
@@ -269,6 +276,213 @@ async fn node_forwards_no_address_to_a_peer_that_told_it_past_its_allowance() {
         Message::Addr(vec![not_taken])
     );
     assert_nothing_forwarded(&mut from_node_to_teller).await;
+}
+
+/// A peer that dialed the node sees the address the node listens at. The node announces it
+/// once the peer has asked for addresses, and not before, with the time of the announcement,
+/// and not again within the interval between announcements.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn node_announces_the_address_a_peer_that_dialed_it_sees_once_the_peer_asks() {
+    let node = spawn_forwarding_node().await;
+    let (mut from_node, mut to_node) = dialing_peer(&node).await;
+    assert_nothing_forwarded(&mut from_node).await;
+
+    // After the connection and the wait: the time is the announcement's, not the handshake's.
+    let earliest_announcement = now_secs();
+    write_message(&mut to_node, &Message::GetAddr)
+        .await
+        .unwrap();
+    assert_eq!(next_message(&mut from_node).await, Message::Addr(vec![]));
+    let announced = next_single_address(&mut from_node).await;
+    assert_eq!(
+        announced.address,
+        PeerAddress::new(node.local_addr().unwrap())
+    );
+    assert!(
+        (earliest_announcement..=now_secs()).contains(&announced.last_seen),
+        "the node announced its address as last seen at {}",
+        announced.last_seen
+    );
+    assert_nothing_forwarded(&mut from_node).await;
+}
+
+/// A peer the node dialed sees the port the node dialed from, at which nothing listens: the
+/// node announces the IP the peer sees at the port it listens at. The test's node listens on
+/// a loopback address, so the peer sees it at one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn node_announces_to_a_peer_it_dialed_the_ip_the_peer_sees_at_its_listening_port() {
+    let node = spawn_forwarding_node().await;
+    let seen_at: SocketAddr = "127.1.2.3:4444".parse().unwrap();
+    let (mut from_node, _to_node) = dialed_peer_that_sees(&node, seen_at).await;
+    assert_eq!(next_message(&mut from_node).await, Message::GetAddr);
+    let announced = next_single_address(&mut from_node).await;
+    let listening_port = node.local_addr().unwrap().port();
+    assert_eq!(
+        announced.address,
+        PeerAddress::new(SocketAddr::new(seen_at.ip(), listening_port))
+    );
+}
+
+/// What one peer says it sees the node at is announced to that peer alone: another peer is
+/// announced the address it sees itself, and nothing more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn node_announces_to_a_peer_only_the_address_that_peer_sees() {
+    let node = spawn_forwarding_node().await;
+    let seen_at: SocketAddr = "127.1.2.3:4444".parse().unwrap();
+    let listening_port = node.local_addr().unwrap().port();
+    let (mut from_node_to_dialed, _dialed_to_node) = dialed_peer_that_sees(&node, seen_at).await;
+    assert_eq!(
+        next_message(&mut from_node_to_dialed).await,
+        Message::GetAddr
+    );
+    assert_eq!(
+        next_single_address(&mut from_node_to_dialed).await.address,
+        PeerAddress::new(SocketAddr::new(seen_at.ip(), listening_port))
+    );
+
+    let (mut from_node, mut to_node) = dialing_peer(&node).await;
+    write_message(&mut to_node, &Message::GetAddr)
+        .await
+        .unwrap();
+    assert_eq!(next_message(&mut from_node).await, Message::Addr(vec![]));
+    assert_eq!(
+        next_single_address(&mut from_node).await.address,
+        PeerAddress::new(node.local_addr().unwrap())
+    );
+    assert_nothing_forwarded(&mut from_node).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn node_announces_the_same_address_to_a_peer_a_second_time() {
+    let node = spawn_node(|config| {
+        config.ping_interval = NOT_WITHIN_A_TEST;
+        config.address_policy = AddressPolicy::PrivateNetwork;
+        config.address_forward_interval = FORWARD_INTERVAL;
+        config.self_announcement_interval = FORWARD_INTERVAL;
+    })
+    .await;
+    let (mut from_node, _to_node) =
+        dialed_peer_that_sees(&node, "127.1.2.3:4444".parse().unwrap()).await;
+    assert_eq!(next_message(&mut from_node).await, Message::GetAddr);
+    let first_announced = next_single_address(&mut from_node).await;
+    let again_announced = next_single_address(&mut from_node).await;
+    assert_eq!(again_announced.address, first_announced.address);
+}
+
+/// On the internet a node announces no address that the internet does not route: the peer
+/// sees it on the loopback address.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn node_announces_no_address_its_policy_refuses() {
+    let node = spawn_node(|config| {
+        config.ping_interval = NOT_WITHIN_A_TEST;
+        config.address_forward_interval = FORWARD_INTERVAL;
+    })
+    .await;
+    let (mut from_node, mut to_node) = dialing_peer(&node).await;
+    write_message(&mut to_node, &Message::GetAddr)
+        .await
+        .unwrap();
+    assert_eq!(next_message(&mut from_node).await, Message::Addr(vec![]));
+    assert_nothing_forwarded(&mut from_node).await;
+}
+
+/// A node that does not listen has no address a peer could dial: it announces none to a peer
+/// it dialed, whatever address that peer sees it at.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn node_that_does_not_listen_announces_no_address() {
+    let node = spawn_node(|config| {
+        config.listen = None;
+        config.ping_interval = NOT_WITHIN_A_TEST;
+        config.address_policy = AddressPolicy::PrivateNetwork;
+        config.address_forward_interval = FORWARD_INTERVAL;
+    })
+    .await;
+    let seen_at: SocketAddr = "127.1.2.3:4444".parse().unwrap();
+    let (mut from_node, _to_node) = dialed_peer_that_sees(&node, seen_at).await;
+    assert_eq!(next_message(&mut from_node).await, Message::GetAddr);
+    assert_nothing_forwarded(&mut from_node).await;
+}
+
+/// The node's handshake tells a peer the address the node sees it at (design §2.1): for a
+/// peer that dialed the node the address it dialed from, and for a peer the node dialed the
+/// address the node dialed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn node_s_handshake_tells_a_peer_the_address_the_node_sees_it_at() {
+    let node = spawn_forwarding_node().await;
+
+    let link = dial(node.local_addr().unwrap(), NETWORK, WAIT)
+        .await
+        .unwrap();
+    let dialed_from = link.stream.local_addr().unwrap();
+    let (mut from_node, _to_node) = link.stream.into_split();
+    let Message::Handshake(handshake) = next_message(&mut from_node).await else {
+        panic!("the node's first message to a peer that dialed it is not its handshake");
+    };
+    assert_eq!(handshake.observed_address, PeerAddress::new(dialed_from));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listening_at = listener.local_addr().unwrap();
+    node.add_static_peer(listening_at).await.unwrap();
+    let (stream, addr) = tokio::time::timeout(WAIT, listener.accept())
+        .await
+        .expect("the node did not dial in time")
+        .unwrap();
+    let link = accept_peer(stream, addr, NETWORK, WAIT).await.unwrap();
+    let (mut from_node, _to_node) = link.stream.into_split();
+    let Message::Handshake(handshake) = next_message(&mut from_node).await else {
+        panic!("the node's first message to a peer it dialed is not its handshake");
+    };
+    assert_eq!(handshake.observed_address, PeerAddress::new(listening_at));
+}
+
+/// A node with no address to announce to a peer, which sees it at none, does not forget what
+/// that peer knows when an announcement is due, here at every tick: an address the peer was
+/// forwarded is not forwarded to it again. The second address shows that ticks passed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn node_with_no_address_to_announce_keeps_what_the_peer_knows() {
+    let node = spawn_node(|config| {
+        config.ping_interval = NOT_WITHIN_A_TEST;
+        config.address_policy = AddressPolicy::PrivateNetwork;
+        config.address_forward_interval = FORWARD_INTERVAL;
+        config.self_announcement_interval = Duration::ZERO;
+    })
+    .await;
+    let (mut from_node, mut to_node) = quiet_dialing_peer(&node).await;
+    write_message(&mut to_node, &Message::GetAddr)
+        .await
+        .unwrap();
+    assert_eq!(next_message(&mut from_node).await, Message::Addr(vec![]));
+    let (_from_node_to_source, mut source_to_node) = answering_dialed_peer(&node, vec![]).await;
+
+    let now = now_secs();
+    for host in [1, 2] {
+        let news = seen_address(host, now);
+        write_message(&mut source_to_node, &Message::Addr(vec![news]))
+            .await
+            .unwrap();
+        assert_eq!(
+            next_message(&mut from_node).await,
+            Message::Addr(vec![news])
+        );
+    }
+    write_message(
+        &mut source_to_node,
+        &Message::Addr(vec![seen_address(1, now)]),
+    )
+    .await
+    .unwrap();
+    assert_nothing_forwarded(&mut from_node).await;
+}
+
+/// The one address of the node's next message, which is an `Addr`.
+async fn next_single_address(from_node: &mut OwnedReadHalf) -> SeenAddress {
+    let Message::Addr(addresses) = next_message(from_node).await else {
+        panic!("the node's next message is not addresses");
+    };
+    let [seen] = addresses.as_slice() else {
+        panic!("the node told {addresses:?}, not one address");
+    };
+    *seen
 }
 
 /// Asserts that the node sends nothing for longer than any wait before an `Addr` of forwarded
@@ -320,6 +534,7 @@ async fn spawn_forwarding_node() -> NodeHandle {
         config.ping_interval = NOT_WITHIN_A_TEST;
         config.address_policy = AddressPolicy::PrivateNetwork;
         config.address_forward_interval = FORWARD_INTERVAL;
+        config.self_announcement_interval = NO_SECOND_ANNOUNCEMENT;
     })
     .await
 }
@@ -337,8 +552,28 @@ async fn answering_dialed_peer(
     (from_node, to_node)
 }
 
-/// A peer that `node` dials, with the handshakes exchanged.
+/// A peer that dials `node` and tells it no address to announce, with the handshakes
+/// exchanged.
+async fn quiet_dialing_peer(node: &NodeHandle) -> (OwnedReadHalf, OwnedWriteHalf) {
+    let link = dial(node.local_addr().unwrap(), NETWORK, WAIT)
+        .await
+        .unwrap();
+    let (from_node, to_node) = link.stream.into_split();
+    exchange_handshakes(from_node, to_node, NO_ADDRESS).await
+}
+
+/// A peer that `node` dials and that tells it no address to announce, with the handshakes
+/// exchanged.
 async fn dialed_peer(node: &NodeHandle) -> (OwnedReadHalf, OwnedWriteHalf) {
+    dialed_peer_that_sees(node, NO_ADDRESS).await
+}
+
+/// A peer that `node` dials and that says it sees the node at `node_address`, with the
+/// handshakes exchanged.
+async fn dialed_peer_that_sees(
+    node: &NodeHandle,
+    node_address: SocketAddr,
+) -> (OwnedReadHalf, OwnedWriteHalf) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     node.add_static_peer(listener.local_addr().unwrap())
         .await
@@ -349,5 +584,5 @@ async fn dialed_peer(node: &NodeHandle) -> (OwnedReadHalf, OwnedWriteHalf) {
         .unwrap();
     let link = accept_peer(stream, addr, NETWORK, WAIT).await.unwrap();
     let (from_node, to_node) = link.stream.into_split();
-    exchange_handshakes(from_node, to_node).await
+    exchange_handshakes(from_node, to_node, node_address).await
 }

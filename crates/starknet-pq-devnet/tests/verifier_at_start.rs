@@ -7,6 +7,7 @@ use std::time::Duration;
 use starknet_pq_devnet::chain_params::{ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
 use starknet_pq_devnet::testnet_preset::NetworkChoice;
+use starknet_pq_discovery::PeerAddress;
 use starknet_pq_net::framing::{read_message, write_message};
 use starknet_pq_net::transport::accept_peer;
 use starknet_pq_p2p::hash::BlockHash;
@@ -78,6 +79,7 @@ async fn a_node_started_with_a_verifier_asks_a_peer_with_more_work_for_its_prove
         head: BlockHash::from([7; 32]),
         work: Work::from(u128::MAX),
         nonce: ConnectionNonce(1),
+        observed_address: PeerAddress::new(addr),
     };
     write_message(&mut stream, &Message::Handshake(peer_handshake))
         .await

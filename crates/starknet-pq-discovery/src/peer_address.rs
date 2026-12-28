@@ -4,9 +4,10 @@
 //!
 //! This module is the one place that knows what an address is made of. The rest of the crate,
 //! and its callers, hold a [`PeerAddress`] as a value they compare, hash and encode, and ask
-//! it four things: where to connect ([`PeerAddress::socket_addr`]), whether it can be dialed,
-//! whether the internet routes it, and its group by range. Another format, such as one that
-//! names a node by an ID, replaces the fields, the encoding and those four answers here.
+//! it five things: where to connect ([`PeerAddress::socket_addr`]), whether it can be dialed,
+//! whether the internet routes it, its group by range, and the address of the same host at
+//! the port another listens at ([`PeerAddress::at_port_of`]). Another format, such as one
+//! that names a node by an ID, replaces the fields, the encoding and those five answers here.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
@@ -39,6 +40,26 @@ impl PeerAddress {
     pub const fn socket_addr(self) -> SocketAddr {
         let Self { ip, port } = self;
         SocketAddr::new(ip, port)
+    }
+
+    /// This address at the port of `listening_address`: where a node that listens at
+    /// `listening_address` is reached, if a peer it dialed sees it at this address. Such a
+    /// peer sees the port the node dialed from, at which nothing listens. `None` if the two
+    /// are not of one IP version: a node that listens on one may dial out on the other, and
+    /// nothing says it is reached there, also when its listener takes both. `None` also if
+    /// `listening_address` is a loopback address and this one is not: only the node's own
+    /// host reaches such a listener.
+    #[must_use]
+    pub const fn at_port_of(self, listening_address: Self) -> Option<Self> {
+        if self.ip.is_ipv4() != listening_address.ip.is_ipv4()
+            || (listening_address.ip.is_loopback() && !self.ip.is_loopback())
+        {
+            return None;
+        }
+        Some(Self {
+            ip: self.ip,
+            port: listening_address.port,
+        })
     }
 
     /// Whether a TCP connection to the address can be attempted at all: its port is not 0, and

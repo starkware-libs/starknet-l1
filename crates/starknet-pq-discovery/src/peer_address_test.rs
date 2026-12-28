@@ -57,6 +57,48 @@ proptest! {
 }
 
 #[test]
+fn at_port_of_takes_the_port_of_the_other_address_and_keeps_its_own_ip() {
+    for (seen_at, listening_address, at_port) in [
+        ("8.1.2.3:50123", "9.4.5.6:9000", "8.1.2.3:9000"),
+        (
+            "[2001:db8::1]:50123",
+            "[2001:db8::2]:9000",
+            "[2001:db8::1]:9000",
+        ),
+    ] {
+        let seen_at = PeerAddress::new(seen_at.parse().unwrap());
+        let listening_address = PeerAddress::new(listening_address.parse().unwrap());
+        assert_eq!(
+            seen_at.at_port_of(listening_address),
+            Some(PeerAddress::new(at_port.parse().unwrap()))
+        );
+    }
+}
+
+#[test]
+fn at_port_of_a_loopback_listener_gives_only_a_loopback_address() {
+    let loopback_listener = PeerAddress::new("127.0.0.1:9000".parse().unwrap());
+    let seen_on_the_host = PeerAddress::new("127.0.0.2:50123".parse().unwrap());
+    let seen_from_elsewhere = PeerAddress::new("8.1.2.3:50123".parse().unwrap());
+    assert_eq!(
+        seen_on_the_host.at_port_of(loopback_listener),
+        Some(PeerAddress::new("127.0.0.2:9000".parse().unwrap()))
+    );
+    assert_eq!(seen_from_elsewhere.at_port_of(loopback_listener), None);
+    let ipv6_loopback_listener = PeerAddress::new("[::1]:9000".parse().unwrap());
+    let seen_at_ipv6 = PeerAddress::new("[2001:db8::1]:50123".parse().unwrap());
+    assert_eq!(seen_at_ipv6.at_port_of(ipv6_loopback_listener), None);
+}
+
+#[test]
+fn at_port_of_gives_no_address_across_ip_versions() {
+    let ipv4 = PeerAddress::new("8.1.2.3:50123".parse().unwrap());
+    let ipv6 = PeerAddress::new("[2001:db8::1]:9000".parse().unwrap());
+    assert_eq!(ipv4.at_port_of(ipv6), None);
+    assert_eq!(ipv6.at_port_of(ipv4), None);
+}
+
+#[test]
 fn encodes_ipv4_as_tag_address_and_little_endian_port() {
     assert_eq!(
         address("1.2.3.4:9000").encode(),

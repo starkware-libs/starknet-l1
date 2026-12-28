@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_authorization_proof::{ProofBytes, ProofOutput, TaggedAuthorizationEntry};
+use starknet_pq_discovery::PeerAddress;
 use starknet_pq_ledger_core::{
     GasAmount, GasPrice, RoleLists, SignatureScheme, SigningKey, TokenId, TransactionVersion,
     TripletIndex,
@@ -492,6 +493,7 @@ async fn a_burst_of_requests_larger_than_the_send_queue_is_answered_in_full() {
         head: genesis_hash,
         work: Work::default(),
         nonce: ConnectionNonce(1),
+        observed_address: PeerAddress::new(node.local_addr().unwrap()),
     });
     write_message(&mut control, &handshake).await.unwrap();
     // Each reply carries the transaction as many times as a request can name it, so the

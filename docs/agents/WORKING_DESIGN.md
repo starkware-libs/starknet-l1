@@ -804,7 +804,24 @@ the node disconnects the peer.
   the place of a random one, and go in one `Addr` at a time the node draws for that peer: the wait from one to the next is
   close to exponential with a mean near 30 seconds (`address_forward_interval`; computed without floating
   point, which makes the mean 4% longer), so that when an address leaves a node
-  says little of when it arrived. A node announces no address of its own yet.
+  says little of when it arrived.
+- **Announcing itself.** A node that listens announces its own address to each peer that is forwarded
+  addresses: once as soon as it is, and then after waits drawn the same way with a mean near 24 hours
+  (`self_announcement_interval`). The announcement is the address, last seen now, queued with the addresses
+  forwarded to that peer, and so it goes in the peer's next `Addr` unless the peer knows it or a later
+  address takes its place in a full queue; an address queued already keeps its place with the later time. The
+  peer forwards it as it does any news, so not when it comes as part of the answer the peer awaits to its
+  `GetAddr` or among more than 10 addresses: it then hears it again at the next announcement. From its second
+  announcement to a peer on, the node first forgets which addresses that peer knows, as Bitcoin Core does,
+  so that the peer is told again what it may have dropped. The node's own address for a peer is the one
+  that peer's `Handshake` said it sees the node at (2.1): as it is for a peer that dialed the node, which
+  sees the address it dialed, and at the port the node listens at for a peer the node dialed, which sees
+  the port the node dialed from; the node has none for such a peer that sees it at an IP of the other
+  version than the one it listens at, or at an IP other than a loopback one when it listens on a loopback
+  address alone. A node tells that address to no other peer, and announces none to a peer
+  whose address for it the node's policy refuses. Unlike Bitcoin Core, a node has no address of its own
+  but those its peers tell it, it announces itself while it still syncs, and it does not forget what a
+  peer knows when it has no address to announce to it.
 - **Policy.** A service keeps the addresses the internet routes unless its caller sets the private network's
   policy (1.1). The devnet's runner does not set it yet, so a devnet's nodes, whose addresses the internet
   does not route, record no address and tell none.
@@ -823,7 +840,8 @@ validation, execution) is section 4.
 
 **Connection side**, ours, on our transport (one TCP connection, 1.4), once per peer:
 
-- `Handshake(version, chain_id, relay_txs, head, work, nonce)`. Session authentication (1.2) is to follow it, once it is built.
+- `Handshake(version, chain_id, relay_txs, head, work, nonce, observed_address)`. Session authentication (1.2)
+  is to follow it, once it is built.
   - `version`: the version of the peer protocol the node speaks, 1 today. It tells which upgrades the node knows
     (item 38). A peer older than the next block's upgrade needs is disconnected (2.1); a newer one is accepted.
   - `chain_id`: the same 32-byte chain ID as the preamble. A mismatch → disconnect.
@@ -915,7 +933,9 @@ validation, execution) is section 4.
 ### 2.1 Received `Handshake`
 
 A node sends its `Handshake` as soon as a connection is up, whichever side opened it. Its `nonce` is a random 64-bit
-number the node draws for that connection.
+number the node draws for that connection. Its `observed_address` is the peer's address as the node sees it, the
+other end of the connection, encoded as an address is (1.1). The node checks nothing of the one it receives: the
+transport keeps it to announce the node's own address to that peer (1.5).
 
 1. The `nonce` is one we sent on a connection we opened → disconnect: we dialed ourselves (as Bitcoin does). The
    connection we opened ends with it.
@@ -1104,8 +1124,8 @@ Who sends what to whom in common situations. Notation:
 #### Connection setup
 
 ```
-P1 ── Handshake(version, chain_id, relay_txs, head, work, nonce) ──▶ P2
-P2 ── Handshake(version, chain_id, relay_txs, head, work, nonce) ──▶ P1
+P1 ── Handshake(version, chain_id, relay_txs, head, work, nonce, observed_address) ──▶ P2
+P2 ── Handshake(version, chain_id, relay_txs, head, work, nonce, observed_address) ──▶ P1
 P1 ⇄ P2  session authentication (hybrid PQ signature, 1.2; not built yet)
 [both: a version older than the next block's upgrade needs → disconnect (item 38)]
 [if P2's total work > ours → start sync, section 3]

@@ -17,6 +17,7 @@ fn sample_handshake() -> Handshake {
         head: BlockHash::from([3; 32]),
         work: Work::from(1234),
         nonce: ConnectionNonce(0x0102_0304_0506_0708),
+        observed_address: PeerAddress::new(SocketAddr::from(([10, 0, 1, 1], 9000))),
     }
 }
 
@@ -300,12 +301,18 @@ fn the_handshake_flag_is_one_byte_after_the_network() {
     })
     .encode();
     assert_eq!(bytes[1 + 2 + ChainId::ENCODED_BYTES], 1);
+    // An IPv4 address is 7 bytes: its tag, the IP and the port.
     assert_eq!(
         bytes.len(),
-        1 + 2 + ChainId::ENCODED_BYTES + 1 + 32 + 32 + 8
+        1 + 2 + ChainId::ENCODED_BYTES + 1 + 32 + 32 + 8 + 7
     );
-    // The connection's number ends the message, little-endian.
-    assert_eq!(bytes[bytes.len() - 8..], [8, 7, 6, 5, 4, 3, 2, 1]);
+    // The connection's number, little-endian, and then the observed address end the message.
+    let (up_to_nonce, address_bytes) = bytes.split_at(bytes.len() - 7);
+    assert_eq!(
+        up_to_nonce[up_to_nonce.len() - 8..],
+        [8, 7, 6, 5, 4, 3, 2, 1]
+    );
+    assert_eq!(address_bytes, sample_handshake().observed_address.encode());
 }
 
 #[test]

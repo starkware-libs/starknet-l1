@@ -24,8 +24,8 @@ use crate::node::fast_sync::{check_listed_entries, count_interval_txs};
 use crate::node::interval_sync::INTERVAL_REPLY_TIMEOUT_SECS;
 use crate::node::node_test::{
     FUNDS, NOW, OUR_NONCE, TestNode, announce, announce_fork, block_on, block_with_gas,
-    connect_with_work, deliver, disconnects, first_key, funded, handshake, ip, messages_to,
-    node_with, pool_peer, txs_reply,
+    connect_with_work, deliver, disconnects, first_key, funded, handshake, messages_to, node_with,
+    peer_socket_addr, pool_peer, txs_reply,
 };
 use crate::node::{
     Action, DisconnectReason, ExtendProvenChainError, Node, PROOF_REQUEST_TIMEOUT_SECS,
@@ -1656,7 +1656,13 @@ fn a_new_inbound_peer_is_asked_for_proven_ranges_only_when_no_established_peer_i
     let (mut node, hashes, _) = node_on_blocks_with_transactions();
     node.config.inbound_tx_wait_secs = 10;
     let new = PeerId(2);
-    node.peer_connected(new, ip(new.0), Direction::Inbound, OUR_NONCE, NOW);
+    node.peer_connected(
+        new,
+        peer_socket_addr(new.0),
+        Direction::Inbound,
+        OUR_NONCE,
+        NOW,
+    );
     let handshake = handshake(&node, true, Work::from(2));
     node.handle_message(new, handshake, NOW);
     assert_eq!(asked_on_tick(&mut node, NOW), vec![(FIRST_PEER, hashes[0])]);
@@ -1670,7 +1676,7 @@ fn a_new_inbound_peer_is_asked_for_proven_ranges_only_when_no_established_peer_i
     let dialed = PeerId(3);
     node.peer_connected(
         dialed,
-        ip(dialed.0),
+        peer_socket_addr(dialed.0),
         Direction::Outbound,
         OUR_NONCE,
         NOW + 1,

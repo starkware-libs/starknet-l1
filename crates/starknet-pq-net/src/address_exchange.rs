@@ -1,5 +1,5 @@
-//! What a node asks one peer about addresses, takes from it and forwards to it (design
-//! §1.5), by Bitcoin Core's rules.
+//! What a node asks one peer about addresses, takes from it and forwards to it, and when it
+//! announces its own address to it (design §1.5), by Bitcoin Core's rules.
 
 use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -49,6 +49,10 @@ pub(crate) struct AddressExchange {
     addresses_to_forward: Vec<SeenAddress>,
     /// When the next `Addr` of forwarded addresses goes to the peer.
     next_forward_at: Instant,
+    /// When the node next announces its own address to the peer.
+    next_announcement_at: Instant,
+    /// Whether the node has announced its own address to the peer.
+    is_announced_to: bool,
 }
 
 impl AddressExchange {
@@ -65,6 +69,8 @@ impl AddressExchange {
             known_addresses: KnownAddresses::default(),
             addresses_to_forward: Vec::new(),
             next_forward_at: now,
+            next_announcement_at: now,
+            is_announced_to: false,
         }
     }
 
@@ -165,17 +171,21 @@ impl AddressExchange {
     }
 
     /// Queues `seen` to forward to the peer, unless the peer is forwarded nothing or knows
-    /// the address. When the queue is full, `seen` takes the place `random` chooses.
+    /// the address. An address already queued stays queued once, with the later of the two
+    /// times: the peer forwards only what was seen lately. When the queue is full, `seen`
+    /// takes the place `random` chooses.
     pub(crate) fn queue_to_forward(&mut self, seen: SeenAddress, random: u64) {
+        if !self.is_forwarded_to || self.known_addresses.contains(seen.address) {
+            return;
+        }
         // A scan of at most `MAX_ADDRESSES_PER_MESSAGE` queued addresses: one queued twice
         // would take the place of another in a full queue, and go once.
-        if !self.is_forwarded_to
-            || self.known_addresses.contains(seen.address)
-            || self
-                .addresses_to_forward
-                .iter()
-                .any(|queued| queued.address == seen.address)
+        if let Some(queued) = self
+            .addresses_to_forward
+            .iter_mut()
+            .find(|queued| queued.address == seen.address)
         {
+            queued.last_seen = queued.last_seen.max(seen.last_seen);
             return;
         }
         if self.addresses_to_forward.len() < MAX_ADDRESSES_PER_MESSAGE {
@@ -187,6 +197,33 @@ impl AddressExchange {
         let replacement_index =
             usize::try_from(random % num_queued).expect("below the queue's length");
         self.addresses_to_forward[replacement_index] = seen;
+    }
+
+    /// Whether the node is to announce its own address to the peer at `now`: the first time
+    /// as soon as the peer is forwarded addresses, and then when the time set by the last
+    /// announcement has come.
+    pub(crate) fn is_announcement_due(&self, now: Instant) -> bool {
+        self.is_forwarded_to && now >= self.next_announcement_at
+    }
+
+    /// Records that the node announces its own address to the peer at `now`, with the next
+    /// announcement due `delay_to_next` later. From the second announcement on, the node
+    /// forgets which addresses the peer knows, as Bitcoin Core does once a day, so that the
+    /// peer is told again what it may have forgotten, the node's own address among it.
+    pub(crate) fn note_announcement(&mut self, now: Instant, delay_to_next: Duration) {
+        if self.is_announced_to {
+            self.known_addresses = KnownAddresses::default();
+        }
+        self.is_announced_to = true;
+        self.put_off_announcement(now, delay_to_next);
+    }
+
+    /// Makes the next announcement due `delay_to_next` after `now` without one now: the node
+    /// has no address to announce to the peer, which keeps what it knows.
+    pub(crate) fn put_off_announcement(&mut self, now: Instant, delay_to_next: Duration) {
+        // A local timer: a time that cannot be represented leaves the next announcement due
+        // at once.
+        self.next_announcement_at = now.checked_add(delay_to_next).unwrap_or(now);
     }
 
     /// Whether the peer's next `Addr` of forwarded addresses is due at `now`.
@@ -227,9 +264,10 @@ pub(crate) const fn is_fresh_to_forward(last_seen: u64, now: u64) -> bool {
 const LN_2_MILLIONTHS: u128 = 693_147;
 const NANOS_PER_SEC: u128 = 1_000_000_000;
 
-/// The wait before a peer's next `Addr` of forwarded addresses: a time close to the
-/// exponential distribution with mean `mean_delay`, which `random` draws (Bitcoin Core's
-/// Poisson timer), so that when an address leaves a node says little of when it arrived.
+/// The wait before a peer's next `Addr` of forwarded addresses, and before the node's next
+/// announcement of its own address to a peer: a time close to the exponential distribution
+/// with mean `mean_delay`, which `random` draws (Bitcoin Core's Poisson timer), so that when
+/// an address leaves a node says little of when it arrived.
 ///
 /// Without floating point: `random` is read as a fraction of one, `(1 + f) / 2^(z + 1)` for its
 /// `z` leading zeros and the `f` its next 32 bits give, and the wait is `mean_delay` times

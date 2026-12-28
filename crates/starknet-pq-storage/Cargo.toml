@@ -22,4 +22,6 @@ tracing = { version = "0.1.0", default-features = false, features = ["std"] }
 [dev-dependencies]
 proptest.workspace = true
 starknet-pq-authorization-proof = { path = "../starknet-pq-authorization-proof" }
+# The address a test's handshake carries.
+starknet-pq-discovery = { path = "../starknet-pq-discovery" }
 tempfile = "3.27.0"

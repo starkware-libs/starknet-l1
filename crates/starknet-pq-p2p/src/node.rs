@@ -11,10 +11,11 @@
 //! deletes behind its head.
 
 use std::collections::{BTreeSet, HashMap};
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Instant;
 
+use starknet_pq_discovery::PeerAddress;
 use starknet_pq_ledger_core::{
     AccountPolicy, Delay, MAX_BLOCK_TIMESTAMP, PendingPolicyChange, PolicyRef, PreparationError,
     SignerError, WatcherState,
@@ -1085,16 +1086,18 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     // Events.
 
-    /// The connection to a new peer is up: send our `Handshake` (design §2.1), which carries
-    /// `connection_nonce`, a random number the caller draws for each connection.
+    /// The connection to a new peer at `address` is up: send our `Handshake` (design §2.1),
+    /// which carries `connection_nonce`, a random number the caller draws for each connection,
+    /// and `address`, for the peer to learn how it is seen.
     pub fn peer_connected(
         &mut self,
         peer: PeerId,
-        ip: IpAddr,
+        address: SocketAddr,
         direction: Direction,
         connection_nonce: ConnectionNonce,
         now: u64,
     ) {
+        let ip = address.ip();
         if self.is_banned(ip, now) {
             self.actions.push(Action::Disconnect {
                 peer,
@@ -1123,6 +1126,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 head: head.hash,
                 work: head.total_work,
                 nonce: connection_nonce,
+                observed_address: PeerAddress::new(address),
             }),
         );
     }
