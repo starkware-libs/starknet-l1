@@ -2,8 +2,8 @@
 //! the range holds `max_signatures` signatures or spans `max_blocks` blocks, never without a
 //! signature, and never past the prover's own cap on a range's signatures.
 
-use starknet_pq_devnet::chain_params::DEFAULT_BLOCK_INTERVAL_SECS;
 use starknet_pq_p2p::interval_size::MAX_INTERVAL_TXS;
+use starknet_pq_p2p::retention::FINALITY_DEPTH_BLOCKS;
 
 /// Most blocks a policy closes a range at. A range with no signature has no such limit: it
 /// stays open until one comes (design §8.4).
@@ -11,11 +11,6 @@ pub const MAX_RANGE_BLOCKS: usize = 1_024;
 /// Signature limit on a range sent to a worker. No range splits a block, so a block with
 /// more cannot be proven ([`NextBlock::OverSignatureCap`]).
 pub const MAX_RANGE_SIGNATURES: usize = 16_384;
-
-/// How far behind the head a prover that does not say proves: two hours of blocks
-/// (*policy*). Finality is to come within about an hour, so once it is in the protocol a
-/// block is final well before it enters a range, and no reorg reverts a proven one.
-const DEFAULT_LAG_SECS: u64 = 2 * 60 * 60;
 
 /// A prover's settings for closing ranges (design §8.9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,7 +28,7 @@ pub struct RangePolicy {
 impl RangePolicy {
     /// The policy of a prover that does not say: ranges of about five SLH-BLAKE2s-128s leaves
     /// or eight SLH-DSA-SHA2-128s ones of the standard format (480 signatures, of either scheme
-    /// alike), at most 360 blocks, and [`DEFAULT_LAG_SECS`] deep at the default block interval.
+    /// alike), at most 360 blocks, and twice the default finality depth.
     /// The depth is in blocks: a network of another interval sets its own. Each range costs a
     /// fold onto the chain proof, and those folds run one after another, so the chain proof
     /// advances by at most a range per fold (design §8.11); each range also pads the last leaf
@@ -42,7 +37,7 @@ impl RangePolicy {
     pub const DEFAULT: Self = Self {
         max_signatures: 480,
         max_blocks: 360,
-        depth: DEFAULT_LAG_SECS / DEFAULT_BLOCK_INTERVAL_SECS,
+        depth: 2 * FINALITY_DEPTH_BLOCKS,
     };
 
     /// What to do with a block of `block_signatures` signatures after an open range of
