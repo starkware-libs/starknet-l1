@@ -168,12 +168,25 @@ firewall lets in can ask. With `faucet.walletUrl` the page links to a wallet. Ha
   `externalSecrets.store` must admit the faucet's namespace.
 - Funds on that account. The faucet logs a warning when it holds less than 10,000 STRK.
 
+With `faucet.loadBalancer.enabled: true` the reserved address, the DNS record, the certificate and
+the policy are not needed. The faucet then has a load balancer of its own and answers plain HTTP at
+`http://<address>:9600/`, at the address this prints, which changes when the Service is made again:
+
+```
+kubectl get service <release>-faucet -n <faucet namespace> \
+  -o jsonpath='{.status.loadBalancer.ingress[0].ip}'
+```
+
+Anyone who finds that address can ask, unless `faucet.loadBalancer.sourceRanges` lists who may. The
+faucet's own limits still hold, a payout a day per address and 50 per client, so use it only where
+the funds are worth nothing.
+
 Then set `images.faucet`, a devnet tools image that has `spq-faucet`, and the `faucet` values, as
 `values.example.yaml` shows, and upgrade the release. The log line `faucet started` must show the
 account's address.
 
-A policy that is attached to nothing protects nothing. Once the Ingress has its address, read which
-backend service it made, and check that the policy is that backend's:
+A policy that is attached to nothing protects nothing. With the Ingress, once it has its address,
+read which backend service it made, and check that the policy is that backend's:
 
 ```
 kubectl get ingress <release>-faucet -n <faucet namespace> \
@@ -197,9 +210,9 @@ To move the faucet to another `faucet.namespace` or another cluster, set `faucet
 and upgrade the release, wait until its pod is gone, and only then enable it at the new place.
 Otherwise two faucets run on one key for a while.
 
-The faucet takes a client's address from the load balancer's `X-Forwarded-For`, which another
-client could forge, so a NetworkPolicy lets only Google's load balancer and health checks reach its
-pod. It holds only in a cluster that enforces network policies (GKE Dataplane V2 or Calico): in
+Behind the Ingress the faucet takes a client's address from the load balancer's `X-Forwarded-For`,
+which another client could forge, so a NetworkPolicy lets only Google's load balancer and health
+checks reach its pod. It holds only in a cluster that enforces network policies (GKE Dataplane V2 or Calico): in
 another, any pod can pass the firewall and the limit per client.
 
 ## The dashboard

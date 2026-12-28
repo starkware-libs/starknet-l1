@@ -587,6 +587,32 @@ jobs:
             fi
             grep -F "$value is required" <<<"$refusal"
           done
+      # Its connections come from the clients themselves, who could forge an X-Forwarded-For.
+      - name: A faucet with a load balancer of its own needs no Ingress and believes no header
+        run: |
+          set -euo pipefail
+          render() {
+            helm template spq "$CHART" -f "$CHART/values.example.yaml" \
+              -f "$RUNNER_TEMP/faucet-values.yaml" --show-only templates/faucet.yaml \
+              --set faucet.loadBalancer.enabled=true --set faucet.ingress=null "$@"
+          }
+          faucet="$RUNNER_TEMP/faucet-load-balancer.yaml"
+          render >"$faucet"
+          kubeconform -strict -summary -skip ExternalSecret "$faucet"
+          diff - <(grep '^kind: ' "$faucet" | sort) <<'KINDS'
+          kind: Deployment
+          kind: ExternalSecret
+          kind: Service
+          KINDS
+          [ "$(grep -cxF '  namespace: "example-faucet"' "$faucet")" = 3 ]
+          grep -xF '  type: LoadBalancer' "$faucet"
+          grep -xF '  externalTrafficPolicy: Local' "$faucet"
+          if grep -F -e '--behind-load-balancer' -e 'loadBalancerSourceRanges' "$faucet"; then
+            echo "the faucet believes a client's header, or limits its sources unasked" >&2
+            exit 1
+          fi
+          render --set 'faucet.loadBalancer.sourceRanges={203.0.113.0/24}' |
+            grep -xF -A1 '  loadBalancerSourceRanges:' | grep -xF '    - 203.0.113.0/24'
       # A running simulator refuses other probabilities, so setting them changes its pod.
       - name: Scheme probabilities reach the simulator's settings only when set
         run: |

@@ -221,18 +221,25 @@ faucet:
   # The web page of a wallet, which the faucet's page links to for a visitor who has no address
   # yet: an https URL. Empty: no link.
   walletUrl: ""
-  # HTTPS only: plain HTTP is answered with a redirect.
+  # Serves the faucet at http://<address>:9600 through a load balancer of its own, in place of the
+  # Ingress below and all it needs. The cloud picks the address, which changes when the Service is
+  # made again. For a network whose funds are worth nothing.
+  loadBalancer:
+    enabled: false
+    # The source ranges allowed to reach it, such as an office's addresses. Empty: anyone.
+    sourceRanges: []
+  # HTTPS only: plain HTTP is answered with a redirect. What is required here is required with
+  # faucet.enabled, unless loadBalancer.enabled is true.
   ingress:
     # The name of a reserved GLOBAL static IP address of the project, another than the API's.
-    # Required with faucet.enabled.
+    # Required.
     globalStaticIPName: ""
     # The name of the Cloud Armor policy of the project that decides who reaches the faucet and
-    # how often. Required with faucet.enabled.
+    # how often. Required.
     cloudArmorPolicy: ""
-    # The host name the certificate is for. Required with faucet.enabled.
+    # The host name the certificate is for. Required.
     host: ""
-    # The Secret of the faucet's namespace that holds the certificate. Required with
-    # faucet.enabled.
+    # The Secret of the faucet's namespace that holds the certificate. Required.
     tlsSecretName: ""
     # The name of a cert-manager ClusterIssuer, which then makes and renews that certificate.
     # Empty: the Secret is yours to make.

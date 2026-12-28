@@ -4,7 +4,7 @@
 {{- $namespace := required "faucet.namespace is required with faucet.enabled" $faucet.namespace -}}
 {{- $key := dict "root" . "name" "faucet-key" "file" "faucet-key" "key" (required "faucet.keySecret is required with faucet.enabled" $faucet.keySecret) "neededBy" "faucet.enabled" "namespace" $namespace -}}
 # The faucet (docs/DEVNET.md, "A faucet"), all of it in faucet.namespace: an Ingress reaches only
-# the Services of its own namespace, so the faucet has an address and a certificate of its own.
+# the Services of its own namespace, so the faucet has an address of its own.
 {{ include "spq.keyExternalSecret" $key }}
 ---
 apiVersion: apps/v1
@@ -41,7 +41,9 @@ spec:
             - http://{{ $name }}-api.{{ .Release.Namespace }}:{{ .Values.ports.api }}/v0
             - --listen
             - 0.0.0.0:9600
+            {{- if not $faucet.loadBalancer.enabled }}
             - --behind-load-balancer
+            {{- end }}
             {{- with $faucet.walletUrl }}
             - --wallet-url
             - {{ . | quote }}
@@ -67,6 +69,30 @@ spec:
       volumes:
         {{- include "spq.keyVolume" $key | nindent 8 }}
 ---
+{{- if $faucet.loadBalancer.enabled }}
+# Plain HTTP on an address the cloud picks, which lasts as long as this Service.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-faucet
+  namespace: {{ $namespace | quote }}
+  labels:
+    {{- include "spq.labels" . | nindent 4 }}
+spec:
+  type: LoadBalancer
+  # The faucet sees each client's own address, not a node's: it limits payouts per client.
+  externalTrafficPolicy: Local
+  {{- with $faucet.loadBalancer.sourceRanges }}
+  loadBalancerSourceRanges:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  selector:
+    {{- include "spq.selector" (dict "root" . "app" "spq-faucet") | nindent 4 }}
+  ports:
+    - name: faucet
+      port: 9600
+      targetPort: faucet
+{{- else }}
 # With --behind-load-balancer the faucet believes the client address a request names, so only
 # Google's load balancer and its health checks, which come from these ranges, may reach the port. The
 # pod's own node, whose kubelet probes it, is always let in.
@@ -106,7 +132,7 @@ spec:
     checkIntervalSec: 10
     timeoutSec: 5
   securityPolicy:
-    name: {{ required "faucet.ingress.cloudArmorPolicy is required with faucet.enabled: the faucet is never public without its firewall" $faucet.ingress.cloudArmorPolicy | quote }}
+    name: {{ required "faucet.ingress.cloudArmorPolicy is required with faucet.enabled, unless faucet.loadBalancer.enabled is true: this Ingress is never public without its firewall" $faucet.ingress.cloudArmorPolicy | quote }}
 ---
 # Port 80 answers every request with a redirect to HTTPS.
 apiVersion: networking.gke.io/v1beta1
@@ -170,4 +196,5 @@ spec:
       name: {{ $name }}-faucet
       port:
         name: faucet
+{{- end }}
 {{- end }}
