@@ -60,6 +60,7 @@ import { DELAY_SECONDS, formatDuration } from "@/lib/duration";
 import { parseRecipient, shortAddress } from "@/lib/recipient";
 import {
   type SentTransaction,
+  hashesToPoll,
   holdsNonce,
   isOpen,
   mergeSentLogs,
@@ -388,10 +389,12 @@ export function WalletApp() {
 
   // The active account's activity, and the received changes whose senders the wallet looks for:
   // the newest `RECEIVED_LOOKUPS` of the ones Activity shows as received.
-  const myChanges = active === undefined ? undefined : tracked[active.address]?.changes;
+  const myTracked = active === undefined ? undefined : tracked[active.address];
+  const myAccount = myTracked?.account;
+  const myChanges = myTracked?.changes;
   const activity = useMemo(
-    () => (active === undefined ? [] : activityOf(active.address, sent, myChanges ?? [])),
-    [active, sent, myChanges],
+    () => (active === undefined ? [] : activityOf(active.address, sent, myChanges ?? [], myAccount)),
+    [active, sent, myChanges, myAccount],
   );
   const lookedUpChanges = useMemo(
     () =>
@@ -682,7 +685,7 @@ export function WalletApp() {
         (address): address is string => address !== undefined,
       );
       const pending = rechecks.current;
-      const hashes = log.filter((entry) => isOpen(entry) || pending.has(entry.hash)).map((entry) => entry.hash);
+      const hashes = hashesToPoll(log, pending);
       const [accounts, statuses] = await Promise.all([
         addresses.length > 0
           ? api.accounts(addresses, undefined, current?.address)
@@ -825,8 +828,6 @@ export function WalletApp() {
     requestRead.current();
   }, [active?.address, watchedAddresses, hasUnreadPayout]);
 
-  const myTracked = active === undefined ? undefined : tracked[active.address];
-  const myAccount = myTracked?.account;
   const balanceText = myAccount === undefined ? "…" : formatStrkValue(myAccount.balance);
   const [blockNotice, setBlockNotice] = useState<string>();
   const positions = useRef({ Wallet: 0, Explorer: 0 });
@@ -1406,8 +1407,8 @@ export function WalletApp() {
         signer !== undefined &&
         network !== undefined && (
           <PolicySheet
-            cancelTransfers={sheet === "cancel"
-              ? activity.flatMap((item) => waitingTransfer(item)?.transfers ?? [])
+            waitingTransactions={sheet === "cancel"
+              ? activity.map(waitingTransfer).filter(entry => entry !== undefined)
               : undefined}
             guardians={guardians}
             guardianChoices={ownAccounts.map((account) => account.address)}

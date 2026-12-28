@@ -18,6 +18,7 @@ const OTHER_SCHEME = "SLH-BLAKE2s-128f";
 const ME = "0x" + "aa".repeat(32);
 const GUARDIAN = "0x" + "00".repeat(32);
 const TOWER = "0x" + "0b".repeat(32);
+const waitingTransactions = [{ nonce: 2, transfers: [{ to: TOWER, amount: "10" }] }];
 const guardianKey = { kind: "seed" as const, scheme, seed: "0x" + "01".repeat(48) };
 const alone: ActiveAccount = {
   label: "My account 1",
@@ -985,29 +986,49 @@ describe("PolicySheet", () => {
     expect(screen.getByLabelText("Delay")).toHaveProperty("value", "2");
   });
 
+  it("refuses a stale Activity cancellation if the queue emptied before review", async () => {
+    const signer = signerMock();
+    const props = sheetProps(signer, alone, accountJson(null, 1));
+    render(<PolicySheet {...props} waitingTransactions={waitingTransactions} />);
+    await screen.findByText("No transfers are still waiting. There is nothing to cancel.");
+    expect(signer.previewAction).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Sign and cancel all" })).toBeNull();
+  });
+
+  it.each(["nonce", "waiting fees"])("stops before quoting if the %s changed since Activity", async field => {
+    const signer = signerMock();
+    const account = { ...accountJson(null, 1), waiting_fees: "120000" };
+    const props = sheetProps(signer, alone, account);
+    if (field === "nonce") account.nonce = "6";
+    else account.waiting_fees = "60000";
+    render(<PolicySheet {...props} waitingTransactions={waitingTransactions} />);
+    await screen.findByText("The account or watchtower delay changed. Review the cancellation again.");
+    expect(signer.previewAction).not.toHaveBeenCalled();
+  });
+
   it("uses the selected policy-change delay and stops offering cancellation when Activity empties", async () => {
     const signer = signerMock();
-    const account = accountJson(null, 1);
+    const account = { ...accountJson(null, 1), waiting_fees: "120000" };
     account.policy_state.in_force.change_policy_triplets.push({ owner_threshold: 1, guardian_required: false, delay_level: 3 });
     const props = sheetProps(signer, alone, account);
-    const { rerender } = render(<PolicySheet {...props} cancelTransfers={[{ to: TOWER, amount: "10" }]} />);
+    const { rerender } = render(<PolicySheet {...props} waitingTransactions={waitingTransactions} />);
     select("Authorize this change", "1");
     click("Review cancellation");
     await screen.findByText("Outgoing transfers will be blocked for 2 hours");
     expect(signer.previewAction.mock.calls[0]?.[1].action).toMatchObject({
       tripletIndex: 1, proposedPolicy: props.myAccount.policyState.inForce,
     });
-    rerender(<PolicySheet {...props} cancelTransfers={[]} />);
+    rerender(<PolicySheet {...props} waitingTransactions={[]} />);
     expect(screen.getByRole("button", { name: "Sign and cancel all" })).toHaveProperty("disabled", true);
     expect(signer.signAction).not.toHaveBeenCalled();
   });
 
   it("includes watchtower delays in cancellation and asks for another review if the alert changes", async () => {
     const signer = signerMock();
-    const account = { ...accountJson(null, 1), watcher_delay_level: 4, watcher_alert_levels: [4] };
+    const account = { ...accountJson(null, 1), waiting_fees: "120000", watcher_delay_level: 4, watcher_alert_levels: [4] };
     account.policy_state.in_force.watchers = [TOWER];
     const props = sheetProps(signer, alone, account);
-    render(<PolicySheet {...props} cancelTransfers={[{ to: TOWER, amount: "10" }]} />);
+    render(<PolicySheet {...props} waitingTransactions={waitingTransactions} />);
     await screen.findByText("Outgoing transfers will be blocked for 6 hours");
     expect(screen.getByText(/A watchtower alert sets this delay/)).toBeTruthy();
     account.watcher_alert_levels = [0];
@@ -1024,13 +1045,14 @@ describe("PolicySheet", () => {
     });
   });
 
-  it.each(["nonce", "active policy"])("refuses to sign when only the %s changes after reviewing Cancel all", async field => {
+  it.each(["nonce", "active policy", "waiting fees"])("refuses to sign when only the %s changes after reviewing Cancel all", async field => {
     const signer = signerMock();
-    const account = accountJson(null, 1);
+    const account = { ...accountJson(null, 1), waiting_fees: "120000" };
     const props = sheetProps(signer, alone, account);
-    render(<PolicySheet {...props} cancelTransfers={[{ to: TOWER, amount: "10" }]} />);
+    render(<PolicySheet {...props} waitingTransactions={waitingTransactions} />);
     await screen.findByText("Outgoing transfers will be blocked for 10 minutes");
     if (field === "nonce") account.nonce = "5";
+    else if (field === "waiting fees") account.waiting_fees = "0";
     else account.policy_state.in_force = policyJson(null, 2);
     click("Sign and cancel all");
     await screen.findByText(/The account or watchtower delay changed/);
@@ -1044,8 +1066,9 @@ describe("PolicySheet", () => {
     const account = accountJson(null, 1, {
       ...pending, requested_at: "600", own_due_at: "1200", expected_activation_at: "1200",
     });
+    account.waiting_fees = "120000";
     const props = sheetProps(signer, alone, account);
-    render(<PolicySheet {...props} cancelTransfers={[{ to: TOWER, amount: "10" }]} />);
+    render(<PolicySheet {...props} waitingTransactions={waitingTransactions} />);
     await screen.findByText("This also replaces your pending policy change.");
     // Activation clears the pending change without changing the policy or the nonce.
     account.policy_state.pending_change = null;

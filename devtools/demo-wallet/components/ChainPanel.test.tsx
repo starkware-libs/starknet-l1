@@ -272,7 +272,7 @@ describe("Explorer search", () => {
   const hash = "0x" + "ab".repeat(32);
   const recipient = "0x" + "44".repeat(32);
   const sender = "0x" + "45".repeat(32);
-  const inclusion = { kind: "included" as const, blockHash: head.hash, height: 10, position: 0, depth: 1 };
+  const inclusion = { kind: "included" as const, headHash: head.hash, blockHash: head.hash, height: 10, position: 0, depth: 1 };
   const block: BlockInfo = {
     ...oldHeadBlock, hash: head.hash, txHashes: [hash],
     transactions: [{

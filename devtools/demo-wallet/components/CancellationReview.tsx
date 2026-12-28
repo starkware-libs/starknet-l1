@@ -3,14 +3,17 @@ import { formatAmount } from "@/lib/amounts";
 import { DELAY_SECONDS, formatDuration } from "@/lib/duration";
 import { ruleSigners } from "@/lib/policyChange";
 import { shortAddress } from "@/lib/recipient";
-import type { SentTransfer } from "@/lib/sentLog";
+import type { SentTransaction } from "@/lib/sentLog";
 import type { Triplet } from "@/lib/signer/protocol";
 
 import { Icon } from "./Icons";
 
+/** A delayed transaction consumes waiting fees even when it has no recipients. */
+export type WaitingTransaction = Pick<SentTransaction, "nonce" | "transfers">;
+
 export function CancellationReview(props: {
   account: ActiveAccount;
-  transfers: SentTransfer[];
+  transactions: WaitingTransaction[];
   labelOf: (address: string) => string;
   rule: Triplet;
   watcherDelayLevel: number | undefined;
@@ -47,23 +50,30 @@ export function CancellationReview(props: {
         </div>
       </div>
       <p>
-        Resubmitting your current policy cancels all transfers still waiting for release, including those
-        sent elsewhere. It can’t reverse released transfers.
+        Resubmitting your current policy cancels every transfer still waiting for release, even if
+        it’s missing from this list or marked Uncertain. It can’t reverse released transfers.
       </p>
-      {props.transfers.length === 0 ? (
+      {props.transactions.length === 0 ? (
         <p role="alert" className="error">No transfers are still waiting in Activity. Go back to check their status.</p>
       ) : (
         <>
           <strong>Waiting transfers shown here</strong>
           <ul className="review-transfers">
-            {props.transfers.map(({ to, amount }, index) => (
-              <li key={index}>
-                <Icon name="clock" size={16} />
-                <span title={to}>{props.labelOf(to)}</span>
-                <span className="spacer" />
-                <strong className="num">{formatAmount(amount)}</strong>
-              </li>
-            ))}
+            {props.transactions.flatMap(({ nonce, transfers }) =>
+              transfers.length === 0 ? (
+                <li key={nonce}>
+                  <Icon name="clock" size={16} />
+                  <span>Transfer without recipients · Nonce {nonce}</span>
+                </li>
+              ) : transfers.map(({ to, amount }) => (
+                <li key={`${nonce}-${to}`}>
+                  <Icon name="clock" size={16} />
+                  <span title={to}>{props.labelOf(to)}</span>
+                  <span className="spacer" />
+                  <strong className="num">{formatAmount(amount)}</strong>
+                </li>
+              ))
+            )}
           </ul>
         </>
       )}

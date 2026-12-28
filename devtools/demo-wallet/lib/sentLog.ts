@@ -78,6 +78,21 @@ export function isOpen(sent: SentTransaction): boolean {
   return sent.status?.kind !== "included" || sent.status.delayed?.state === "waiting";
 }
 
+/** Recheck the sender's later receipts alongside a wait to see whether a policy change canceled it. */
+export function hashesToPoll(log: SentTransaction[], rechecks: ReadonlySet<string>): string[] {
+  const firstWait = new Map<string, number>();
+  for (const entry of log) {
+    if (entry.status?.kind !== "included" || entry.status.delayed?.state !== "waiting") continue;
+    const earliestNonce = firstWait.get(entry.from);
+    if (earliestNonce === undefined || entry.nonce < earliestNonce) firstWait.set(entry.from, entry.nonce);
+  }
+  return log.filter(entry => {
+    const nonce = firstWait.get(entry.from);
+    return isOpen(entry) || rechecks.has(entry.hash) ||
+      (nonce !== undefined && entry.nonce > nonce && entry.status?.kind === "included");
+  }).map(entry => entry.hash);
+}
+
 /** Hold the nonce only until the first status read. An absent transaction might have been evicted. */
 export function holdsNonce(sent: SentTransaction): boolean {
   return sent.answer.kind !== "refused" && sent.status === undefined;
@@ -209,6 +224,8 @@ export type SentPill =
   | "Replaced"
   | "Refused"
   | "Delayed"
+  | "Canceled"
+  | "Uncertain"
   | "Released"
   | "Dropped";
 
@@ -237,7 +254,11 @@ export interface SentState {
 }
 
 /** An advanced sender nonce proves replacement only at the same head as the absent status. */
-export function sentState(sent: SentTransaction, sender?: Pick<AccountState, "nonce" | "headHash">): SentState {
+export function sentState(
+  sent: SentTransaction,
+  sender?: Pick<AccountState, "nonce" | "headHash">,
+  cancellation?: "canceled" | "unknown",
+): SentState {
   if (sent.answer.kind === "refused") {
     return { pill: "Refused", inFlight: false, where: "refused", note: `The node refused it: ${sent.answer.reason}.` };
   }
@@ -259,6 +280,22 @@ export function sentState(sent: SentTransaction, sender?: Pick<AccountState, "no
         case undefined:
           return { pill: "Included", inFlight: false, where, note: undefined };
         case "waiting":
+          if (cancellation === "unknown") {
+            return {
+              pill: "Uncertain",
+              inFlight: true,
+              where,
+              note: "The wallet cannot confirm whether a policy change canceled this transfer. It will keep checking for the final outcome.",
+            };
+          }
+          if (cancellation === "canceled") {
+            return {
+              pill: "Canceled",
+              inFlight: false,
+              where,
+              note: "A policy change canceled this transfer. Only the fee was charged. The status will change to Dropped when a block processes it.",
+            };
+          }
           return {
             pill: "Delayed",
             inFlight: true,

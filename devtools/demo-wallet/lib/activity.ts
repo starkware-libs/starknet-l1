@@ -5,11 +5,12 @@
  */
 
 import type { BalanceChange } from "./balanceHistory";
+import type { AccountState } from "./nodeApi";
 import type { SentTransaction } from "./sentLog";
 
 /** One line of an account's activity. `at` orders them, in milliseconds since the Unix epoch. */
 export type ActivityItem =
-  | { kind: "sent"; at: number; entry: SentTransaction }
+  | { kind: "sent"; at: number; entry: SentTransaction; cancellation?: "canceled" | "unknown" }
   | { kind: "minted"; at: number; entry: SentTransaction }
   | {
       kind: "received";
@@ -26,7 +27,7 @@ export type ActivityItem =
 
 /** Only outgoing transfers already queued for release can be canceled by a policy change. */
 export function waitingTransfer(item: ActivityItem): SentTransaction | undefined {
-  if (item.kind !== "sent" || item.entry.kind !== "transfer" || item.entry.answer.kind === "refused") return;
+  if (item.kind !== "sent" || item.cancellation || item.entry.kind !== "transfer" || item.entry.answer.kind === "refused") return;
   const { status } = item.entry;
   return status?.kind === "included" && status.delayed?.state === "waiting" ? item.entry : undefined;
 }
@@ -53,14 +54,25 @@ export function waitingTransfer(item: ActivityItem): SentTransaction | undefined
  *   reading of what it holds: balances alone cannot tell what the old block and the new one each
  *   held, so the wallet does not guess.
  */
-export function activityOf(address: string, sent: SentTransaction[], changes: BalanceChange[]): ActivityItem[] {
+export function activityOf(
+  address: string,
+  sent: SentTransaction[],
+  changes: BalanceChange[],
+  account?: Pick<AccountState, "headHash" | "waitingFees" | "nonce">,
+): ActivityItem[] {
   // A policy change, guardian setup included, moves the nonce as a transfer does, and pays no one.
   const mine = sent.filter((entry) => entry.kind !== "mint" && entry.from === address);
   const mints = sent.filter((entry) => entry.kind === "mint" && paysTo(entry, address) && countsAsMint(entry));
   // An absent transaction cannot explain a nonce change on the current chain.
   const myTransfers = new Map<number, SentTransaction>();
+  const includedNonces = new Set<number>();
+  let canceledBefore = 0;
   for (const entry of mine) {
     if (entry.answer.kind === "refused" || entry.status?.kind === "absent") continue;
+    if (account && entry.status?.kind === "included" && entry.status.headHash === account.headHash) {
+      includedNonces.add(entry.nonce);
+      if (entry.kind === "change" || entry.kind === "setup") canceledBefore = Math.max(canceledBefore, entry.nonce);
+    }
     const held = myTransfers.get(entry.nonce);
     if (held === undefined || entry.sentAt > held.sentAt) myTransfers.set(entry.nonce, entry);
   }
@@ -95,8 +107,20 @@ export function activityOf(address: string, sent: SentTransaction[], changes: Ba
       releasedIn.set(change, (releasedIn.get(change) ?? 0n) + BigInt(entry.amount));
     }
   }
+  // A gap can hide a cancellation from another wallet followed by a new wait that refills
+  // the cap. Only offer cancellation for waits whose subsequent transactions we can see.
+  let knownFrom = account?.nonce ?? 0;
+  while (knownFrom > 0 && includedNonces.has(knownFrom - 1)) knownFrom--;
   const items: ActivityItem[] = [
-    ...mine.map((entry): ActivityItem => ({ kind: "sent", at: entry.sentAt, entry })),
+    ...mine.map((entry): ActivityItem => {
+      const item = { kind: "sent", at: entry.sentAt, entry } as const;
+      const { status } = entry;
+      if (status?.kind !== "included" || status.delayed?.state !== "waiting") return item;
+      if (!account || account.headHash !== status.headHash) return { ...item, cancellation: "unknown" };
+      // Every live wait consumes a positive fee, even when another wallet queued it.
+      if (account.waitingFees === "0" || entry.nonce < canceledBefore) return { ...item, cancellation: "canceled" };
+      return entry.nonce < knownFrom ? { ...item, cancellation: "unknown" } : item;
+    }),
     ...mints.map((entry): ActivityItem => ({ kind: "minted", at: entry.sentAt, entry })),
   ];
   for (const change of changes) {

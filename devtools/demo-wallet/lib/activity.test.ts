@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { activityOf, ownRowHashes } from "./activity";
+import { activityOf, ownRowHashes, waitingTransfer } from "./activity";
 import { type BalanceChange, rewindBalance, withSnapshot } from "./balanceHistory";
-import type { SentTransaction } from "./sentLog";
+import type { TxStatus } from "./nodeApi";
+import { hashesToPoll, type SentTransaction, withStatuses } from "./sentLog";
 
 const me = "0xaa";
 
@@ -41,6 +42,66 @@ function change(overrides: Partial<BalanceChange>): BalanceChange {
 }
 
 describe("activityOf", () => {
+  const inclusion = { kind: "included", headHash: "0x99", blockHash: "0x98", height: 98, position: 0, depth: 2 } as const;
+  const waitingStatus = { ...inclusion, delayed: { state: "waiting", releaseAt: 1000, reason: undefined } } as const;
+  const queuedTransfer = sent({ nonce: 3, status: waitingStatus });
+
+  it("keeps only newer waits cancelable and restores the old wait when the change leaves the chain", () => {
+    const policy = sent({ kind: "change", hash: "0x02", nonce: 4, status: { ...inclusion, position: 1 } });
+    const newerTransfer = sent({ hash: "0x03", nonce: 5, status: { ...waitingStatus, position: 2 } });
+    const log = [newerTransfer, queuedTransfer, policy];
+    const account = { headHash: inclusion.headHash, waitingFees: "60000", nonce: 6 };
+    const items = activityOf(me, log, [], account);
+    expect(items.map(waitingTransfer)).toEqual([newerTransfer, undefined, undefined]);
+    expect(items[1]).toMatchObject({ kind: "sent", cancellation: "canceled" });
+    expect(hashesToPoll(log, new Set())).toEqual([newerTransfer.hash, queuedTransfer.hash, policy.hash]);
+
+    const forkHead = "0xab";
+    const absentStatus = { kind: "absent", headHash: forkHead } as const;
+    const restoredTransfer = { ...queuedTransfer, status: { ...waitingStatus, headHash: forkHead } };
+    const fork = withStatuses(log, new Map<string, TxStatus>([
+      [policy.hash, absentStatus], [newerTransfer.hash, absentStatus], [queuedTransfer.hash, restoredTransfer.status],
+    ]));
+    expect(activityOf(me, fork, [], { ...account, headHash: forkHead, nonce: 4 }).map(waitingTransfer))
+      .toEqual([undefined, restoredTransfer, undefined]);
+  });
+
+  it("recognizes cancellation from another wallet only with zero waiting fees at the receipt head", () => {
+    const emptyQueue = { headHash: inclusion.headHash, waitingFees: "0", nonce: 5 };
+    const items = activityOf(me, [queuedTransfer], [], emptyQueue);
+    expect(items).toMatchObject([{ kind: "sent", cancellation: "canceled" }]);
+    expect(items.map(waitingTransfer)).toEqual([undefined]);
+    const staleItems = activityOf(me, [queuedTransfer], [], { ...emptyQueue, headHash: "0xab" });
+    expect(staleItems).toMatchObject([{ cancellation: "unknown" }]);
+    expect(staleItems.map(waitingTransfer)).toEqual([undefined]);
+  });
+
+  it("keeps an older wait out of Cancel all when a gap could hide cancellation and a new wait", () => {
+    const account = { headHash: inclusion.headHash, waitingFees: "60000", nonce: 6 };
+    const newerTransfer = sent({ hash: "0x03", nonce: 5, status: { ...waitingStatus, position: 2 } });
+    const items = activityOf(me, [queuedTransfer, newerTransfer], [], account);
+    expect(items[0]).toMatchObject({ cancellation: "unknown" });
+    expect(items.map(waitingTransfer)).toEqual([undefined, newerTransfer]);
+    const alert = sent({ kind: "alert", nonce: 4, hash: "0x02", status: { ...inclusion, position: 1 } });
+    const log = [queuedTransfer, newerTransfer, alert];
+    expect(hashesToPoll(log, new Set())).toEqual([queuedTransfer.hash, newerTransfer.hash, alert.hash]);
+    expect(activityOf(me, log, [], account).map(waitingTransfer)).toEqual([queuedTransfer, newerTransfer, undefined]);
+  });
+
+  it("ignores a pending cancellation, an earlier change, an alert and receipts from other senders or heads", () => {
+    const policy = sent({ kind: "change", hash: "0x02", nonce: 4, status: { ...inclusion, position: 1 } });
+    for (const entry of [
+      { ...policy, cancellation: true, status: undefined },
+      { ...policy, nonce: 2 },
+      { ...policy, kind: "alert" as const },
+      { ...policy, from: "0xaa01" },
+      { ...policy, status: { ...inclusion, headHash: "0xab" } },
+    ]) {
+      const account = { headHash: inclusion.headHash, waitingFees: "60000", nonce: entry.kind === "alert" ? 5 : 4 };
+      expect(activityOf(me, [queuedTransfer, entry], [], account).map(waitingTransfer).filter(Boolean)).toEqual([queuedTransfer]);
+    }
+  });
+
   it.each([0, 20])("counts only the new chain's credit of %i after undoing a release", (credit) => {
     const shared = { height: 9, hash: "0x09", balance: "1000", nonce: 4 };
     const paid = { ...shared, height: 10, hash: "0x10", balance: "900" };
@@ -53,7 +114,7 @@ describe("activityOf", () => {
     const waiting = sent({
       amount: "100",
       status: {
-        kind: "included", blockHash: shared.hash, height: 9, position: 0, depth: 3,
+        kind: "included", headHash: "0xaa", blockHash: shared.hash, height: 9, position: 0, depth: 3,
         delayed: { state: "waiting", releaseAt: 1000, reason: undefined },
       },
     });
@@ -99,7 +160,7 @@ describe("activityOf", () => {
   });
 
   it("uses the actual inclusion and release even when the preview predicted the opposite", () => {
-    const inclusion = { kind: "included", blockHash: "0xff", height: 12, position: 0, depth: 20 } as const;
+    const inclusion = { kind: "included", headHash: "0xaa", blockHash: "0xff", height: 12, position: 0, depth: 20 } as const;
     const included = change({ delta: "-500" });
     const paid = sent({ waits: true, status: inclusion });
     expect(activityOf(me, [paid], [included])[0]).toMatchObject({ kind: "received", amount: "500" });
@@ -120,7 +181,7 @@ describe("activityOf", () => {
     const released = sent({
       waits: true,
       status: {
-        kind: "included",
+        kind: "included", headHash: "0xaa",
         blockHash: "0xff",
         height: 12,
         position: 0,
@@ -162,7 +223,7 @@ describe("activityOf", () => {
     const dropped = sent({
       waits: true,
       status: {
-        kind: "included",
+        kind: "included", headHash: "0xaa",
         blockHash: "0xff",
         height: 12,
         position: 0,
@@ -186,7 +247,7 @@ describe("activityOf", () => {
       from: "0xfaucet",
       to: me,
       amount: "1000000000",
-      status: { kind: "included", blockHash: "0xff", height: 12, position: 0, depth: 1 },
+      status: { kind: "included", headHash: "0xaa", blockHash: "0xff", height: 12, position: 0, depth: 1 },
     });
     const items = activityOf(me, [mint], [change({ delta: "1000000000", nonceBefore: 0, nonceAfter: 0 })]);
     expect(items.map((item) => item.kind)).toEqual(["minted"]);
@@ -238,7 +299,7 @@ describe("activityOf", () => {
       from: "0xfaucet",
       to: me,
       amount: "1000000000",
-      status: { kind: "included", blockHash: "0xff", height: 12, position: 0, depth: 1 },
+      status: { kind: "included", headHash: "0xaa", blockHash: "0xff", height: 12, position: 0, depth: 1 },
     });
     const both = change({ delta: "1000250000", nonceBefore: 0, nonceAfter: 0 });
     const items = activityOf(me, [mint], [both]);
@@ -294,7 +355,7 @@ describe("activityOf", () => {
       from: "0xfaucet",
       to: me,
       amount: "1000000000",
-      status: { kind: "included", blockHash: "0xff", height: 12, position: 0, depth: 3 },
+      status: { kind: "included", headHash: "0xaa", blockHash: "0xff", height: 12, position: 0, depth: 3 },
     });
     // The mint landed in block 12; the next read was at 14, and block 13 also paid in 250,000.
     const earlier = change({ delta: "40", nonceBefore: 0, nonceAfter: 0, height: 9, heightBefore: 8, seenAt: 150 });
@@ -313,7 +374,7 @@ describe("activityOf", () => {
       from: "0xfaucet",
       to: me,
       amount: "1000000000",
-      status: { kind: "included", blockHash: "0xff", height: 12, position: 0, depth: 30 },
+      status: { kind: "included", headHash: "0xaa", blockHash: "0xff", height: 12, position: 0, depth: 30 },
     });
     // The change of blocks 12 and before was dropped; the oldest kept one starts after block 13.
     const kept = change({ delta: "250000", nonceBefore: 0, nonceAfter: 0, height: 14, heightBefore: 13 });
@@ -330,7 +391,7 @@ describe("activityOf", () => {
       from: "0xfaucet",
       to: me,
       amount: "1000000000",
-      status: { kind: "included", blockHash: "0xfe", height: 12, position: 0, depth: 1 },
+      status: { kind: "included", headHash: "0xaa", blockHash: "0xfe", height: 12, position: 0, depth: 1 },
     });
     // The read at 12 saw the mint; then block 12 was replaced by one that also paid in 250,000.
     const first = change({ delta: "1000000000", nonceBefore: 0, nonceAfter: 0, height: 12, heightBefore: 10 });
@@ -354,7 +415,7 @@ describe("activityOf", () => {
       from: "0xfaucet",
       to: me,
       amount: "1000000000",
-      status: { kind: "included", blockHash: "0xff", height: 12, position: 0, depth: 1 },
+      status: { kind: "included", headHash: "0xaa", blockHash: "0xff", height: 12, position: 0, depth: 1 },
     });
     // The mint came in at block 12. The devnet then started over: the next change runs from a
     // read at 3 to block 13, and holds only 250,000 from someone else.
@@ -380,7 +441,7 @@ describe("activityOf", () => {
       to: me,
       amount: "1000000000",
       sentAt: 100,
-      status: { kind: "included", blockHash: "0xff", height: 12, position: 0, depth: 1 },
+      status: { kind: "included", headHash: "0xaa", blockHash: "0xff", height: 12, position: 0, depth: 1 },
     });
     // An old chain's change at 12 seen before the mint, then the new chain's change holding it.
     const oldChain = change({ delta: "40", nonceBefore: 0, nonceAfter: 0, height: 12, heightBefore: 10, seenAt: 50 });
@@ -394,7 +455,7 @@ describe("activityOf", () => {
 
 describe("activityOf a faucet's payouts", () => {
   const absent = { kind: "absent", headHash: "0xff" } as const;
-  const included = { kind: "included", blockHash: "0x12", height: 12, position: 0, depth: 1 } as const;
+  const includedStatus = { kind: "included", headHash: "0xaa", blockHash: "0x12", height: 12, position: 0, depth: 1 } as const;
   const payout = (overrides: Parameters<typeof sent>[0]) =>
     sent({ kind: "mint", from: "0xfa", to: me, payout: "current", status: absent, ...overrides });
   const paidIn = change({ delta: "1000", nonceBefore: 0, nonceAfter: 0, seenAt: 200 });
@@ -407,14 +468,14 @@ describe("activityOf a faucet's payouts", () => {
   });
 
   it("shows a given-up transaction that the chain includes after all, since it paid", () => {
-    const paid = payout({ payout: "given-up", status: included });
+    const paid = payout({ payout: "given-up", status: includedStatus });
     expect(activityOf(me, [paid], [paidIn])).toEqual([{ kind: "minted", at: 100, entry: paid }]);
   });
 
   it("shows one row when the balance moved before the faucet named the transaction", () => {
     const unread = payout({ sentAt: 300, status: undefined });
     expect(activityOf(me, [unread], [paidIn]).map((item) => item.kind)).toEqual(["received"]);
-    const read = { ...unread, status: included };
+    const read = { ...unread, status: includedStatus };
     expect(activityOf(me, [read], [paidIn])).toEqual([{ kind: "minted", at: 300, entry: read }]);
   });
 });

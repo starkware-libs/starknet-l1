@@ -118,8 +118,15 @@ signing keys. Otherwise fees stay pending. It recalculates after verifying the a
   still fails. It keeps the other blocks and never retries submissions this way.
   Activity lists the known transfers in the
   details without assigning the entire balance change to one sender.
-  Activity shows a queued payment as Delayed, then Released, or Dropped when a policy change canceled it or the balance no longer covered
-  it. A recipient's Activity shows the amount as received in the block that released it, and
+  Activity shows a queued payment as **Delayed**. It shows **Canceled** before the queue
+  processes it when the same head confirms a later policy request from this account or
+  zero waiting fees. The countdown stops and the cancellation review omits that payment.
+  If the account and receipt disagree on the head or a gap in the account's history
+  could hide a cancellation, Activity shows **Uncertain** and omits the payment from the
+  review too. A delayed transfer with no recipients still appears in the review with its
+  nonce. **Cancel all** cancels every live wait, even one missing from the list.
+  Activity keeps checking until the node reports **Dropped** or **Released**.
+  A recipient's Activity shows the amount as received in the block that released it, and
   names its sender from the block that included it: the release block lists the transaction
   (`spq_getBlock` with `releases`). The transaction status gives both the original inclusion
   height and the final release height. Once included, that status determines when

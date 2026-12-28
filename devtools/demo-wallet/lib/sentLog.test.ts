@@ -39,8 +39,8 @@ describe("isOpen", () => {
   it("keeps tracking an absent transaction and stops once an immediate transfer is included", () => {
     expect(isOpen(sent("0x1"))).toBe(true);
     expect(isOpen(sent("0x1", { status: { kind: "absent", headHash: "0xaa" } }))).toBe(true);
-    const included = { kind: "included", blockHash: "0xff", height: 12, position: 0, depth: 1 } as const;
-    expect(isOpen(sent("0x1", { status: included }))).toBe(false);
+    const includedStatus = { kind: "included", headHash: "0xaa", blockHash: "0xff", height: 12, position: 0, depth: 1 } as const;
+    expect(isOpen(sent("0x1", { status: includedStatus }))).toBe(false);
   });
 
   it("gives a time past the range of a date as its seconds, rather than throwing", () => {
@@ -61,10 +61,10 @@ describe("isOpen", () => {
   });
 
   it("polls absent and waiting sends but holds the nonce only before the first status", () => {
-    const included = { kind: "included", blockHash: "0xff", height: 12, position: 0, depth: 1 } as const;
+    const includedStatus = { kind: "included", headHash: "0xaa", blockHash: "0xff", height: 12, position: 0, depth: 1 } as const;
     const delayed = (state: "waiting" | "released" | "dropped") =>
       sent("0x1", {
-        status: { ...included, delayed: { state, reason: undefined, releaseAt: 1_000 } },
+        status: { ...includedStatus, delayed: { state, reason: undefined, releaseAt: 1_000 } },
       });
     expect(isOpen(delayed("waiting"))).toBe(true);
     expect(holdsNonce(delayed("waiting"))).toBe(false);
@@ -104,8 +104,8 @@ describe("withSent", () => {
   });
 
   it("keeps one entry for a transaction sent twice, which has one hash", () => {
-    const included = { kind: "included", blockHash: "0xff", height: 119, position: 0, depth: 1 } as const;
-    const first = sent("0x1", { sentAt: 10, status: included });
+    const includedStatus = { kind: "included", headHash: "0xaa", blockHash: "0xff", height: 119, position: 0, depth: 1 } as const;
+    const first = sent("0x1", { sentAt: 10, status: includedStatus });
     const other = sent("0x2", { sentAt: 20 });
     // The same transfer at the same nonce, signed again: the node answers with where it is.
     const again = sent("0x1", { sentAt: 30, answer: { kind: "accepted", hash: "0x1", where: "included" } });
@@ -184,12 +184,12 @@ describe("describeSent", () => {
     expect(describeSent(sent("0x1", { status: { kind: "absent", headHash: "0xaa" } }))).toBe("Awaiting inclusion");
     expect(
       describeSent(
-        sent("0x1", { status: { kind: "included", blockHash: "0xff", height: 18442, position: 3, depth: 1 } }),
+        sent("0x1", { status: { kind: "included", headHash: "0xaa", blockHash: "0xff", height: 18442, position: 3, depth: 1 } }),
       ),
     ).toBe("In block 18,442");
     expect(
       describeSent(
-        sent("0x1", { status: { kind: "included", blockHash: "0xff", height: 18442, position: 3, depth: 4 } }),
+        sent("0x1", { status: { kind: "included", headHash: "0xaa", blockHash: "0xff", height: 18442, position: 3, depth: 4 } }),
       ),
     ).toBe("In block 18,442, 4 deep");
     expect(
@@ -210,15 +210,15 @@ describe("mergeSentLogs", () => {
     const stored = sent("0x1", { sentAt: 10 });
     const held = sent("0x1", {
       sentAt: 10,
-      status: { kind: "included", blockHash: "0xff", height: 12, position: 0, depth: 1 },
+      status: { kind: "included", headHash: "0xaa", blockHash: "0xff", height: 12, position: 0, depth: 1 },
     });
     expect(mergeSentLogs([stored], [held])).toEqual([held]);
   });
 
   it("holds a transaction once, at its first send time, though a log holds it twice", () => {
-    const included = { kind: "included", blockHash: "0xff", height: 119, position: 0, depth: 1 } as const;
-    const firstSend = sent("0x1", { sentAt: 10, status: included });
-    const secondSend = sent("0x1", { sentAt: 30, status: included });
+    const includedStatus = { kind: "included", headHash: "0xaa", blockHash: "0xff", height: 119, position: 0, depth: 1 } as const;
+    const firstSend = sent("0x1", { sentAt: 10, status: includedStatus });
+    const secondSend = sent("0x1", { sentAt: 30, status: includedStatus });
     const other = sent("0x2", { sentAt: 20 });
     expect(mergeSentLogs([secondSend, other, firstSend], [])).toEqual([other, { ...secondSend, sentAt: 10 }]);
   });
@@ -253,10 +253,10 @@ describe("describeSent before the first status read", () => {
 });
 
 describe("sentState", () => {
-  const included = { kind: "included", blockHash: "0xff", height: 18442, position: 3, depth: 2 } as const;
+  const includedStatus = { kind: "included", headHash: "0xaa", blockHash: "0xff", height: 18442, position: 3, depth: 2 } as const;
 
   it("names the pill and the place for each status", () => {
-    expect(sentState(sent("0x1", { status: included }), { nonce: 4, headHash: "0xaa" })).toEqual({
+    expect(sentState(sent("0x1", { status: includedStatus }), { nonce: 4, headHash: "0xaa" })).toEqual({
       pill: "Included",
       inFlight: false,
       where: "block 18,442",
@@ -278,7 +278,7 @@ describe("sentState", () => {
     // 1_796_972_178 is 2026-12-11 06:56:18 UTC.
     const delayed = (state: "waiting" | "released" | "dropped", reason?: "canceled" | "insufficient_funds") =>
       sent("0x1", {
-        status: { ...included, delayed: { state, reason, releaseAt: 1_796_972_178 } },
+        status: { ...includedStatus, delayed: { state, reason, releaseAt: 1_796_972_178 } },
       });
     expect(sentState(delayed("waiting"), { nonce: 4, headHash: "0xaa" })).toEqual({
       pill: "Delayed",
@@ -322,7 +322,7 @@ describe("sentState", () => {
       note: "Submission is unconfirmed (Failed to fetch). The wallet asks for its status at each block.",
     });
     // Once a status is read, the lost answer no longer matters.
-    expect(sentState({ ...lost, status: included }, { nonce: 4, headHash: "0xaa" }).pill).toBe("Included");
+    expect(sentState({ ...lost, status: includedStatus }, { nonce: 4, headHash: "0xaa" }).pill).toBe("Included");
   });
 });
 
@@ -343,7 +343,7 @@ describe("recipientsOf", () => {
 describe("withPayout", () => {
   const account = "0xaa";
   const absent = { kind: "absent", headHash: "0xff" } as const;
-  const included = { kind: "included", blockHash: "0xff", height: 12, position: 0, depth: 1 } as const;
+  const includedStatus = { kind: "included", headHash: "0xaa", blockHash: "0xff", height: 12, position: 0, depth: 1 } as const;
   function payout(hash: string, overrides: Parameters<typeof sent>[1] = {}): SentTransaction {
     return sent(hash, { kind: "mint", to: account, gas: undefined, maxFee: undefined, payout: "current", ...overrides });
   }
@@ -377,7 +377,7 @@ describe("withPayout", () => {
   });
 
   it("does not take a given-up hash back from storage", () => {
-    const stored = withPayout([], account, payout("0x1", { status: included }));
+    const stored = withPayout([], account, payout("0x1", { status: includedStatus }));
     const held = withStatuses(withPayout(stored, account, payout("0x2", { sentAt: 5 })), new Map([["0x1", absent]]));
     expect(mergeSentLogs(stored, held)).toEqual(held);
   });

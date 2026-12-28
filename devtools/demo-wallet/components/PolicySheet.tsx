@@ -1,6 +1,6 @@
 "use client";
 
-import { CancellationReview } from "./CancellationReview";
+import { CancellationReview, type WaitingTransaction } from "./CancellationReview";
 import { Countdown } from "./Countdown";
 import { ExplorerLink } from "./ExplorerLink";
 import { CopyFull } from "./Copy";
@@ -54,7 +54,7 @@ import {
   type NodeApi,
   withOwnerKey,
 } from "@/lib/nodeApi";
-import { type SentTransaction, type SentTransfer, describeSent, utcTime } from "@/lib/sentLog";
+import { type SentTransaction, describeSent, utcTime } from "@/lib/sentLog";
 import type { ActionPreview, ReviewPreview, ActionRequest, KeySlot, PolicyView, Triplet } from "@/lib/signer/protocol";
 import type { SignerClient } from "@/lib/signer/signerClient";
 
@@ -67,7 +67,7 @@ import { NodeAnswer } from "./NodeAnswer";
 
 interface PolicySheetProps {
   /** Present when Activity opened the sheet, updated as transfers leave the queue. */
-  cancelTransfers?: SentTransfer[] | undefined;
+  waitingTransactions?: WaitingTransaction[] | undefined;
   guardians?: GuardianWallet | undefined;
   api: NodeApi;
   signer: SignerClient;
@@ -102,6 +102,7 @@ interface PolicySheetProps {
 }
 
 type Section = "Rules" | "Watchtowers" | "Security" | "Cancel transfers";
+const CANCELLATION_CHANGED = "The account or watchtower delay changed. Review the cancellation again.";
 const sections: [Section, IconName][] = [
   ["Rules", "layers"],
   ["Watchtowers", "eye"],
@@ -118,6 +119,7 @@ interface Review {
   /** How long it waits, in seconds, under the policy in force. */
   delaySeconds: number;
   watcherDelayLevel: number | undefined;
+  waitingFees: string;
   /** The head's timestamp when it was reviewed: the earliest its block can be stamped. */
   now: number;
   /** Whether it replaces a change that waits. */
@@ -170,7 +172,7 @@ function policyBefore(inForce: ActivePolicy, owner: KeySlot): PolicyBefore {
 function PolicyEditor(props: PolicySheetProps) {
   const policyState = props.myAccount.policyState;
   const inForce = withOwnerKey(policyState.inForce, props.me.keySlot);
-  const [section, setSection] = useState<Section>(props.cancelTransfers ? "Cancel transfers" : "Rules");
+  const [section, setSection] = useState<Section>(props.waitingTransactions ? "Cancel transfers" : "Rules");
   const [kind, setKind] = useState<RuleKind>("transferTriplets");
   const [editing, setEditing] = useState<RuleEdit>();
   const [info, setInfo] = useState(false);
@@ -198,7 +200,7 @@ function PolicyEditor(props: PolicySheetProps) {
   const [numAddedKeys, setNumAddedKeys] = useState(0);
   const [choice, setChoice] = useState({ primary: props.scheme, backup: "" });
   const [index, setIndex] = useState(defaultIndex);
-  const directReview = props.cancelTransfers !== undefined && inForce.changePolicyTriplets.length === 1;
+  const directReview = props.waitingTransactions !== undefined && inForce.changePolicyTriplets.length === 1;
   const [step, setStep] = useState<Step>({ kind: "form", error: undefined, busy: directReview });
   const [pickedFault, setFault] = useState<ChangeFaultId>("none");
   const fault = props.checksOff ? pickedFault : "none";
@@ -304,8 +306,14 @@ function PolicyEditor(props: PolicySheetProps) {
     const warnings: string[] = [];
     try {
       const { timestamp: now, hash } = await props.api.head();
-      const cancelAll = mode === "cancel" && props.cancelTransfers !== undefined && fault === "none";
+      const cancelAll = mode === "cancel" && props.waitingTransactions !== undefined && fault === "none";
       const mine = await props.api.account(props.me.address, hash, cancelAll && policy.watchers.length > 0);
+      if (cancelAll && mine.waitingFees === "0") {
+        return fail("No transfers are still waiting. There is nothing to cancel.");
+      }
+      if (cancelAll && (mine.nonce !== props.myAccount.nonce || mine.waitingFees !== props.myAccount.waitingFees)) {
+        return fail(CANCELLATION_CHANGED);
+      }
       const current = mine.policyState;
       if (JSON.stringify(policyBefore(current.inForce, props.me.keySlot)) !== JSON.stringify(before)) {
         return fail("The policy changed. Reopen Policy to review the current rules.");
@@ -372,6 +380,7 @@ function PolicyEditor(props: PolicySheetProps) {
           ],
           delaySeconds: DELAY_SECONDS[policy.changePolicyTriplets[draft.tripletIndex]?.delayLevel ?? 0]!,
           watcherDelayLevel: mine.watcherDelayLevel,
+          waitingFees: mine.waitingFees,
           now,
           replaces: pending !== undefined,
           preview,
@@ -409,10 +418,12 @@ function PolicyEditor(props: PolicySheetProps) {
     try {
       if (review.mode === "cancelAll") {
         const latest = await props.api.account(props.me.address, undefined, review.before.watchers.length > 0);
-        if (latest.nonce !== review.draft.nonce || latest.watcherDelayLevel !== review.watcherDelayLevel ||
+        // A release can empty or shrink the queue without changing the sender's nonce.
+        if (latest.waitingFees !== review.waitingFees || latest.nonce !== review.draft.nonce ||
+            latest.watcherDelayLevel !== review.watcherDelayLevel ||
             (latest.policyState.pendingChange !== undefined) !== review.replaces ||
             JSON.stringify(policyBefore(latest.policyState.inForce, props.me.keySlot)) !== JSON.stringify(review.before)) {
-          throw new Error("The account or watchtower delay changed. Review the cancellation again.");
+          throw new Error(CANCELLATION_CHANGED);
         }
       }
       const signed = await review.plan.sign(approval);
@@ -789,7 +800,7 @@ function PolicyEditor(props: PolicySheetProps) {
               )}
               <button
                 className="btn"
-                onClick={() => mode === "cancel" && !props.cancelTransfers ? navigate("Rules") : props.onClose()}
+                onClick={() => mode === "cancel" && !props.waitingTransactions ? navigate("Rules") : props.onClose()}
               >
                 {mode === "cancel" ? "Back" : "Cancel"}
               </button>
@@ -856,7 +867,7 @@ function PolicyEditor(props: PolicySheetProps) {
       {(step.kind === "review" || step.kind === "signing") && (
         <ReviewStep
           review={step.review}
-          cancelTransfers={step.review.mode === "cancelAll" ? props.cancelTransfers : undefined}
+          waitingTransactions={step.review.mode === "cancelAll" ? props.waitingTransactions : undefined}
           account={props.me.label}
           labelOf={labelOf}
           signing={step.kind === "signing"}
@@ -980,7 +991,7 @@ export function PendingNote(props: {
 }
 
 function ReviewStep(props: {
-  cancelTransfers?: SentTransfer[] | undefined;
+  waitingTransactions?: WaitingTransaction[] | undefined;
   account: string;
   labelOf: (address: string) => string;
   review: Review;
@@ -998,10 +1009,10 @@ function ReviewStep(props: {
   const authorizer = review.before.changePolicyTriplets[review.draft.tripletIndex];
   return (
     <>
-      {props.cancelTransfers && authorizer ? (
+      {props.waitingTransactions && authorizer ? (
         <CancellationReview
           account={review.plan.owner}
-          transfers={props.cancelTransfers}
+          transactions={props.waitingTransactions}
           labelOf={props.labelOf}
           rule={authorizer}
           watcherDelayLevel={review.watcherDelayLevel}
@@ -1080,7 +1091,7 @@ function ReviewStep(props: {
       <SigningActions
         plan={review.plan} onPreview={props.onPreview} signing={props.signing} unchecked={unchecked}
         cancelAll={review.mode === "cancelAll"}
-        disabled={props.cancelTransfers?.length === 0 || (!preview.signersPending && !covered && !unchecked)}
+        disabled={props.waitingTransactions?.length === 0 || (!preview.signersPending && !covered && !unchecked)}
         scheme={props.scheme} onBack={props.onBack} onConfirm={props.onConfirm}
       />
     </>

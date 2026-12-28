@@ -3,7 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { NodeApi } from "@/lib/nodeApi";
+import { POLL_MS } from "@/lib/chain";
+import { NodeApi, type TxStatus } from "@/lib/nodeApi";
 import { WalletApp } from "./WalletApp";
 
 /** The fake chain's head hash. */
@@ -30,6 +31,7 @@ let otherParent: string | undefined;
 const sender = "0x" + "cc".repeat(32);
 /** The balance the fake node gives every account. */
 let accountBalance = "250000";
+let accountActivity = { nonce: "0", waiting_fees: "0" };
 /**
  * When set, the height of the block that includes `delayedHash`, a transfer to `releaseRecipient`
  * that waits, which the head block releases in place of holding the usual payment.
@@ -336,7 +338,7 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
         address: params?.address,
         exists: accountExists,
         balance: accountBalance,
-        nonce: "0", waiting_fees: "0",
+        ...accountActivity,
         alert: alerts[String(params?.address)] ?? null,
         ...(params?.include_watcher_delay_level
           ? { watcher_delay_level: Math.max(0, ...levels), watcher_alert_levels: levels }
@@ -408,6 +410,7 @@ describe("WalletApp", () => {
     otherParent = undefined;
     blockItemsFail = false;
     accountBalance = "250000";
+    accountActivity = { nonce: "0", waiting_fees: "0" };
     delayedAt = undefined;
     // Ordinary extensions keep the head's hash when it becomes a parent.
     headHash = "0x" + chainHead.toString(16).padStart(64, "0");
@@ -890,15 +893,19 @@ describe("WalletApp", () => {
     expect(node.statusReads).toBe(failedReads + 2);
   });
 
-  it("reviews all delayed payments for this account and submits the unchanged policy only on confirmation", async () => {
+  it.each([
+    { transfers: [{ to: watchedAddress, amount: "700" }, { to: sender, amount: "100" }], amount: "800" },
+    { transfers: [], amount: "0" },
+  ])("reviews a delayed transfer of $amount and cancels only on confirmation", async ({ transfers, amount }) => {
+    accountActivity = { nonce: "1", waiting_fees: "60000" };
     const prefix = `spq-demo-wallet:SNL1_DEVNET:${"0x" + "11".repeat(32)}`;
     const address = "0x" + (502).toString(16).padStart(64, "0");
     const hash = "0x" + "33".repeat(32);
     const transfer = {
       kind: "transfer", hash, fromLabel: "Account 502", from: address, nonce: 0,
-      transfers: [{ to: watchedAddress, amount: "700" }, { to: sender, amount: "100" }], amount: "800",
+      transfers, amount,
       gas: 60_000, maxFee: "120000", sentAt: 100, signingMs: 25, answer: { kind: "accepted", hash, where: "pool" },
-      status: { kind: "included", height: 4, blockHash: blockHash(4), position: 0, depth: 7,
+      status: { kind: "included", headHash, height: 4, blockHash: blockHash(4), position: 0, depth: 7,
         delayed: { state: "waiting", releaseAt: 1000 } },
     };
     window.localStorage.setItem(prefix + ":choice", JSON.stringify({ kind: "funded", index: 502 }));
@@ -907,7 +914,7 @@ describe("WalletApp", () => {
     const { node, fetchImpl } = fakeNode();
     node.accountsDown = false;
     vi.stubGlobal("fetch", fetchImpl);
-    vi.spyOn(NodeApi.prototype, "statuses").mockResolvedValue(new Map());
+    const statuses = vi.spyOn(NodeApi.prototype, "statuses").mockResolvedValue(new Map());
     const submit = vi.spyOn(NodeApi.prototype, "submitSigned").mockResolvedValue({
       kind: "accepted", hash: delayedHash, where: "pool",
     });
@@ -916,10 +923,15 @@ describe("WalletApp", () => {
     await waitFor(() => expect(cancelAll).toHaveProperty("disabled", false));
     fireEvent.click(cancelAll);
     const dialog = within(await screen.findByRole("dialog", { name: "Cancel all waiting transfers?" }));
-    expect(dialog.getAllByRole("listitem").map(item => item.querySelector("strong")?.textContent)).toEqual([
-      "0.0000000000000007 STRK", "0.0000000000000001 STRK",
-    ]);
+    if (transfers.length === 0) {
+      expect(dialog.getByRole("listitem").textContent).toContain("Transfer without recipients · Nonce 0");
+    } else {
+      expect(dialog.getAllByRole("listitem").map(item => item.querySelector("strong")?.textContent)).toEqual([
+        "0.0000000000000007 STRK", "0.0000000000000001 STRK",
+      ]);
+    }
     expect(dialog.getByText("Cancellation adds no extra delay")).toBeDefined();
+    expect(dialog.getByText(/missing from this list or marked Uncertain/)).toBeDefined();
     expect(dialog.getByText(/Your usual transfer rules still apply, including any delay/)).toBeDefined();
     fireEvent.click(dialog.getByRole("button", { name: "Back" }));
     expect(signRequests).toHaveLength(0);
@@ -937,6 +949,36 @@ describe("WalletApp", () => {
     expect(cancelAll).toHaveProperty("disabled", true);
     expect(screen.getByText("Cancellation pending")).toBeTruthy();
     expect(screen.getByText("Canceling transfers")).toBeTruthy();
+
+    // The queue still reports a wait after the policy change has canceled it.
+    chainHead++;
+    headHash = "0x" + chainHead.toString(16).padStart(64, "0");
+    accountActivity = { nonce: "2", waiting_fees: "0" };
+    const receipt = { kind: "included", headHash, blockHash: blockHash(4), height: 4, position: 0, depth: 8 } as const;
+    const waitingStatus = { state: "waiting", releaseAt: 1000, reason: undefined } as const;
+    statuses.mockResolvedValue(new Map<string, TxStatus>([
+      [hash, { ...receipt, delayed: waitingStatus }],
+      [delayedHash, { ...receipt, blockHash: headHash, height: chainHead, depth: 1 }],
+    ]));
+    await act(() => vi.advanceTimersByTimeAsync(POLL_MS));
+    expect(screen.getByText("Cancellation included")).toBeTruthy();
+    const canceledRow = within(screen.getByText("Canceled").closest("li")!);
+    fireEvent.click(canceledRow.getByRole("button", { name: "Show details" }));
+    expect(canceledRow.getByText(/A policy change canceled this transfer/)).toBeTruthy();
+    expect(canceledRow.queryByText(/eligible for release/)).toBeNull();
+    expect(screen.queryByText("Delayed")).toBeNull();
+    expect(screen.queryByText("Awaiting release block")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel all" })).toBeNull();
+
+    chainHead++;
+    headHash = "0x" + chainHead.toString(16).padStart(64, "0");
+    statuses.mockResolvedValue(new Map([[hash, {
+      ...receipt, headHash, depth: 9, delayed: { ...waitingStatus, state: "dropped", reason: "canceled", blockHeight: chainHead },
+    }]]));
+    await act(() => vi.advanceTimersByTimeAsync(POLL_MS));
+    expect(statuses).toHaveBeenLastCalledWith([delayedHash, hash]);
+    expect(screen.getByText("Dropped")).toBeTruthy();
+    expect(screen.queryByText("Canceled")).toBeNull();
   });
 
   it("links a pending transfer to the explorer without duplicating the review warning", async () => {

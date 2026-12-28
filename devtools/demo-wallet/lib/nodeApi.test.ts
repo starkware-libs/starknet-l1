@@ -261,8 +261,9 @@ describe("response formats in docs/API.md", () => {
     expect(parseStatus({ head: { hash, height: "1" }, inclusion: null })).toEqual({ kind: "absent", headHash: hash });
     expect(() => parseStatus({ head: 7, inclusion: null })).toThrow("the node's status head is not an object");
     expect(() => parseStatus({ head: { hash: "nope" }, inclusion: null })).toThrow("the node's head hash is not 0x hex");
-    expect(parseStatus({ inclusion: { hash, height: "1230", position: 3, depth: "5" }, delayed: null })).toEqual({
-      kind: "included", blockHash: hash, height: 1230, position: 3, depth: 5,
+    expect(() => parseStatus({ head: { hash: "0x12" }, inclusion: { hash } })).toThrow("the node's head hash is not 32 bytes");
+    expect(parseStatus({ head: { hash }, inclusion: { hash, height: "1230", position: 3, depth: "5" }, delayed: null })).toEqual({
+      kind: "included", headHash: hash, blockHash: hash, height: 1230, position: 3, depth: 5,
     });
     expect(parseSubmit({ hash, status: "included" })).toEqual({ kind: "accepted", hash, where: "included" });
     expect(() => parseSubmit({ hash, status: "waiting" })).toThrow(NodeApiError);
@@ -272,18 +273,18 @@ describe("response formats in docs/API.md", () => {
   it("reads a delayed request and rejects inconsistent outcomes", () => {
     const inclusion = { hash, height: "12", position: 3, depth: "5" };
     const delayed = { outcome: null, reason: null, release_at: "7", release_block: null };
-    const included = { kind: "included", blockHash: hash, height: 12, position: 3, depth: 5 };
-    expect(parseStatus({ inclusion, delayed })).toEqual({
-      ...included,
+    const includedStatus = { kind: "included", headHash: hash, blockHash: hash, height: 12, position: 3, depth: 5 };
+    expect(parseStatus({ head: { hash }, inclusion, delayed })).toEqual({
+      ...includedStatus,
       delayed: { state: "waiting", releaseAt: 7, reason: undefined },
     });
     const release = { hash, height: "15", depth: "2" };
     const dropped = { ...delayed, outcome: "dropped", reason: "insufficient_funds", release_block: release };
-    expect(parseStatus({ inclusion, delayed: dropped })).toEqual({
-      ...included,
+    expect(parseStatus({ head: { hash }, inclusion, delayed: dropped })).toEqual({
+      ...includedStatus,
       delayed: { state: "dropped", reason: "insufficient_funds", releaseAt: 7, blockHeight: 15 },
     });
-    expect(() => parseStatus({ inclusion, delayed: { ...dropped, release_block: 7 } })).toThrow(
+    expect(() => parseStatus({ head: { hash }, inclusion, delayed: { ...dropped, release_block: 7 } })).toThrow(
       "the node's release block is not an object",
     );
     for (const invalid of [
@@ -298,7 +299,7 @@ describe("response formats in docs/API.md", () => {
       { ...dropped, outcome: "bounced", reason: null },
       { ...dropped, reason: "unknown" },
     ]) {
-      expect(() => parseStatus({ inclusion, delayed: invalid })).toThrow(NodeApiError);
+      expect(() => parseStatus({ head: { hash }, inclusion, delayed: invalid })).toThrow(NodeApiError);
     }
   });
 
@@ -605,7 +606,7 @@ describe("NodeApi", () => {
     }));
     const api = new NodeApi(endpoint, fetchImpl);
     expect(await api.transactionStatus(hash)).toEqual({
-      headHeight: 14, status: { kind: "included", blockHash: hash, height: 12, position: 3, depth: 3 },
+      headHeight: 14, status: { kind: "included", headHash: hash, blockHash: hash, height: 12, position: 3, depth: 3 },
     });
     expect(batches[0]).toEqual([expect.objectContaining({ method: "spq_getTransactionStatus", params: { hash } })]);
     expect(await api.transactionStatus("0x" + "12".repeat(32))).toEqual({
@@ -627,7 +628,7 @@ describe("NodeApi", () => {
       params?.hash === hash
         ? { error: { code: -32603, message: "busy" } }
         : params?.hash === other
-          ? { result: { inclusion: { hash, height: "not a number" }, delayed: null } }
+          ? { result: { head: { hash }, inclusion: { hash, height: "not a number" }, delayed: null } }
           : { result: { head: { hash, height: "1" }, inclusion: null } },
     );
     const statuses = await new NodeApi(endpoint, fetchImpl).statuses([hash, other, third]);
@@ -638,6 +639,7 @@ describe("NodeApi", () => {
   it("reads the release height from status without a second block lookup", async () => {
     const { batches, fetchImpl } = nodeFetch(() => ({
       result: {
+        head: { hash, height: "31" },
         inclusion: { hash, height: "12", position: 0, depth: "20" },
         delayed: {
           outcome: "released", reason: null, release_at: "1000",
@@ -647,7 +649,7 @@ describe("NodeApi", () => {
     }));
     const statuses = await new NodeApi(endpoint, fetchImpl).statuses([hash]);
     expect(statuses.get(hash)).toEqual({
-      kind: "included", blockHash: hash, height: 12, position: 0, depth: 20,
+      kind: "included", headHash: hash, blockHash: hash, height: 12, position: 0, depth: 20,
       delayed: { state: "released", releaseAt: 1_000, reason: undefined, blockHeight: 30 },
     });
     expect(batches).toEqual([[expect.objectContaining({ method: "spq_getTransactionStatus" })]]);

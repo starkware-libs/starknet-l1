@@ -174,10 +174,10 @@ describe("ActivityList", () => {
   });
 
   it("filters by kind", () => {
-    const included = sent({ status: { kind: "included", blockHash: "0xff", height: 119, position: 0, depth: 9 } });
+    const includedTransfer = sent({ status: { kind: "included", headHash: "0xaa", blockHash: "0xff", height: 119, position: 0, depth: 9 } });
     renderList(
       [
-        { kind: "sent", at: included.sentAt, entry: included },
+        { kind: "sent", at: includedTransfer.sentAt, entry: includedTransfer },
         { kind: "received", at: change.seenAt, change, amount: "2500000", besideMyTransfer: false },
       ],
       [],
@@ -201,7 +201,7 @@ describe("ActivityList", () => {
         { to: first, amount: "4" },
       ],
       amount: "127",
-      status: { kind: "included", blockHash: "0xff", height: 119, position: 0, depth: 9 },
+      status: { kind: "included", headHash: "0xaa", blockHash: "0xff", height: 119, position: 0, depth: 9 },
     });
     renderList([{ kind: "sent", at: multi.sentAt, entry: multi }], []);
     const row = screen.getByRole("listitem");
@@ -216,10 +216,10 @@ describe("ActivityList", () => {
   });
 
   it("shows no depth for a block above the head, as after a devnet restart to a shorter chain", () => {
-    const included = sent({ status: { kind: "included", blockHash: "0xff", height: 119, position: 2, depth: 1 } });
+    const includedTransfer = sent({ status: { kind: "included", headHash: "0xaa", blockHash: "0xff", height: 119, position: 2, depth: 1 } });
     render(
       <ActivityList held={new Map()} labelOf={shortAddress}
-        items={[{ kind: "sent", at: included.sentAt, entry: included }]}
+        items={[{ kind: "sent", at: includedTransfer.sentAt, entry: includedTransfer }]}
         sender={{ nonce: 2, headHash: "0xaa" }}
         headHeight={40}
         now={now}
@@ -234,7 +234,7 @@ describe("ActivityList", () => {
     const pending = sent({ to: sender, nonce: 2, status: { kind: "absent", headHash: "0xaa" } });
     const done = sent({
       hash: txHash, sentAt: now,
-      status: { kind: "included", blockHash: change.blockHash, height: 92, position: 0, depth: 1 },
+      status: { kind: "included", headHash: "0xaa", blockHash: change.blockHash, height: 92, position: 0, depth: 1 },
     });
     render(
       <ActivityList
@@ -298,10 +298,23 @@ describe("ActivityList", () => {
 });
 
 
+it("offers no cancellation or countdown when a payment's cancellation is uncertain", () => {
+  const entry = sent({
+    status: {
+      kind: "included", headHash: "0xaa", height: 92, position: 0, depth: 1, blockHash: change.blockHash,
+      delayed: { state: "waiting", releaseAt: now / 1_000 + 3_665, reason: undefined },
+    },
+  });
+  renderList([{ kind: "sent", at: entry.sentAt, entry, cancellation: "unknown" }], []);
+  expect(screen.getByText("Uncertain")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Cancel all" })).toBeNull();
+  expect(screen.queryByText(/Est. release/)).toBeNull();
+});
+
 it("counts down to eligibility without claiming release before the node confirms it", () => {
   const entry = sent({
     status: {
-      kind: "included", height: 92, position: 0, depth: 1, blockHash: change.blockHash,
+      kind: "included", headHash: "0xaa", height: 92, position: 0, depth: 1, blockHash: change.blockHash,
       delayed: { state: "waiting", releaseAt: now / 1_000 + 3_665, reason: undefined },
     },
   });

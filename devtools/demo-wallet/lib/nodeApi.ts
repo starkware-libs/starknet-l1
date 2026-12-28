@@ -316,6 +316,8 @@ export type TxStatus =
   | { kind: "absent"; headHash: string }
   | {
       kind: "included";
+      /** The head at which this receipt was read, distinct from the inclusion block. */
+      headHash: string;
       blockHash: string;
       height: number;
       position: number;
@@ -1165,14 +1167,15 @@ export function parseSubmit(value: unknown): SubmitOutcome {
 
 export function parseStatus(value: unknown): TxStatus {
   const record = asRecord(value, "status");
+  const headHash = asDigest(asRecord(record.head, "status head").hash, "head hash");
   if (record.inclusion === null) {
-    const head = asRecord(record.head, "status head");
-    return { kind: "absent", headHash: asHex(head.hash, "head hash") };
+    return { kind: "absent", headHash };
   }
   const inclusion = asRecord(record.inclusion, "inclusion");
   const delayed = parseDelayed(record.delayed);
   return {
     kind: "included",
+    headHash,
     blockHash: asHex(inclusion.hash, "block hash"),
     height: asDecimalNumber(inclusion.height, "block height"),
     position: asNumber(inclusion.position, "position"),
