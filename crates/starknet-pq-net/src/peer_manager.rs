@@ -44,6 +44,8 @@ impl BackoffDurations {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PeerManagerConfig {
     /// Outbound connections to keep that carry everything: the design's "~8".
+    /// A node whose chain's tip is stale may make one more
+    /// ([`PeerManager::allow_extra_full_relay`]).
     pub max_outbound: usize,
     /// Outbound connections to keep beside those, for blocks alone, to addresses the address
     /// book chooses (Bitcoin Core's 2).
@@ -123,6 +125,9 @@ pub struct PeerManager {
     /// They are among the dialing and the outbound, and hold none of the outbound slots that
     /// carry everything.
     blocks_only: BTreeSet<SocketAddr>,
+    /// Whether one more outbound connection that carries everything may be made than
+    /// `max_outbound` ([`Self::allow_extra_full_relay`]).
+    allows_extra_full_relay: bool,
 }
 
 impl PeerManager {
@@ -138,6 +143,7 @@ impl PeerManager {
             from_book: BTreeSet::new(),
             feeler: None,
             blocks_only: BTreeSet::new(),
+            allows_extra_full_relay: false,
         }
     }
 
@@ -240,8 +246,10 @@ impl PeerManager {
     /// chooses. One that carries everything is free if no connection and no dial holds it
     /// and no candidate waits for it: a candidate that waits to be dialed again, such as a
     /// static peer that was down, keeps its slot, so the book's addresses never take the
-    /// place of the peers the node was given. One for blocks alone is free while there are
-    /// fewer connections and dials for blocks alone than such slots: no candidate takes one.
+    /// place of the peers the node was given. While the extra slot is allowed
+    /// ([`Self::allow_extra_full_relay`]) there is one more of these. One for blocks alone
+    /// is free while there are fewer connections and dials for blocks alone than such
+    /// slots: no candidate takes one.
     pub fn has_free_outbound_slot(&self, kind: OutboundSlot) -> bool {
         match kind {
             OutboundSlot::FullRelay => self.num_free_full_relay_slots() > self.candidates.len(),
@@ -249,13 +257,36 @@ impl PeerManager {
         }
     }
 
-    /// The outbound slots that carry everything and that no connection and no dial holds.
+    /// The outbound slots that carry everything and that no connection and no dial holds:
+    /// one more than `max_outbound` of them while the extra one is allowed
+    /// ([`Self::allow_extra_full_relay`]).
     fn num_free_full_relay_slots(&self) -> usize {
-        // More connections than slots, which a caller that lowers the slots could have,
-        // leave none free.
+        // A local count of slots, far below the largest `usize`. More connections than
+        // slots, which a node has once the extra slot is taken back, leave none free.
         self.config
             .max_outbound
+            .saturating_add(usize::from(self.allows_extra_full_relay))
             .saturating_sub(self.num_full_relay())
+    }
+
+    /// Allows, or takes back, one outbound slot that carries everything beyond
+    /// `max_outbound`, which a node opens while its chain's tip is stale (design §1.1). It is
+    /// filled as the others are, so a candidate that waits takes it before an address of the
+    /// caller's address book does. Taking it back closes no connection: the caller chooses
+    /// the one to close.
+    pub const fn allow_extra_full_relay(&mut self, is_allowed: bool) {
+        self.allows_extra_full_relay = is_allowed;
+    }
+
+    /// Whether the extra outbound slot is allowed ([`Self::allow_extra_full_relay`]).
+    pub const fn allows_extra_full_relay(&self) -> bool {
+        self.allows_extra_full_relay
+    }
+
+    /// Whether `addr` is being dialed or connected as an address the caller's address book
+    /// chose ([`Self::start_book_dial`]).
+    pub fn is_from_book(&self, addr: SocketAddr) -> bool {
+        self.from_book.contains(&addr)
     }
 
     /// Whether `addr` is being dialed or connected for blocks alone.

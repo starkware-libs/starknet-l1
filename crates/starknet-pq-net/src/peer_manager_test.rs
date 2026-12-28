@@ -619,3 +619,79 @@ fn blocks_only_address_named_static_carries_everything_from_its_next_connection(
     assert!(manager.has_free_outbound_slot(OutboundSlot::BlocksOnly));
     assert!(!manager.has_free_outbound_slot(OutboundSlot::FullRelay));
 }
+
+#[test]
+fn extra_slot_takes_one_book_dial_beyond_the_outbound_slots_while_it_is_allowed() {
+    let mut manager = manager(1, 0);
+    assert!(!manager.allows_extra_full_relay());
+    assert!(manager.start_book_dial(addr(1, 1), OutboundSlot::FullRelay));
+    assert!(!manager.has_free_outbound_slot(OutboundSlot::FullRelay));
+
+    manager.allow_extra_full_relay(true);
+    assert!(manager.allows_extra_full_relay());
+    assert!(manager.has_free_outbound_slot(OutboundSlot::FullRelay));
+    assert!(manager.start_book_dial(addr(2, 1), OutboundSlot::FullRelay));
+    assert!(!manager.has_free_outbound_slot(OutboundSlot::FullRelay));
+    assert!(!manager.start_book_dial(addr(3, 1), OutboundSlot::FullRelay));
+}
+
+/// Taking the extra slot back closes nothing, and a node with one connection more than
+/// slots has no free slot until two of them close.
+#[test]
+fn extra_slot_taken_back_leaves_its_connection_and_no_slot_free_until_two_close() {
+    let mut manager = manager(1, 0);
+    manager.allow_extra_full_relay(true);
+    for last in [1, 2] {
+        assert!(manager.start_book_dial(addr(last, 1), OutboundSlot::FullRelay));
+        manager.dial_succeeded(addr(last, 1));
+    }
+
+    manager.allow_extra_full_relay(false);
+    assert_eq!(manager.num_outbound(), 2);
+    assert!(!manager.has_free_outbound_slot(OutboundSlot::FullRelay));
+    manager.disconnected(addr(2, 1), 0);
+    assert!(!manager.has_free_outbound_slot(OutboundSlot::FullRelay));
+    manager.disconnected(addr(1, 1), 0);
+    assert!(manager.has_free_outbound_slot(OutboundSlot::FullRelay));
+}
+
+/// A candidate that waits takes the extra slot before an address of the book does.
+#[test]
+fn extra_slot_goes_to_a_candidate_that_waits_before_an_address_of_the_book() {
+    let mut manager = manager(1, 0);
+    manager.add_static_peer(addr(1, 1));
+    assert_eq!(dial_addrs(&mut manager, 0), vec![addr(1, 1)]);
+    manager.add_static_peer(addr(2, 1));
+    assert_eq!(dial_addrs(&mut manager, 0), vec![]);
+
+    manager.allow_extra_full_relay(true);
+    assert!(!manager.has_free_outbound_slot(OutboundSlot::FullRelay));
+    assert!(!manager.start_book_dial(addr(3, 1), OutboundSlot::FullRelay));
+    assert_eq!(dial_addrs(&mut manager, 0), vec![addr(2, 1)]);
+}
+
+#[test]
+fn extra_slot_is_none_for_blocks_alone() {
+    let mut manager = manager_with_blocks_only(0, 1);
+    assert!(manager.start_book_dial(addr(1, 1), OutboundSlot::BlocksOnly));
+    manager.allow_extra_full_relay(true);
+    assert!(!manager.has_free_outbound_slot(OutboundSlot::BlocksOnly));
+    assert!(manager.has_free_outbound_slot(OutboundSlot::FullRelay));
+}
+
+#[test]
+fn address_is_from_the_book_from_its_dial_to_the_end_of_its_connection() {
+    let mut manager = manager(2, 0);
+    assert!(!manager.is_from_book(addr(1, 1)));
+    assert!(manager.start_book_dial(addr(1, 1), OutboundSlot::FullRelay));
+    assert!(manager.is_from_book(addr(1, 1)));
+    manager.dial_succeeded(addr(1, 1));
+    assert!(manager.is_from_book(addr(1, 1)));
+    manager.disconnected(addr(1, 1), 0);
+    assert!(!manager.is_from_book(addr(1, 1)));
+
+    // A candidate the node dials is none of the book's.
+    manager.add_candidate(addr(2, 1));
+    assert_eq!(dial_addrs(&mut manager, 0), vec![addr(2, 1)]);
+    assert!(!manager.is_from_book(addr(2, 1)));
+}

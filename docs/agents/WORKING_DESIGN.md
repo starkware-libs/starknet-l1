@@ -637,6 +637,23 @@ Contents:
   end. A feeler that fails is a failed attempt. A node with a free outbound slot opens none: it fills the
   slot from the book, which tests an address as well. Unlike Bitcoin Core, a node does not wait a random time
   of up to a second before it dials a feeler.
+- **A stale tip.** A node whose outbound peers all withhold blocks sees nothing of it but a tip that does not
+  change. As in Bitcoin Core, a service checks its node's tip every 10 minutes: the tip is stale if it has been
+  the same block for more than 3 block intervals and no sync with a peer is under way. While it is, the node has
+  one outbound slot that carries everything beyond its 8, filled as the others are: a given peer that waits
+  takes it before an address of the book does. A check that finds the tip not stale takes the slot back. Every
+  45 seconds, a node with more outbound peers that carry everything than its 8 (counting those whose `Handshake`
+  it took) closes one: of those to addresses its book chose, the one that least recently sent a block the node
+  connected, one that sent none before any that did, and of equals the one connected last. So the extra
+  connection is the one closed unless it brought a block the others did not. A connection less than 30 seconds
+  old, or one a sync is under way on (of headers, of blocks, or of an interval from proofs, 8.5), is kept and
+  looked at again 45 seconds later. Once a connection is closed
+  the slot is taken back until the next check finds the tip stale, so a stale tip costs the network one
+  connection per check. No connection to a given peer is closed for it, so a node given more peers than it has
+  slots keeps the one that took the extra slot. Where Bitcoin Core compares the times peers last announced a
+  block it did not have, a node compares the times they last sent a block it connected. Not built: Bitcoin
+  Core's extra connection for blocks alone every 5 minutes, and its closing of an outbound peer whose chain
+  stays behind the node's.
 - **Reference for the connection manager:** reth's peer manager (`reth-network`, `PeersConfig`: slot refill,
   backoff, bans, persisted peers, reputation). MIT/Apache, but tied to reth types, so we copy the design
   rather than depend on it.

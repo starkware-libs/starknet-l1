@@ -1,7 +1,8 @@
+use starknet_pq_authorization_proof::{ProofBytes, ProofOutput, TaggedAuthorizationEntry};
 use starknet_pq_discovery::GoodOutcome;
 use starknet_pq_ledger_core::{Amount, GasAmount, PublicKey, RoleLists, SignatureScheme};
 use starknet_pq_p2p::merkle::tx_list_root;
-use starknet_pq_p2p::message::{BlockTxHashes, BlockTxHashesReply, TxsReply};
+use starknet_pq_p2p::message::{BlockTxHashes, BlockTxHashesReply, Handshake, TxsReply};
 use starknet_pq_p2p::peer_score::INVALID_DATA_POINTS;
 use starknet_pq_p2p::release_outcome::release_commitment;
 use starknet_pq_p2p::rules::FixedTargetRules;
@@ -9,8 +10,10 @@ use starknet_pq_p2p::storage::{
     Arrival, BlockStatus, MemoryStorage, PruneFloors, PruneLeftover, WriteOp,
 };
 use starknet_pq_p2p::transfer_status::{DelayedState, TransferStatusEntry};
+use starknet_pq_p2p::units::ProtocolVersion;
 use starknet_pq_p2p::upgrades::Upgrade;
 use starknet_pq_pow::compact_target::CompactTarget;
+use starknet_pq_pow::work::Work;
 use tokio::io::AsyncWriteExt;
 
 use super::*;
@@ -1288,4 +1291,371 @@ async fn inbound_peer_is_as_old_as_when_its_connection_was_accepted() {
         .map(|connected| connected.connected_at)
         .collect();
     assert_eq!(connected_ats, [accepted_at]);
+}
+
+/// A service with one outbound slot that carries everything and none for blocks alone,
+/// whose first check of its tip is due. Its tip is fresh now and stale [`long_after`].
+async fn service_with_a_stale_tip() -> (Service<MemoryStorage, FixedTargetRules>, NodeHandle) {
+    service_with(MemoryStorage::new(), |config| {
+        config.peer_manager.max_outbound = 1;
+        config.peer_manager.max_blocks_only = 0;
+        config.extra_outbound_min_age = Duration::ZERO;
+        config.stale_tip_check_interval = Duration::ZERO;
+    })
+    .await
+}
+
+/// A time by which the tip a service started on is stale: an hour from now, against 3
+/// block intervals of 10 seconds.
+fn long_after() -> Instant {
+    Instant::now() + Duration::from_secs(3_600)
+}
+
+/// Makes `addr` an outbound peer of `service` that its book chose and whose handshake it
+/// took, numbered `peer`, with no tasks.
+fn connect_book_peer(
+    service: &mut Service<MemoryStorage, FixedTargetRules>,
+    peer: PeerId,
+    addr: SocketAddr,
+) {
+    assert!(
+        service
+            .manager
+            .start_book_dial(addr, OutboundSlot::FullRelay)
+    );
+    service.manager.dial_succeeded(addr);
+    let (send_queue, _receiver) = mpsc::channel(1);
+    let mut connected = connected_peer(addr, send_queue);
+    connected.direction = Direction::Outbound;
+    connected.is_marked_good = true;
+    service.peers.insert(peer, connected);
+}
+
+/// Makes `addr` an outbound peer of `service` as [`connect_book_peer`] does, one the node
+/// itself knows, whose handshake claims more work than the node has: the node starts a
+/// sync on it.
+fn connect_book_peer_with_more_work(
+    service: &mut Service<MemoryStorage, FixedTargetRules>,
+    peer: PeerId,
+    addr: SocketAddr,
+) {
+    connect_book_peer(service, peer, addr);
+    let now = now_secs();
+    service
+        .node
+        .peer_connected(peer, addr, Direction::Outbound, ConnectionNonce(7), now);
+    let handshake = Handshake {
+        version: ProtocolVersion::V1,
+        chain_id: test_config::NETWORK,
+        relay_txs: true,
+        head: BlockHash::from([9; 32]),
+        work: Work::from_be_bytes([0xff; 32]),
+        nonce: ConnectionNonce(8),
+        observed_address: PeerAddress::new(SocketAddr::from(([127, 0, 0, 9], 9))),
+    };
+    service
+        .node
+        .handle_message(peer, Message::Handshake(handshake), now);
+}
+
+/// The numbers of the peers of `service`, ascending.
+fn peer_numbers(service: &Service<MemoryStorage, FixedTargetRules>) -> Vec<PeerId> {
+    let mut peers: Vec<PeerId> = service.peers.keys().copied().collect();
+    peers.sort_unstable();
+    peers
+}
+
+#[tokio::test]
+async fn a_stale_tip_has_one_more_address_of_the_book_dialed_than_the_outbound_slots() {
+    let (held, extra, beyond) = (
+        SocketAddr::from(([127, 0, 0, 1], 1)),
+        SocketAddr::from(([127, 0, 0, 2], 1)),
+        SocketAddr::from(([127, 0, 0, 3], 1)),
+    );
+    let (mut service, _handle) = service_with_a_stale_tip().await;
+    connect_book_peer(&mut service, PeerId(1), held);
+    report_to_book(&mut service, extra);
+    service.refill_dials();
+    assert_eq!(
+        service.manager.outbound_and_dialing().collect::<Vec<_>>(),
+        [held]
+    );
+
+    service.watch_for_stale_tip(long_after());
+    assert!(service.manager.allows_extra_full_relay());
+    service.refill_dials();
+    assert_eq!(
+        service.manager.outbound_and_dialing().collect::<Vec<_>>(),
+        [held, extra]
+    );
+
+    // One more, and no more.
+    report_to_book(&mut service, beyond);
+    service.refill_dials();
+    assert_eq!(
+        service.manager.outbound_and_dialing().collect::<Vec<_>>(),
+        [held, extra]
+    );
+}
+
+/// A tip younger than the time allowed is not stale: the same service as that of a stale
+/// tip, checked now.
+#[tokio::test]
+async fn a_tip_that_is_not_stale_allows_no_more_dials_and_takes_the_extra_slot_back() {
+    let (mut service, _handle) = service_with_a_stale_tip().await;
+    service.manager.allow_extra_full_relay(true);
+
+    service.watch_for_stale_tip(Instant::now());
+    assert!(!service.manager.allows_extra_full_relay());
+}
+
+/// A tip that would be found stale is not checked before the check is due.
+#[tokio::test]
+async fn no_check_of_the_tip_before_it_is_due() {
+    let (mut service, _handle) = service_with(MemoryStorage::new(), |config| {
+        config.stale_tip_check_interval = Duration::from_secs(2 * 3_600);
+    })
+    .await;
+
+    service.watch_for_stale_tip(long_after());
+    assert!(!service.manager.allows_extra_full_relay());
+}
+
+/// With one outbound connection too many and no block brought by any, the one made last is
+/// closed, and the extra slot is taken back.
+#[tokio::test]
+async fn the_outbound_connection_made_last_is_closed_when_there_is_one_too_many() {
+    let (mut service, _handle) = service_with_a_stale_tip().await;
+    service.manager.allow_extra_full_relay(true);
+    connect_book_peer(
+        &mut service,
+        PeerId(1),
+        SocketAddr::from(([127, 0, 0, 1], 1)),
+    );
+    connect_book_peer(
+        &mut service,
+        PeerId(2),
+        SocketAddr::from(([127, 0, 0, 2], 1)),
+    );
+
+    service.close_extra_outbound();
+    assert_eq!(peer_numbers(&service), [PeerId(1)]);
+    assert!(!service.manager.allows_extra_full_relay());
+    assert_eq!(service.manager.num_outbound(), 1);
+}
+
+#[tokio::test]
+async fn the_outbound_connection_that_brought_a_block_is_kept_over_an_older_one() {
+    let (mut service, _handle) = service_with_a_stale_tip().await;
+    service.manager.allow_extra_full_relay(true);
+    connect_book_peer(
+        &mut service,
+        PeerId(1),
+        SocketAddr::from(([127, 0, 0, 1], 1)),
+    );
+    connect_book_peer(
+        &mut service,
+        PeerId(2),
+        SocketAddr::from(([127, 0, 0, 2], 1)),
+    );
+    service.peers.get_mut(&PeerId(2)).unwrap().last_novel_block = Some(Instant::now());
+
+    service.close_extra_outbound();
+    assert_eq!(peer_numbers(&service), [PeerId(2)]);
+    assert!(!service.manager.allows_extra_full_relay());
+}
+
+#[tokio::test]
+async fn no_outbound_connection_is_closed_while_there_are_no_more_than_the_slots() {
+    let (mut service, _handle) = service_with_a_stale_tip().await;
+    service.manager.allow_extra_full_relay(true);
+    connect_book_peer(
+        &mut service,
+        PeerId(1),
+        SocketAddr::from(([127, 0, 0, 1], 1)),
+    );
+
+    service.close_extra_outbound();
+    assert_eq!(peer_numbers(&service), [PeerId(1)]);
+    assert!(service.manager.allows_extra_full_relay());
+}
+
+/// A connection younger than `extra_outbound_min_age` is kept, with the extra slot still
+/// allowed, so that it is looked at again.
+#[tokio::test]
+async fn a_young_outbound_connection_that_is_one_too_many_is_kept_for_now() {
+    let (mut service, _handle) = service_with_a_stale_tip().await;
+    service.config.extra_outbound_min_age = Duration::from_secs(3_600);
+    service.manager.allow_extra_full_relay(true);
+    connect_book_peer(
+        &mut service,
+        PeerId(1),
+        SocketAddr::from(([127, 0, 0, 1], 1)),
+    );
+    connect_book_peer(
+        &mut service,
+        PeerId(2),
+        SocketAddr::from(([127, 0, 0, 2], 1)),
+    );
+
+    service.close_extra_outbound();
+    assert_eq!(peer_numbers(&service), [PeerId(1), PeerId(2)]);
+    assert!(service.manager.allows_extra_full_relay());
+}
+
+/// A peer the caller named is not closed, though it was made last and brought no block: the
+/// one of the book is.
+#[tokio::test]
+async fn no_connection_to_a_peer_the_caller_named_is_closed_as_one_too_many() {
+    let named = SocketAddr::from(([127, 0, 0, 2], 1));
+    let (mut service, _handle) = service_with_a_stale_tip().await;
+    service.manager.allow_extra_full_relay(true);
+    connect_book_peer(
+        &mut service,
+        PeerId(1),
+        SocketAddr::from(([127, 0, 0, 1], 1)),
+    );
+    service.peers.get_mut(&PeerId(1)).unwrap().last_novel_block = Some(Instant::now());
+    connect_book_peer(&mut service, PeerId(2), named);
+    service.manager.add_static_peer(named);
+
+    service.close_extra_outbound();
+    assert_eq!(peer_numbers(&service), [PeerId(2)]);
+}
+
+/// A connection for blocks alone and one whose handshake is not taken are not counted
+/// among those that carry everything, so with one of each beside one full peer nothing
+/// is closed.
+#[tokio::test]
+async fn connections_for_blocks_alone_and_without_a_handshake_do_not_count_as_too_many() {
+    let (blocks_only, no_handshake) = (
+        SocketAddr::from(([127, 0, 0, 2], 1)),
+        SocketAddr::from(([127, 0, 0, 3], 1)),
+    );
+    let (mut service, _handle) = service_with(MemoryStorage::new(), |config| {
+        config.peer_manager.max_outbound = 1;
+        config.peer_manager.max_blocks_only = 1;
+        config.extra_outbound_min_age = Duration::ZERO;
+    })
+    .await;
+    service.manager.allow_extra_full_relay(true);
+    connect_book_peer(
+        &mut service,
+        PeerId(1),
+        SocketAddr::from(([127, 0, 0, 1], 1)),
+    );
+    assert!(
+        service
+            .manager
+            .start_book_dial(blocks_only, OutboundSlot::BlocksOnly)
+    );
+    service.manager.dial_succeeded(blocks_only);
+    let (send_queue, _receiver) = mpsc::channel(1);
+    let mut connected = connected_peer(blocks_only, send_queue);
+    connected.direction = Direction::Outbound;
+    connected.is_marked_good = true;
+    service.peers.insert(PeerId(2), connected);
+    connect_book_peer(&mut service, PeerId(3), no_handshake);
+    service.peers.get_mut(&PeerId(3)).unwrap().is_marked_good = false;
+
+    service.close_extra_outbound();
+    assert_eq!(peer_numbers(&service), [PeerId(1), PeerId(2), PeerId(3)]);
+}
+
+/// A connection a sync is under way on is kept, with the extra slot still allowed: the
+/// peer made last, which would be the one closed, claims more work than the node has, so
+/// the node asked it for headers.
+#[tokio::test]
+async fn an_outbound_connection_that_is_one_too_many_is_kept_while_a_sync_is_under_way_on_it() {
+    let syncing = SocketAddr::from(([127, 0, 0, 2], 1));
+    let (mut service, _handle) = service_with_a_stale_tip().await;
+    service.manager.allow_extra_full_relay(true);
+    connect_book_peer(
+        &mut service,
+        PeerId(1),
+        SocketAddr::from(([127, 0, 0, 1], 1)),
+    );
+    connect_book_peer_with_more_work(&mut service, PeerId(2), syncing);
+    assert!(service.node.peer(PeerId(2)).unwrap().is_syncing());
+
+    service.close_extra_outbound();
+    assert_eq!(peer_numbers(&service), [PeerId(1), PeerId(2)]);
+    assert!(service.manager.allows_extra_full_relay());
+}
+
+/// The look for a connection to close comes every `extra_outbound_check_interval`: none
+/// before its time, and one at it.
+#[tokio::test]
+async fn the_connection_that_is_one_too_many_is_closed_only_when_the_look_for_it_is_due() {
+    let (mut service, _handle) = service_with_a_stale_tip().await;
+    service.manager.allow_extra_full_relay(true);
+    connect_book_peer(
+        &mut service,
+        PeerId(1),
+        SocketAddr::from(([127, 0, 0, 1], 1)),
+    );
+    connect_book_peer(
+        &mut service,
+        PeerId(2),
+        SocketAddr::from(([127, 0, 0, 2], 1)),
+    );
+    let now = Instant::now();
+    service.next_extra_outbound_check_at = now + Duration::from_secs(3_600);
+
+    service.watch_for_stale_tip(now);
+    assert_eq!(peer_numbers(&service), [PeerId(1), PeerId(2)]);
+
+    service.next_extra_outbound_check_at = now;
+    service.watch_for_stale_tip(now);
+    assert_eq!(peer_numbers(&service), [PeerId(1)]);
+    assert!(service.next_extra_outbound_check_at > now);
+}
+
+/// A verifier of format 9 that accepts no proof: a node that has one asks a peer with more
+/// work for its proven ranges, which starts the sync of an interval.
+struct RefusingVerifier;
+
+impl ProofVerifier for RefusingVerifier {
+    fn format(&self) -> u8 {
+        9
+    }
+
+    fn range_digest(&self, _entries: &[TaggedAuthorizationEntry]) -> Option<ProofOutput> {
+        None
+    }
+
+    fn proves_scheme(&self, _scheme: SignatureScheme) -> bool {
+        false
+    }
+
+    fn fold_output(&self, chain_output: &ProofOutput, _range_digest: &ProofOutput) -> ProofOutput {
+        *chain_output
+    }
+
+    fn verifies(&self, _proof: &ProofBytes, _output: &ProofOutput) -> bool {
+        false
+    }
+}
+
+/// The sync of an interval from proofs is no sync of headers or blocks: the peer it is
+/// with shows none of its own. Its connection is kept all the same, with the extra slot
+/// still allowed.
+#[tokio::test]
+async fn an_outbound_connection_that_is_one_too_many_is_kept_while_an_interval_syncs_on_it() {
+    let syncing = SocketAddr::from(([127, 0, 0, 2], 1));
+    let (mut service, _handle) = service_with_a_stale_tip().await;
+    service.node.set_proof_verifier(Box::new(RefusingVerifier));
+    service.manager.allow_extra_full_relay(true);
+    connect_book_peer(
+        &mut service,
+        PeerId(1),
+        SocketAddr::from(([127, 0, 0, 1], 1)),
+    );
+    connect_book_peer_with_more_work(&mut service, PeerId(2), syncing);
+    assert!(!service.node.peer(PeerId(2)).unwrap().is_syncing());
+    assert!(service.node.is_syncing_with(PeerId(2)));
+
+    service.close_extra_outbound();
+    assert_eq!(peer_numbers(&service), [PeerId(1), PeerId(2)]);
+    assert!(service.manager.allows_extra_full_relay());
 }

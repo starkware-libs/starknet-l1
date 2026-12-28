@@ -187,8 +187,12 @@ fn a_new_node_syncs_a_proven_interval_without_a_signature_and_ends_in_the_same_s
         vec![Message::GetProvenRanges(hashes[0])]
     );
     assert!(!syncer.is_synced());
+    // The sync of an interval is with the peer asked, and with no other.
+    assert!(syncer.is_syncing_with(LISTER));
+    assert!(!syncer.is_syncing_with(SYNCER));
     let exchange = exchange(&mut syncer, &mut lister, first);
     assert_eq!(exchange.disconnected, vec![]);
+    assert!(!syncer.is_syncing_with(LISTER));
 
     // The listing, the headers up to its end (in as many pages as they take), the
     // transaction hashes and the bodies. No transaction was asked for whole, and with the

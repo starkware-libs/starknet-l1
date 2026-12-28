@@ -6,6 +6,8 @@
 //!   takes from it and forwards to it, and when it announces its own address to it.
 //! - `inbound_eviction`, private to the crate: which inbound connection a node closes to
 //!   take a new one when its inbound slots are full.
+//! - `stale_tip_watch`, private to the crate: when the tip of a node's chain is stale, and
+//!   which outbound connection a node with one too many closes.
 //! - [`framing`]: length-prefixed frames and the preamble that opens every connection.
 //! - [`transport`]: the one TCP connection per peer (design §1.4), dialing, and reading the
 //!   preamble of an accepted connection.
@@ -38,6 +40,7 @@ pub mod peer_manager;
 pub mod private_file;
 pub mod proof_check_stats;
 pub mod service;
+mod stale_tip_watch;
 pub mod transport;
 pub mod unix_clock;
 pub mod verification_stats;

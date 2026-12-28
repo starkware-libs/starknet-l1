@@ -57,6 +57,7 @@ use crate::inbound_eviction::{EvictionCandidate, select_to_evict};
 use crate::message_stats::{MessageKindStats, MessageStats, NUM_MESSAGE_KINDS};
 use crate::peer_manager::{OutboundSlot, PeerManager, PeerManagerConfig};
 use crate::proof_check_stats::{ProofCheckCounts, ProofCheckStats};
+use crate::stale_tip_watch::{ExtraOutboundCandidate, StaleTipWatch, least_useful_outbound};
 use crate::transport::{PeerLink, accept_peer, accept_stream, dial};
 use crate::unix_clock::now_secs;
 use crate::verification_stats::{
@@ -119,6 +120,17 @@ pub struct ServiceConfig {
     /// connected to for blocks alone when it stops, which it dials first when it starts
     /// again. `None`: the node keeps none.
     pub anchors_file: Option<PathBuf>,
+    /// The time between two checks of whether the tip of the node's chain is stale
+    /// (design §1.1).
+    pub stale_tip_check_interval: Duration,
+    /// How many of the node's block intervals the tip stays the same for before it is stale.
+    pub stale_tip_block_intervals: u32,
+    /// The time between two looks for an outbound connection to close, which a node closes
+    /// when it has more that carry everything than `peer_manager.max_outbound`.
+    pub extra_outbound_check_interval: Duration,
+    /// How long an outbound connection is open before it can be the one closed as one too
+    /// many.
+    pub extra_outbound_min_age: Duration,
 }
 
 impl ServiceConfig {
@@ -143,6 +155,12 @@ impl ServiceConfig {
             // Bitcoin Core's.
             address_book_save_interval: Duration::from_secs(15 * 60),
             anchors_file: None,
+            // Bitcoin Core's: a check every 10 minutes for a tip 3 block intervals old, and
+            // every 45 seconds a look for the connection to close, which is 30 seconds old.
+            stale_tip_check_interval: Duration::from_secs(10 * 60),
+            stale_tip_block_intervals: 3,
+            extra_outbound_check_interval: Duration::from_secs(45),
+            extra_outbound_min_age: Duration::from_secs(30),
         }
     }
 }
@@ -1045,6 +1063,17 @@ where
     );
     // A local timer: a time that cannot be represented is now.
     let next_feeler_at = started.checked_add(first_feeler_delay).unwrap_or(started);
+    // Local timers: a time that cannot be represented is now.
+    let stale_tip_watch = StaleTipWatch::new(
+        node.head().hash,
+        started,
+        started
+            .checked_add(config.stale_tip_check_interval)
+            .unwrap_or(started),
+    );
+    let next_extra_outbound_check_at = started
+        .checked_add(config.extra_outbound_check_interval)
+        .unwrap_or(started);
     let service = Service {
         node,
         config,
@@ -1071,6 +1100,8 @@ where
         book_save: None,
         anchors,
         awaited_inbound: HashMap::new(),
+        stale_tip_watch,
+        next_extra_outbound_check_at,
     };
     let handle = NodeHandle {
         admission_rules,
@@ -1128,6 +1159,10 @@ struct Service<S, R> {
     /// The inbound connections whose preamble is awaited, which hold an inbound slot and
     /// may be closed for a new connection like those of peers.
     awaited_inbound: HashMap<SocketAddr, AwaitedInbound>,
+    /// The tip of the node's chain, and when it is next checked for being stale.
+    stale_tip_watch: StaleTipWatch,
+    /// When the service next looks for an outbound connection to close as one too many.
+    next_extra_outbound_check_at: Instant,
 }
 
 impl<S, R> Service<S, R>
@@ -1182,6 +1217,7 @@ where
                 _ = ticker.tick() => {
                     let now = now_secs();
                     self.node.tick(now);
+                    self.watch_for_stale_tip(Instant::now());
                     self.refill_dials();
                     self.ping_peers();
                     self.announce_own_address();
@@ -1550,8 +1586,10 @@ where
     /// Dials one address the address book chooses, if an outbound slot is free that no peer
     /// the node was given holds or waits for (design §1.1): at most one each time the dials
     /// are refilled, into a slot that carries everything if one is free, and else into one
-    /// for blocks alone. While the node has anchors left (design §1.5), it dials one of them
-    /// into a free slot for blocks alone instead. As in Bitcoin Core, no address is dialed
+    /// for blocks alone. While the tip of the node's chain is stale, one more slot that
+    /// carries everything is free ([`Self::watch_for_stale_tip`]). While the node has
+    /// anchors left (design §1.5), it dials one of them into a free slot for blocks alone
+    /// instead. As in Bitcoin Core, no address is dialed
     /// in the network group of a peer the node dialed or is dialing, so that one network
     /// cannot hold every outbound slot, none of the book that a connection was tried to in
     /// the last 10 minutes, and none of a peer the node is connected to or dialing.
@@ -1610,6 +1648,94 @@ where
                 return;
             }
         }
+    }
+
+    /// Allows one outbound connection that carries everything beyond `max_outbound` while the
+    /// tip of the node's chain is stale (design §1.1), which [`Self::dial_from_book`] then
+    /// makes, and has the one too many closed ([`Self::close_extra_outbound`]). As in Bitcoin
+    /// Core, the tip is checked every `stale_tip_check_interval` and is stale when it has
+    /// been the same for more than `stale_tip_block_intervals` block intervals with no sync
+    /// under way: peers that all withhold blocks show nothing else. A tip that is found not
+    /// stale takes the extra slot back. `now` is the time of the call.
+    fn watch_for_stale_tip(&mut self, now: Instant) {
+        self.stale_tip_watch.observe(self.node.head().hash, now);
+        if now >= self.next_extra_outbound_check_at {
+            // A local timer: a time that cannot be represented is now.
+            self.next_extra_outbound_check_at = now
+                .checked_add(self.config.extra_outbound_check_interval)
+                .unwrap_or(now);
+            self.close_extra_outbound();
+        }
+        // A local timer: a product that cannot be represented is the longest time.
+        let stale_after = Duration::from_secs(
+            self.node
+                .config()
+                .block_interval_secs
+                .saturating_mul(u64::from(self.config.stale_tip_block_intervals)),
+        );
+        let Some(is_stale) = self.stale_tip_watch.check_when_due(
+            now,
+            stale_after,
+            self.config.stale_tip_check_interval,
+            self.node.is_synced(),
+        ) else {
+            return;
+        };
+        if is_stale && !self.manager.allows_extra_full_relay() {
+            info!(target: "net::service", ?stale_after, "the chain's tip is stale: one more outbound connection is allowed");
+        }
+        self.manager.allow_extra_full_relay(is_stale);
+    }
+
+    /// Closes one outbound connection if the node has more that carry everything, to peers
+    /// whose handshake it took, than `max_outbound` (design §1.1): of those to addresses its
+    /// book chose, the one that least recently sent a block the node connected, and of
+    /// equals the one made last, so the extra connection itself unless it brought a block
+    /// or is to a peer the caller named, which took the extra slot before the book could.
+    /// As in Bitcoin Core, a connection younger than `extra_outbound_min_age`, or one a sync
+    /// is under way on (of headers, of blocks, or of an interval from proofs), is kept, and
+    /// looked at again next time. Once a connection is closed
+    /// the extra slot is taken back until the tip is next found stale, which bounds the
+    /// connections a node makes for it. No connection to a peer the caller named is closed.
+    fn close_extra_outbound(&mut self) {
+        let full_relay: Vec<(PeerId, &ConnectedPeer)> = self
+            .peers
+            .iter()
+            .filter(|(_, connected)| {
+                connected.direction == Direction::Outbound
+                    && connected.is_marked_good
+                    && !connected.is_feeler
+                    && !self.manager.is_blocks_only(connected.addr)
+            })
+            .map(|(peer, connected)| (*peer, connected))
+            .collect();
+        if full_relay.len() <= self.config.peer_manager.max_outbound {
+            return;
+        }
+        let candidates: Vec<ExtraOutboundCandidate> = full_relay
+            .into_iter()
+            .filter(|(_, connected)| {
+                self.manager.is_from_book(connected.addr)
+                    && !self.manager.is_static_peer(connected.addr)
+            })
+            .map(|(peer, connected)| ExtraOutboundCandidate {
+                peer,
+                last_novel_block: connected.last_novel_block,
+            })
+            .collect();
+        let Some(peer) = least_useful_outbound(&candidates) else {
+            return;
+        };
+        let is_young = self.peers.get(&peer).is_some_and(|connected| {
+            connected.connected_at.elapsed() < self.config.extra_outbound_min_age
+        });
+        if is_young || self.node.is_syncing_with(peer) {
+            debug!(target: "net::service", %peer, "keeping the outbound connection that is one too many: it is new, or a sync is under way on it");
+            return;
+        }
+        info!(target: "net::service", %peer, "closing the outbound connection that least recently brought a block: one too many");
+        self.peer_gone(peer);
+        self.manager.allow_extra_full_relay(false);
     }
 
     /// Dials `address` into a free outbound slot of kind `slot` and returns whether it did.

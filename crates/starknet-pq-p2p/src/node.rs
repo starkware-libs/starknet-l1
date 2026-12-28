@@ -1084,6 +1084,15 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.interval_sync.is_none() && self.peers.values().all(|peer| !peer.is_syncing())
     }
 
+    /// Whether a sync with `peer` is under way: a header sync or a block-by-block download
+    /// from it, or the sync of an interval from proofs (design §8.5), which is with one peer.
+    pub fn is_syncing_with(&self, peer: PeerId) -> bool {
+        self.interval_sync
+            .as_ref()
+            .is_some_and(|sync| sync.peer == peer)
+            || self.peers.get(&peer).is_some_and(Peer::is_syncing)
+    }
+
     /// Takes the actions emitted since the last call, in order.
     pub fn drain_actions(&mut self) -> Vec<Action> {
         self.last_control_send.clear();
