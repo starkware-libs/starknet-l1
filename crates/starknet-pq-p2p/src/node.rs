@@ -1022,8 +1022,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.peers.get(&peer)
     }
 
+    /// The connected peers. A feeler connection, which only tests an address, is none.
     pub fn num_peers(&self) -> usize {
-        self.peers.len()
+        self.peers.values().filter(|peer| !peer.is_feeler).count()
     }
 
     /// Whether a connected peer has requested transaction relay in its handshake.
@@ -1041,9 +1042,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .count();
         PeerCounts {
             num_inbound,
+            // A feeler is a connection the node dialed, so none is inbound.
             num_outbound: self
-                .peers
-                .len()
+                .num_peers()
                 .checked_sub(num_inbound)
                 .expect("the inbound peers are among the peers counted"),
         }
@@ -1097,6 +1098,38 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         connection_nonce: ConnectionNonce,
         now: u64,
     ) {
+        self.connect_peer(peer, address, direction, false, connection_nonce, now);
+    }
+
+    /// [`Self::peer_connected`] for a feeler connection (design §1.1): one the caller dialed
+    /// only to test `address`, and closes once the peer's `Handshake` is taken. The node
+    /// starts no sync with the peer and announces it no transaction.
+    pub fn feeler_connected(
+        &mut self,
+        peer: PeerId,
+        address: SocketAddr,
+        connection_nonce: ConnectionNonce,
+        now: u64,
+    ) {
+        self.connect_peer(
+            peer,
+            address,
+            Direction::Outbound,
+            true,
+            connection_nonce,
+            now,
+        );
+    }
+
+    fn connect_peer(
+        &mut self,
+        peer: PeerId,
+        address: SocketAddr,
+        direction: Direction,
+        is_feeler: bool,
+        connection_nonce: ConnectionNonce,
+        now: u64,
+    ) {
         let ip = address.ip();
         if self.is_banned(ip, now) {
             self.actions.push(Action::Disconnect {
@@ -1105,17 +1138,16 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             });
             return;
         }
-        self.peers.insert(
-            peer,
-            Peer::new(
-                ip,
-                direction,
-                now,
-                connection_nonce,
-                self.config.handshake_deadline(now),
-                self.config.known_inventory_size,
-            ),
+        let mut state = Peer::new(
+            ip,
+            direction,
+            now,
+            connection_nonce,
+            self.config.handshake_deadline(now),
+            self.config.known_inventory_size,
         );
+        state.is_feeler = is_feeler;
+        self.peers.insert(peer, state);
         let head = self.chain.head();
         self.send(
             peer,
@@ -1363,6 +1395,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         state.version = Some(handshake.version);
         state.claimed_head = Some(handshake.head);
         state.claimed_work = handshake.work;
+        // The handshake is all a feeler connection is for: the caller closes it now.
+        if state.is_feeler {
+            return;
+        }
         self.warn_if_outdated();
         if handshake.work > self.chain.head().total_work {
             self.start_sync_with(peer, now);

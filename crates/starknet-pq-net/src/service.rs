@@ -102,6 +102,9 @@ pub struct ServiceConfig {
     /// A mean near that of the waits between two announcements of the node's own address to
     /// one peer, which are drawn as those of `address_forward_interval`.
     pub self_announcement_interval: Duration,
+    /// A mean near that of the waits between two feeler connections, which are drawn as those
+    /// of `address_forward_interval`.
+    pub feeler_interval: Duration,
 }
 
 impl ServiceConfig {
@@ -118,9 +121,10 @@ impl ServiceConfig {
             ping_interval: Duration::from_secs(2 * 60),
             ping_timeout: Duration::from_secs(20 * 60),
             address_policy: AddressPolicy::Internet,
-            // Bitcoin Core's: 30 seconds, and a day.
+            // Bitcoin Core's: 30 seconds, a day, and two minutes.
             address_forward_interval: Duration::from_secs(30),
             self_announcement_interval: Duration::from_secs(24 * 60 * 60),
+            feeler_interval: Duration::from_secs(2 * 60),
         }
     }
 }
@@ -884,6 +888,9 @@ enum LinkEvent {
 struct ConnectedPeer {
     addr: SocketAddr,
     direction: Direction,
+    /// Whether the connection is the node's feeler, which it closes once the peer's handshake
+    /// is taken (design §1.1).
+    is_feeler: bool,
     /// Whether the address book was told that the connection to the peer worked, which it is
     /// when the node takes the handshake of a peer it dialed.
     is_marked_good: bool,
@@ -963,6 +970,13 @@ where
     let mut book_key_bytes = Zeroizing::new([0; BookKey::BYTES]);
     getrandom::fill(book_key_bytes.as_mut_slice()).map_err(io::Error::other)?;
     let address_book = AddressBook::new(BookKey::new(*book_key_bytes), config.address_policy);
+    let started = Instant::now();
+    let first_feeler_delay = forward_delay(
+        config.feeler_interval,
+        getrandom::u64().map_err(io::Error::other)?,
+    );
+    // A local timer: a time that cannot be represented is now.
+    let next_feeler_at = started.checked_add(first_feeler_delay).unwrap_or(started);
     let service = Service {
         node,
         config,
@@ -984,6 +998,7 @@ where
         listing_replies: HashMap::new(),
         address_book,
         listen_address: local_addr.map(PeerAddress::new),
+        next_feeler_at,
     };
     let handle = NodeHandle {
         admission_rules,
@@ -1029,6 +1044,8 @@ struct Service<S, R> {
     address_book: AddressBook,
     /// The address the service listens at, or `None` if it takes no connections.
     listen_address: Option<PeerAddress>,
+    /// When the next feeler connection is due.
+    next_feeler_at: Instant,
 }
 
 impl<S, R> Service<S, R>
@@ -1128,6 +1145,15 @@ where
                     .mark_good(PeerAddress::new(connected.addr), now_secs());
                 debug!(target: "net::service", %peer, ?outcome, "a dialed peer answered");
             }
+        }
+        // The feeler's address answered, which is all a feeler connection is for.
+        if self
+            .peers
+            .get(&peer)
+            .is_some_and(|connected| connected.is_feeler && connected.is_marked_good)
+        {
+            debug!(target: "net::service", %peer, "the feeler's address answered: closing the connection");
+            self.peer_gone(peer);
         }
         let elapsed = started.elapsed();
         self.message_stats.record_handling(kind, elapsed);
@@ -1359,21 +1385,23 @@ where
         for (addr, failures) in dials {
             self.spawn_dial(addr, failures);
         }
+        // The book first settles the addresses that wait for a slot of its tried table.
+        self.record_connected_occupants(now);
+        self.address_book.resolve_collisions(now);
         self.dial_from_book(now);
+        self.dial_feeler(now);
     }
 
     /// Dials one address the address book chooses, if an outbound slot is free that no peer
     /// the node was given holds or waits for (design §1.1): at most one each time the dials
-    /// are refilled. The book first settles the addresses that wait for a slot of its tried
-    /// table. As in Bitcoin Core, no address is dialed in the network group of a peer the
-    /// node dialed or is dialing, so that one network cannot hold every outbound slot, none
-    /// that a connection was tried to in the last 10 minutes, and none of a peer the node
-    /// is connected to or dialing.
+    /// are refilled. As in Bitcoin Core, no address is dialed in the network group of a peer
+    /// the node dialed or is dialing, so that one network cannot hold every outbound slot,
+    /// none that a connection was tried to in the last 10 minutes, and none of a peer the
+    /// node is connected to or dialing.
     fn dial_from_book(&mut self, now: u64) {
         if !self.manager.has_free_outbound_slot() {
             return;
         }
-        self.address_book.resolve_collisions(now);
         let policy = self.config.address_policy;
         let outbound_groups: Vec<NetGroup> = self
             .manager
@@ -1381,21 +1409,13 @@ where
             .map(|addr| policy.group(PeerAddress::new(addr)))
             .collect();
         for _ in 0..MAX_BOOK_SELECTIONS_PER_TICK {
-            // A selection is used only if every number of it came from the system: a zero
-            // stands for one that did not, and the address chosen with it is not dialed.
-            let mut random_error = None;
-            let selected = self
-                .address_book
-                .select(SelectFrom::EitherTable, now, &mut || {
-                    getrandom::u64().unwrap_or_else(|error| {
-                        random_error = Some(error);
-                        0
-                    })
-                });
-            if let Some(error) = random_error {
-                error!(target: "net::service", %error, "no random numbers to choose an address to dial with: none dialed");
-                return;
-            }
+            let selected = match self.select_from_book(SelectFrom::EitherTable, now) {
+                Ok(selected) => selected,
+                Err(error) => {
+                    error!(target: "net::service", %error, "no random numbers to choose an address to dial with: none dialed");
+                    return;
+                }
+            };
             let Some(address) = selected else {
                 return;
             };
@@ -1414,6 +1434,108 @@ where
                 self.spawn_dial(addr, 0);
                 return;
             }
+        }
+    }
+
+    /// Opens a feeler connection when one is due (design §1.1): a connection to an address of
+    /// the book that only tests it, and which the node closes once the peer's handshake is
+    /// taken. As in Bitcoin Core, a node makes one only while it has no free outbound slot,
+    /// since a free slot is filled from the book, and has one at a time. The address is the
+    /// occupant of a tried slot that another address waits for, if any waits, and otherwise
+    /// one of the new table. The network group of an outbound peer does not rule an address
+    /// out, as it holds no slot.
+    fn dial_feeler(&mut self, now: u64) {
+        let instant_now = Instant::now();
+        if instant_now < self.next_feeler_at
+            || self.manager.has_free_outbound_slot()
+            || self.manager.has_feeler()
+        {
+            return;
+        }
+        let (delay_random, collision_random) = match (getrandom::u64(), getrandom::u64()) {
+            (Ok(delay_random), Ok(collision_random)) => (delay_random, collision_random),
+            (Err(error), _) | (_, Err(error)) => {
+                error!(target: "net::service", %error, "no random numbers for a feeler connection: tried again next tick");
+                return;
+            }
+        };
+        // A local timer: a time that cannot be represented is now.
+        self.next_feeler_at = instant_now
+            .checked_add(forward_delay(self.config.feeler_interval, delay_random))
+            .unwrap_or(instant_now);
+        // An occupant the node is dialing is passed over below, as every address of a peer
+        // the node is connected to or dialing is.
+        let mut tested_occupant = self.address_book.select_tried_collision(collision_random);
+        for _ in 0..MAX_BOOK_SELECTIONS_PER_TICK {
+            let selected = match tested_occupant.take() {
+                Some(occupant) => Some(occupant),
+                None => match self.select_from_book(SelectFrom::NewTable, now) {
+                    Ok(selected) => selected,
+                    Err(error) => {
+                        error!(target: "net::service", %error, "no random numbers to choose an address to test with: none tested");
+                        return;
+                    }
+                },
+            };
+            let Some(address) = selected else {
+                return;
+            };
+            if self.address_book.was_tried_recently(address, now)
+                || self.is_connected_to_peer_of(address)
+            {
+                continue;
+            }
+            let addr = address.socket_addr();
+            if self.node.is_banned(addr.ip(), now) {
+                continue;
+            }
+            if self.manager.start_feeler(addr) {
+                debug!(target: "net::service", %addr, "testing an address of the book");
+                self.spawn_dial(addr, 0);
+                return;
+            }
+        }
+    }
+
+    /// The address the book chooses from `tables` at `now`, or `None` if it chooses none. A
+    /// selection is used only if every number of it came from the system: a zero stands for
+    /// one that did not, and the address chosen with it is not returned.
+    fn select_from_book(
+        &self,
+        tables: SelectFrom,
+        now: u64,
+    ) -> Result<Option<PeerAddress>, getrandom::Error> {
+        let mut random_error = None;
+        let selected = self.address_book.select(tables, now, &mut || {
+            getrandom::u64().unwrap_or_else(|error| {
+                random_error = Some(error);
+                0
+            })
+        });
+        match random_error {
+            Some(error) => Err(error),
+            None => Ok(selected),
+        }
+    }
+
+    /// Records in the book a connection that worked for each occupant of a tried slot that an
+    /// address waits for and that the node has a connection with (design §1.1): such a peer
+    /// answers, and no feeler tests it, so without this the address that waits would take
+    /// its slot untested. A dial under way shows nothing yet.
+    fn record_connected_occupants(&mut self, now: u64) {
+        let policy = self.config.address_policy;
+        let connected_occupants: Vec<PeerAddress> = self
+            .address_book
+            .awaited_occupants()
+            .filter(|occupant| {
+                self.manager.connected().any(|connected_addr| {
+                    policy.is_same_peer(*occupant, PeerAddress::new(connected_addr))
+                })
+            })
+            .collect();
+        for occupant in connected_occupants {
+            let outcome = self.address_book.mark_good(occupant, now);
+            debug!(target: "net::service", addr = %occupant.socket_addr(), ?outcome, "the occupant of a tried slot is connected");
         }
     }
 
@@ -1511,6 +1633,7 @@ where
         };
         let peer = PeerId(self.next_peer_id);
         self.next_peer_id += 1;
+        let is_feeler = link.direction == Direction::Outbound && self.manager.is_feeler(link.addr);
         let (reader, writer) = link.stream.into_split();
         let (send_queue_tx, send_queue_rx) = mpsc::channel(SEND_QUEUE);
         let send_load = Arc::new(SendLoad::default());
@@ -1547,6 +1670,7 @@ where
             ConnectedPeer {
                 addr: link.addr,
                 direction: link.direction,
+                is_feeler,
                 is_marked_good: false,
                 send_queue: send_queue_tx,
                 send_load,
@@ -1558,18 +1682,26 @@ where
             },
         );
         debug!(target: "net::service", %peer, addr = %link.addr, direction = ?link.direction, "connected");
-        let _ = self.events.send(NodeEvent::PeerConnected {
-            peer,
-            addr: link.addr,
-            direction: link.direction,
-        });
-        self.node.peer_connected(
-            peer,
-            link.addr,
-            link.direction,
-            connection_nonce,
-            now_secs(),
-        );
+        // A feeler is no peer: subscribers are told of neither its connection nor its end.
+        if !is_feeler {
+            let _ = self.events.send(NodeEvent::PeerConnected {
+                peer,
+                addr: link.addr,
+                direction: link.direction,
+            });
+        }
+        if is_feeler {
+            self.node
+                .feeler_connected(peer, link.addr, connection_nonce, now_secs());
+        } else {
+            self.node.peer_connected(
+                peer,
+                link.addr,
+                link.direction,
+                connection_nonce,
+                now_secs(),
+            );
+        }
     }
 
     /// Answers a `Ping` from a peer whose handshake is done and takes its `Pong`. Returns
@@ -1928,9 +2060,11 @@ where
                 now,
             );
         }
-        let addr = connected.addr;
+        let (addr, is_feeler) = (connected.addr, connected.is_feeler);
         connected.close();
-        let _ = self.events.send(NodeEvent::PeerDisconnected { peer, addr });
+        if !is_feeler {
+            let _ = self.events.send(NodeEvent::PeerDisconnected { peer, addr });
+        }
         true
     }
 

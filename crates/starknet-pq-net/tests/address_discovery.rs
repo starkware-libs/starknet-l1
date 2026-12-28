@@ -1,4 +1,5 @@
-//! Discovery over localhost (design §1.1, §1.5): a node dials a node it heard of from a peer.
+//! Discovery over localhost (design §1.1, §1.5): a node dials a node it heard of from a peer,
+//! and tests an address it heard of with a feeler connection.
 
 #![expect(
     clippy::unwrap_used,
@@ -8,18 +9,20 @@
 #[path = "common/test_config.rs"]
 mod test_config;
 #[path = "common/test_peer.rs"]
-#[expect(
-    dead_code,
-    reason = "this flow drives nodes alone, with none of the helpers of a hand-driven peer"
-)]
 mod test_peer;
 
 use std::time::{Duration, Instant};
 
-use starknet_pq_discovery::AddressPolicy;
+use starknet_pq_discovery::{AddressPolicy, PeerAddress, SeenAddress};
+use starknet_pq_net::framing::{read_message, write_message};
 use starknet_pq_net::service::NodeHandle;
+use starknet_pq_net::transport::accept_peer;
+use starknet_pq_net::unix_clock::now_secs;
+use starknet_pq_p2p::message::Message;
+use tokio::net::TcpListener;
 
-use crate::test_peer::{NOT_WITHIN_A_TEST, WAIT, spawn_node};
+use crate::test_config::NETWORK;
+use crate::test_peer::{NOT_WITHIN_A_TEST, WAIT, dialing_peer, exchange_handshakes, spawn_node};
 
 /// Two nodes that each know only a hub find each other through it. The hub has no outbound
 /// slot and the listener one, which its connection to the hub holds, so neither dials an
@@ -64,6 +67,60 @@ async fn node_dials_a_node_it_heard_of_from_their_common_peer() {
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+/// A node with no free outbound slot tests an address it hears of with a feeler connection:
+/// it dials the address, closes the connection once the peer's handshake is taken, having
+/// asked it for no addresses, and does not test the address again, which is in the tried
+/// table now and no longer in the new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn node_tests_an_address_it_heard_of_and_closes_the_connection() {
+    let node = spawn_node(|config| {
+        config.ping_interval = NOT_WITHIN_A_TEST;
+        config.address_policy = AddressPolicy::PrivateNetwork;
+        config.peer_manager.max_outbound = 0;
+        config.feeler_interval = Duration::ZERO;
+    })
+    .await;
+    let node_address = node.local_addr().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let heard_of = SeenAddress {
+        address: PeerAddress::new(listener.local_addr().unwrap()),
+        last_seen: now_secs(),
+    };
+    let (_from_node_to_teller, mut teller_to_node) = dialing_peer(&node).await;
+    write_message(&mut teller_to_node, &Message::Addr(vec![heard_of]))
+        .await
+        .unwrap();
+
+    let (stream, addr) = tokio::time::timeout(WAIT, listener.accept())
+        .await
+        .expect("the node did not dial the address it heard of in time")
+        .unwrap();
+    let link = accept_peer(stream, addr, NETWORK, WAIT).await.unwrap();
+    let (from_node, to_node) = link.stream.into_split();
+    let (mut from_node, _to_node) = exchange_handshakes(from_node, to_node, node_address).await;
+    let closed = tokio::time::timeout(WAIT, async {
+        while let Ok((message, _)) = read_message(&mut from_node).await {
+            assert!(
+                !matches!(message, Message::GetAddr),
+                "the node asked the address it tests for addresses"
+            );
+        }
+    })
+    .await;
+    assert!(
+        closed.is_ok(),
+        "the node kept the connection to the address it tested"
+    );
+
+    // A fixed wait, to show that something does not happen: a feeler is due every tick of 20
+    // ms, and the node dialed the address within a tick or two of hearing of it.
+    let dialed_again = tokio::time::timeout(Duration::from_millis(500), listener.accept()).await;
+    assert!(
+        dialed_again.is_err(),
+        "the node tested again an address that answered"
+    );
 }
 
 /// A node of a private network with `max_outbound` outbound slots, which forwards and

@@ -16,9 +16,9 @@
 //! - [`unix_clock`]: the wall clock every process of a node reads the time from.
 //!
 //! Not here yet:
-//! - Feeler connections and the slots of design §1 beyond the outbound ones: a node dials the
-//!   peers its caller names and, into the outbound slots they leave free, addresses of its
-//!   address book.
+//! - The slots of design §1 beyond the outbound ones: a node dials the peers its
+//!   caller names and, into the outbound slots they leave free, addresses of its address book,
+//!   and tests addresses of the book with feeler connections.
 //! - TLS with the hybrid `X25519MLKEM768` key exchange and the post-quantum session signature
 //!   (design §1.2–1.3), whose scheme is still open. Connections are plain TCP, which the design
 //!   accepts for safety (everything relayed is self-verifying) but not for liveness against an

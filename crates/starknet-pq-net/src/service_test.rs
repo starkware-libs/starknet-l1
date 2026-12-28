@@ -1,3 +1,4 @@
+use starknet_pq_discovery::GoodOutcome;
 use starknet_pq_ledger_core::{Amount, GasAmount, PublicKey, RoleLists, SignatureScheme};
 use starknet_pq_p2p::merkle::tx_list_root;
 use starknet_pq_p2p::message::{BlockTxHashes, BlockTxHashesReply, TxsReply};
@@ -624,6 +625,7 @@ async fn a_peer_is_stalled_when_its_send_queue_is_full_not_when_its_writer_has_e
     let connected = |send_queue| ConnectedPeer {
         addr: SocketAddr::from(([127, 0, 0, 1], 1)),
         direction: Direction::Inbound,
+        is_feeler: false,
         is_marked_good: false,
         send_queue,
         send_load: Arc::new(SendLoad::default()),
@@ -672,6 +674,175 @@ async fn service_with(
     config.address_policy = AddressPolicy::PrivateNetwork;
     configure(&mut config);
     build(node, config).await.unwrap()
+}
+
+/// A service with no outbound slot, so none is free, whose feeler connection is due.
+async fn service_due_to_feel(
+    storage: MemoryStorage,
+) -> (Service<MemoryStorage, FixedTargetRules>, NodeHandle) {
+    let (mut service, handle) = service_with(storage, |config| {
+        config.peer_manager.max_outbound = 0;
+    })
+    .await;
+    service.next_feeler_at = Instant::now();
+    (service, handle)
+}
+
+#[tokio::test]
+async fn a_feeler_goes_to_an_address_of_the_new_table_and_holds_no_outbound_slot() {
+    let addr = SocketAddr::from(([127, 0, 0, 1], 1));
+    let (mut service, _handle) = service_due_to_feel(MemoryStorage::new()).await;
+    report_to_book(&mut service, addr);
+
+    service.refill_dials();
+    assert!(service.manager.is_feeler(addr));
+    assert_eq!(service.manager.outbound_and_dialing().count(), 0);
+}
+
+#[tokio::test]
+async fn no_feeler_is_opened_before_it_is_due() {
+    let addr = SocketAddr::from(([127, 0, 0, 1], 1));
+    let (mut service, _handle) = service_due_to_feel(MemoryStorage::new()).await;
+    service.next_feeler_at = Instant::now() + Duration::from_secs(3_600);
+    report_to_book(&mut service, addr);
+
+    service.refill_dials();
+    assert!(!service.manager.has_feeler());
+}
+
+/// A free outbound slot is filled from the book, which tests the address as a feeler would.
+/// The feeler is asked for alone, so that no dial into the slot stands in its way: the
+/// control is the same service without the slot.
+#[tokio::test]
+async fn no_feeler_is_opened_while_an_outbound_slot_is_free() {
+    let addr = SocketAddr::from(([127, 0, 0, 1], 1));
+    for (max_outbound, opens_feeler) in [(1, false), (0, true)] {
+        let (mut service, _handle) = service_with(MemoryStorage::new(), |config| {
+            config.peer_manager.max_outbound = max_outbound;
+        })
+        .await;
+        service.next_feeler_at = Instant::now();
+        report_to_book(&mut service, addr);
+
+        service.dial_feeler(now_secs());
+        assert_eq!(service.manager.has_feeler(), opens_feeler);
+        assert_eq!(service.manager.outbound_and_dialing().count(), 0);
+    }
+}
+
+/// The occupant of a tried slot that another address waits for is a peer the node is
+/// connected to: it needs no test, the book records that it answers, and the feeler goes to
+/// an address of the new table. So it is with a free outbound slot, when no feeler is opened.
+#[tokio::test]
+async fn a_connected_occupant_of_a_tried_slot_is_recorded_as_answering_and_not_tested() {
+    for max_outbound in [0, 1] {
+        let (mut service, _handle) = service_with(MemoryStorage::new(), |config| {
+            config.peer_manager.max_outbound = max_outbound;
+        })
+        .await;
+        let now = now_secs();
+        let occupant = occupant_of_a_tried_slot_that_an_address_waits_for(&mut service, now);
+        assert!(service.manager.accept_inbound(occupant.socket_addr()));
+
+        service.refill_dials();
+        assert!(service.address_book.was_tried_recently(occupant, now));
+        // The occupant answered now and keeps its slot: no address waits for it any more.
+        assert_eq!(service.address_book.select_tried_collision(0), None);
+    }
+}
+
+/// A dial of the occupant that is under way shows nothing of it yet: the address still waits
+/// for the slot, and a failed dial is then the occupant's test.
+#[tokio::test]
+async fn an_occupant_of_a_tried_slot_that_is_being_dialed_is_not_recorded_as_answering() {
+    let (mut service, _handle) = service_with(MemoryStorage::new(), |config| {
+        config.peer_manager.max_outbound = 1;
+    })
+    .await;
+    let now = now_secs();
+    let occupant = occupant_of_a_tried_slot_that_an_address_waits_for(&mut service, now);
+    service.manager.add_static_peer(occupant.socket_addr());
+
+    service.refill_dials();
+    assert_eq!(
+        service.manager.outbound_and_dialing().collect::<Vec<_>>(),
+        [occupant.socket_addr()]
+    );
+    assert!(!service.address_book.was_tried_recently(occupant, now));
+    assert_eq!(
+        service.address_book.select_tried_collision(0),
+        Some(occupant)
+    );
+}
+
+/// The feeler passes over an occupant the node is connected to and goes to an address of the
+/// new table.
+#[tokio::test]
+async fn a_feeler_passes_over_a_connected_occupant_of_a_tried_slot() {
+    let (mut service, _handle) = service_due_to_feel(MemoryStorage::new()).await;
+    let now = now_secs();
+    let occupant = occupant_of_a_tried_slot_that_an_address_waits_for(&mut service, now);
+    assert!(!service.address_book.was_tried_recently(occupant, now));
+    // The node is connected with the occupant.
+    assert!(service.manager.accept_inbound(occupant.socket_addr()));
+    // An address of the new table that no connection was tried to, which the one that waits
+    // was just now.
+    let untried = SocketAddr::from(([127, 2, 0, 1], 1));
+    report_to_book(&mut service, untried);
+
+    service.dial_feeler(now);
+    assert!(service.manager.is_feeler(untried));
+}
+
+#[tokio::test]
+async fn no_feeler_goes_to_an_address_of_a_banned_ip() {
+    let addr = SocketAddr::from(([127, 0, 0, 1], 1));
+    let mut storage = MemoryStorage::new();
+    storage.write(vec![WriteOp::PutScore {
+        ip: addr.ip(),
+        score: INVALID_DATA_POINTS,
+    }]);
+    let (mut service, _handle) = service_due_to_feel(storage).await;
+    report_to_book(&mut service, addr);
+
+    service.refill_dials();
+    assert!(!service.manager.has_feeler());
+}
+
+/// Test before evict: while an address waits for a tried slot, the feeler goes to the slot's
+/// occupant, not to the address of the new table that waits, which is the only one there.
+#[tokio::test]
+async fn a_feeler_goes_to_the_occupant_of_a_tried_slot_that_an_address_waits_for() {
+    let (mut service, _handle) = service_due_to_feel(MemoryStorage::new()).await;
+    let now = now_secs();
+    let occupant = occupant_of_a_tried_slot_that_an_address_waits_for(&mut service, now);
+
+    service.refill_dials();
+    assert!(service.manager.is_feeler(occupant.socket_addr()));
+}
+
+/// Fills the book of `service` until an address that answered waits for a slot of the tried
+/// table, and returns the slot's occupant, whose own answer is too old at `now` to keep it
+/// the slot untested.
+fn occupant_of_a_tried_slot_that_an_address_waits_for(
+    service: &mut Service<MemoryStorage, FixedTargetRules>,
+    now: u64,
+) -> PeerAddress {
+    // Long enough ago that an occupant's answer no longer keeps its slot untested.
+    let five_hours_ago = now - 5 * 60 * 60;
+    for (high, low) in (0..4u8).flat_map(|high| (1..=255u8).map(move |low| (high, low))) {
+        let addr = SocketAddr::from(([127, 1, high, low], 1));
+        report_to_book(service, addr);
+        let address = PeerAddress::new(addr);
+        if let GoodOutcome::TriedSlotTaken { occupant } =
+            service.address_book.mark_good(address, five_hours_ago)
+        {
+            // The address answered just now, so it does not take the slot untested.
+            service.address_book.mark_good(address, now);
+            return occupant;
+        }
+    }
+    panic!("of 1,020 addresses no two share one of 16,384 tried slots");
 }
 
 /// Puts `addr` in the book of `service` as an address a peer reported just now.
@@ -813,6 +984,7 @@ async fn a_ban_made_while_dispatching_is_known_before_the_next_dials() {
     let connected = ConnectedPeer {
         addr,
         direction: Direction::Inbound,
+        is_feeler: false,
         is_marked_good: false,
         send_queue,
         send_load: Arc::new(SendLoad::default()),

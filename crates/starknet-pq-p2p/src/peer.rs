@@ -87,6 +87,10 @@ pub struct Peer {
     /// Whether the peer wants transaction announcements (a pool peer). Set by its `Handshake`;
     /// `None` until then.
     pub relay_txs: Option<bool>,
+    /// Whether the node opened the connection only to test the peer's address (design §1.1):
+    /// the caller closes it once the peer's `Handshake` is taken, so the node starts no sync
+    /// with the peer and announces it no transaction.
+    pub is_feeler: bool,
     /// The protocol version the peer announced in its `Handshake`; `None` until then.
     pub version: Option<ProtocolVersion>,
     pub claimed_head: Option<BlockHash>,
@@ -188,6 +192,7 @@ impl Peer {
             connection_nonce,
             handshake_deadline,
             relay_txs: None,
+            is_feeler: false,
             version: None,
             claimed_head: None,
             claimed_work: Work::ZERO,
@@ -236,10 +241,10 @@ impl Peer {
         !self.is_handshaken() && self.handshake_deadline <= now
     }
 
-    /// Whether the peer keeps a transaction pool: it gets transaction announcements. Blocks
-    /// and headers go to every peer alike (design §2.0).
+    /// Whether the peer keeps a transaction pool and its connection is no feeler: it gets
+    /// transaction announcements. Blocks and headers go to every peer alike (design §2.0).
     pub fn is_pool_peer(&self) -> bool {
-        self.relay_txs == Some(true)
+        self.relay_txs == Some(true) && !self.is_feeler
     }
 
     /// Whether the peer owes a `Headers` or a `BlockTxHashes` reply whose deadline is `now` or

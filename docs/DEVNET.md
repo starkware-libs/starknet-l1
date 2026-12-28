@@ -474,7 +474,7 @@ mining RPC" above:
 | `reorg … dropped=D added=N own=… reward_address=…` | the node replaced `D` blocks with `N` blocks. The ownership and reward fields describe the new tip. |
 | `block production paused: no template` / `block production resumed` | the producer has no template to serve (for example, during its first sync), then has one again |
 | `block production started: a mining call came` / `block production stopped: no mining call` | a pool called a node that was not producing, which builds templates from then on; no call came for 10 block intervals, and the node builds none until the next |
-| `peer connected` / `peer disconnected … peers=N` | a connection opened or closed, with the count after it |
+| `peer connected` / `peer disconnected … peers=N` | a connection opened or closed, with the count after it; a feeler connection, which only tests an address, is neither logged nor counted |
 | `most peers this node dials run a newer version: update your node` (warning, once per run) | at a handshake, more than half of the connected peers this node dialed announced a newer protocol version than its own |
 | `configured peer unreachable … attempts=N` (warning) | a `--peer` address refuses connections; it is dialed again every 5 s |
 | `no peer: payments paused` (warning) / `connected: payments running` | the transaction simulator lost or regained its producers |

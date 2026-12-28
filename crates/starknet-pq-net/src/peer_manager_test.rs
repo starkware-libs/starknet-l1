@@ -395,6 +395,85 @@ fn book_address_named_static_while_dialed_is_dialed_again_when_the_dial_fails() 
     assert_eq!(dial_addrs(&mut manager, 5), vec![addr(1, 1)]);
 }
 
+#[test]
+fn feeler_holds_no_outbound_slot_and_is_the_only_one_until_it_ends() {
+    let mut manager = manager(1, 0);
+    assert!(manager.start_book_dial(addr(1, 1)));
+    assert!(!manager.has_free_outbound_slot());
+
+    assert!(manager.start_feeler(addr(2, 1)));
+    assert!(manager.is_feeler(addr(2, 1)));
+    assert!(!manager.start_feeler(addr(3, 1)));
+    manager.dial_succeeded(addr(2, 1));
+    assert_eq!(manager.num_outbound(), 0);
+    assert_eq!(
+        manager.outbound_and_dialing().collect::<Vec<_>>(),
+        [addr(1, 1)]
+    );
+    assert!(!manager.start_feeler(addr(3, 1)));
+
+    manager.disconnected(addr(2, 1), 0);
+    assert!(!manager.has_feeler());
+    assert_eq!(manager.num_candidates(), 0);
+    assert!(manager.start_feeler(addr(3, 1)));
+}
+
+#[test]
+fn failed_feeler_dial_ends_the_feeler_and_makes_no_candidate() {
+    let mut manager = manager(0, 0);
+    assert!(manager.start_feeler(addr(1, 1)));
+    manager.dial_failed(addr(1, 1), 0, 1);
+    assert!(!manager.has_feeler());
+    assert_eq!(manager.num_candidates(), 0);
+}
+
+#[test]
+fn feeler_is_refused_for_an_address_that_is_dialed_connected_or_a_candidate() {
+    let mut manager = manager(8, 8);
+    assert!(manager.start_book_dial(addr(1, 1)));
+    assert!(!manager.start_feeler(addr(1, 1)));
+
+    assert!(manager.start_book_dial(addr(2, 1)));
+    manager.dial_succeeded(addr(2, 1));
+    assert!(!manager.start_feeler(addr(2, 1)));
+
+    assert!(manager.accept_inbound(addr(3, 1)));
+    assert!(!manager.start_feeler(addr(3, 1)));
+
+    manager.add_static_peer(addr(4, 1));
+    assert!(!manager.start_feeler(addr(4, 1)));
+    assert!(!manager.has_feeler());
+}
+
+#[test]
+fn feeler_address_is_not_dialed_accepted_or_made_a_candidate_meanwhile() {
+    let mut manager = manager(8, 8);
+    assert!(manager.start_feeler(addr(1, 1)));
+    assert!(!manager.start_book_dial(addr(1, 1)));
+    assert!(!manager.accept_inbound(addr(1, 1)));
+    manager.add_candidate(addr(1, 1));
+    assert_eq!(manager.num_candidates(), 0);
+}
+
+/// A feeler's address that the operator names meanwhile is not lost: it is dialed as a
+/// static peer once the feeler ends, however it ends.
+#[test]
+fn feeler_address_named_static_meanwhile_is_dialed_when_the_feeler_ends() {
+    for feeler_connects in [false, true] {
+        let mut manager = manager(8, 8);
+        assert!(manager.start_feeler(addr(1, 1)));
+        manager.add_static_peer(addr(1, 1));
+        assert_eq!(dial_addrs(&mut manager, 0), vec![]);
+        if feeler_connects {
+            manager.dial_succeeded(addr(1, 1));
+            manager.disconnected(addr(1, 1), 0);
+        } else {
+            manager.dial_failed(addr(1, 1), 0, 1);
+        }
+        assert_eq!(dial_addrs(&mut manager, 0), vec![addr(1, 1)]);
+    }
+}
+
 /// A static peer that was down waits to be dialed again as a candidate, which holds no slot:
 /// the book's addresses leave it one, so that it is dialed when its wait is over.
 #[test]

@@ -829,6 +829,49 @@ fn a_transaction_is_fetched_verified_pooled_and_announced_to_pool_peers() {
     assert!(node.drain_actions().is_empty());
 }
 
+/// A feeler only tests an address: before and after its handshake it is none of the peers
+/// the node counts, and no peer that keeps a pool.
+#[test]
+fn a_feeler_is_not_counted_among_the_peers() {
+    let mut node = new_node();
+    let feeler = PeerId(1);
+    node.feeler_connected(feeler, peer_socket_addr(1), OUR_NONCE, NOW);
+    let no_peers = PeerCounts {
+        num_inbound: 0,
+        num_outbound: 0,
+    };
+    assert_eq!((node.num_peers(), node.peer_counts()), (0, no_peers));
+
+    node.handle_message(feeler, handshake(&node, true, Work::from(1)), NOW);
+    assert!(node.peer(feeler).is_some_and(Peer::is_handshaken));
+    assert_eq!((node.num_peers(), node.peer_counts()), (0, no_peers));
+    assert!(!node.has_pool_peer());
+}
+
+/// A feeler's peer that claims more work is asked for nothing, where the same claim on any
+/// other connection starts a sync.
+#[test]
+fn the_handshake_of_a_feeler_starts_no_sync() {
+    let mut node = new_node();
+    let more_work = Work::from(1_000);
+    let feeler = PeerId(1);
+    node.feeler_connected(feeler, peer_socket_addr(1), OUR_NONCE, NOW);
+    node.drain_actions();
+    node.handle_message(feeler, handshake(&node, true, more_work), NOW);
+    assert!(node.peer(feeler).is_some_and(Peer::is_handshaken));
+    assert_eq!(node.drain_actions(), vec![]);
+
+    let actions = connect_with_work(&mut node, 2, true, more_work);
+    let messages = messages_to(&actions, PeerId(2));
+    let [Message::Handshake(_), asked] = messages.as_slice() else {
+        panic!("not a handshake and one request: {actions:?}");
+    };
+    assert!(
+        matches!(asked, Message::GetHeaders(_) | Message::GetProvenRanges(_)),
+        "not the start of a sync: {asked:?}"
+    );
+}
+
 #[test]
 fn any_node_serves_the_bodies_it_holds_and_ignores_a_bodies_reply() {
     let mut node = new_node();

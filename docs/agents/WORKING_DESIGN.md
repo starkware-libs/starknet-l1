@@ -583,9 +583,9 @@ Contents:
   the inbound caps (1.4). It records the addresses its peers tell it and tells them to peers that ask (1.5), and
   dials them to fill the outbound slots its given peers leave free.
 - **Dialing from the address book.** Each time it refills its dials (once a tick, and when its caller names a
-  peer), after the dials of the peers it was given, a service with a free outbound slot has its book settle
-  the addresses that wait for a tried slot ("Test before evict") and choose an address ("Selection", from
-  either table), and dials it. A slot is free for the book only if no connection or dial holds it and no
+  peer), after the dials of the peers it was given, a service has its book settle the addresses that wait
+  for a tried slot ("Test before evict") and, with a free outbound slot, choose an address ("Selection",
+  from either table), which it dials. A slot is free for the book only if no connection or dial holds it and no
   given peer waits for it: a given peer that was down waits to be dialed again without holding a slot, and
   the book's addresses leave it one. The service passes over an address, and asks the book for another, up to
   10 each time, if the address is in the network group of a peer it dialed or is dialing (as in Bitcoin
@@ -603,8 +603,21 @@ Contents:
   node took is a connection that worked ("Address book"), for a given peer too if the book holds it; a dial
   that failed, or a dialed peer that left before its handshake, is a failed attempt. An address the book
   chose is not retried on the connection manager's ladder and not dialed again when its connection closes:
-  the book chooses again. No feeler connections yet: the occupant of a tried slot is tested only when the
-  book happens to choose it.
+  the book chooses again.
+- **Feeler connections.** As in Bitcoin Core, a node with no free outbound slot opens a feeler connection
+  about every 2 minutes (the waits are drawn as those between forwarded `Addr`s, 1.5), one at a time: a
+  connection that tests an address and holds no outbound slot. The address is the occupant of a tried slot
+  that another address waits for ("Test before evict"), if any waits, and otherwise one the book chooses from
+  its new table; the same addresses are passed over as when dialing from the book, except that the network
+  group of an outbound peer rules none out. An occupant the node has a connection with (not one it is still
+  dialing) needs no test: each time the node refills its dials, with or without a free outbound slot, the book
+  records a connection that worked for it, so that a peer the node has is not moved out of its slot untested.
+  When the node takes the peer's `Handshake` the book records a connection that worked and the
+  node closes the connection, having asked the peer for no addresses and started no sync with it, whatever
+  work it claims; a feeler is no peer to the node's caller, which is told of neither its connection nor its
+  end. A feeler that fails is a failed attempt. A node with a free outbound slot opens none: it fills the
+  slot from the book, which tests an address as well. Unlike Bitcoin Core, a node does not wait a random time
+  of up to a second before it dials a feeler.
 - **Reference for the connection manager:** reth's peer manager (`reth-network`, `PeersConfig`: slot refill,
   backoff, bans, persisted peers, reputation). MIT/Apache, but tied to reth types, so we copy the design
   rather than depend on it.
@@ -614,8 +627,7 @@ Contents:
   signature is 7,856 B at the 128s parameters.)
 - **The address book** (`starknet-pq-discovery`), after Bitcoin Core 28.0's address manager. A node uses its
   addresses, its policies, adding a reported address, the addresses to share, the peers to forward to (1.5),
-  choosing an address to dial and recording how a dial ended; choosing the occupant of a tried slot to test
-  no node uses yet.
+  choosing an address to dial or to test and recording how a dial ended.
     - *Address.* An IP address and a TCP port, encoded as a tag (1: IPv4, 2: IPv6), the IP's bytes and the port.
       An IPv4-mapped IPv6 address is the IPv4 address and has no encoding of its own. One module knows what an
       address is made of, so another format replaces it there.

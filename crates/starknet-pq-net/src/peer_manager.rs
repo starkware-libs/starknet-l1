@@ -1,5 +1,6 @@
 //! The connection manager (design §1.2): which discovered nodes to dial, slot refill, backoff
-//! after failed dials and disconnects, and caps on inbound connections. It holds no bans: the node
+//! after failed dials and disconnects, the one feeler connection, which holds no slot, and
+//! caps on inbound connections. It holds no bans: the node
 //! does, and the service asks it. The design is reth's `PeersManager`, reduced to what Starknet L1
 //! needs; without I/O, the service drives it.
 
@@ -101,6 +102,9 @@ pub struct PeerManager {
     /// ([`Self::start_book_dial`]). The book says when to try one again, so a failed dial or
     /// a closed connection makes none a candidate.
     from_book: BTreeSet<SocketAddr>,
+    /// The address of the feeler connection being dialed or open ([`Self::start_feeler`]). It
+    /// is in no other set of connections or dials, and holds no outbound slot.
+    feeler: Option<SocketAddr>,
 }
 
 impl PeerManager {
@@ -114,6 +118,7 @@ impl PeerManager {
             outbound: BTreeSet::new(),
             inbound: BTreeSet::new(),
             from_book: BTreeSet::new(),
+            feeler: None,
         }
     }
 
@@ -131,6 +136,12 @@ impl PeerManager {
 
     pub fn is_connected(&self, addr: SocketAddr) -> bool {
         self.outbound.contains(&addr) || self.inbound.contains(&addr)
+    }
+
+    /// Whether a connection or a dial uses `addr`, the feeler's included: a disconnect names
+    /// just the address, so each has one link or dial.
+    fn is_in_use(&self, addr: SocketAddr) -> bool {
+        self.is_connected(addr) || self.dialing.contains(&addr) || self.feeler == Some(addr)
     }
 
     /// Takes back [`Self::add_static_peer`]: the address is not dialed again. A dial under
@@ -153,10 +164,7 @@ impl PeerManager {
     /// Makes `addr` a candidate to dial now, unless it is one already, is connected or is
     /// being dialed.
     pub fn add_candidate(&mut self, addr: SocketAddr) {
-        if self.is_connected(addr)
-            || self.dialing.contains(&addr)
-            || self.candidates.contains_key(&addr)
-        {
+        if self.is_in_use(addr) || self.candidates.contains_key(&addr) {
             return;
         }
         self.candidates.insert(
@@ -169,7 +177,8 @@ impl PeerManager {
     }
 
     /// Names a static peer: dialed now, unless it is connected or being dialed, even if it was
-    /// waiting out a backoff as a discovered address. One whose IP is banned is kept and
+    /// waiting out a backoff as a discovered address. The address of the feeler is dialed
+    /// when the feeler ends. One whose IP is banned is kept and
     /// dialed when the ban ends: [`Self::next_dials`] passes over it until then.
     pub fn add_static_peer(&mut self, addr: SocketAddr) {
         self.static_peers.insert(addr);
@@ -229,11 +238,18 @@ impl PeerManager {
         self.outbound.iter().chain(&self.dialing).copied()
     }
 
+    /// Every address the node has a connection with that holds a slot, in either direction
+    /// and from the moment a connection is accepted: none it is still dialing.
+    pub fn connected(&self) -> impl Iterator<Item = SocketAddr> + '_ {
+        self.outbound.iter().chain(&self.inbound).copied()
+    }
+
     /// Every address the node is connected with, in either direction and from the moment a
-    /// connection is accepted, or is dialing.
+    /// connection is accepted, or is dialing, the feeler's included.
     pub fn connected_and_dialing(&self) -> impl Iterator<Item = SocketAddr> + '_ {
         self.outbound_and_dialing()
             .chain(self.inbound.iter().copied())
+            .chain(self.feeler)
     }
 
     /// Takes an outbound slot for `addr`, an address the caller's address book chose, and
@@ -243,8 +259,7 @@ impl PeerManager {
     /// dialed on its own schedule. The caller dials no banned address.
     pub fn start_book_dial(&mut self, addr: SocketAddr) -> bool {
         if !self.has_free_outbound_slot()
-            || self.is_connected(addr)
-            || self.dialing.contains(&addr)
+            || self.is_in_use(addr)
             || self.candidates.contains_key(&addr)
         {
             return false;
@@ -254,8 +269,34 @@ impl PeerManager {
         true
     }
 
-    /// A dial completed: the address holds an outbound slot.
+    /// Whether a feeler connection is being dialed or open.
+    pub fn has_feeler(&self) -> bool {
+        self.feeler.is_some()
+    }
+
+    /// Whether `addr` is the address of the feeler connection.
+    pub fn is_feeler(&self, addr: SocketAddr) -> bool {
+        self.feeler == Some(addr)
+    }
+
+    /// Makes `addr` the address of the node's one feeler connection, and returns whether the
+    /// caller is to dial it now: it is the feeler's until [`Self::dial_failed`] or
+    /// [`Self::disconnected`], and holds no outbound slot. Refused, with nothing changed, if
+    /// there is a feeler already, or if the address is connected, being dialed, or a
+    /// candidate. The caller dials no banned address.
+    pub fn start_feeler(&mut self, addr: SocketAddr) -> bool {
+        if self.has_feeler() || self.is_in_use(addr) || self.candidates.contains_key(&addr) {
+            return false;
+        }
+        self.feeler = Some(addr);
+        true
+    }
+
+    /// A dial completed: the address holds an outbound slot, unless it is the feeler's.
     pub fn dial_succeeded(&mut self, addr: SocketAddr) {
+        if self.is_feeler(addr) {
+            return;
+        }
         self.dialing.remove(&addr);
         self.outbound.insert(addr);
     }
@@ -263,8 +304,12 @@ impl PeerManager {
     /// A dial failed: back off, or forget the address after too many failures. `failures`
     /// counts this one. A static peer is dialed again after the static interval, whatever the
     /// count. An address the address book chose is forgotten at its first failure, unless it
-    /// has become a static peer.
+    /// has become a static peer, and so is the feeler's.
     pub fn dial_failed(&mut self, addr: SocketAddr, now: u64, failures: u32) {
+        if self.is_feeler(addr) {
+            self.end_feeler(addr);
+            return;
+        }
         self.dialing.remove(&addr);
         let was_from_book = self.from_book.remove(&addr);
         if self.taken_back.remove(&addr) {
@@ -286,11 +331,7 @@ impl PeerManager {
     /// dial already uses the same IP and port.
     /// The connection counts until [`Self::disconnected`], even during the preamble.
     pub fn accept_inbound(&mut self, addr: SocketAddr) -> bool {
-        // A disconnect identifies just the address. Keep one link or dial per endpoint.
-        if self.is_connected(addr)
-            || self.dialing.contains(&addr)
-            || self.inbound.len() >= self.config.max_inbound
-        {
+        if self.is_in_use(addr) || self.inbound.len() >= self.config.max_inbound {
             return false;
         }
         if !addr.ip().is_loopback() {
@@ -305,8 +346,12 @@ impl PeerManager {
     }
 
     /// Retry configured addresses in either direction and discovered outbound peers only,
-    /// without those the address book chose.
+    /// without those the address book chose. The feeler's address is retried only as a static peer.
     pub fn disconnected(&mut self, addr: SocketAddr, now: u64) {
+        if self.is_feeler(addr) {
+            self.end_feeler(addr);
+            return;
+        }
         let was_outbound = self.outbound.remove(&addr);
         if !was_outbound && !self.inbound.remove(&addr) {
             return;
@@ -326,6 +371,14 @@ impl PeerManager {
                 retry_at: now.saturating_add(wait),
             },
         );
+    }
+
+    /// Ends the feeler connection to `addr`. A static peer named meanwhile is dialed now.
+    fn end_feeler(&mut self, addr: SocketAddr) {
+        self.feeler = None;
+        if self.static_peers.contains(&addr) {
+            self.add_candidate(addr);
+        }
     }
 }
 

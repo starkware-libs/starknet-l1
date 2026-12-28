@@ -566,6 +566,15 @@ impl AddressBook {
         Some(occupant)
     }
 
+    /// The occupants of the tried slots that addresses of the new table wait for, one for
+    /// each address that waits.
+    pub fn awaited_occupants(&self) -> impl Iterator<Item = PeerAddress> + '_ {
+        self.tried_collisions.iter().map(|candidate| {
+            self.tried_slots[self.tried_slot_index(*candidate)]
+                .expect("no address leaves a tried slot but to the one that waited for it")
+        })
+    }
+
     /// Settles the addresses that wait for a tried slot, at `now`, by the first of these that
     /// holds:
     ///
