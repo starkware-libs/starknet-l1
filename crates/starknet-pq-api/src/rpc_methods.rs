@@ -13,7 +13,6 @@ use starknet_pq_ledger_core::{
     RoleListError, SignaturePosition, SignerError, TransactionDecodeError, TxBodyError,
 };
 use starknet_pq_net::service::{BlockParts, NodeHandle};
-use starknet_pq_p2p::hash::TxHash;
 use starknet_pq_p2p::node::{Refusal, SubmitOutcome};
 use starknet_pq_p2p::storage::ChainHead;
 use starknet_pq_p2p::transaction::{MAX_TRANSACTION_BYTES, Transaction};
@@ -413,20 +412,8 @@ async fn submit_transaction(
         .check_body(&transaction.body)
         .map_err(|error| rule_error(action, error))?;
     let tx_hash = transaction.tx_hash(chain_id);
-    // Admission's checks before the authorization (design §4.4 steps 2 and 4) come first, as
-    // the node orders them: they read a few rows in one turn of the service loop, where a
-    // signature check takes a permit. A transaction the state refuses, such as one from an
-    // account that cannot pay, is answered without verifying its signatures.
-    if let Some(outcome) = context
-        .node
-        .outcome_before_authorization(transaction.clone())
-        .await?
-    {
-        return submit_result(tx_hash, action, outcome);
-    }
-    // The signature is verified here, off the node's service loop, so one that does not verify
-    // never takes the loop's time. The node verifies again what it is handed, as it does a
-    // transaction from a peer.
+    // Verify before asking the service loop about the pool or account state, even on a
+    // retry. The hash identifies the body alone. The node still runs its own admission checks.
     let permit = Arc::clone(&context.signature_checks)
         .acquire_owned()
         .await
@@ -443,22 +430,11 @@ async fn submit_transaction(
         reason: format!("signature verification task failed: {error}"),
     })?;
     verifies.map_err(|error| signature_error(action, error))?;
-    let outcome = context.node.submit_transaction(transaction).await?;
-    // Here alone: the answers above come before the signatures are looked at, so counting
-    // their senders would let a caller make senders up.
-    if outcome == SubmitOutcome::Pool {
-        context.counters.count_sender(sender, Instant::now());
-    }
-    submit_result(tx_hash, action, outcome)
-}
-
-fn submit_result(
-    tx_hash: TxHash,
-    action: PolicyAction,
-    outcome: SubmitOutcome,
-) -> Result<SubmitResult, ApiError> {
-    let status = match outcome {
-        SubmitOutcome::Pool => StatusName::Pool,
+    let status = match context.node.submit_transaction(transaction).await? {
+        SubmitOutcome::Pool => {
+            context.counters.count_sender(sender, Instant::now());
+            StatusName::Pool
+        }
         SubmitOutcome::AlreadyIncluded => StatusName::Included,
         SubmitOutcome::Refused(refusal) => return Err(refusal_error(refusal, action)),
         SubmitOutcome::InvalidSignature => {

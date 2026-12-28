@@ -319,6 +319,27 @@ async fn refused(api_addr: SocketAddr, transaction: &Transaction) -> (i64, Strin
     )
 }
 
+/// Submit the same body with a damaged owner signature and check the exact RPC error.
+async fn assert_invalid_owner_signature(api: SocketAddr, transaction: &Transaction) {
+    let mut bytes = transaction.encode();
+    // Only the empty guardian list's count follows the sole owner signature.
+    let last_signature_byte = bytes.len() - 2;
+    bytes[last_signature_byte] ^= 1;
+    assert_eq!(
+        error(
+            api,
+            "spq_submitTransaction",
+            json!({"transaction": to_prefixed_hex(&bytes)})
+        )
+        .await,
+        (
+            2,
+            "INVALID_SIGNATURE".to_string(),
+            json!({"role":"owner","signature_index":0})
+        )
+    );
+}
+
 async fn wait_for_api_ready(api: SocketAddr) {
     wait_for("the API node to finish its relay handshake", || async {
         (http(api, "GET", "/health", &[], None).await.status == 200).then_some(())
@@ -428,6 +449,18 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     assert_eq!(submit(api, &paid).await["result"], pooled);
     // The same transaction again is found where it is.
     assert_eq!(submit(api, &paid).await["result"], pooled);
+    // A fresh listener on the same node has seen only the retry. It counts the sender
+    // once the supplied signature verifies, even though the transaction was already pooled.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let retry_server = api_node.serve_api(&PARAMS, listener).unwrap();
+    assert_invalid_owner_signature(retry_server.local_addr(), &paid).await;
+    assert_eq!(retry_server.counts().num_recent_senders, 0);
+    assert_eq!(
+        submit(retry_server.local_addr(), &paid).await["result"],
+        pooled
+    );
+    assert_eq!(retry_server.counts().num_recent_senders, 1);
+    retry_server.stop().await;
     assert_eq!(
         result(api, "spq_getTransactionStatus", json!({"hash": paid_hash})).await,
         json!({"head": genesis_head, "txs_kept_from_height": "1", "inclusion": null})
@@ -454,12 +487,9 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
 
     // --- Refusals while it waits in the pool, each under its code.
     // The account's next transaction, before this one is included.
+    let future_payment = transfer(&devnet_accounts, 1, recipient_address, AMOUNT);
     assert_eq!(
-        refused(
-            api,
-            &transfer(&devnet_accounts, 1, recipient_address, AMOUNT)
-        )
-        .await,
+        refused(api, &future_payment).await,
         (
             11,
             "NONCE_TOO_HIGH".to_string(),
@@ -474,12 +504,9 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         (33, "PRICE_BELOW_MINIMUM".to_string(), Value::Null)
     );
     // Another transaction at the same nonce that pays no more.
+    let rival = transfer(&devnet_accounts, 0, recipient_address, AMOUNT + 1);
     assert_eq!(
-        refused(
-            api,
-            &transfer(&devnet_accounts, 0, recipient_address, AMOUNT + 1)
-        )
-        .await,
+        refused(api, &rival).await,
         (
             26,
             "REPLACEMENT_UNDERPRICED".to_string(),
@@ -528,61 +555,15 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         refused(api, &signed(&devnet_accounts, alert)).await,
         (8, "ROLE_DISABLED".to_string(), json!({"role":"watcher"}))
     );
-    // A valid transaction with one bit of its signature changed: the signature's last byte,
-    // which the byte that says there is no custody authorization follows.
-    let mut tampered = paid.encode();
-    let last_signature_byte = tampered.len() - 2;
-    tampered[last_signature_byte] ^= 1;
+    // A bad signature takes precedence over a pooled copy, a replacement refusal and a
+    // future nonce. None of these requests should reach the node's admission checks.
+    let prior_refusals = api_node.handle().metrics().await.unwrap().txs_refused;
+    assert_invalid_owner_signature(api, &paid).await;
+    assert_invalid_owner_signature(api, &rival).await;
+    assert_invalid_owner_signature(api, &future_payment).await;
     assert_eq!(
-        error(
-            api,
-            "spq_submitTransaction",
-            json!({"transaction": to_prefixed_hex(&tampered)})
-        )
-        .await,
-        (
-            2,
-            "INVALID_SIGNATURE".to_string(),
-            json!({"role":"owner","signature_index":0})
-        )
-    );
-    // A replacement of the pooled payment whose signature does not verify is answered for its
-    // signature: the refusal of a replacement names the sender's pool transaction, which only
-    // the sender's keys may learn.
-    let mut tampered_replacement =
-        transfer(&devnet_accounts, 0, recipient_address, AMOUNT + 1).encode();
-    let last_signature_byte = tampered_replacement.len() - 2;
-    tampered_replacement[last_signature_byte] ^= 1;
-    assert_eq!(
-        error(
-            api,
-            "spq_submitTransaction",
-            json!({"transaction": to_prefixed_hex(&tampered_replacement)})
-        )
-        .await,
-        (
-            2,
-            "INVALID_SIGNATURE".to_string(),
-            json!({"role":"owner","signature_index":0})
-        )
-    );
-    // One the state refuses is answered for that before its signature is checked: the next
-    // nonce's transfer with the same bit changed is NONCE_TOO_HIGH, not INVALID_SIGNATURE.
-    let mut tampered_ahead = transfer(&devnet_accounts, 1, recipient_address, AMOUNT).encode();
-    let last_signature_byte = tampered_ahead.len() - 2;
-    tampered_ahead[last_signature_byte] ^= 1;
-    assert_eq!(
-        error(
-            api,
-            "spq_submitTransaction",
-            json!({"transaction": to_prefixed_hex(&tampered_ahead)})
-        )
-        .await,
-        (
-            11,
-            "NONCE_TOO_HIGH".to_string(),
-            json!({"expected_nonce": "0"})
-        )
+        api_node.handle().metrics().await.unwrap().txs_refused,
+        prior_refusals
     );
     let vectors: Value = serde_json::from_str(include_str!(
         "../../../docs/signed_transaction_vectors.json"
@@ -863,6 +844,8 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
 
     // --- After inclusion: the same transaction is reported included, its nonce is spent, and
     // a transfer of more than the balance is not covered.
+    // A known body hash does not establish that the submitted signature verifies.
+    assert_invalid_owner_signature(api, &paid).await;
     assert_eq!(
         submit(api, &paid).await["result"],
         json!({"hash": paid_hash, "status": "included"})
@@ -879,12 +862,10 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             json!({"expected_nonce": "1"})
         )
     );
+    let uncovered_payment = transfer(&devnet_accounts, 1, recipient_address, *FUNDED_BALANCE);
+    assert_invalid_owner_signature(api, &uncovered_payment).await;
     assert_eq!(
-        refused(
-            api,
-            &transfer(&devnet_accounts, 1, recipient_address, *FUNDED_BALANCE)
-        )
-        .await,
+        refused(api, &uncovered_payment).await,
         (12, "INSUFFICIENT_FUNDS".to_string(), Value::Null)
     );
     // A transaction the node never saw.
@@ -1111,8 +1092,8 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         (SubmitAnswer::Pool, 2),
         (SubmitAnswer::Included, 1),
         (SubmitAnswer::Malformed, 5),
-        (SubmitAnswer::Authorization, 5),
-        (SubmitAnswer::Nonce, 3),
+        (SubmitAnswer::Authorization, 8),
+        (SubmitAnswer::Nonce, 2),
         (SubmitAnswer::InsufficientFunds, 1),
         (SubmitAnswer::Price, 2),
         (SubmitAnswer::PoolFull, 0),

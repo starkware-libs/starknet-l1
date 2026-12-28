@@ -182,7 +182,7 @@ pub struct ApiCounts {
     /// The time the answered calls of each method took.
     pub call_times: [Histogram; ApiMethod::ALL.len()],
     pub submissions: [u64; SubmitAnswer::ALL.len()],
-    /// The accounts that sent a transaction the pool took within the last hour.
+    /// Distinct senders whose submissions returned `pool` in the last hour, including retries.
     pub num_recent_senders: usize,
 }
 
@@ -221,7 +221,7 @@ impl ApiCounters {
         self.submissions[answer as usize].fetch_add(1, Ordering::Relaxed);
     }
 
-    /// The pool took a transaction of `sender`, whose signatures verified, at `now`.
+    /// A verified submission from `sender` returned `pool` at `now`.
     pub fn count_sender(&self, sender: Address, now: Instant) {
         self.recent_senders
             .lock()

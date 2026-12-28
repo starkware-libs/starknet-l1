@@ -369,7 +369,7 @@ pub fn render_api(counts: &ApiCounts) -> String {
     }
     out.gauge(
         "spq_api_recent_senders",
-        "Accounts whose transaction, submitted to this API, entered the pool in the last hour.",
+        "Distinct senders whose submissions returned pool in the last hour, including retries.",
         counts.num_recent_senders,
     );
     out.0

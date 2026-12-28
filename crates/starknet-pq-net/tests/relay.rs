@@ -608,24 +608,18 @@ async fn local_submissions_and_reads_use_the_canonical_head() {
     let rival = payment(0, recipient, 101);
     let rival_hash = rival.tx_hash(NETWORK);
     assert_eq!(
-        node.outcome_before_authorization(rival.clone())
-            .await
-            .unwrap(),
-        None
-    );
-    assert_eq!(
         node.submit_transaction(rival).await.unwrap(),
         SubmitOutcome::Refused(Refusal::ReplacementUnderpriced {
             pool_tx_hash: first_hash
         })
     );
     assert_eq!(
-        node.outcome_before_authorization(payment(1, recipient, 100))
+        node.submit_transaction(payment(1, recipient, 100))
             .await
             .unwrap(),
-        Some(SubmitOutcome::Refused(Refusal::NonceTooHigh {
+        SubmitOutcome::Refused(Refusal::NonceTooHigh {
             expected_nonce: Nonce(0)
-        }))
+        })
     );
     assert_eq!(node.tx_status(rival_hash).await.unwrap().inclusion, None);
 

@@ -184,12 +184,12 @@ describe("expectAnswer", () => {
     expect(expected("priceBelowMinimum", { ...context, hasPending: true })).toBe("PRICE_BELOW_MINIMUM");
   });
 
-  it("follows the node's order when one transaction breaks several rules", () => {
+  it("follows the RPC check order when one transaction breaks several rules", () => {
     expect(expectAnswer("truncated", { ...request, nonce: 1 }, context, immediate(false)).refusals).toEqual(["MALFORMED_TRANSACTION"]);
-    expect(expectAnswer("badSignature", { ...request, nonce: 5 }, context, immediate(false)).refusals).toEqual(["NONCE_TOO_HIGH"]);
-    expect(expectAnswer("badSignature", request, context, immediate(false)).refusals).toEqual(["INSUFFICIENT_FUNDS"]);
+    expect(expectAnswer("badSignature", { ...request, nonce: 5 }, context, immediate(false)).refusals).toEqual(["INVALID_SIGNATURE"]);
+    expect(expectAnswer("badSignature", request, context, immediate(false)).refusals).toEqual(["INVALID_SIGNATURE"]);
     const overCap = { waits: true, balanceAfter: "0", estimatedFee: "1000" };
-    expect(expectAnswer("badSignature", request, context, overCap).refusals).toEqual(["DELAYED_FEE_CAP_EXCEEDED"]);
+    expect(expectAnswer("badSignature", request, context, overCap).refusals).toEqual(["INVALID_SIGNATURE"]);
     const zeroAndSpent = { ...applyFault("zeroAmount", request, context), nonce: 1 };
     expect(expectAnswer("zeroAmount", zeroAndSpent, context, immediate(false)).refusals).toEqual(["ZERO_TRANSFER_AMOUNT"]);
     expect(expectAnswer("none", { ...request, nonce: 3 }, context, immediate(false)).refusals).toEqual(["NONCE_TOO_LOW"]);

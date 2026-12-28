@@ -3,9 +3,9 @@
  * answers a transaction it must not take, and the answer the node's admission rules give for
  * each (`docs/API.md`, the API's errors).
  *
- * The RPC checks the encoding and body, then the nonce, selected policy row, pending changes and
- * balance, then the delayed fee cap of a transfer that will wait, then the signatures and any
- * competing submission.
+ * The RPC checks the encoding and body, then verifies the supplied signatures. The node then
+ * checks the nonce, selected policy row, required roles, pending changes, balance, delayed fee
+ * cap and any competing submission.
  */
 
 import { MAX_AMOUNT } from "./amounts";
@@ -167,15 +167,12 @@ export interface Expectation {
 /** A refusal under `name`, explained by `text`. */
 export const refused = (name: string, text: string): Expectation => ({ accepts: false, refusals: [name], text });
 
-/** What the node's checks read of a transaction it is sent, in the order it makes them. */
+/** What the RPC checks when the wallet submits a transaction. */
 export interface ActionChecks {
-  /**
-   * A fault in the signed bytes. The node decodes them before any other check, and verifies the
-   * signatures after the checks of the body and the account.
-   */
+  /** A fault in the signed bytes. */
   bytes: "malformed" | "badSignature" | undefined;
-  /** The refusal of a check of the body alone, which the node makes before the nonce's. */
-  beforeNonce?: Expectation;
+  /** The refusal of a body check, which precedes signature verification. */
+  bodyRefusal?: Expectation;
   /** The nonce the transaction uses. */
   sentNonce: number;
   /** The nonce its sender is at. */
@@ -192,19 +189,16 @@ export interface ActionChecks {
   hasPending: boolean;
 }
 
-/**
- * Predict the RPC result in check order. Body and state checks run before signatures.
- * The first failing check names the refusal.
- */
+/** Predict the RPC result in check order. The first failing check names the refusal. */
 export function expectActionAnswer(checks: ActionChecks): Expectation {
   if (checks.bytes === "malformed") return refused("MALFORMED_TRANSACTION", "Refused: the bytes do not decode.");
-  if (checks.beforeNonce !== undefined) return checks.beforeNonce;
+  if (checks.bodyRefusal !== undefined) return checks.bodyRefusal;
+  if (checks.bytes === "badSignature") return refused("INVALID_SIGNATURE", "Refused: the signature does not verify.");
   if (checks.sentNonce < checks.accountNonce) return refused("NONCE_TOO_LOW", "Refused: the account already used this nonce.");
   if (checks.sentNonce > checks.accountNonce) return refused("NONCE_TOO_HIGH", "Refused: the nonce is ahead of the account's.");
   if (checks.rule !== undefined) return checks.rule;
   if (!checks.covered) return refused("INSUFFICIENT_FUNDS", `Refused: the balance does not cover ${checks.balanceCovers}.`);
   if (checks.overFeeCap) return refused("DELAYED_FEE_CAP_EXCEEDED", "Refused: the fee does not fit the delayed fee cap.");
-  if (checks.bytes === "badSignature") return refused("INVALID_SIGNATURE", "Refused: the signature does not verify.");
   if (checks.hasPending) {
     return {
       accepts: true,
@@ -232,7 +226,7 @@ export function expectAnswer(
 ): Expectation {
   return expectActionAnswer({
     bytes: id === "truncated" || id === "trailingByte" ? "malformed" : id === "badSignature" ? "badSignature" : undefined,
-    beforeNonce:
+    bodyRefusal:
       request.transfers.some((transfer) => BigInt(transfer.amount) === 0n)
           ? refused("ZERO_TRANSFER_AMOUNT", "Refused: no block can include a transfer of 0.")
           : request.allowSelfTransfer

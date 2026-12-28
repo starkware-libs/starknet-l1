@@ -199,12 +199,15 @@ action because every valid rule requires at least one signature.
 
 Within each list, require strictly increasing pairs of numeric scheme
 tag and unsigned public key bytes. Signature bytes never break a tie.
-A node checks the body (`TxBody::check`), derives the transaction hash with
-its own chain ID and verifies each supplied signature against it
-(`RoleLists::verify_signatures`). The API does so before reading any account; a
-transaction from a peer has its state checked first unless a pending block lists
-it (`WORKING_DESIGN.md` gives the admission steps). Check the sender before the
-guardian and stop at the first invalid signature. Positions start at zero in each list.
+After decoding and checking the body and price, the RPC verifies each supplied
+signature against the transaction hash derived with the node's chain ID.
+`RoleLists::verify_signatures` checks the sender before the guardian and stops
+at the first invalid signature. Positions start at zero in each list.
+This check precedes account reads and applies even to retries because the hash
+identifies only the body. The node still applies its own admission rules.
+For ordinary peer offers and direct node submissions, state checks precede
+the node's signature check unless a pending block lists the copy
+(`WORKING_DESIGN.md` §4.4).
 The signer lists omit signature bytes and preserve both roles and order.
 
 `TxBody::authorize` reads the sender's active policy and looks up

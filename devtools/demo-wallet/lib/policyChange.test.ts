@@ -229,12 +229,9 @@ describe("policy faults", () => {
     };
     for (const { id } of CHANGE_FAULTS) {
       if (id === "none") continue;
-      // The pending request of `context` refuses an unchanged draft before its signature is checked.
-      const at = id === "badSignature" ? { ...context, pending: undefined } : context;
-      const sent = applyChangeFault(id, draft, at);
-      expect(expectChangeAnswer(id, sent, at, true, false).refusals).toEqual([expected[id]]);
+      const sent = applyChangeFault(id, draft, context);
+      expect(expectChangeAnswer(id, sent, context, true, false).refusals).toEqual([expected[id]]);
     }
-    expect(expectChangeAnswer("badSignature", draft, context, true, false).refusals).toEqual(["CHANGE_REPLACEMENT_TOO_EARLY"]);
   });
 
   it("leaves the active policy intact when injecting a fault", () => {

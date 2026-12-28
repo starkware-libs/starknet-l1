@@ -29,8 +29,10 @@ describe("alert rules", () => {
     expect(brokenAlertRule(3, context({ alert: RAISED, now: 12345 }))?.refusal).toBe("ALERT_LEVEL_UNCHANGED");
   });
 
-  it("checks supported levels", () => {
+  it("checks supported levels before the signature", () => {
     expect(brokenAlertRule(2, context())?.refusal).toBe("INVALID_ALERT_LEVEL");
+    const invalidAlert = { nonce: 4, level: 2 };
+    expect(expectAlertAnswer("badSignature", invalidAlert, 4, context(), true, false).refusals).toEqual(["INVALID_ALERT_LEVEL"]);
   });
 
   it("distinguishes clearing from setting a duration", () => {

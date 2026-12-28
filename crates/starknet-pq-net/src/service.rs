@@ -372,7 +372,6 @@ const STATIC_PEER_WARN_EVERY: u32 = 12;
 enum Command {
     SubmitTransaction(Box<Transaction>, oneshot::Sender<SubmitOutcome>),
     SubmitTransactionTo(Box<Transaction>, PeerId, oneshot::Sender<SubmitOutcome>),
-    OutcomeBeforeAuthorization(Box<Transaction>, oneshot::Sender<Option<SubmitOutcome>>),
     PoolPeers(oneshot::Sender<Vec<(PeerId, SocketAddr)>>),
     RemoveStaticPeer(SocketAddr),
     RebroadcastTransaction(TxHash, oneshot::Sender<bool>),
@@ -497,16 +496,6 @@ impl NodeHandle {
         transaction: Transaction,
     ) -> Result<SubmitOutcome, ServiceStopped> {
         self.ask(|reply| Command::SubmitTransaction(Box::new(transaction), reply))
-            .await
-    }
-
-    /// Returns the submission outcome or `None` if the caller must verify the authorization.
-    /// An exact retry is announced at the next head change.
-    pub async fn outcome_before_authorization(
-        &self,
-        transaction: Transaction,
-    ) -> Result<Option<SubmitOutcome>, ServiceStopped> {
-        self.ask(|reply| Command::OutcomeBeforeAuthorization(Box::new(transaction), reply))
             .await
     }
 
@@ -1375,9 +1364,6 @@ where
         match command {
             Command::SubmitTransaction(transaction, reply) => {
                 let _ = reply.send(self.node.submit_transaction(*transaction, now));
-            }
-            Command::OutcomeBeforeAuthorization(transaction, reply) => {
-                let _ = reply.send(self.node.outcome_before_authorization(&transaction));
             }
             Command::SubmitTransactionTo(transaction, peer, reply) => {
                 let _ = reply.send(self.node.submit_transaction_to(*transaction, peer, now));

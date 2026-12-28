@@ -230,9 +230,14 @@ means `error.data` is absent. Signature indices start at zero within each `role`
 (`owner`, `guardian` or `watcher`). Retry timestamps are inclusive.
 
 Malformed or oversized transaction hex returns `-32602` without `data`. Invalid transaction
-bytes return 1, 3, 4 or 18. After `-32603` (internal error) on submission, check inclusion
-before retrying. Price errors precede signature and replacement errors. Code 19 compares
-base delays. Codes 26 and 27 identify the competing transaction in the local pool.
+bytes return 1, 3, 4 or 18. After decoding, the API checks the body and price, then verifies
+each supplied signature before consulting the pool or account state. This also applies to
+retries and already included bodies. For example, an ordinary payment with a future nonce
+returns `INVALID_SIGNATURE` (2) if its signature fails. With a valid signature the same
+payment returns `NONCE_TOO_HIGH` (11).
+
+Code 19 compares base delays. Codes 26 and 27 identify the competing transaction in the
+local pool. After `-32603` (internal error) on submission, check inclusion before retrying.
 
 | Code | Message | `data` |
 |---|---|---|

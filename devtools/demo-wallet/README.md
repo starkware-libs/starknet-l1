@@ -225,10 +225,10 @@ refuses it when it is submitted, so the refusal is what there is to see.
   before checking signatures. The wallet shows the RPC answer without saving new keys,
   reserving a nonce or creating an Activity entry. **Edit policy** keeps the draft.
   Structurally valid changes use the usual signing and submission flow.
-- **What it expects.** The RPC checks the body, then the nonce, selected row, required roles,
-  pending changes, balance and delayed fee cap, then the signatures and any competing
-  submission. Account reads
-  show chain state only. A locally pending transaction might have left the pool, so a retry can
+- **What it expects.** The RPC checks the encoding and body, including the price, then verifies
+  the supplied signatures. The node then checks the nonce, selected row, required roles,
+  pending changes, balance, delayed fee cap and any competing submission. Account reads show
+  chain state only. A locally pending transaction might have left the pool, so a retry can
   succeed or return `REPLACEMENT_UNDERPRICED` or `REPLACEMENT_NOT_ALLOWED` with the competing hash.
   After sending, the sheet shows
   the node's answer against the prediction, and Activity keeps the fault

@@ -513,11 +513,15 @@ them against the block's hash and its transactions' hashes itself, each the hash
 block's proof of work),
 transaction status and submission of canonical transaction bytes. Transfers, policy changes and alerts
 share the same submission method, served on a path of its own, one call per request and never in a
-batch, so a load balancer can limit submissions per client apart from the reads. A submission first gets admission's checks before the authorization
-(4.4 steps 2 and 4) in one turn of the service loop, so one the state refuses, such as one from an account
-that cannot pay, is answered without its signatures checked; a replacement the margin refuses is not,
-since that answer names the sender's pool transaction. One that passes them has its signatures
-checked off the loop, a few at a time, before the loop admits it. Reads take one turn of the loop.
+batch, so a load balancer can limit submissions per client apart from the reads.
+The API decodes a submission and checks its body and price (4.4 step 2). It then verifies
+the supplied signatures off the service loop, with at most two submissions verifying at
+once by default. This includes retries and transactions the account cannot pay for.
+An invalid signature costs no service-loop turn. A submission that passes goes to the
+loop once. The node returns `pool` for an exact retry of a pooled transaction or
+`included` for an already included body without checking signatures again. It can also
+reuse a signed copy it holds for the same body and signer keys. Otherwise the node runs
+its own admission checks (4.4). Reads take one turn of the loop.
 
 The API and mining port each have their own listener and connection budget (`connection_server`).
 The API serves at most 512 open connections by default, including idle ones and health checks.
@@ -1880,9 +1884,11 @@ the requests, and is asked for 256 at a time as those time out. Another peer tha
 
 ### 4.4 `Txs(List[tx])` (response to `GetTxs` or `GetListedTxs`)
 
-An exact retry of a transaction in the pool returns `pool`. It is announced at the next head change
-(E6), not at once, unless it is for one peer alone: it can cost no signature check, and a peer that
-refuses the transaction fetches it again at every announcement.
+These are the node's checks. For RPC submissions the API has already verified the supplied
+signatures independently. The node can reuse its admission decision for an exact retry of
+a transaction in the pool. It returns `pool` and announces the transaction at the next head
+change (E6) unless it is for one peer alone. A peer that refuses the transaction fetches it
+again at every announcement.
 
 Check a different authorization under the current policy. Keep a valid local copy. A valid
 copy can replace a stale one without a price bump. If the new authorization does not fit,
@@ -1930,7 +1936,7 @@ answering an earlier `GetTxs` for that hash), and the request waits for its repl
      [action, base delay and fee comparison](ACCOUNT_TX_DESIGN.md#configurable-policy-replacement-in-the-pool)
      from item 34. The on-chain spacing rule applies only to a pending change.
 
-   A refused transaction's authorization is not verified (unless step 3 did), and nothing is cached about it.
+   On refusal the node skips step 5 and caches no signature result for the offer.
    If the keys that signed it are at fault, the next announcer is asked (2.2 step 6).
 5. **Authorization, then the pool → E1** (section 5.3). Unless step 3 verified it already:
    Look up `(tx_hash, H(authorization bytes))` in `valid_signatures` and `invalid_signatures`. On a miss, check the
@@ -3205,7 +3211,10 @@ or body takes longer is closed without an answer, so one that is open and sends 
 seconds. The value is the default of Bitcoin Core's `-rpcservertimeout`, which there is the longest a connection
 may be silent; here a request is bounded as a whole, at twice that. The port counts, for the process's
 metrics, its calls by method, each `submitauxblock` by its outcome (stored, or the one reason it was not), and
-the requests it refused before it read a method, by reason (`mining_counters`). The API counts, for the same metrics, the time its methods took, each submission by its outcome, and the accounts whose transaction the pool took from it in the last hour, without naming one (`api_counters`). The two calls are built on it (`aux_calls`), and a devnet node's port serves them. `createauxblock`
+the requests it refused before it read a method, by reason (`mining_counters`). The API counts the time
+its methods took, each submission by its outcome, and the distinct senders of submissions that
+returned `pool` in the last hour, including verified retries (`api_counters`). It names no account.
+The two calls are built on it (`aux_calls`), and a devnet node's port serves them. `createauxblock`
 takes one string, the address as the API writes it (`0x` and 64 lowercase hex digits; -5 otherwise), and answers
 Namecoin's seven fields, the full target under the name `target`, or under `_target` on a port told so
 (`aux_calls::TargetName`; `--mining-target-name` on a devnet node): Namecoin Core answers `_target`, and Dogecoin

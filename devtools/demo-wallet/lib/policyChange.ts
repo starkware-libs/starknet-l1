@@ -346,7 +346,7 @@ export function expectChangeAnswer(
     bytes: id === "truncated" ? "malformed" : id === "badSignature" ? "badSignature" : undefined,
     sentNonce: draft.nonce,
     accountNonce: context.nonce,
-    beforeNonce: bodyError ? refusal : undefined,
+    bodyRefusal: bodyError ? refusal : undefined,
     rule: bodyError ? undefined : refusal,
     covered,
     balanceCovers: "the fee",

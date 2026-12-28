@@ -29,44 +29,6 @@ impl AdmissionRules {
 }
 
 impl<S: Storage, R: ConsensusRules> Node<S, R> {
-    /// Returns the submission outcome for `transaction` when no signature check is needed (§4.4).
-    /// `None` means the caller must continue with verification. An exact retry is announced at
-    /// the next head change (§5.3 E6).
-    pub fn outcome_before_authorization(
-        &mut self,
-        transaction: &Transaction,
-    ) -> Option<SubmitOutcome> {
-        let tx_hash = transaction.tx_hash(self.config.chain_id);
-        // As in `admit_submitted`: an exact retry keeps its placement, and a copy with another
-        // authorization is judged on its own below.
-        if let Some(held) = self.pool.transaction(tx_hash) {
-            if held.authorization == transaction.authorization {
-                self.submitted_since_head_change.insert(tx_hash);
-                return Some(SubmitOutcome::Pool);
-            }
-        } else if self.is_stored_or_held(tx_hash) {
-            if self.is_included(tx_hash) {
-                return Some(SubmitOutcome::AlreadyIncluded);
-            }
-            // Admission can reuse the signed copy for these keys if the node holds one.
-            return None;
-        }
-        match self.check_before_signatures(transaction) {
-            Ok(())
-            // A replacement refusal names the sender's pool transaction, which only a caller
-            // with the sender's keys learns.
-            | Err(NotAdmitted::Refused(
-                Refusal::ReplacementUnderpriced { .. } | Refusal::ReplacementNotAllowed { .. },
-            )) => None,
-            Err(not_admitted) => {
-                if let NotAdmitted::Refused(refusal) = &not_admitted {
-                    self.metrics.txs_refused.count(refusal);
-                }
-                Some(outcome_not_admitted(not_admitted))
-            }
-        }
-    }
-
     pub fn admission_rules(&self) -> AdmissionRules {
         AdmissionRules {
             fee_params: self.config.fee_params,
@@ -114,7 +76,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     fn admit_offered(&mut self, transaction: Transaction, offer: Offer, now: u64) -> SubmitOutcome {
         let tx_hash = transaction.tx_hash(self.config.chain_id);
         let outcome = match self.check_offered_tx(&transaction) {
-            Err(not_admitted) => outcome_not_admitted(not_admitted),
+            Err(NotAdmitted::NeverIncludable(reason)) => SubmitOutcome::NeverIncludable(reason),
+            Err(NotAdmitted::Refused(refusal)) => SubmitOutcome::Refused(refusal),
+            Err(NotAdmitted::InvalidSignature) => SubmitOutcome::InvalidSignature,
             Ok(()) => {
                 let mut restorations = Vec::new();
                 let outcome = self.accept_verified(transaction, offer, now, &mut restorations);
@@ -170,22 +134,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         &mut self,
         transaction: &Transaction,
     ) -> Result<(), NotAdmitted> {
-        if let Err(not_admitted) = self.check_before_signatures(transaction) {
-            if let NotAdmitted::Refused(refusal) = &not_admitted {
-                self.metrics.txs_refused.count(refusal);
-            }
-            return Err(not_admitted);
-        }
-        if !self.authorization_verifies(transaction) {
-            self.metrics.invalid_signatures += 1;
-            return Err(NotAdmitted::InvalidSignature);
-        }
-        Ok(())
-    }
-
-    /// Checks the network rules for `transaction`. An exact match for a pending block
-    /// entry is exempt from checks against the current head and pool (§4.4).
-    fn check_before_signatures(&mut self, transaction: &Transaction) -> Result<(), NotAdmitted> {
         self.check_includable(&transaction.body)
             .map_err(NotAdmitted::NeverIncludable)?;
         // A copy a pending block lists skips the state checks, since the block may hold its
@@ -194,7 +142,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         if !self.pending.lists_entry(&entry)
             && let Err(refusal) = self.check_state_and_replacement(transaction, entry.tx_hash)
         {
+            self.metrics.txs_refused.count(&refusal);
             return Err(NotAdmitted::Refused(refusal));
+        }
+        if !self.authorization_verifies(transaction) {
+            self.metrics.invalid_signatures += 1;
+            return Err(NotAdmitted::InvalidSignature);
         }
         Ok(())
     }
@@ -531,14 +484,5 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             self.remove_from_pool(tx_hash);
         }
         self.pool.clear_eviction_price_if_room();
-    }
-}
-
-/// What a submission is answered when admission does not take it.
-fn outcome_not_admitted(not_admitted: NotAdmitted) -> SubmitOutcome {
-    match not_admitted {
-        NotAdmitted::NeverIncludable(reason) => SubmitOutcome::NeverIncludable(reason),
-        NotAdmitted::Refused(refusal) => SubmitOutcome::Refused(refusal),
-        NotAdmitted::InvalidSignature => SubmitOutcome::InvalidSignature,
     }
 }

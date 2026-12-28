@@ -3320,6 +3320,7 @@ fn a_local_submission_is_placed_and_announced() {
         messages_to(&node.drain_actions(), peer),
         vec![Message::TxAnnounce(vec![pool_tx_hash])]
     );
+    let num_verified_signatures = node.metrics().signatures_verified;
     assert_eq!(node.submit_transaction(tx, NOW), SubmitOutcome::Pool);
     assert_eq!(
         node.submit_transaction(transaction(1, 0, 1, 2, 100), NOW),
@@ -3335,6 +3336,10 @@ fn a_local_submission_is_placed_and_announced() {
         node.submit_transaction(transaction(1, 0, 2, 2, FUNDS), NOW),
         SubmitOutcome::Refused(Refusal::InsufficientFunds)
     );
+    // An exact retry and the three refusals above need no further signature checks.
+    assert_eq!(node.metrics().signatures_verified, num_verified_signatures);
+    assert_eq!(node.metrics().txs_refused.total(), 3);
+    assert_eq!(node.pool().len(), 1);
     let forged = forged(3, body(3, 0, 2, 2, 100));
     assert_eq!(
         node.submit_transaction(forged, NOW),
@@ -3343,51 +3348,7 @@ fn a_local_submission_is_placed_and_announced() {
 }
 
 #[test]
-fn the_checks_before_authorization_answer_as_submitting_does() {
-    let mut node = new_node();
-    let tx = transaction(1, 0, 2, 2, 100);
-    let pool_tx_hash = tx.tx_hash(TEST_NETWORK);
-    // One that passes them leaves the answer to its authorization.
-    assert_eq!(node.outcome_before_authorization(&tx), None);
-    node.submit_transaction(tx.clone(), NOW);
-    let verified = node.metrics().signatures_verified;
-    let refused = node.metrics().txs_refused.total();
-    let cases = [
-        (tx, SubmitOutcome::Pool),
-        (
-            transaction(1, 1, 2, 2, 100),
-            SubmitOutcome::Refused(Refusal::NonceTooHigh {
-                expected_nonce: Nonce(0),
-            }),
-        ),
-        (
-            transaction(2, 0, 2, 3, FUNDS),
-            SubmitOutcome::Refused(Refusal::InsufficientFunds),
-        ),
-    ];
-    for (offered, outcome) in &cases {
-        assert_eq!(node.outcome_before_authorization(offered), Some(*outcome));
-    }
-    // A replacement the margin refuses is left to its authorization: its refusal names the
-    // sender's pool transaction, for a caller with the sender's keys alone.
-    let underpriced = transaction(1, 0, 1, 2, 100);
-    assert_eq!(node.outcome_before_authorization(&underpriced), None);
-    // Nothing verified and nothing placed; each refusal counted once.
-    assert_eq!(node.metrics().signatures_verified, verified);
-    assert_eq!(node.metrics().txs_refused.total(), refused + 2);
-    assert_eq!(node.pool().len(), 1);
-    for (offered, outcome) in cases {
-        assert_eq!(node.submit_transaction(offered, NOW), outcome);
-    }
-    assert_eq!(
-        node.submit_transaction(underpriced, NOW),
-        SubmitOutcome::Refused(Refusal::ReplacementUnderpriced { pool_tx_hash })
-    );
-    assert_eq!(node.metrics().txs_refused.total(), refused + 5);
-}
-
-#[test]
-fn a_replacement_refusal_names_the_transaction_that_took_the_slot_during_verification() {
+fn a_replacement_refusal_names_the_current_incumbent() {
     // The capped bid must cover the payment without paying to create its recipient.
     let mut config = funded(&[(1, FUNDS), (2, FUNDS)]);
     config.fee_params = FeeParams::new(GasPrice(1), GasPrice(10)).unwrap();
@@ -3397,16 +3358,14 @@ fn a_replacement_refusal_names_the_transaction_that_took_the_slot_during_verific
         SubmitOutcome::Pool
     );
     let rival = bid(1, 2, 9);
-    assert_eq!(node.outcome_before_authorization(&rival), None);
 
-    // A bid at the cap takes the slot while the caller verifies the rival.
+    // A bid at the cap takes the slot before the rival arrives.
     let capped_bid = bid(1, 2, 10);
     let pool_tx_hash = capped_bid.tx_hash(TEST_NETWORK);
     assert_eq!(
         node.submit_transaction(capped_bid, NOW),
         SubmitOutcome::Pool
     );
-    assert_eq!(node.outcome_before_authorization(&rival), None);
     assert_eq!(
         node.submit_transaction(rival, NOW),
         SubmitOutcome::Refused(Refusal::ReplacementNotAllowed { pool_tx_hash })
@@ -3414,26 +3373,25 @@ fn a_replacement_refusal_names_the_transaction_that_took_the_slot_during_verific
 }
 
 #[test]
-fn a_forged_submission_the_state_refuses_is_refused_before_its_signature_is_checked() {
+fn direct_submission_checks_the_balance_before_the_signature() {
     let mut node = new_node();
     // Account 9 has no record: it cannot pay, whatever its signature.
-    let unfunded = forged(9, body(9, 0, 2, 2, 100));
+    let unfunded_payment = forged(9, body(9, 0, 2, 2, 100));
     assert_eq!(
-        node.outcome_before_authorization(&unfunded),
-        Some(SubmitOutcome::Refused(Refusal::InsufficientFunds))
+        node.submit_transaction(unfunded_payment, NOW),
+        SubmitOutcome::Refused(Refusal::InsufficientFunds)
     );
-    // A forged one that passes the state checks is left to its authorization.
-    let funded = forged(1, body(1, 0, 2, 2, 100));
-    assert_eq!(node.outcome_before_authorization(&funded), None);
     assert_eq!(node.metrics().signatures_verified, 0);
+    // A forged one that passes the state checks is left to its authorization.
+    let funded_payment = forged(1, body(1, 0, 2, 2, 100));
     assert_eq!(
-        node.submit_transaction(funded, NOW),
+        node.submit_transaction(funded_payment, NOW),
         SubmitOutcome::InvalidSignature
     );
 }
 
 #[test]
-fn the_checks_before_authorization_report_an_included_transaction() {
+fn a_local_retry_reports_inclusion_only_for_the_same_body() {
     let mut node = new_node();
     let peer = pool_peer(&mut node, 1);
     let tx = transaction(1, 0, 2, 2, 100);
@@ -3442,15 +3400,15 @@ fn the_checks_before_authorization_report_an_included_transaction() {
     node.submit_transaction(tx.clone(), NOW);
     assert_eq!(node.head().hash, block.hash());
     assert_eq!(
-        node.outcome_before_authorization(&tx),
-        Some(SubmitOutcome::AlreadyIncluded)
+        node.submit_transaction(tx, NOW),
+        SubmitOutcome::AlreadyIncluded
     );
     // Another copy of the same nonce is spent.
     assert_eq!(
-        node.outcome_before_authorization(&transaction(1, 0, 2, 2, 101)),
-        Some(SubmitOutcome::Refused(Refusal::NonceTooLow {
+        node.submit_transaction(transaction(1, 0, 2, 2, 101), NOW),
+        SubmitOutcome::Refused(Refusal::NonceTooLow {
             expected_nonce: Nonce(1)
-        }))
+        })
     );
 }
 
@@ -13766,20 +13724,13 @@ fn a_submitted_payment_is_announced_once_more_at_the_next_head() {
     // The same bytes handed in twice more are announced once, and not before the next head.
     for _ in 0..2 {
         assert_eq!(
-            node.outcome_before_authorization(&payment),
-            Some(SubmitOutcome::Pool)
+            node.submit_transaction(payment.clone(), NOW),
+            SubmitOutcome::Pool
         );
     }
     assert_eq!(messages_to(&node.drain_actions(), peer), vec![]);
-    assert_eq!(
-        announcements_at_block(&mut node, 3),
-        vec![announcement.clone()]
-    );
+    assert_eq!(announcements_at_block(&mut node, 3), vec![announcement]);
     assert_eq!(announcements_at_block(&mut node, 4), vec![]);
-    // Nor before the next head when the caller does not ask first.
-    assert_eq!(node.submit_transaction(payment, NOW), SubmitOutcome::Pool);
-    assert_eq!(messages_to(&node.drain_actions(), peer), vec![]);
-    assert_eq!(announcements_at_block(&mut node, 5), vec![announcement]);
 }
 
 #[test]

@@ -121,11 +121,14 @@ export function expectAlertAnswer(
   hasPending: boolean,
 ): Expectation {
   const broken = brokenAlertRule(draft.level, context);
+  const refusal = broken && refused(broken.refusal, `Refused: ${broken.text}`);
+  const bodyError = broken?.refusal === "INVALID_ALERT_LEVEL";
   return expectActionAnswer({
     bytes: id === "truncated" ? "malformed" : id === "badSignature" ? "badSignature" : undefined,
     sentNonce: draft.nonce,
     accountNonce: nonce,
-    rule: broken === undefined ? undefined : refused(broken.refusal, `Refused: ${broken.text}`),
+    bodyRefusal: bodyError ? refusal : undefined,
+    rule: bodyError ? undefined : refusal,
     covered,
     balanceCovers: "the fee",
     hasPending,
