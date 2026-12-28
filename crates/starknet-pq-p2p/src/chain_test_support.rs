@@ -28,6 +28,8 @@ pub(crate) fn extend(
                 height: parent_stored.height + 1,
                 total_work: parent_stored.total_work.plus(Work::from(work_each)),
                 status: BlockStatus::Stored,
+                arrival: Arrival::GENESIS,
+                validated_secs: Some(0),
             },
         );
         if connect {

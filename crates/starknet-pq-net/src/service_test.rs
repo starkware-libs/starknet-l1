@@ -4,7 +4,9 @@ use starknet_pq_p2p::message::{BlockTxHashes, BlockTxHashesReply, TxsReply};
 use starknet_pq_p2p::peer_score::INVALID_DATA_POINTS;
 use starknet_pq_p2p::release_outcome::release_commitment;
 use starknet_pq_p2p::rules::FixedTargetRules;
-use starknet_pq_p2p::storage::{BlockStatus, MemoryStorage, PruneFloors, PruneLeftover, WriteOp};
+use starknet_pq_p2p::storage::{
+    Arrival, BlockStatus, MemoryStorage, PruneFloors, PruneLeftover, WriteOp,
+};
 use starknet_pq_p2p::upgrades::Upgrade;
 use starknet_pq_pow::compact_target::CompactTarget;
 use tokio::io::AsyncWriteExt;
@@ -53,6 +55,8 @@ fn insert_empty_block(
             height,
             total_work: parent.total_work.plus(header.difficulty_target.work()),
             status: BlockStatus::Stored,
+            arrival: Arrival::GENESIS,
+            validated_secs: Some(0),
         },
     );
     block_hash

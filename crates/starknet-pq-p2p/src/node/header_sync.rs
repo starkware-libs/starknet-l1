@@ -10,7 +10,7 @@ use crate::message::{
 };
 use crate::pending::BlockOrigin;
 use crate::rules::ConsensusRules;
-use crate::storage::{BlockStatus, Storage, StoredHeader};
+use crate::storage::{ArrivalSource, BlockStatus, Storage, StoredHeader};
 use crate::tx_list_entry::TxListEntry;
 use crate::units::{Height, PeerId};
 use starknet_pq_pow::aux_pow::{AUX_POW_CHAIN_ID, AuxPow};
@@ -236,7 +236,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                             // Its descendants are stamped later still.
                             break 'page PageEnd::TooNew;
                         }
-                        let (stored, write) = self.hold_header(&header, &aux_pow, &parent);
+                        let (stored, write) = self.hold_header(
+                            &header,
+                            &aux_pow,
+                            &parent,
+                            ArrivalSource::Synced,
+                            now,
+                        );
                         writes.push(write);
                         if stop_hash == Some(block_hash) {
                             // The block the peer announced with a gap under it, now linked: it is

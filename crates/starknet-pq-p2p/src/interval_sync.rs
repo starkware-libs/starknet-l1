@@ -48,9 +48,9 @@ use crate::release_phase::LEAST_KEY;
 use crate::rules::ConsensusRules;
 use crate::signature_type::SignatureTypeTotals;
 use crate::storage::{
-    AccountPolicyState, AccountRecord, BlockStatus, BlockTx, ChainHead, DelayedTransfer,
-    DelayedTransferKey, StateRow, StateRowKey, StateStorage, Storage, StoredHeader, WatcherState,
-    WriteOp,
+    AccountPolicyState, AccountRecord, Arrival, ArrivalSource, BlockStatus, BlockTx, ChainHead,
+    DelayedTransfer, DelayedTransferKey, StateRow, StateRowKey, StateStorage, Storage,
+    StoredHeader, WatcherState, WriteOp,
 };
 use crate::transaction::{Transaction, TxBody};
 use crate::tx_list_entry::TxListEntry;
@@ -805,11 +805,20 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 return Err(IntervalEnd::NotTaken);
             }
             let block_hash = header.hash();
+            // When this page came. `commit_interval` holds it to the arrival the parent is
+            // stored with, which is not the one staged here for a parent the node holds.
+            let arrival = Arrival {
+                time_secs: now,
+                source: ArrivalSource::Synced,
+            };
             let stored = StoredHeader {
                 header: *header,
                 height: parent.height + 1,
                 total_work: parent.total_work.plus(header.difficulty_target.work()),
                 status: BlockStatus::Stored,
+                arrival,
+                // The block is validated when its interval is committed (`commit_interval`).
+                validated_secs: None,
             };
             sync.views.insert(block_hash, stored);
             sync.blocks.push(IntervalBlock {
@@ -1341,7 +1350,26 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let mut ops = Vec::new();
         let mut touched = Vec::new();
         let mut num_txs = 0;
-        for (block, writes) in sync.blocks.iter().zip(block_writes) {
+        let mut parent_arrival = self
+            .chain
+            .get(sync.after)
+            .expect("the interval starts after the head")
+            .arrival;
+        for (block, writes) in sync.blocks.iter_mut().zip(block_writes) {
+            // A header the node held before, or was sent while the interval waited, keeps the
+            // arrival it was stored with: an arrival is set once. One above it is no earlier.
+            block.stored.arrival = match self.chain.get(block.block_hash) {
+                Some(held) => held.arrival,
+                None => Arrival::after(
+                    parent_arrival,
+                    ArrivalSource::Synced,
+                    block.stored.arrival.time_secs,
+                ),
+            };
+            parent_arrival = block.stored.arrival;
+            // The interval's blocks are held whole and valid from here, not from when their
+            // headers came.
+            block.stored.validated_secs = Some(block.stored.arrival.validated_secs(now));
             // Each proven entry names the block its range starts after.
             let range_index =
                 derived_ranges.partition_point(|range| range.last_height < block.stored.height);

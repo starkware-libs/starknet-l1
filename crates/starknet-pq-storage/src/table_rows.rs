@@ -15,8 +15,8 @@ use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::hash::{Address, BlockHash};
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::storage::{
-    BlockStatus, BlockUndo, ChainHead, PruneFloors, PruneLeftover, StateRow, StoredAuthorization,
-    StoredHeader,
+    Arrival, ArrivalSource, BlockStatus, BlockUndo, ChainHead, PruneFloors, PruneLeftover,
+    StateRow, StoredAuthorization, StoredHeader,
 };
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_p2p::units::Height;
@@ -25,6 +25,8 @@ use starknet_pq_pow::work::Work;
 const STATUS_STORED: u8 = 0;
 const STATUS_STATE_INVALID: u8 = 1;
 const STATUS_HEADER_ONLY: u8 = 2;
+const ARRIVAL_LIVE: u8 = 0;
+const ARRIVAL_SYNCED: u8 = 1;
 /// The tag of the `accounts` table in a `block_undo` entry. Tags follow the order of
 /// `StateRowKey`'s variants, so that the order of the encoded entries is the key order.
 const STATE_TABLE_ACCOUNTS: u8 = 0;
@@ -42,10 +44,32 @@ const ROW_ABSENT: u8 = 0;
 const ROW_PRESENT: u8 = 1;
 
 pub fn encode_stored_header(stored: &StoredHeader) -> Vec<u8> {
-    let mut out = stored.header.encode();
-    stored.height.encode_to(&mut out);
-    stored.total_work.encode_to(&mut out);
-    out.push(encode_status(stored.status));
+    // Taken apart with no `..`: a field added to either struct does not compile until the row
+    // holds it.
+    let StoredHeader {
+        header,
+        height,
+        total_work,
+        status,
+        arrival: Arrival { time_secs, source },
+        validated_secs,
+    } = *stored;
+    let mut out = header.encode();
+    height.encode_to(&mut out);
+    total_work.encode_to(&mut out);
+    out.push(encode_status(status));
+    time_secs.encode_to(&mut out);
+    out.push(match source {
+        ArrivalSource::Live => ARRIVAL_LIVE,
+        ArrivalSource::Synced => ARRIVAL_SYNCED,
+    });
+    match validated_secs {
+        None => out.push(ROW_ABSENT),
+        Some(validated_secs) => {
+            out.push(ROW_PRESENT);
+            validated_secs.encode_to(&mut out);
+        }
+    }
     out
 }
 
@@ -61,6 +85,29 @@ pub fn decode_stored_header(reader: &mut Reader<'_>) -> Result<StoredHeader, Dec
             tag => {
                 return Err(DecodeError::UnknownTag {
                     type_name: "BlockStatus",
+                    tag,
+                });
+            }
+        },
+        arrival: Arrival {
+            time_secs: reader.read_u64()?,
+            source: match reader.read_u8()? {
+                ARRIVAL_LIVE => ArrivalSource::Live,
+                ARRIVAL_SYNCED => ArrivalSource::Synced,
+                tag => {
+                    return Err(DecodeError::UnknownTag {
+                        type_name: "ArrivalSource",
+                        tag,
+                    });
+                }
+            },
+        },
+        validated_secs: match reader.read_u8()? {
+            ROW_ABSENT => None,
+            ROW_PRESENT => Some(reader.read_u64()?),
+            tag => {
+                return Err(DecodeError::UnknownTag {
+                    type_name: "validated time",
                     tag,
                 });
             }

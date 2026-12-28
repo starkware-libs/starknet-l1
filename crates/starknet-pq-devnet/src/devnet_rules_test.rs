@@ -1,7 +1,7 @@
 use starknet_pq_ledger_core::{BLOCK_GAS_LIMIT, GasAmount};
 use std::num::NonZeroU64;
 
-use starknet_pq_p2p::storage::BlockStatus;
+use starknet_pq_p2p::storage::{Arrival, BlockStatus};
 use starknet_pq_p2p::units::Height;
 use starknet_pq_p2p::upgrades::Upgrade;
 use starknet_pq_pow::compact_target::CompactTarget;
@@ -45,6 +45,8 @@ fn stored(height: u64, target: CompactTarget) -> StoredHeader {
         height: Height(height),
         total_work: Work::ZERO,
         status: BlockStatus::Stored,
+        arrival: Arrival::GENESIS,
+        validated_secs: Some(0),
     }
 }
 

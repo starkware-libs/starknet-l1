@@ -22,7 +22,7 @@ use starknet_pq_net::service::NodeEvent;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::pruning::PruneBatchTxs;
 use starknet_pq_p2p::retention::Retention;
-use starknet_pq_p2p::storage::StoredHeader;
+use starknet_pq_p2p::storage::{ArrivalSource, StoredHeader};
 use starknet_pq_p2p::units::{ChainId, Height};
 
 const WAIT: Duration = Duration::from_secs(120);
@@ -218,8 +218,20 @@ async fn the_difficulty_follows_the_rule_and_every_node_of_the_network_agrees() 
         .handle()
         .header(continued_head.header.hash())
         .await
-        .unwrap();
-    assert_eq!(joined, Some(continued_head));
+        .unwrap()
+        .expect("the joiner holds the head it reached");
+    // The same block, which each node holds with the times of its own clock: the joiner
+    // asked for it.
+    assert_eq!(
+        joined,
+        StoredHeader {
+            arrival: joined.arrival,
+            validated_secs: joined.validated_secs,
+            ..continued_head
+        }
+    );
+    assert!(joined.validated_secs.is_some());
+    assert_eq!(joined.arrival.source, ArrivalSource::Synced);
 
     // A node that takes the difficulty for fixed shares the genesis block and nothing else:
     // the headers it is sent hold a target its rule does not give, so it drops the peer that

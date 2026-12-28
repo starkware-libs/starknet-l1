@@ -27,6 +27,8 @@ fn stored(parent: BlockHash, height: u64, work: u128) -> StoredHeader {
         height: Height(height),
         total_work: Work::from(work),
         status: BlockStatus::Stored,
+        arrival: Arrival::GENESIS,
+        validated_secs: Some(0),
     }
 }
 

@@ -37,8 +37,8 @@ use crate::rules::FixedTargetRules;
 use crate::rules::test_support::rules;
 use crate::signature_type::{SignatureTypeTotals, TypeTotals};
 use crate::storage::{
-    BlockTx, BlockUndo, DelayedTransfer, DelayedTransferKey, MemoryStorage, PruneFloors,
-    PruneLeftover, StateStorage, WatcherState,
+    Arrival, ArrivalSource, BlockStatus, BlockTx, BlockUndo, DelayedTransfer, DelayedTransferKey,
+    MemoryStorage, PruneFloors, PruneLeftover, StateStorage, WatcherState,
 };
 use crate::transaction::size_bytes;
 use crate::transaction::test_support::{
@@ -7443,6 +7443,147 @@ fn synced_headers_of_a_chain_with_less_work_are_stored_and_their_lists_are_not_a
     assert!(node.is_synced());
 }
 
+/// The arrival this node recorded of a header it holds.
+fn arrival_of<S: Storage, R: ConsensusRules>(node: &Node<S, R>, block_hash: BlockHash) -> Arrival {
+    node.chain().get(block_hash).unwrap().arrival
+}
+
+#[test]
+fn a_header_announced_without_its_list_is_live_and_one_that_filled_a_gap_is_synced() {
+    let mut node = new_node();
+    let peer = pool_peer(&mut node, 1);
+    let genesis = node.head().hash;
+    announce_empty_fork(&mut node, peer, genesis, 1..=3);
+    let side_a = block_on(genesis, &[], 11);
+    node.handle_message(peer, header_announce(&side_a), NOW + 5);
+    assert_eq!(
+        arrival_of(&node, side_a.hash()),
+        Arrival {
+            time_secs: NOW + 5,
+            source: ArrivalSource::Live,
+        }
+    );
+
+    // A header announced before the one under it is held comes in the listing asked for.
+    let side_b = block_on(side_a.hash(), &[], 12);
+    let side_c = block_on(side_b.hash(), &[], 13);
+    node.handle_message(peer, header_announce(&side_c), NOW + 6);
+    node.handle_message(
+        peer,
+        Message::Headers(vec![
+            with_aux_pow(side_b.header),
+            with_aux_pow(side_c.header),
+        ]),
+        NOW + 7,
+    );
+    assert_eq!(
+        arrival_of(&node, side_c.hash()),
+        Arrival {
+            time_secs: NOW + 7,
+            source: ArrivalSource::Synced,
+        }
+    );
+}
+
+#[test]
+fn an_announced_header_is_live_at_the_time_it_came_and_keeps_that_when_its_block_is_stored() {
+    let mut node = new_node();
+    let peer = pool_peer(&mut node, 1);
+    let genesis = node.head().hash;
+    assert_eq!(arrival_of(&node, genesis), Arrival::GENESIS);
+    let tx = transaction(1, 0, 2, 2, 100);
+    let block = block_on(genesis, &[&tx], 1);
+    node.handle_message(peer, Message::BlockAnnounce(block.clone()), NOW + 5);
+    let live = Arrival {
+        time_secs: NOW + 5,
+        source: ArrivalSource::Live,
+    };
+    assert_eq!(node.pending().len(), 1);
+    assert_eq!(arrival_of(&node, block.hash()), live);
+    assert_eq!(node.chain().get(block.hash()).unwrap().validated_secs, None);
+
+    // The transaction comes later: the block is stored, and its time is the header's.
+    node.handle_message(peer, txs_reply(&[&tx]), NOW + 20);
+    assert_eq!(node.head().hash, block.hash());
+    let stored = *node.chain().get(block.hash()).unwrap();
+    assert_eq!(stored.status, BlockStatus::Stored);
+    assert_eq!(stored.arrival, live);
+    // Validated when the transaction came.
+    assert_eq!(stored.validated_secs, Some(NOW + 20));
+    assert_eq!(node.storage().header(block.hash()), Some(stored));
+
+    // It outlives a restart.
+    let node: TestNode = Node::new(
+        node.config().clone(),
+        node.into_storage(),
+        rules(),
+        NOW + 30,
+    )
+    .unwrap();
+    assert_eq!(arrival_of(&node, block.hash()), live);
+}
+
+#[test]
+fn a_header_that_came_in_reply_to_a_request_is_synced_and_stays_so_when_announced() {
+    let mut node = new_node();
+    let genesis = node.head().hash;
+    connect_with_work(&mut node, 1, true, Work::from(4));
+    let peer = PeerId(1);
+    let tx = transaction(1, 0, 2, 2, 100);
+    let block = block_on(genesis, &[&tx], 1);
+    node.handle_message(
+        peer,
+        Message::Headers(vec![with_aux_pow(block.header)]),
+        NOW + 7,
+    );
+    let synced = Arrival {
+        time_secs: NOW + 7,
+        source: ArrivalSource::Synced,
+    };
+    assert_eq!(arrival_of(&node, block.hash()), synced);
+    // Announced afterwards, and its transaction fetched: the first arrival stands.
+    node.handle_message(peer, Message::BlockAnnounce(block.clone()), NOW + 9);
+    node.handle_message(peer, txs_reply(&[&tx]), NOW + 10);
+    assert_eq!(node.head().hash, block.hash());
+    assert_eq!(arrival_of(&node, block.hash()), synced);
+}
+
+#[test]
+fn a_header_stored_when_the_clock_stepped_back_takes_the_time_of_its_parent() {
+    let mut node = new_node();
+    let peer = pool_peer(&mut node, 1);
+    let parent = block_on(node.head().hash, &[], 1);
+    let child = block_on(parent.hash(), &[], 2);
+    node.handle_message(peer, Message::BlockAnnounce(parent.clone()), NOW + 5);
+    node.handle_message(peer, Message::BlockAnnounce(child.clone()), NOW + 1);
+    assert_eq!(arrival_of(&node, parent.hash()).time_secs, NOW + 5);
+    // Validated no earlier than it arrived.
+    assert_eq!(
+        node.chain().get(child.hash()).unwrap().validated_secs,
+        Some(NOW + 5)
+    );
+    assert_eq!(
+        arrival_of(&node, child.hash()),
+        Arrival {
+            time_secs: NOW + 5,
+            source: ArrivalSource::Live
+        }
+    );
+}
+
+#[test]
+fn a_block_mined_here_is_live_at_the_time_its_proof_came() {
+    let mut node = node_with(with_producer(funded(&[(1, FUNDS)])));
+    let candidate = mine_candidate(&mut node, address(PRODUCER), NOW + 3);
+    assert_eq!(
+        arrival_of(&node, candidate.block_hash),
+        Arrival {
+            time_secs: NOW + 3,
+            source: ArrivalSource::Live
+        }
+    );
+}
+
 #[test]
 fn the_headers_of_a_side_branch_are_served_to_a_request_that_names_its_end() {
     let mut node = new_node();
@@ -9619,6 +9760,8 @@ fn store_unconnected(storage: &mut MemoryStorage, block: &RelayedBlock) {
                 .total_work
                 .plus(block.header.difficulty_target.work()),
             status: BlockStatus::Stored,
+            arrival: Arrival::GENESIS,
+            validated_secs: Some(0),
         },
         aux_pow: Some(block.aux_pow.clone()),
         transactions: block.tx_list.iter().cloned().map(BlockTx::Stored).collect(),

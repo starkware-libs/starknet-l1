@@ -82,6 +82,56 @@ pub struct StoredHeader {
     /// Work of the chain ending at this block, genesis included.
     pub total_work: Work,
     pub status: BlockStatus,
+    pub arrival: Arrival,
+    /// When this node held the block's transactions and the block passed stateless
+    /// validation, in seconds since the Unix epoch on its clock, and never before the header
+    /// arrived. `None` for a header whose block never did: one held alone, or marked invalid
+    /// before its transactions came.
+    pub validated_secs: Option<u64>,
+}
+
+/// When and how this node came to hold a header (design §5.1). It is set once, when the
+/// header is stored, and the block's transactions arriving later do not change it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Arrival {
+    /// The block's time on this node's clock, in seconds since the Unix epoch: when the header
+    /// was stored, and never before its parent's time.
+    pub time_secs: u64,
+    pub source: ArrivalSource,
+}
+
+impl Arrival {
+    /// The arrival of genesis, which a node holds from its configuration.
+    pub const GENESIS: Self = Self {
+        time_secs: 0,
+        source: ArrivalSource::Synced,
+    };
+
+    /// When a block whose header arrived so is validated at `now`: never before the arrival,
+    /// since the clock a node is given can step back.
+    pub fn validated_secs(self, now: u64) -> u64 {
+        now.max(self.time_secs)
+    }
+
+    /// The arrival of a header stored at `now` from `source`, whose parent arrived as
+    /// `parent` says. The parent's time is the least: the clock a node is given can step back.
+    pub fn after(parent: Self, source: ArrivalSource, now: u64) -> Self {
+        Self {
+            time_secs: now.max(parent.time_secs),
+            source,
+        }
+    }
+}
+
+/// How a header reached this node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArrivalSource {
+    /// Announced by a peer unasked, or mined here, with its parent already held.
+    Live,
+    /// In reply to a request of this node's: a header sync, the filling of a gap, or an
+    /// interval synced from proofs. Genesis, which a node holds from its configuration,
+    /// counts as synced.
+    Synced,
 }
 
 /// The current chain's head: table `chain_meta` (design §5.1).

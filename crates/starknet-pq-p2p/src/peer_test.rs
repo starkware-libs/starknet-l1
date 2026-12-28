@@ -2,7 +2,7 @@ use std::net::Ipv4Addr;
 
 use super::*;
 use crate::block::test_support::header;
-use crate::storage::BlockStatus;
+use crate::storage::{Arrival, BlockStatus};
 use crate::units::Height;
 
 /// A peer whose `Handshake` is due by second 100.
@@ -55,6 +55,8 @@ fn a_sync_reply_is_overdue_from_its_deadline_and_only_while_awaited() {
         height: Height(1),
         total_work: Work::from(2),
         status: BlockStatus::Stored,
+        arrival: Arrival::GENESIS,
+        validated_secs: Some(0),
     });
     peer.tx_hashes_deadline = 20;
     assert!(!peer.is_sync_reply_overdue(19));
@@ -88,6 +90,8 @@ fn syncing_covers_every_phase() {
         height: Height(1),
         total_work: Work::from(2),
         status: BlockStatus::Stored,
+        arrival: Arrival::GENESIS,
+        validated_secs: Some(0),
     });
     assert!(peer.is_syncing());
     let queued = peer.header_queue.pop_front().unwrap();

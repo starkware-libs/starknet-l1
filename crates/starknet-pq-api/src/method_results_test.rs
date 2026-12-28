@@ -17,7 +17,7 @@ use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::hash::{BlockHash, Digest};
 use starknet_pq_p2p::node::{PolicyStateAtHead, TxInclusion};
 use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry};
-use starknet_pq_p2p::storage::{BlockStatus, StoredHeader};
+use starknet_pq_p2p::storage::{Arrival, BlockStatus, StoredHeader};
 use starknet_pq_p2p::transaction::{Action, Amount, Nonce, Transfer, Transfers, TxBody};
 use starknet_pq_p2p::transfer_status::DelayedStatusError;
 use starknet_pq_p2p::units::Height;
@@ -1267,6 +1267,8 @@ fn block_contents(tx_list: Vec<TxListEntry>) -> BlockContents {
             height: Height(12),
             total_work: Work::from(13),
             status: BlockStatus::Stored,
+            arrival: Arrival::GENESIS,
+            validated_secs: Some(0),
         },
         tx_list,
         bodies: None,

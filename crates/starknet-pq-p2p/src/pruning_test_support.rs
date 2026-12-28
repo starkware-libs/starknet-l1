@@ -9,7 +9,8 @@ use crate::block::test_support::header;
 use crate::hash::{BlockHash, Digest, TxHash};
 use crate::retention::{BlocksKept, Retention};
 use crate::storage::{
-    BlockStatus, BlockTx, BlockUndo, ChainHead, MemoryStorage, Storage, StoredHeader, WriteOp,
+    Arrival, BlockStatus, BlockTx, BlockUndo, ChainHead, MemoryStorage, Storage, StoredHeader,
+    WriteOp,
 };
 use crate::transaction::test_support::body;
 use crate::tx_list_entry::test_support::entry_of_hash;
@@ -201,6 +202,8 @@ fn put_block(header: BlockHeader, total_work: Work, transactions: Vec<BlockTx>) 
             height: header.height,
             total_work,
             status: BlockStatus::Stored,
+            arrival: Arrival::GENESIS,
+            validated_secs: Some(0),
         },
         aux_pow: None,
         transactions,

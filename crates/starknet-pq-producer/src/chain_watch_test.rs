@@ -5,7 +5,7 @@ use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::Index;
 use starknet_pq_p2p::hash::Digest;
-use starknet_pq_p2p::storage::BlockStatus;
+use starknet_pq_p2p::storage::{Arrival, BlockStatus};
 use starknet_pq_p2p::upgrades::Upgrade;
 use starknet_pq_pow::work::Work;
 
@@ -35,6 +35,8 @@ impl Headers {
                 height: Height::GENESIS,
                 total_work: Work::ZERO,
                 status: BlockStatus::Stored,
+                arrival: Arrival::GENESIS,
+                validated_secs: Some(0),
             },
         );
         (Self(headers), genesis)
@@ -69,6 +71,8 @@ impl Headers {
                 height: parent_stored.height.plus(1),
                 total_work: parent_stored.total_work.plus(Work::from(1)),
                 status: BlockStatus::Stored,
+                arrival: Arrival::GENESIS,
+                validated_secs: Some(0),
             },
         );
         hash
@@ -224,6 +228,8 @@ async fn a_missing_header_and_a_foreign_genesis_are_errors() {
                 height: Height::GENESIS,
                 total_work: Work::ZERO,
                 status: BlockStatus::Stored,
+                arrival: Arrival::GENESIS,
+                validated_secs: Some(0),
             },
         );
         (other_headers, other_genesis)

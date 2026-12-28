@@ -9,7 +9,7 @@ use std::ops::Bound::{Excluded, Unbounded};
 
 use crate::block::BlockHeader;
 use crate::hash::{BlockHash, DIGEST_BYTES};
-use crate::storage::{BlockStatus, ChainHead, Storage, StoredHeader};
+use crate::storage::{Arrival, BlockStatus, ChainHead, Storage, StoredHeader};
 use crate::units::Height;
 use crate::upgrades::{UpgradeId, Upgrades};
 
@@ -137,6 +137,8 @@ impl ChainIndex {
             height: Height::GENESIS,
             total_work,
             status: BlockStatus::Stored,
+            arrival: Arrival::GENESIS,
+            validated_secs: Some(Arrival::GENESIS.time_secs),
         };
         Self {
             blocks: HashMap::from([(hash, stored)]),

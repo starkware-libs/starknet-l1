@@ -11,7 +11,9 @@ use crate::merkle::tx_list_root;
 use crate::message::Message;
 use crate::pending::{BlockOrigin, PendingBlock};
 use crate::rules::ConsensusRules;
-use crate::storage::{BlockStatus, BlockTx, Storage, StoredHeader, WriteOp};
+use crate::storage::{
+    Arrival, ArrivalSource, BlockStatus, BlockTx, Storage, StoredHeader, WriteOp,
+};
 use crate::transaction::TxBody;
 use crate::tx_list_entry::TxListEntry;
 use crate::units::{Height, PeerId};
@@ -114,7 +116,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         // relayed all the same: its proof of work was paid for.
         let stored = match held_header {
             Some(stored) => stored,
-            None => self.store_header(&header, &block.aux_pow, &parent),
+            None => {
+                let source = match origin {
+                    BlockOrigin::Announce => ArrivalSource::Live,
+                    BlockOrigin::Sync => ArrivalSource::Synced,
+                };
+                self.store_header(&header, &block.aux_pow, &parent, source, now)
+            }
         };
         // The transactions are fetched only for a chain with at least the work of the current
         // one (design §3.5), a tie included, and a block's only once its parent's are held or
@@ -194,7 +202,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             if self.config.is_too_new(header.timestamp, now) {
                 return;
             }
-            self.store_header(&header, &aux_pow, &parent);
+            self.store_header(&header, &aux_pow, &parent, ArrivalSource::Live, now);
             self.relay_header(&header, &aux_pow);
         }
         self.queue_bodies_to(peer, block_hash);
@@ -309,8 +317,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         header: &BlockHeader,
         aux_pow: &AuxPow,
         parent: &StoredHeader,
+        source: ArrivalSource,
+        now: u64,
     ) -> StoredHeader {
-        let (stored, write) = self.hold_header(header, aux_pow, parent);
+        let (stored, write) = self.hold_header(header, aux_pow, parent, source, now);
         self.storage.write(vec![write]);
         stored
     }
@@ -322,6 +332,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         header: &BlockHeader,
         aux_pow: &AuxPow,
         parent: &StoredHeader,
+        source: ArrivalSource,
+        now: u64,
     ) -> (StoredHeader, WriteOp) {
         let stored = StoredHeader {
             header: *header,
@@ -332,6 +344,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             } else {
                 BlockStatus::HeaderOnly
             },
+            arrival: Arrival::after(parent.arrival, source, now),
+            validated_secs: None,
         };
         let block_hash = header.hash();
         self.chain.insert(block_hash, stored);
@@ -386,7 +400,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             return false;
         };
         let header = pending.header;
-        let height = pending.height;
         let tx_list = pending.tx_list.clone();
         let parent_status = parent.status;
         // Storing the block can switch chains and read back previously restored copies.
@@ -400,11 +413,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
         let transactions = self.take_block_transactions(tx_list);
         let removed = self.pending.remove(block_hash).expect("present");
+        let held = *self
+            .chain
+            .get(block_hash)
+            .expect("the header of a pending block is stored before its transactions are fetched");
         let stored = StoredHeader {
-            header,
-            height,
-            total_work: removed.total_work,
             status: BlockStatus::Stored,
+            validated_secs: Some(held.arrival.validated_secs(now)),
+            ..held
         };
         self.storage.write(vec![WriteOp::PutBlock {
             block_hash,

@@ -14,7 +14,7 @@ use crate::producer::{
     BlockContent, BuiltBlock, SharedTemplate, Template, TemplateCandidate, select_transactions,
 };
 use crate::rules::ConsensusRules;
-use crate::storage::{BlockStatus, Storage, StoredHeader, WriteOp};
+use crate::storage::{Arrival, ArrivalSource, BlockStatus, Storage, StoredHeader, WriteOp};
 use crate::tx_list_entry::TxListEntry;
 use starknet_pq_pow::aux_pow::{AUX_POW_CHAIN_ID, AuxPow, AuxPowError};
 use starknet_pq_pow::submitted_aux_pow::{SubmittedAuxPowError, read_submitted_aux_pow};
@@ -208,11 +208,21 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             return Err(NotStored::TransactionGone);
         }
         let transactions = self.take_block_transactions(template.tx_list);
+        let arrival = Arrival::after(
+            self.chain
+                .get(head.hash)
+                .expect("the head is in the chain index")
+                .arrival,
+            ArrivalSource::Live,
+            now,
+        );
         let stored = StoredHeader {
             header,
             height: template.height,
             total_work: head.total_work.plus(header.difficulty_target.work()),
             status: BlockStatus::Stored,
+            arrival,
+            validated_secs: Some(arrival.validated_secs(now)),
         };
         self.storage.write(vec![WriteOp::PutBlock {
             block_hash,
@@ -481,16 +491,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    /// A stored or pending block as a header with height and work.
+    /// A block or header the chain index holds, with its height and work.
     pub(super) fn block_view(&self, block_hash: BlockHash) -> Option<StoredHeader> {
-        if let Some(stored) = self.chain.get(block_hash) {
-            return Some(*stored);
-        }
-        self.pending.get(block_hash).map(|pending| StoredHeader {
-            header: pending.header,
-            height: pending.height,
-            total_work: pending.total_work,
-            status: BlockStatus::Stored,
-        })
+        self.chain.get(block_hash).copied()
     }
 }

@@ -45,9 +45,7 @@ use crate::refusal_counts::RefusalCounts;
 use crate::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use crate::rules::ConsensusRules;
 use crate::signature_type::SignatureTypeTotals;
-use crate::storage::{
-    AccountRecord, BlockStatus, ChainHead, StateRow, Storage, StoredHeader, WriteOp,
-};
+use crate::storage::{AccountRecord, ChainHead, StateRow, Storage, StoredHeader, WriteOp};
 use crate::transaction::{Amount, Nonce, Transaction};
 use crate::transfer_status::{self, DelayedStatus, DelayedStatusError};
 use crate::tx_execution::TxFailure;
@@ -782,12 +780,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 let mut ops = vec![
                     WriteOp::PutBlock {
                         block_hash: head.hash,
-                        stored: StoredHeader {
-                            header: genesis,
-                            height: Height::GENESIS,
-                            total_work: head.total_work,
-                            status: BlockStatus::Stored,
-                        },
+                        stored: *chain
+                            .get(head.hash)
+                            .expect("ChainIndex::new inserted its genesis head"),
                         aux_pow: None,
                         transactions: vec![],
                     },

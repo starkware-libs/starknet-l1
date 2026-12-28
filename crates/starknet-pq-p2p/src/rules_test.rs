@@ -1,7 +1,7 @@
 use super::test_support::rules;
 use super::*;
 use crate::block::test_support::header;
-use crate::storage::BlockStatus;
+use crate::storage::{Arrival, BlockStatus};
 use crate::units::Height;
 use starknet_pq_pow::compact_target::CompactTarget;
 use starknet_pq_pow::work::Work;
@@ -19,6 +19,8 @@ fn fixed_target_rules_keep_the_target() {
         height: Height(0),
         total_work: Work::from(1),
         status: BlockStatus::Stored,
+        arrival: Arrival::GENESIS,
+        validated_secs: Some(0),
     };
     assert_eq!(
         rules.next_target(&parent, &|_| None),

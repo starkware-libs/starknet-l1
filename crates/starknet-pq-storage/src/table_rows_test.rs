@@ -15,6 +15,10 @@ use crate::generated_state_rows::{
 };
 
 fn stored_header(status: BlockStatus) -> StoredHeader {
+    stored_header_from(status, ArrivalSource::Live)
+}
+
+fn stored_header_from(status: BlockStatus, source: ArrivalSource) -> StoredHeader {
     StoredHeader {
         header: BlockHeader {
             upgrade_id: Upgrade::LAUNCH.id,
@@ -31,17 +35,26 @@ fn stored_header(status: BlockStatus) -> StoredHeader {
         // Above 2^128, so that all 32 bytes of the work are in the row.
         total_work: Work::from_be_bytes([0xa5; 32]),
         status,
+        arrival: Arrival {
+            time_secs: 0x0102_0304_0506_0708,
+            source,
+        },
+        validated_secs: Some(0),
     }
 }
 
 #[test]
-fn a_stored_header_round_trips_with_each_status() {
-    for status in [
-        BlockStatus::HeaderOnly,
-        BlockStatus::Stored,
-        BlockStatus::StateInvalid,
+fn a_stored_header_round_trips_with_each_status_and_arrival_source() {
+    for (status, source) in [
+        (BlockStatus::HeaderOnly, ArrivalSource::Live),
+        (BlockStatus::Stored, ArrivalSource::Synced),
+        (BlockStatus::StateInvalid, ArrivalSource::Live),
     ] {
-        let stored = stored_header(status);
+        // A header held alone has no validated time.
+        let stored = StoredHeader {
+            validated_secs: (status != BlockStatus::HeaderOnly).then_some(0x1112_1314_1516_1718),
+            ..stored_header_from(status, source)
+        };
         let bytes = encode_stored_header(&stored);
         let mut reader = Reader::new(&bytes);
         assert_eq!(decode_stored_header(&mut reader), Ok(stored));
@@ -49,17 +62,40 @@ fn a_stored_header_round_trips_with_each_status() {
     }
 }
 
+/// The bytes of a stored header's row after its status: the arrival's time and source, the
+/// mark of a validated time, and that time.
+const BYTES_AFTER_STATUS: usize = 8 + 1 + 1 + 8;
+
 #[test]
-fn an_unknown_block_status_is_refused() {
-    let mut bytes = encode_stored_header(&stored_header(BlockStatus::Stored));
-    *bytes.last_mut().unwrap() = 3;
-    assert_eq!(
-        decode_stored_header(&mut Reader::new(&bytes)),
-        Err(DecodeError::UnknownTag {
-            type_name: "BlockStatus",
-            tag: 3
-        })
-    );
+fn a_stored_header_with_an_unknown_status_source_or_mark_is_refused() {
+    let bytes = encode_stored_header(&stored_header(BlockStatus::Stored));
+    let status_at = bytes.len() - BYTES_AFTER_STATUS - 1;
+    for (offset, type_name, tag) in [
+        (status_at, "BlockStatus", 3),
+        (status_at + 9, "ArrivalSource", 2),
+        (status_at + 10, "validated time", 2),
+    ] {
+        let mut changed = bytes.clone();
+        changed[offset] = tag;
+        assert_eq!(
+            decode_stored_header(&mut Reader::new(&changed)),
+            Err(DecodeError::UnknownTag { type_name, tag })
+        );
+    }
+}
+
+#[test]
+fn a_stored_header_cut_within_its_arrival_or_its_validated_time_is_refused() {
+    let bytes = encode_stored_header(&stored_header(BlockStatus::Stored));
+    for len in bytes.len() - BYTES_AFTER_STATUS..bytes.len() {
+        assert!(
+            matches!(
+                decode_stored_header(&mut Reader::new(&bytes[..len])),
+                Err(DecodeError::UnexpectedEnd { .. })
+            ),
+            "a prefix of {len} bytes"
+        );
+    }
 }
 
 #[test]

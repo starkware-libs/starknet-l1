@@ -50,8 +50,8 @@ use crate::release_outcome::{
 };
 use crate::rules::test_support::rules;
 use crate::storage::{
-    AccountPolicyState, AccountRecord, BlockStatus, DelayedTransfer, DelayedTransferKey,
-    MemoryStorage, StateRow, StateStorage, Storage, WatcherState, WriteOp,
+    AccountPolicyState, AccountRecord, Arrival, ArrivalSource, BlockStatus, DelayedTransfer,
+    DelayedTransferKey, MemoryStorage, StateRow, StateStorage, Storage, WatcherState, WriteOp,
 };
 use crate::transaction::Transaction;
 use crate::transaction::test_support::{
@@ -1545,6 +1545,15 @@ fn lister_proven_to_block_3() -> (TestNode, Vec<BlockHash>, Vec<Transaction>) {
     (lister, hashes, txs)
 }
 
+/// The header of the lister's block `block_hash` with the AuxPoW the lister stores for it, as
+/// the lister announces or lists it.
+fn stored_with_aux_pow(lister: &TestNode, block_hash: BlockHash) -> HeaderWithAuxPow {
+    HeaderWithAuxPow {
+        header: lister.storage.header(block_hash).unwrap().header,
+        aux_pow: lister.storage.aux_pow(block_hash).unwrap(),
+    }
+}
+
 /// A syncing node that holds the whole interval of the lister's blocks 1 to 3 and waits for
 /// the verdict of its proof, with the name of that check; the lister, and the hashes by
 /// height.
@@ -1569,6 +1578,9 @@ fn a_complete_interval_waits_for_the_verdict_with_no_deadline_and_is_executed_an
     let sync = syncer.interval_sync.as_ref().expect("the sync waits");
     assert!(sync.check.is_some());
     assert_eq!(sync.bodies.len(), 3);
+    for block in &sync.blocks {
+        assert_eq!(block.stored.validated_secs, None);
+    }
     for entry in sync.blocks.iter().flat_map(|block| &block.tx_list) {
         assert_eq!(
             sync.bodies.get(&entry.tx_hash),
@@ -1584,6 +1596,13 @@ fn a_complete_interval_waits_for_the_verdict_with_no_deadline_and_is_executed_an
 
     assert_eq!(syncer.proof_verified(check, true, NOW + 1_000), None);
     assert_eq!(syncer.head().hash, hashes[3]);
+    // The blocks are validated when the interval is committed, after their headers arrived.
+    for block_hash in &hashes[1..=3] {
+        let stored = syncer.chain().get(*block_hash).unwrap();
+        assert_eq!(stored.arrival.time_secs, NOW);
+        assert_eq!(stored.validated_secs, Some(NOW + 1_000));
+        assert_eq!(syncer.storage.header(*block_hash), Some(*stored));
+    }
     assert_eq!(syncer.proven_head(), lister.proven_head());
     assert_eq!(syncer.storage.num_txs(), 3);
     // The peer holds more work still: its next interval is asked for.
@@ -1596,10 +1615,7 @@ fn a_complete_interval_waits_for_the_verdict_with_no_deadline_and_is_executed_an
 #[test]
 fn a_header_the_interval_peer_announces_starts_no_request_for_lists_beside_the_interval() {
     let (mut syncer, lister, hashes, check) = syncer_awaiting_the_verdict();
-    let announced = HeaderWithAuxPow {
-        header: lister.storage.header(hashes[1]).unwrap().header,
-        aux_pow: lister.storage.aux_pow(hashes[1]).unwrap(),
-    };
+    let announced = stored_with_aux_pow(&lister, hashes[1]);
     // A header with the work of the node's chain, whose list the node would ask its
     // announcer for: the peer's next `BlockTxHashes` is the interval's to read.
     syncer.handle_message(LISTER, Message::HeaderAnnounce(Box::new(announced)), NOW);
@@ -1620,6 +1636,114 @@ fn a_header_the_interval_peer_announces_starts_no_request_for_lists_beside_the_i
     let actions = syncer.drain_actions();
     assert_eq!(disconnects(&actions), vec![]);
     assert_eq!(kinds_sent_to_lister(&actions), vec!["GetProvenRanges"]);
+}
+
+#[test]
+fn a_header_announced_while_its_interval_waits_keeps_its_arrival_when_the_interval_commits() {
+    let (mut syncer, lister, hashes, check) = syncer_awaiting_the_verdict();
+    let announcer = pool_peer(&mut syncer, 2);
+    let announced = stored_with_aux_pow(&lister, hashes[1]);
+    syncer.handle_message(
+        announcer,
+        Message::HeaderAnnounce(Box::new(announced)),
+        NOW + 500,
+    );
+    let live_arrival = Arrival {
+        time_secs: NOW + 500,
+        source: ArrivalSource::Live,
+    };
+    assert_eq!(syncer.chain().get(hashes[1]).unwrap().arrival, live_arrival);
+    assert_eq!(syncer.head().height, Height(0));
+
+    assert_eq!(syncer.proof_verified(check, true, NOW + 1_000), None);
+    assert_eq!(syncer.head().hash, hashes[3]);
+    let stored = *syncer.chain().get(hashes[1]).unwrap();
+    assert_eq!(stored.arrival, live_arrival);
+    assert_eq!(stored.status, BlockStatus::Stored);
+    assert_eq!(stored.validated_secs, Some(NOW + 1_000));
+    assert_eq!(syncer.storage.header(hashes[1]), Some(stored));
+    // The blocks above it came with the interval alone, and no earlier than their parent.
+    for block_hash in &hashes[2..=3] {
+        assert_eq!(
+            syncer.chain().get(*block_hash).unwrap().arrival,
+            Arrival {
+                time_secs: NOW + 500,
+                source: ArrivalSource::Synced,
+            }
+        );
+    }
+}
+
+#[test]
+fn a_header_of_a_later_page_arrives_when_its_page_came_and_no_earlier_than_its_stored_parent() {
+    let (mut lister, hashes, _) = lister_proven_to_block_3();
+    let mut config = with_producer(funded(&FUNDED_ACCOUNTS));
+    config.max_headers_per_reply = 2;
+    let (mut syncer, mut actions) = meet_lister(node_with(config), &lister);
+    // Up to the node's request for the interval's headers.
+    loop {
+        let to_lister = sent_to_lister(&actions);
+        if matches!(to_lister[..], [Message::GetHeaders(_)]) {
+            break;
+        }
+        assert!(!to_lister.is_empty(), "the sync stopped before its headers");
+        actions = Vec::new();
+        for message in to_lister {
+            lister.handle_message(SYNCER, message, NOW);
+            for reply in messages_to(&lister.drain_actions(), SYNCER) {
+                syncer.handle_message(LISTER, reply, NOW);
+                actions.extend(syncer.drain_actions());
+            }
+        }
+    }
+    // The node holds the headers of blocks 1 and 2 before the interval lists them.
+    let announcer = pool_peer(&mut syncer, 2);
+    for block_hash in &hashes[1..=2] {
+        let announced = stored_with_aux_pow(&lister, *block_hash);
+        syncer.handle_message(
+            announcer,
+            Message::HeaderAnnounce(Box::new(announced)),
+            NOW + 100,
+        );
+    }
+    syncer.drain_actions();
+    let live_arrival = Arrival {
+        time_secs: NOW + 100,
+        source: ArrivalSource::Live,
+    };
+    assert_eq!(syncer.chain().get(hashes[2]).unwrap().arrival, live_arrival);
+
+    // The first page comes later than the held headers did, and the second after the clock
+    // stepped back, to a time still past theirs.
+    let first_page = vec![
+        stored_with_aux_pow(&lister, hashes[1]),
+        stored_with_aux_pow(&lister, hashes[2]),
+    ];
+    syncer.handle_message(LISTER, Message::Headers(first_page), NOW + 110);
+    let asked = syncer.drain_actions();
+    assert_eq!(kinds_sent_to_lister(&asked), vec!["GetHeaders"]);
+    let second_page = vec![stored_with_aux_pow(&lister, hashes[3])];
+    syncer.handle_message(LISTER, Message::Headers(second_page), NOW + 105);
+    let rest = syncer.drain_actions();
+    let exchange = exchange_draining(&mut syncer, &mut lister, rest, TestNode::drain_actions);
+    let [check] = exchange.unchecked_proofs[..] else {
+        panic!("one proof to verify, got {:?}", exchange.unchecked_proofs);
+    };
+    assert_eq!(syncer.proof_verified(check, true, NOW + 106), None);
+    assert_eq!(syncer.head().hash, hashes[3]);
+
+    // The held header keeps its arrival. The one above it arrived with its own page, not
+    // with the page that listed its parent again.
+    assert_eq!(syncer.chain().get(hashes[2]).unwrap().arrival, live_arrival);
+    let last = *syncer.chain().get(hashes[3]).unwrap();
+    assert_eq!(
+        last.arrival,
+        Arrival {
+            time_secs: NOW + 105,
+            source: ArrivalSource::Synced,
+        }
+    );
+    assert_eq!(last.validated_secs, Some(NOW + 106));
 }
 
 #[test]

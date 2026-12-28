@@ -30,7 +30,7 @@ use starknet_pq_p2p::release_outcome::{
 };
 use starknet_pq_p2p::retention::{BlocksKept, Retention};
 use starknet_pq_p2p::rules::FixedTargetRules;
-use starknet_pq_p2p::storage::{BlockStatus, BlockTx, MemoryStorage};
+use starknet_pq_p2p::storage::{Arrival, BlockStatus, BlockTx, MemoryStorage};
 use starknet_pq_p2p::transfer_status::{TransferEffect, TransferStatusEntry};
 use starknet_pq_p2p::tx_execution::{ExecutionParams, Signers, TxFailure};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
@@ -127,6 +127,8 @@ pub(crate) fn block(parent_hash: BlockHash, height: u64, salt: u8) -> (BlockHash
         height: Height(height),
         total_work: Work::from(u128::from(height) + 1),
         status: BlockStatus::Stored,
+        arrival: Arrival::GENESIS,
+        validated_secs: Some(0),
     };
     (header.hash(), stored)
 }
