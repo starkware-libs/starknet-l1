@@ -1433,7 +1433,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             for entry in &block.tx_list {
                 self.remove_included(entry);
             }
-            self.chain.insert(block.block_hash, block.stored);
+            self.insert_header(block.block_hash, block.stored);
             self.chain.connect(block.block_hash);
             self.metrics.count_releases(releases);
         }

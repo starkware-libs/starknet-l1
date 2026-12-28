@@ -21,6 +21,7 @@ use starknet_pq_ledger_core::{Action, Authorization, DIGEST_BYTES, RoleLists};
 
 use crate::block::BlockHeader;
 use crate::chain_proof::ChainProof;
+use crate::finality::FinalityState;
 use crate::hash::{Address, BlockHash, TxHash};
 use crate::proven_range::ProvenRange;
 use crate::release_outcome::ReleaseListEntry;
@@ -364,6 +365,8 @@ pub enum WriteOp {
         tx_hash: TxHash,
         block_hash: BlockHash,
     },
+    /// `chain_meta.finality = state`: what the finality windows decided (design §4.10).
+    PutFinalityState(FinalityState),
     /// `peer_scores[ip] = score`: the bad points of an address.
     PutScore { ip: IpAddr, score: u8 },
     /// Deletes `peer_scores[ip]`, if it is there: the score reached zero.
@@ -615,6 +618,9 @@ pub trait Storage: StateStorage {
 
     fn peer_scores(&self) -> Vec<(IpAddr, u8)>;
 
+    /// What the finality windows decided (design §4.10); `None` on a node that has run none.
+    fn finality_state(&self) -> Option<FinalityState>;
+
     /// The range of the proven chain that starts after the block `after` (design §8.4).
     fn proven_range(&self, after: BlockHash) -> Option<ProvenRange>;
 
@@ -655,6 +661,7 @@ pub struct MemoryStorage {
     peer_scores: HashMap<IpAddr, u8>,
     prune_floors: PruneFloors,
     prune_leftover: Option<PruneLeftover>,
+    finality_state: Option<FinalityState>,
 }
 
 impl MemoryStorage {
@@ -896,6 +903,7 @@ impl Storage for MemoryStorage {
                 } => {
                     self.transfer_status.remove(&(tx_hash, block_hash));
                 }
+                WriteOp::PutFinalityState(state) => self.finality_state = Some(state),
                 WriteOp::PutScore { ip, score } => {
                     self.peer_scores.insert(ip, score);
                 }
@@ -1047,6 +1055,10 @@ impl Storage for MemoryStorage {
             .iter()
             .map(|(ip, score)| (*ip, *score))
             .collect()
+    }
+
+    fn finality_state(&self) -> Option<FinalityState> {
+        self.finality_state.clone()
     }
 
     fn proven_range(&self, after: BlockHash) -> Option<ProvenRange> {

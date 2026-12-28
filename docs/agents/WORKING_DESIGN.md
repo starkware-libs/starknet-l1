@@ -1048,7 +1048,7 @@ space for eight missing hashes require 41,157,161 bytes, within the 64 MiB frame
    descends from an invalid block is invalid too, and its header is stored and relayed all the same, alone: its
    proof of work was paid for.
 7. The transactions are fetched (step 5) only if the block's chain has **at least the work of our current
-   chain**; a block of a fork with less work stays a header (4.5 step 6). A fork that reaches the chain's work
+   chain** and passes through the last block the finality windows decided (4.10); a block of a fork with less work stays a header (4.5 step 6). A fork that reaches the chain's work
    from below has the lists of its headers asked of the announcer of the block that got it there, lowest
    block first (3.5 step 4). That announcer may hold those headers alone and be fetching the lists itself: a
    list it lacks is asked for again (3.5 step 4).
@@ -1400,10 +1400,12 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
      Each such reply is a minor fault of the peer (one bad point, 4.8): a peer that
      gave headers and never has their lists is disconnected at its third in a short time, so no sync waits
      on it for good, and no count of retries ends the asking. Headers whose chain has less work than our
-     current chain by then are not asked for again: they leave the queue. When the first list the reply
-     lacked is of such a header, the reply costs the peer no bad point, and the headers left in the
-     queue are asked for with no wait: the reply is read up to its first missing list, so it says
-     nothing of theirs. And whenever our chain gains work, the headers queued on which no queued chain has that work are taken out, before the next lists are asked for.
+     current chain by then, or leaves the last block the finality windows decided (4.10), are not asked for
+     again: they leave the queue. When the first list the reply lacked is of such a header, the reply costs
+     the peer no bad point, and the headers left in the queue are asked for with no wait: the reply is read
+     up to its first missing list, so it says nothing of theirs. And
+     whenever our chain gains work, the headers queued on which no queued chain has that work
+     are taken out, before the next lists are asked for.
    - **A block that is already pending.** A header of the sync may be of a block the node holds as pending,
      from an announcement or from another peer's sync. The peer is then another source of it, and the block joins
      this sync's window like the others: what it lacks is asked for within the window's blocks in flight, not all
@@ -1929,8 +1931,8 @@ Steps in the agreed order (2.5), with the local work.
    - **Failed →** its header is marked invalid (step 4); drop it and its pending descendants, releasing their held transactions as in
      step 8; **no penalty** for the relayer.
 10. **Fork choice and state validation**. The node follows the chain with the **most total work** among the
-    stored chains that hold no block marked invalid: the sum, over its blocks, of the work each block's target
-    represents, not the block count. Ties: stay on the current chain (after a switch that failed part of the way,
+    stored chains that hold no block marked invalid and pass through the last block the finality windows
+    decided (4.10): the sum, over its blocks, of the work each block's target represents, not the block count. Ties: stay on the current chain (after a switch that failed part of the way,
     the chain the node was on before it, 4.6 step 4). The head is the best stored block whenever fork choice ends,
     so the block just stored is the only one that can beat it, and the two are compared without a search of the
     stored blocks. If a block of its branch then fails during the switch, the answer of 4.6 step 4 is known
@@ -2102,6 +2104,93 @@ The events that add no points:
 
 ---
 
+### 4.10 Finality windows
+
+A node with `finality` set in its configuration decides, block by block, never to leave the chain it follows.
+Nothing of it is in a message: each node decides alone, from the times its own headers arrived and its blocks
+were validated (`arrival` and the validated time, 5.1), and whether the nodes of a network agree is checked
+outside the protocol. `D` (`delay_secs`) and `L` (`half_window_secs`) are the configuration's; `L` must be
+more than twice `d`, a time within which two things hold. A header one node holds reaches every node: a
+header is relayed whatever becomes of its block (2.5 step 6). And a chain one node validated is validated by
+every node on which it has at least the work of the current chain: such a chain's transactions are fetched
+(2.5 step 7), the node that validated it serves them, and a node that lacks them asks the block's announcers
+again (4.5 step 5). The devnet sets `D` = 3,600 s and `L` = 60 s.
+
+- **Decided blocks.** A block a window pinned is *pending* until its window ends, then *final* or *locked*.
+  The decided blocks are on the current chain. `B` is the last of them, genesis at first. Fork choice takes
+  no block whose chain does not pass through `B` (4.5 step 10), and the transactions of such a chain are not
+  fetched (2.5 step 7); its headers are stored and relayed like any. When `B` moves, what the node was
+  fetching of such a chain is dropped: the headers queued for their lists and the pending blocks at once,
+  and a list already asked for when its reply comes, where it is not read. A peer of whose sync nothing
+  is left then has it dropped, unless its listing of headers, judged by the last header it gave, still
+  passes through `B`: that one goes on.
+- **`F`.** `B` with the synced headers held on top of it through synced headers alone. A *child of `F`* is a
+  live header whose parent is in `F`. A node that never synced has `F` = `B`, and the children of `F` are the
+  children of `B`. After a sync the blocks it fetched are in `F`, and the first live block on each branch is
+  a child of `F`: one window decides the whole synced stretch.
+- **One window at a time.** `a` is the least arrival time of a child of `F`: the time the first child's header
+  arrived, unless the node's clock stepped back. The node need not hold the child's block, and a child it
+  found invalid counts: headers reach every node, so the nodes open their windows within `d` of each other
+  whatever is done with the transactions. The window starts at
+  `s = a + D`, pins at `m = s + L` and ends at `e = m + L`. Only the window of the current `B` is open: when
+  it pins, `B` moves, and the node waits for the `m` of the next.
+- **Halt.** A window must start on a valid block. If at `s` the node had validated no child of `F` (the
+  validated time, 5.1), the windows are *halted*: a live header came on `B`, or on the synced headers above
+  it, and `D` later no valid block followed it: at `s` every child whose header came is a block the node
+  found invalid, as one whose transactions do not apply to the state, or one it has not validated yet, as
+  one whose transactions it does not hold. The header alone opens the window, since it has valid proof of
+  work. A child validated after `s` does not lift the halt. Nothing more is pinned, `B` stays, and the
+  node logs an error, then and at each start, and goes on following the work above `B`. The windows that
+  pinned before are still decided at their `e`. What to do next is a person's decision.
+- **The work on a block by headers** at a time `t`: the most total work of a header held on top of it, itself
+  included, that had arrived by `t`. Headers count whether or not the node holds their blocks' transactions
+  or found the blocks invalid: each cost its proof of work.
+- **The validated work on a block** at a time `t`: the most total work of a block on top of it, itself
+  included, that the node had validated by `t` (the validated time, 5.1) with every block down to it, and
+  holds as valid. None if the node had not validated the block itself.
+
+1. **At `m`** the node pins the child of `F` it is on: the first live block of the current chain above `B`.
+   Fork choice chose it among validated blocks alone (4.5 step 10), so a node never pins a block it did not
+   validate, and no head moves at a pin. `B` becomes that block; the synced blocks between are decided with
+   it. The current chain can hold no live block above `B`, when it runs on synced blocks alone and the
+   child the node validated is on another branch: the pin then waits, and the window keeps its times.
+2. **At `e`**, or any time after, the node decides the pinned block from what it held at `s` and at `e`,
+   which the arrival and validated times tell. The *candidate* `C` is the child of `F` with the most work on
+   it by headers at `s`, and `W` is the validated work on `C` at `s`. The pinned block is **final** if
+   - no block is locked,
+   - `C` is the pinned block and the node had validated it at `s`, and
+   - at `e` no chain from the window's `B` that does not pass through `C` has work `W` or more by headers:
+     neither on another child of `F` nor on a branch of synced headers alone.
+
+   Otherwise it is **locked**, and so is every block decided after it.
+
+   The two sides are measured differently on purpose. `W` says how much work on `C` another node can follow,
+   and a node follows only what it validated: were `W` to count headers, headers on `C` whose blocks nobody
+   holds would raise it, a node shown a valid chain with less work than `W` and more than the validated
+   work on `C` would pin that chain, and this node would still call `C` final. A chain against `C` counts
+   by headers, since another node may stand on it before this one holds its blocks. The transactions of a
+   chain with less work than the current one are never fetched (2.5 step 7), and the rule needs none: `W`
+   is of the chain the node follows whenever the pinned block can be final.
+
+   Equal work locks: fork choice stays where it is on a tie (4.5 step 10), so a node that saw the other
+   chain first pinned that one. This departs from a rule that breaks ties by the block hash, which holds
+   only where the pin is chosen by the hash too.
+3. What the windows decided is one row, `chain_meta.finality` (5.1): `B`, the highest final block, the lowest
+   locked block, the `s` of a halt and the pending pins with their `s`. It is written when it changes and read at a start,
+   where the open window's `a` is found again from the arrivals of the headers. A node run with
+   `finality` unset keeps the row and follows the work, which can take it off `B`; with `finality` set
+   again it then refuses to start, since nothing it decided holds of the chain it is on.
+
+4. The windows are advanced with each tick, and before every fork choice (4.6), the one at a start included:
+   a pin that is due is made on the chain the node is on before a block can move it to a chain that leaves
+   the pinned block, whether or not a tick came since `m`. Every pin that is due is made at once; of the
+   windows that ended, one call decides at most 32 and the following calls the rest, with the same outcome, so a node
+   that was stopped for long does not stall on its first step.
+
+Not done: lifting a lock or a halt, which is a person's decision; a pin or a decision that the node reaches late
+because it was stopped is made with the window's own times, as if on time; nothing reports the decided blocks
+outside the node.
+
 ## 5. Transaction pool and storage
 
 How a node stores transactions and blocks, what it keeps in memory, and how each event updates both.
@@ -2140,12 +2229,12 @@ populated database is opened.
 |---|---|---|---|
 | `tx_bodies` | `tx_hash` → encoded body | One body shared by all copies on every fork. | Block storage (E3, 8.5) |
 | `txs` | `tx_hash ‖ signer_keys_hash` → encoded authorization or proven mark | The two 32-byte hashes form a 64-byte key (item 35). A mark is `0xff` followed by the hash of the block the proven range starts after. An authorization starts with the sender count, always below `0xff`. | Block storage (E3, 8.5), signature replacement (8.7) and verified signatures after a reorg (E1) |
-| `headers` | `block_hash` → `(header, height, total_work, status, arrival, validated time)` | Every header that passed the header checks, current chain and side chains. `status`: header only (its block's transactions are not held), stored (the block passed stateless validation), or invalid (it or an ancestor failed stateless or state validation). `arrival`: the block's time on this node's clock and how the header came. The time is when the header was stored, and never before its parent's time: a block is stored only once its parent is held, so a block that came before its parent has the time the gap was filled. A header of an interval from proofs is stored only when the interval is committed (8.5): its time is when its page of headers came, and never before its parent's. The source is live (announced by a peer unasked with its parent held, or mined here) or synced (in reply to a request: a header sync, the filling of a gap, an interval from proofs; genesis). Both are set once, when the header is stored, and the block's transactions arriving later change neither, whether they come by a block's own fetch or with an interval from proofs. The validated time is when the node held the block's transactions and the block passed stateless validation, on the same clock and never before the arrival; for a block of an interval from proofs it is when the interval is committed, and a header whose block never did has none. Nothing reads them yet. | A header stored before its block (4.5 step 6, 3.5 step 2); E3, E8 |
+| `headers` | `block_hash` → `(header, height, total_work, status, arrival, validated time)` | Every header that passed the header checks, current chain and side chains. `status`: header only (its block's transactions are not held), stored (the block passed stateless validation), or invalid (it or an ancestor failed stateless or state validation). `arrival`: the block's time on this node's clock and how the header came. The time is when the header was stored, and never before its parent's time: a block is stored only once its parent is held, so a block that came before its parent has the time the gap was filled. A header of an interval from proofs is stored only when the interval is committed (8.5): its time is when its page of headers came, and never before its parent's. The source is live (announced by a peer unasked with its parent held, or mined here) or synced (in reply to a request: a header sync, the filling of a gap, an interval from proofs; genesis). Both are set once, when the header is stored, and the block's transactions arriving later change neither, whether they come by a block's own fetch or with an interval from proofs. The validated time is when the node held the block's transactions and the block passed stateless validation, on the same clock and never before the arrival; for a block of an interval from proofs it is when the interval is committed, and a header whose block never did has none. The finality windows read them (4.10). | A header stored before its block (4.5 step 6, 3.5 step 2); E3, E8 |
 | `aux_pows` | `block_hash` → `aux_pow` | The AuxPoW each block or header arrived with, in its one encoding (6.1), for relaying the block and serving its header. Genesis has none. | A header stored before its block (4.5 step 6, 3.5 step 2); E3 |
 | `block_txs` | `block_hash` → `List[tx_entry]` | Ordered hashes and public keys for the block's copies (item 35). The node can recompute and serve the commitment after replacing signatures. | E3 |
 | `tx_blocks` | `tx_hash ‖ block_hash ‖ position` → empty | Reverse index of `block_txs` with the zero-based `u32` position on each fork. | E3 |
 | `main_chain` | `height` → `block_hash` | The current chain. | E4, E5 |
-| `chain_meta` | key → value | `head` (hash, height, total work). `chain_proof`: the node's chain proof (8.4). `prune_floors`: how far the pruning pass got (5.6), two heights as little-endian `u64`s, the undo records' then the lists'; no row reads as height 1 for both. `prune_leftover`: what the pass has still to delete of the last block whose list it took (5.6): the block's hash, the position of the first entry left (a little-endian `u32`), then a `u32` count and each entry left, its hash with its keys as in `block_txs`; no row when nothing is left. | E4, E5; the chain proof when the proven chain changes (8.4 to 8.6); whichever of the floors and the leftover changed, with each pruning batch (5.6) |
+| `chain_meta` | key → value | `head` (hash, height, total work). `finality`: what the finality windows decided (4.10); absent on a node that has run none. `chain_proof`: the node's chain proof (8.4). `prune_floors`: how far the pruning pass got (5.6), two heights as little-endian `u64`s, the undo records' then the lists'; no row reads as height 1 for both. `prune_leftover`: what the pass has still to delete of the last block whose list it took (5.6): the block's hash, the position of the first entry left (a little-endian `u32`), then a `u32` count and each entry left, its hash with its keys as in `block_txs`; no row when nothing is left. | E4, E5; `finality` when a window pins, ends or halts (4.10); the chain proof when the proven chain changes (8.4 to 8.6); whichever of the floors and the leftover changed, with each pruning batch (5.6) |
 | `accounts` | address → (balance, nonce, waiting fees) | A 16-byte balance, an eight-byte nonce and 16 bytes of waiting fees (item 29). A missing row reads as zero for all three. | E4, E5 |
 | `account_policy_states` | address → `AccountPolicyState` | Full policy, cancellation count and optional pending change. Missing selects the initial policy (item 31). | E4, E5 |
 | `delayed_transfers` | `(release time, sequence number)` → `(tx hash, sender, requested at, cancel count, fee, records paid for, List[transfer])` | The queue of delayed transfers (4.2), written when a transfer comes to wait and read, deleted and rewritten by the release phase of a block (item 30), both when the node connects a block (`Executor::apply_block`). The key is 16 bytes, the release time then the sequence number, each a big-endian `u64`, so the order of the table is the order of the queue: by release time, then by the order the transfers were queued in. The row: the hash of the transaction that requested the transfer, its sender, the timestamp of the block that included the request and the sender's cancel count at the request as `u64`s, the fee the request paid in 16 bytes, the number of recipient records it paid to create in one byte, then the transfers as a transaction carries them (146 bytes for one recipient). More records paid for than transfers does not decode. Read in key order: the first row at or after a key. State after `chain_meta.head`, changed only together with the head. | E4, E5 |

@@ -125,11 +125,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             }
         };
         // The transactions are fetched only for a chain with at least the work of the current
-        // one (design §3.5), a tie included, and a block's only once its parent's are held or
-        // being fetched. A header of a fork with less work stays a header. A synced header
-        // was queued for its list by the same rule (`queue_bodies_to`).
+        // one (design §3.5), a tie included, that the finality windows let the node follow
+        // (design §4.10), and a block's only once its parent's are held or being fetched. A
+        // header of a fork with less work stays a header. A synced header was queued for its
+        // list by the same rule (`queue_bodies_to`).
         let has_the_work = stored.status != BlockStatus::StateInvalid
-            && stored.total_work >= self.chain.head().total_work;
+            && stored.total_work >= self.chain.head().total_work
+            && self.chain.passes_floor(block_hash);
         let parent_is_fetched =
             parent.status == BlockStatus::Stored || self.pending.contains(header.parent_hash);
         if held_header.is_none() && origin == BlockOrigin::Announce {
@@ -348,7 +350,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             validated_secs: None,
         };
         let block_hash = header.hash();
-        self.chain.insert(block_hash, stored);
+        self.insert_header(block_hash, stored);
         let write = WriteOp::PutHeader {
             block_hash,
             stored,
@@ -428,7 +430,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             aux_pow: Some(removed.aux_pow),
             transactions,
         }]);
-        self.chain.insert(block_hash, stored);
+        self.insert_header(block_hash, stored);
 
         self.activate_best_chain(Some(block_hash), now);
         self.pending_resolved(block_hash, now);

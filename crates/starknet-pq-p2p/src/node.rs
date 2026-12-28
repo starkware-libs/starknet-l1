@@ -19,7 +19,7 @@ use starknet_pq_ledger_core::{
     AccountPolicy, Delay, MAX_BLOCK_TIMESTAMP, PendingPolicyChange, PolicyRef, PreparationError,
     SignerError, WatcherState,
 };
-use tracing::warn;
+use tracing::{error, warn};
 
 use crate::block::BlockHeader;
 use crate::candidate_book::{Candidate, CandidateBook};
@@ -27,6 +27,7 @@ use crate::chain::{ChainIndex, ChainRecoveryError};
 use crate::config::NodeConfig;
 use crate::duration_counts::DurationCounts;
 use crate::executor::Executor;
+use crate::finality::{Finality, FinalityState};
 use crate::hash::{Address, AuthorizationDigest, BlockHash, Digest, TxHash};
 use crate::message::{
     Channel, Handshake, MAX_TX_HASHES_PER_ANNOUNCE, MAX_TX_HASHES_PER_REQUEST, Message,
@@ -71,6 +72,7 @@ pub(crate) mod fast_sync;
 #[path = "interval_sync.rs"]
 mod interval_sync;
 
+use fork_choice::FINALITY_HALTED;
 pub use interval_sync::MAX_INTERVAL_BLOCKS;
 use interval_sync::{IntervalAttempts, IntervalSync};
 pub use tx_admission::AdmissionRules;
@@ -645,6 +647,8 @@ pub struct Node<S, R> {
     storage: S,
     rules: R,
     chain: ChainIndex,
+    /// The finality windows (design §4.10); `None` on a node configured to run none.
+    finality: Option<Finality>,
     executor: Executor,
     pool: TxPool,
     pending: PendingBlocks,
@@ -754,8 +758,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     ///
     /// # Errors
     ///
-    /// The stored chain is inconsistent, or one of its blocks follows another upgrade than
-    /// `config` has at its height.
+    /// The stored chain is inconsistent, one of its blocks follows another upgrade than
+    /// `config` has at its height, or it left the block its finality windows decided last.
     ///
     /// # Panics
     ///
@@ -767,7 +771,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         now: u64,
     ) -> Result<Self, ChainRecoveryError> {
         config.validate().expect("invalid node config");
-        let chain = match ChainIndex::from_storage(&storage)? {
+        let mut chain = match ChainIndex::from_storage(&storage)? {
             Some(chain) => {
                 // Before fork choice, which could mark blocks of another upgrade invalid for good.
                 chain.check_upgrades(config.upgrades)?;
@@ -802,6 +806,24 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 chain
             }
         };
+        let finality = config.finality.map(|params| {
+            let state = storage
+                .finality_state()
+                .unwrap_or_else(|| FinalityState::at_genesis(chain.genesis_hash()));
+            Finality::new(params, state, &chain)
+        });
+        if let Some(finality) = &finality {
+            let decided = finality.state().decided;
+            // A halt is said again at each start: it waits for a person.
+            if finality.state().halted_start_secs.is_some() {
+                error!(target: "finality", %decided, "{FINALITY_HALTED}");
+            }
+            // A run without `finality` keeps the row and follows the work wherever it goes.
+            if !chain.is_on_main_chain(decided) {
+                return Err(ChainRecoveryError::LeftDecidedBlock(decided));
+            }
+            chain.set_floor(decided);
+        }
         // Time spent down halves nothing: the table keeps no time.
         let scores = PeerScores::new(storage.peer_scores(), now);
         let proven_head = ProvenHead::from_storage(&storage, &chain);
@@ -815,6 +837,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             storage,
             rules,
             chain,
+            finality,
             pending: PendingBlocks::new(),
             announced: RecentSet::new(ANNOUNCED_RETENTION),
             in_flight: InFlightRequests::default(),
@@ -889,6 +912,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     pub fn head(&self) -> ChainHead {
         self.chain.head()
+    }
+
+    /// What the finality windows decided (design §4.10); `None` on a node that runs none.
+    pub fn finality_state(&self) -> Option<&FinalityState> {
+        self.finality.as_ref().map(Finality::state)
     }
 
     /// The account's record at the head (design §4.2, `view`).
@@ -1167,6 +1195,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// Runs timeouts, pool expiry, the halving of scores, sync maintenance and the stop of
     /// production nobody asks for, and notes when the node has caught up.
     pub fn tick(&mut self, now: u64) {
+        self.advance_finality(now);
         // A metric (`duration_counts.rs`): no decision reads it.
         let started = Instant::now();
         self.halve_scores(now);

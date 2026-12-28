@@ -27,6 +27,7 @@ pub mod config;
 mod delayed_queue_in_block;
 pub mod duration_counts;
 pub mod executor;
+pub mod finality;
 pub mod hash;
 pub mod interval_size;
 pub mod merkle;

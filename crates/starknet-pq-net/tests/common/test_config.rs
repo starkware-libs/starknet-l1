@@ -49,6 +49,7 @@ pub(super) fn default_node_config() -> NodeConfig {
         max_tx_announces_tracked_per_peer: 4_096,
         invalid_cache_size: 64,
         min_orphan_work: Work::ZERO,
+        finality: None,
         known_inventory_size: 256,
         producer: None,
         replace_proven_signatures: false,

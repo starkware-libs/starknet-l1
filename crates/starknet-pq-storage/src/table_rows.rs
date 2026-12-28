@@ -2,6 +2,7 @@
 
 use core::cmp::Ordering;
 use core::fmt;
+use std::collections::VecDeque;
 use std::net::IpAddr;
 
 use starknet_pq_ledger_core::encoding::{
@@ -12,6 +13,7 @@ use starknet_pq_ledger_core::{
     DelayedTransferKey, MAX_LOGICAL_KEYS, Nonce, WatcherState, decode_exact,
 };
 use starknet_pq_p2p::block::BlockHeader;
+use starknet_pq_p2p::finality::{FinalityState, PendingPin};
 use starknet_pq_p2p::hash::{Address, BlockHash};
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::storage::{
@@ -135,6 +137,87 @@ pub fn decode_chain_head(reader: &mut Reader<'_>) -> Result<ChainHead, DecodeErr
         hash: BlockHash::decode_from(reader)?,
         height: Height::decode_from(reader)?,
         total_work: Work::decode_from(reader)?,
+    })
+}
+
+/// The bytes of one pending pin in a `finality` row: two hashes and a time.
+const PENDING_PIN_BYTES: usize = 72;
+
+pub fn encode_finality_state(state: &FinalityState) -> Vec<u8> {
+    let FinalityState {
+        decided,
+        last_final,
+        first_locked,
+        pending_pins,
+        halted_start_secs,
+    } = state;
+    let mut out = decided.encode();
+    last_final.encode_to(&mut out);
+    match first_locked {
+        None => out.push(ROW_ABSENT),
+        Some(locked) => {
+            out.push(ROW_PRESENT);
+            locked.encode_to(&mut out);
+        }
+    }
+    match halted_start_secs {
+        None => out.push(ROW_ABSENT),
+        Some(start_secs) => {
+            out.push(ROW_PRESENT);
+            start_secs.encode_to(&mut out);
+        }
+    }
+    for pin in pending_pins {
+        let PendingPin {
+            root,
+            pinned,
+            start_secs,
+        } = pin;
+        root.encode_to(&mut out);
+        pinned.encode_to(&mut out);
+        start_secs.encode_to(&mut out);
+    }
+    out
+}
+
+/// Reads a `finality` row to its end: the pending pins are what follows the fixed part.
+pub fn decode_finality_state(reader: &mut Reader<'_>) -> Result<FinalityState, DecodeError> {
+    let decided = BlockHash::decode_from(reader)?;
+    let last_final = BlockHash::decode_from(reader)?;
+    let first_locked = match reader.read_u8()? {
+        ROW_ABSENT => None,
+        ROW_PRESENT => Some(BlockHash::decode_from(reader)?),
+        tag => {
+            return Err(DecodeError::UnknownTag {
+                type_name: "first locked block",
+                tag,
+            });
+        }
+    };
+    let halted_start_secs = match reader.read_u8()? {
+        ROW_ABSENT => None,
+        ROW_PRESENT => Some(reader.read_u64()?),
+        tag => {
+            return Err(DecodeError::UnknownTag {
+                type_name: "halted window start",
+                tag,
+            });
+        }
+    };
+    let mut pending_pins = VecDeque::with_capacity(reader.remaining_len() / PENDING_PIN_BYTES);
+    while reader.remaining_len() > 0 {
+        pending_pins.push_back(PendingPin {
+            root: BlockHash::decode_from(reader)?,
+            pinned: BlockHash::decode_from(reader)?,
+            start_secs: reader.read_u64()?,
+        });
+    }
+    Ok(FinalityState {
+        decided,
+        last_final,
+        first_locked,
+        pending_pins,
+        halted_start_secs,
     })
 }
 

@@ -333,7 +333,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let has_the_work = self.chain.get(tip).is_some_and(|stored| {
             stored.status == BlockStatus::HeaderOnly
                 && stored.total_work >= self.chain.head().total_work
-        });
+        }) && self.chain.passes_floor(tip);
         if !has_the_work {
             return;
         }
@@ -390,6 +390,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         while let Some(queued) = expected.pop_front() {
             let header = queued.header;
             let block_hash = header.hash();
+            // Asked for before the last decided block moved off its chain (design §4.10):
+            // the list is not read, and one the reply lacks is not asked for again.
+            if !self.chain.passes_floor(block_hash) {
+                continue;
+            }
             let Some(tx_list) = lists.remove(&block_hash) else {
                 expected.push_front(queued);
                 self.tx_lists_not_found(peer, expected, now);
@@ -422,8 +427,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 BlockOutcome::PendingCapReached => {
                     if let Some(state) = self.peers.get_mut(&peer) {
                         expected.push_front(queued);
+                        // A block of this reply may have moved the decided block: what left
+                        // it is not put back.
                         while let Some(queued) = expected.pop_back() {
-                            state.header_queue.push_front(queued);
+                            if self.chain.passes_floor(queued.header.hash()) {
+                                state.header_queue.push_front(queued);
+                            }
                         }
                     }
                     break;
@@ -450,8 +459,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// relayed before its block is fetched: the headers go back to the head of its queue and
     /// are asked for again after `request_timeout_secs`, and the peer gets a bad point (design
     /// §4.8), so it is disconnected at the third such reply in a short time: no count of
-    /// retries ends the asking. Those whose chain has less work than the current one by now
-    /// leave the queue instead, as any queued do, and cost the peer no bad point.
+    /// retries ends the asking. Those whose chain has less work than the current one by now, or
+    /// leaves the last block the finality windows decided (design §4.10), leave the queue
+    /// instead, as any queued do, and cost the peer no bad point.
     fn tx_lists_not_found(
         &mut self,
         peer: PeerId,
@@ -468,7 +478,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .header
             .hash();
         for queued in unanswered_headers.into_iter().rev() {
-            state.header_queue.push_front(queued);
+            // One asked for before the last decided block moved off its chain is asked for no
+            // more.
+            if self.chain.passes_floor(queued.header.hash()) {
+                state.header_queue.push_front(queued);
+            }
         }
         // Those were asked for when the queue was last looked through, so that pass did not
         // see them: this one looks through the queue whatever the head's work.
@@ -480,9 +494,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .front()
             .is_some_and(|queued| queued.header.hash() == lacks_the_list_of);
         if !is_still_queued {
-            // Its chain fell below ours: there is no list to ask for again. The reply was
-            // read up to that list, so it says nothing of the headers left in the queue:
-            // they are asked for with no wait, and the peer gets no bad point.
+            // Its chain fell below ours or left the decided block: there is no list to ask
+            // for again. The reply was read up to that list, so it says nothing of the
+            // headers left in the queue: they are asked for with no wait, and the peer gets
+            // no bad point.
             return;
         }
         // A peer that announced or listed a header is asked for its list, and each reply
@@ -516,10 +531,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             return;
         }
         state.header_queue_pruned_at_work = head_work;
-        let first_queued = state
-            .header_queue
-            .front()
-            .map(|queued| queued.header.hash());
+        let first_queued = state.first_queued();
         // A header is queued after its parent, so one pass from the end knows, at each
         // header, the most work of the headers queued on top of it.
         let mut most_work_on: HashMap<BlockHash, Work> = HashMap::new();
@@ -537,16 +549,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             }
         }
         state.header_queue = kept;
-        // The wait before the lists are asked for again was for the list of the first header
-        // queued: it goes with it.
-        if state
-            .header_queue
-            .front()
-            .map(|queued| queued.header.hash())
-            != first_queued
-        {
-            state.tx_lists_retry_at = 0;
-        }
+        state.end_wait_if_first_queued_changed(first_queued);
     }
 
     /// Drives a peer's sync: requests the transaction lists of queued headers, then transactions

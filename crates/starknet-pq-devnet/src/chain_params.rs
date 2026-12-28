@@ -16,6 +16,7 @@ use starknet_pq_ledger_core::{
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::candidate_book::CandidateCap;
 use starknet_pq_p2p::config::{GenesisParams, NodeConfig, ProducerConfig};
+use starknet_pq_p2p::finality::FinalityParams;
 use starknet_pq_p2p::hash::{Address, DomainTag};
 use starknet_pq_p2p::pool::PoolLimits;
 use starknet_pq_p2p::pruning::PruneBatchTxs;
@@ -113,6 +114,12 @@ pub const INBOUND_TX_WAIT_SECS: u64 = 20;
 /// as announced by one peer and not yet given. Placeholders: go-ethereum's values.
 const MAX_TX_REQUESTS_IN_FLIGHT_PER_PEER: usize = 256;
 const MAX_TX_ANNOUNCES_TRACKED_PER_PEER: usize = 4_096;
+/// `D` of the finality windows (design §4.10): from the arrival of the first child of `F`,
+/// the decided block with the synced headers held on it, to the start of its window.
+pub const FINALITY_DELAY_SECS: u64 = 3_600;
+/// `L` of the finality windows: from a window's start to its pin, and from the pin to its
+/// end. Far above twice the time a header takes to cross a devnet.
+pub const FINALITY_HALF_WINDOW_SECS: u64 = 60;
 /// Transactions are eligible for the first template built after admission.
 const MATURITY_SECS: u64 = 0;
 /// The rebuild interval of a template is the block interval divided by this, and at least a
@@ -283,6 +290,10 @@ impl ChainParams {
             max_tx_announces_tracked_per_peer: MAX_TX_ANNOUNCES_TRACKED_PER_PEER,
             invalid_cache_size: 1_024,
             min_orphan_work: Work::ZERO,
+            finality: Some(
+                FinalityParams::new(FINALITY_DELAY_SECS, FINALITY_HALF_WINDOW_SECS)
+                    .expect("the devnet's window lengths are within the bound"),
+            ),
             known_inventory_size: 4_096,
             producer,
             replace_proven_signatures: false,

@@ -56,6 +56,7 @@ pub(crate) fn config() -> NodeConfig {
         max_tx_announces_tracked_per_peer: 4_096,
         invalid_cache_size: 16,
         min_orphan_work: Work::ZERO,
+        finality: None,
         known_inventory_size: 64,
         producer: None,
         replace_proven_signatures: false,

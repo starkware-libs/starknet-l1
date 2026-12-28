@@ -8,11 +8,15 @@ use crate::executor::SignedBody;
 use crate::hash::{Address, BlockHash};
 use crate::node::fast_sync::count_of;
 use crate::rules::ConsensusRules;
-use crate::storage::{ChainHead, Storage, WriteOp};
+use crate::storage::{ChainHead, Storage, StoredHeader, WriteOp};
 use crate::transaction::{Transaction, TxBody};
 use crate::tx_list_entry::listed_tx_hashes;
+use tracing::error;
 
 use crate::node::{Action, Node, Offer, touched_address};
+
+/// What the node logs when its finality windows halt, and at a start on a stored halt.
+pub(super) const FINALITY_HALTED: &str = "finality halted: a live header came on the last decided block, or on the synced headers above it, and no valid block followed it within the delay; nothing more is pinned until a person looks into it";
 
 impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// Moves the node to the stored chain with the most work that holds no invalid block,
@@ -22,7 +26,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     ///
     /// At startup (`None`), search all stored branches in case a stop interrupted a
     /// switch. Afterwards only the newly stored block can beat the previous head.
+    ///
+    /// The finality windows do what is due at `now` first (design §4.10): a pin that is due
+    /// is made on the chain the node is on, before a chain that leaves it can be chosen,
+    /// whether or not a tick came since the pin's time.
     pub(super) fn activate_best_chain(&mut self, stored_block: Option<BlockHash>, now: u64) {
+        self.advance_finality(now);
         let previous_head = self.chain.head();
         let start = previous_head.hash;
         let mut moved = false;
@@ -95,7 +104,78 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.head_changed(previous_head, new_head || stored_block.is_none(), now);
     }
 
-    /// The best stored block by a search of all of them, preferring `stood_on` among equals
+    /// Lets the finality windows do what is due at `now` (design §4.10): what they decide is
+    /// stored, and the node follows no chain that leaves the last block they decided.
+    pub(super) fn advance_finality(&mut self, now: u64) {
+        let Some(finality) = &mut self.finality else {
+            return;
+        };
+        let was_halted = finality.state().halted_start_secs.is_some();
+        if finality.advance(&self.chain, now) {
+            let state = finality.state().clone();
+            if !was_halted && state.halted_start_secs.is_some() {
+                error!(target: "finality", decided = %state.decided, "{FINALITY_HALTED}");
+            }
+            self.chain.set_floor(state.decided);
+            self.storage.write(vec![WriteOp::PutFinalityState(state)]);
+            self.drop_fetches_off_the_floor(now);
+        }
+    }
+
+    /// Stops fetching the chains that no longer pass through the last decided block, which
+    /// just moved: the headers queued for their lists and the lists asked for, of each peer,
+    /// and the pending blocks. Their headers stay. Each entry is looked at: one peer's queue
+    /// can hold headers of several chains. It walks each of them, and each pending block,
+    /// down to the current chain.
+    fn drop_fetches_off_the_floor(&mut self, now: u64) {
+        for state in self.peers.values_mut() {
+            let num_fetched = state.header_queue.len() + state.tx_hashes_in_flight.len();
+            let passes = |queued: &StoredHeader| self.chain.passes_floor(queued.header.hash());
+            let first_queued = state.first_queued();
+            state.header_queue.retain(passes);
+            state.end_wait_if_first_queued_changed(first_queued);
+            // The lists asked for stay paired with the reply, which drops those of a chain
+            // off the floor (`on_block_tx_hashes`).
+            let num_kept = state.header_queue.len()
+                + state
+                    .tx_hashes_in_flight
+                    .iter()
+                    .filter(|queued| passes(queued))
+                    .count();
+            // A reply being read holds its headers itself, so they are not counted here:
+            // the listing is judged by its last header, and one that passes goes on.
+            let listing_passes = state.last_header.as_ref().is_some_and(passes);
+            if num_kept == 0 && num_fetched > 0 && !listing_passes {
+                // Nothing of the sync is left and its listing left the floor: the queue, the
+                // lists asked for and a paused listing are dropped. A page of headers asked
+                // for is still read when it comes, and what of it passes is queued again.
+                state.abandon_header_queue();
+            }
+        }
+        let off_the_floor: Vec<BlockHash> = self
+            .pending
+            .iter()
+            .map(|(block_hash, _)| *block_hash)
+            .filter(|block_hash| !self.chain.passes_floor(*block_hash))
+            .collect();
+        for block_hash in off_the_floor {
+            self.drop_pending_subtree(block_hash, false, now);
+        }
+    }
+
+    /// Puts a header in the chain index, or the header as it is now in place of the one
+    /// held, and tells the finality windows of it: every header the node comes to hold goes
+    /// through here, so none opens a window late. Telling them again of one held is harmless:
+    /// its arrival is the same.
+    pub(super) fn insert_header(&mut self, block_hash: BlockHash, stored: StoredHeader) {
+        self.chain.insert(block_hash, stored);
+        if let Some(finality) = &mut self.finality {
+            finality.header_stored(&self.chain, block_hash);
+        }
+    }
+
+    /// The best stored block by a search of those on top of the last decided block, which is
+    /// all of them on a node with no finality windows, preferring `stood_on` among equals
     /// ([`ChainIndex::best_block`](crate::chain::ChainIndex::best_block)).
     fn best_stored_block(&mut self, stood_on: BlockHash) -> BlockHash {
         self.metrics.stored_block_scans += 1;

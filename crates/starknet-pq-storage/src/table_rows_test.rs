@@ -2,6 +2,7 @@ use proptest::prelude::*;
 use starknet_pq_ledger_core::{
     Amount, Delay, Digest, GasAmount, PublicKey, RoleLists, SignatureScheme,
 };
+use starknet_pq_p2p::finality::{FinalityState, PendingPin};
 use starknet_pq_p2p::hash::{Address, TxHash};
 use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
@@ -1134,4 +1135,69 @@ proptest! {
         prop_assert_eq!(decode_prune_leftover(&mut reader), Ok(leftover));
         prop_assert_eq!(reader.remaining_len(), 0);
     }
+}
+
+fn finality_state(num_pending_pins: u8, first_locked: Option<BlockHash>) -> FinalityState {
+    FinalityState {
+        decided: BlockHash::from([1; 32]),
+        last_final: BlockHash::from([2; 32]),
+        first_locked,
+        pending_pins: (0..num_pending_pins)
+            .map(|index| PendingPin {
+                root: BlockHash::from([10 + index; 32]),
+                pinned: BlockHash::from([20 + index; 32]),
+                start_secs: 0x0102_0304_0506_0708 + u64::from(index),
+            })
+            .collect(),
+        halted_start_secs: None,
+    }
+}
+
+#[test]
+fn a_finality_state_round_trips_with_and_without_a_locked_block_a_halt_and_pending_pins() {
+    let halted = |state: FinalityState| FinalityState {
+        halted_start_secs: Some(0x1112_1314_1516_1718),
+        ..state
+    };
+    for state in [
+        halted(finality_state(0, None)),
+        halted(finality_state(2, Some(BlockHash::from([3; 32])))),
+        finality_state(0, None),
+        finality_state(0, Some(BlockHash::from([3; 32]))),
+        finality_state(1, None),
+        finality_state(3, Some(BlockHash::from([3; 32]))),
+    ] {
+        let bytes = encode_finality_state(&state);
+        let mut reader = Reader::new(&bytes);
+        assert_eq!(decode_finality_state(&mut reader), Ok(state));
+        assert_eq!(reader.remaining_len(), 0);
+    }
+}
+
+#[test]
+fn a_finality_state_cut_short_or_with_an_unknown_mark_is_refused() {
+    let bytes = encode_finality_state(&finality_state(2, None));
+    // Cut inside the fixed part, and inside the second pending pin.
+    for length in [0, 63, 64, 65, bytes.len() - 1] {
+        assert!(decode_finality_state(&mut Reader::new(&bytes[..length])).is_err());
+    }
+    let mut marked = bytes;
+    marked[64] = 2;
+    assert_eq!(
+        decode_finality_state(&mut Reader::new(&marked)),
+        Err(DecodeError::UnknownTag {
+            type_name: "first locked block",
+            tag: 2
+        })
+    );
+    // The mark of a halt follows that of an absent locked block.
+    marked[64] = 0;
+    marked[65] = 2;
+    assert_eq!(
+        decode_finality_state(&mut Reader::new(&marked)),
+        Err(DecodeError::UnknownTag {
+            type_name: "halted window start",
+            tag: 2
+        })
+    );
 }

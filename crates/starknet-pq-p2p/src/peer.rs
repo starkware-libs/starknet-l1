@@ -260,6 +260,19 @@ impl Peer {
             || !self.sync_in_flight.is_empty()
     }
 
+    /// The first header queued for its list, the one a wait before the next request is for.
+    pub(crate) fn first_queued(&self) -> Option<BlockHash> {
+        self.header_queue.front().map(|queued| queued.header.hash())
+    }
+
+    /// Ends the wait before the lists are asked for again if the first header queued is no
+    /// longer `first_before`: the wait was for that header's list, and goes with it.
+    pub(crate) fn end_wait_if_first_queued_changed(&mut self, first_before: Option<BlockHash>) {
+        if self.first_queued() != first_before {
+            self.tx_lists_retry_at = 0;
+        }
+    }
+
     /// Drop this peer's queued headers and the transaction requests tied to them.
     pub(crate) fn abandon_header_queue(&mut self) {
         self.header_queue.clear();

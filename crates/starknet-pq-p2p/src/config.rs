@@ -13,6 +13,7 @@ use starknet_pq_pow::work::Work;
 
 use crate::block::{BlockHeader, MAX_TXS_PER_BLOCK_WIRE};
 use crate::candidate_book::CandidateCap;
+use crate::finality::FinalityParams;
 use crate::hash::{Address, BlockHash, Digest};
 use crate::merkle::tx_list_root;
 use crate::message::MAX_HEADERS_PER_MESSAGE;
@@ -145,6 +146,9 @@ pub struct NodeConfig {
     /// target would cost its sender nothing (design §4.5 step 2). The value a network needs is
     /// an open question.
     pub min_orphan_work: Work,
+    /// The lengths of the node's finality windows (design §4.10); `None` runs none, and the
+    /// node then follows the chain with the most work wherever it leads.
+    pub finality: Option<FinalityParams>,
     /// Capacity of each peer's `known_inventory`.
     pub known_inventory_size: usize,
     pub producer: Option<ProducerConfig>,

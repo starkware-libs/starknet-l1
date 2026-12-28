@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::env;
 use std::os::unix::process::ExitStatusExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -19,6 +19,7 @@ use starknet_pq_p2p::chain::{ChainIndex, ChainRecoveryError};
 use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::config::{GenesisParams, NodeConfig};
 use starknet_pq_p2p::executor::{AppliedBlock, Executor, SignedBody, StateFailure};
+use starknet_pq_p2p::finality::{FinalityState, PendingPin};
 use starknet_pq_p2p::message::{Handshake, Message, TxsReply};
 use starknet_pq_p2p::node::{Action as NodeAction, Node};
 use starknet_pq_p2p::peer::Direction;
@@ -207,6 +208,7 @@ pub(crate) fn writes() -> Vec<Vec<WriteOp>> {
             WriteOp::ConnectHead {
                 head: head_of(genesis_hash, &genesis),
             },
+            WriteOp::PutFinalityState(FinalityState::at_genesis(genesis_hash)),
             WriteOp::PutStateRow(StateRow::Account(address_a, account(1_000, 0))),
             WriteOp::PutStateRow(StateRow::Account(address_b, account(2_000, 0))),
             // Both accounts set a policy.
@@ -419,10 +421,24 @@ pub(crate) fn writes() -> Vec<Vec<WriteOp>> {
                 after: first_hash,
             },
         ],
-        vec![WriteOp::PutTx {
-            tx_hash: hash_b,
-            transaction: transaction(2, 0),
-        }],
+        vec![
+            WriteOp::PutTx {
+                tx_hash: hash_b,
+                transaction: transaction(2, 0),
+            },
+            // What the windows decided replaces what they had decided.
+            WriteOp::PutFinalityState(FinalityState {
+                decided: second_hash,
+                last_final: genesis_hash,
+                first_locked: Some(first_hash),
+                pending_pins: VecDeque::from([PendingPin {
+                    root: first_hash,
+                    pinned: second_hash,
+                    start_secs: 77,
+                }]),
+                halted_start_secs: None,
+            }),
+        ],
         // A header without its block, and one whose block replaces it once its transactions
         // are held.
         vec![
@@ -492,6 +508,7 @@ struct Contents {
     transfer_status: Vec<Vec<(BlockHash, TransferStatusEntry)>>,
     main_chain: Vec<Option<BlockHash>>,
     head: Option<ChainHead>,
+    finality_state: Option<FinalityState>,
     accounts: Vec<AccountRecord>,
     /// The policy row of each account the script uses, `None` for one that set no policy.
     account_policy_states: Vec<Option<AccountPolicyState>>,
@@ -601,6 +618,7 @@ fn contents(storage: &impl Storage) -> Contents {
             .map(|height| storage.main_chain_at(Height(height)))
             .collect(),
         head: storage.head(),
+        finality_state: storage.finality_state(),
         accounts: known_txs
             .iter()
             .map(|transaction| storage.account(transaction.body.sender))
@@ -821,6 +839,10 @@ fn every_write_reads_back_as_from_the_memory_storage() {
         vec![(true, false)],
         "one header is left without its block, with its AuxPoW and no list"
     );
+    assert_eq!(
+        end.finality_state.map(|state| state.pending_pins.len()),
+        Some(1)
+    );
     assert_eq!(end.scores.len(), 2);
     // The queue reads in key order whatever the order of the writes, and its end is the
     // greatest release time.
@@ -922,6 +944,7 @@ fn node<S: Storage>(storage: S) -> Node<S, FixedTargetRules> {
         max_tx_announces_tracked_per_peer: 4_096,
         invalid_cache_size: 16,
         min_orphan_work: Work::ZERO,
+        finality: None,
         known_inventory_size: 64,
         producer: None,
         replace_proven_signatures: false,

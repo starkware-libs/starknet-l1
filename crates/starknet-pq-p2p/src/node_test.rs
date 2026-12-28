@@ -23,6 +23,7 @@ use crate::candidate_book::{Candidate, CandidateCap};
 use crate::chain_proof::ChainProof;
 use crate::config::ProducerConfig;
 use crate::config::test_support::config;
+use crate::finality::{FinalityParams, FinalityState, PendingPin};
 use crate::merkle::tx_list_root;
 use crate::message::{BlockTxHashes, BlockTxHashesReply, BodiesReply, GetHeaders, TxsReply};
 use crate::node::fast_sync::fast_sync_test::HashingVerifier;
@@ -330,8 +331,19 @@ pub(super) fn announce_fork<S: Storage>(
     peer: PeerId,
     blocks: &[RelayedBlock],
 ) {
+    announce_fork_at(node, peer, blocks, NOW);
+}
+
+/// [`announce_fork`] at `now`.
+fn announce_fork_at<S: Storage>(
+    node: &mut Node<S, FixedTargetRules>,
+    peer: PeerId,
+    blocks: &[RelayedBlock],
+    now: u64,
+) {
     for block in blocks {
-        let mut actions = announce(node, peer, block);
+        node.handle_message(peer, Message::BlockAnnounce(block.clone()), now);
+        let mut actions = node.drain_actions();
         loop {
             let asked: Vec<BlockHash> = messages_to(&actions, peer)
                 .into_iter()
@@ -349,7 +361,7 @@ pub(super) fn announce_fork<S: Storage>(
                 .filter(|block| asked.contains(&block.hash()))
                 .cloned()
                 .collect();
-            node.handle_message(peer, tx_hashes_reply(&listed), NOW);
+            node.handle_message(peer, tx_hashes_reply(&listed), now);
             actions = node.drain_actions();
         }
     }
@@ -3852,6 +3864,9 @@ impl Storage for CountingStorage {
     }
     fn peer_scores(&self) -> Vec<(IpAddr, u8)> {
         self.inner.peer_scores()
+    }
+    fn finality_state(&self) -> Option<FinalityState> {
+        self.inner.finality_state()
     }
     fn proven_range(&self, after: BlockHash) -> Option<ProvenRange> {
         self.inner.proven_range(after)
@@ -7582,6 +7597,555 @@ fn a_block_mined_here_is_live_at_the_time_its_proof_came() {
             source: ArrivalSource::Live
         }
     );
+}
+
+/// A node whose finality windows have `D` = 100 and `L` = 10: a block whose first child
+/// arrives at `NOW` + 10 has its window start at + 110, pin at + 120 and end at + 130.
+fn node_with_finality_windows() -> TestNode {
+    let mut config = funded(&[(1, FUNDS), (2, FUNDS)]);
+    config.finality = Some(FinalityParams::new(100, 10).unwrap());
+    node_with(config)
+}
+
+#[test]
+fn a_node_pins_and_finalizes_the_chain_it_follows_and_stores_what_it_decided() {
+    assert_eq!(new_node().finality_state(), None);
+    let mut node = node_with_finality_windows();
+    let peer = pool_peer(&mut node, 1);
+    let genesis = node.head().hash;
+    let first = block_on(genesis, &[], 1);
+    let second = block_on(first.hash(), &[], 2);
+    node.handle_message(peer, Message::BlockAnnounce(first.clone()), NOW + 10);
+    node.handle_message(peer, Message::BlockAnnounce(second.clone()), NOW + 25);
+    assert_eq!(node.head().hash, second.hash());
+
+    node.tick(NOW + 119);
+    assert_eq!(
+        node.finality_state(),
+        Some(&FinalityState::at_genesis(genesis))
+    );
+    assert_eq!(node.storage().finality_state(), None);
+
+    node.tick(NOW + 120);
+    let pinned = FinalityState {
+        decided: first.hash(),
+        last_final: genesis,
+        first_locked: None,
+        pending_pins: VecDeque::from([PendingPin {
+            root: genesis,
+            pinned: first.hash(),
+            start_secs: NOW + 110,
+        }]),
+        halted_start_secs: None,
+    };
+    assert_eq!(node.finality_state(), Some(&pinned));
+    assert_eq!(node.storage().finality_state(), Some(pinned));
+
+    // A restart resumes the window: its end makes the block final.
+    let mut node: TestNode = Node::new(
+        node.config().clone(),
+        node.into_storage(),
+        rules(),
+        NOW + 125,
+    )
+    .unwrap();
+    node.tick(NOW + 130);
+    let decided = FinalityState {
+        decided: first.hash(),
+        last_final: first.hash(),
+        first_locked: None,
+        pending_pins: VecDeque::new(),
+        halted_start_secs: None,
+    };
+    assert_eq!(node.finality_state(), Some(&decided));
+    assert_eq!(node.storage().finality_state(), Some(decided));
+}
+
+#[test]
+fn the_window_of_a_block_opens_when_its_first_child_header_arrives() {
+    let mut node = node_with_finality_windows();
+    let peer = pool_peer(&mut node, 1);
+    let genesis = node.head().hash;
+    let tx = transaction(1, 0, 2, 2, 100);
+    let first = block_on(genesis, &[&tx], 1);
+    // The header comes at + 10 and the transaction at + 20: validated then, before the start.
+    node.handle_message(peer, Message::BlockAnnounce(first.clone()), NOW + 10);
+    node.handle_message(peer, txs_reply(&[&tx]), NOW + 20);
+    assert_eq!(node.head().hash, first.hash());
+    node.tick(NOW + 119);
+    assert_eq!(
+        node.finality_state(),
+        Some(&FinalityState::at_genesis(genesis))
+    );
+    // A window from the validation would pin at + 130.
+    node.tick(NOW + 120);
+    assert_eq!(
+        node.finality_state().unwrap().pending_pins,
+        VecDeque::from([PendingPin {
+            root: genesis,
+            pinned: first.hash(),
+            start_secs: NOW + 110,
+        }])
+    );
+    node.tick(NOW + 130);
+    assert_eq!(node.finality_state().unwrap().last_final, first.hash());
+}
+
+#[test]
+fn a_node_does_not_leave_a_pinned_block_for_a_chain_with_more_work_and_locks_the_block() {
+    let mut node = node_with_finality_windows();
+    let (peer, observer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let genesis = node.head().hash;
+    let first = block_on(genesis, &[], 1);
+    let second = block_on(first.hash(), &[], 2);
+    node.handle_message(peer, Message::BlockAnnounce(first.clone()), NOW + 10);
+    node.handle_message(peer, Message::BlockAnnounce(second.clone()), NOW + 25);
+    node.tick(NOW + 120);
+    assert_eq!(node.finality_state().unwrap().decided, first.hash());
+    node.drain_actions();
+
+    // A fork from genesis that grows past the chain's work after the pin. Its headers are
+    // stored and relayed, without their lists; its transactions are not asked for, and the
+    // head stays.
+    let mut parent = genesis;
+    let mut fork = Vec::new();
+    for salt in 11..=13 {
+        let block = block_on(parent, &[], salt);
+        parent = block.hash();
+        node.handle_message(peer, Message::BlockAnnounce(block.clone()), NOW + 121);
+        let actions = node.drain_actions();
+        assert_eq!(messages_to(&actions, peer), vec![]);
+        assert_eq!(
+            messages_to(&actions, observer),
+            vec![header_announce(&block)]
+        );
+        fork.push(block);
+    }
+    assert!(node.chain().get(parent).unwrap().total_work > node.head().total_work);
+    assert_eq!(node.head().hash, second.hash());
+    assert!(node.pending().is_empty());
+    for block in &fork {
+        assert_eq!(
+            node.chain().get(block.hash()).unwrap().status,
+            BlockStatus::HeaderOnly
+        );
+    }
+
+    // At the end of the window the fork has more work than the candidate had at the start:
+    // the pinned block is locked, not final.
+    node.tick(NOW + 130);
+    let state = node.finality_state().unwrap();
+    assert_eq!(state.last_final, genesis);
+    assert_eq!(state.first_locked, Some(first.hash()));
+    assert_eq!(node.head().hash, second.hash());
+}
+
+/// [`announce_fork_at`] of a fork of empty blocks on `parent`, one per salt. Returns its tip.
+fn announce_empty_fork_at(
+    node: &mut TestNode,
+    peer: PeerId,
+    parent: BlockHash,
+    salts: impl IntoIterator<Item = u64>,
+    now: u64,
+) -> BlockHash {
+    let mut blocks: Vec<RelayedBlock> = Vec::new();
+    for salt in salts {
+        let on = blocks.last().map_or(parent, RelayedBlock::hash);
+        blocks.push(block_on(on, &[], salt));
+    }
+    announce_fork_at(node, peer, &blocks, now);
+    blocks.last().map_or(parent, RelayedBlock::hash)
+}
+
+#[test]
+fn a_pin_that_is_due_is_made_before_a_block_can_move_the_node_off_it_with_no_tick_between() {
+    let mut node = node_with_finality_windows();
+    let peer = pool_peer(&mut node, 1);
+    let genesis = node.head().hash;
+    let first = block_on(genesis, &[], 1);
+    let second = block_on(first.hash(), &[], 2);
+    node.handle_message(peer, Message::BlockAnnounce(first.clone()), NOW + 10);
+    node.handle_message(peer, Message::BlockAnnounce(second.clone()), NOW + 25);
+    assert_eq!(node.finality_state().unwrap().decided, genesis);
+
+    // A fork from genesis with more work comes after the pin's time, `NOW` + 120, and before
+    // any tick: the first block is pinned as if on time, and the node stays on it.
+    let fork_head = announce_empty_fork_at(&mut node, peer, genesis, 11..=13, NOW + 121);
+    assert!(node.chain().get(fork_head).unwrap().total_work > node.head().total_work);
+    assert_eq!(node.finality_state().unwrap().decided, first.hash());
+    assert_eq!(
+        node.storage().finality_state().map(|state| state.decided),
+        Some(first.hash())
+    );
+    assert_eq!(node.head().hash, second.hash());
+}
+
+#[test]
+fn a_node_started_after_a_pin_was_due_pins_before_it_follows_any_chain() {
+    let mut node = node_with_finality_windows();
+    let peer = pool_peer(&mut node, 1);
+    let genesis = node.head().hash;
+    let first = block_on(genesis, &[], 1);
+    let second = block_on(first.hash(), &[], 2);
+    node.handle_message(peer, Message::BlockAnnounce(first.clone()), NOW + 10);
+    node.handle_message(peer, Message::BlockAnnounce(second.clone()), NOW + 25);
+    assert_eq!(node.storage().finality_state(), None);
+
+    // Stopped before the pin's time, with a fork of more work stored that no fork choice
+    // ran on yet, and started after it: the start makes the pin before it picks a chain.
+    let config = node.config().clone();
+    let mut storage = node.into_storage();
+    let mut fork_head = genesis;
+    for nonce in 11..=13 {
+        let block = block_on(fork_head, &[], nonce);
+        store_unconnected(&mut storage, &block);
+        fork_head = block.hash();
+    }
+    let node: TestNode = Node::new(config, storage, rules(), NOW + 125).unwrap();
+    assert_eq!(node.finality_state().unwrap().decided, first.hash());
+    assert!(node.chain().get(fork_head).unwrap().total_work > node.head().total_work);
+    assert_eq!(node.head().hash, second.hash());
+}
+
+#[test]
+fn a_header_whose_block_never_comes_halts_the_windows_and_the_halt_is_stored() {
+    let mut node = node_with_finality_windows();
+    let (peer, other) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let genesis = node.head().hash;
+    // The header of a child of genesis comes at 10; its list is asked for and never comes.
+    let withheld = block_on(genesis, &[], 1);
+    node.handle_message(peer, header_announce(&withheld), NOW + 10);
+    node.tick(NOW + 109);
+    assert_eq!(node.finality_state().unwrap().halted_start_secs, None);
+    node.tick(NOW + 110);
+    let halted = FinalityState {
+        halted_start_secs: Some(NOW + 110),
+        ..FinalityState::at_genesis(genesis)
+    };
+    assert_eq!(node.finality_state(), Some(&halted));
+    assert_eq!(node.storage().finality_state(), Some(halted.clone()));
+
+    // The block comes after all, from another peer: the node follows it, and pins nothing.
+    node.handle_message(other, Message::BlockAnnounce(withheld.clone()), NOW + 200);
+    assert_eq!(node.head().hash, withheld.hash());
+    node.tick(NOW + 1_000);
+    assert_eq!(node.finality_state(), Some(&halted));
+}
+
+#[test]
+fn a_pin_stops_the_fetching_of_a_chain_that_leaves_the_pinned_block() {
+    let mut node = node_with_finality_windows();
+    let (peer, forker) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let genesis = node.head().hash;
+    let first = block_on(genesis, &[], 1);
+    let second = block_on(first.hash(), &[], 2);
+    node.handle_message(peer, Message::BlockAnnounce(first.clone()), NOW + 10);
+    node.handle_message(peer, Message::BlockAnnounce(second.clone()), NOW + 25);
+    node.drain_actions();
+
+    // A fork from genesis reaches the chain's work just before the pin. The first two lists
+    // come, and the first block waits for a transaction; the third list is asked for.
+    let tx = transaction(1, 0, 2, 2, 100);
+    let fork_first = block_on(genesis, &[&tx], 11);
+    let fork_second = block_on(fork_first.hash(), &[], 12);
+    let fork_third = block_on(fork_second.hash(), &[], 13);
+    for block in [&fork_first, &fork_second] {
+        node.handle_message(forker, header_announce(block), NOW + 119);
+    }
+    let listed = [fork_first.clone(), fork_second.clone()];
+    node.handle_message(forker, tx_hashes_reply(&listed), NOW + 119);
+    node.handle_message(forker, header_announce(&fork_third), NOW + 119);
+    assert_eq!(
+        messages_to(&node.drain_actions(), forker),
+        vec![
+            Message::GetBlockTxHashes(vec![fork_first.hash(), fork_second.hash()]),
+            listed_request(&[&tx]),
+            Message::GetBlockTxHashes(vec![fork_third.hash()]),
+        ]
+    );
+    assert!(node.pending().contains(fork_first.hash()));
+    assert!(node.pending().contains(fork_second.hash()));
+
+    // The pin: the fork's pending blocks are forgotten, and its replies bring nothing more.
+    node.tick(NOW + 120);
+    assert_eq!(node.finality_state().unwrap().decided, first.hash());
+    assert!(node.pending().is_empty());
+    node.drain_actions();
+    node.handle_message(
+        forker,
+        tx_hashes_reply(std::slice::from_ref(&fork_third)),
+        NOW + 120,
+    );
+    node.handle_message(forker, txs_reply(&[&tx]), NOW + 120);
+    node.tick(NOW + 121);
+    let actions = node.drain_actions();
+    assert_eq!(messages_to(&actions, forker), vec![]);
+    assert_eq!(disconnects(&actions), vec![]);
+    assert!(node.pending().is_empty());
+    for block in [&fork_first, &fork_second, &fork_third] {
+        assert_eq!(
+            node.chain().get(block.hash()).unwrap().status,
+            BlockStatus::HeaderOnly
+        );
+    }
+    assert_eq!(node.head().hash, second.hash());
+}
+
+#[test]
+fn a_pin_that_drops_a_fork_from_a_queue_drops_the_retry_that_waited_for_its_list() {
+    let mut node = node_with_finality_windows();
+    let (peer, forker) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let genesis = node.head().hash;
+    let first = block_on(genesis, &[], 1);
+    let second = block_on(first.hash(), &[], 2);
+    node.handle_message(peer, Message::BlockAnnounce(first.clone()), NOW + 10);
+    node.handle_message(peer, Message::BlockAnnounce(second.clone()), NOW + 25);
+    node.drain_actions();
+
+    // Just before the pin the peer lacks the lists of a fork from genesis: a retry waits,
+    // with a block on the node's own chain queued behind the fork.
+    let fork_first = block_on(genesis, &[], 11);
+    let fork_second = block_on(fork_first.hash(), &[], 12);
+    let third = block_on(second.hash(), &[], 3);
+    for block in [&fork_first, &fork_second, &third] {
+        node.handle_message(forker, header_announce(block), NOW + 119);
+    }
+    let lacks_the_fork = BlockTxHashesReply {
+        blocks: vec![],
+        not_found: vec![fork_first.hash(), fork_second.hash()],
+    };
+    node.handle_message(forker, Message::BlockTxHashes(lacks_the_fork), NOW + 119);
+    assert_eq!(node.peer(forker).unwrap().bad_points, 1);
+    node.drain_actions();
+
+    // The pin drops the fork: the block on the node's chain is asked for with no wait.
+    node.tick(NOW + 120);
+    assert_eq!(node.finality_state().unwrap().decided, first.hash());
+    assert_eq!(
+        messages_to(&node.drain_actions(), forker),
+        vec![Message::GetBlockTxHashes(vec![third.hash()])]
+    );
+    assert_eq!(node.peer(forker).unwrap().tx_lists_retry_at, 0);
+}
+
+#[test]
+fn a_pin_that_empties_a_queue_leaves_a_paused_listing_of_the_node_s_chain_to_go_on() {
+    let mut node = node_with_finality_windows();
+    let (peer, forker) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let genesis = node.head().hash;
+    let first = block_on(genesis, &[], 1);
+    let second = block_on(first.hash(), &[], 2);
+    node.handle_message(peer, Message::BlockAnnounce(first.clone()), NOW + 10);
+    node.handle_message(peer, Message::BlockAnnounce(second.clone()), NOW + 25);
+    node.drain_actions();
+
+    // Just before the pin a peer's queue holds only a fork from genesis, whose lists it
+    // lacks, and its listing of the node's own chain is paused below the node's head.
+    let fork_first = block_on(genesis, &[], 11);
+    let fork_second = block_on(fork_first.hash(), &[], 12);
+    for block in [&fork_first, &fork_second] {
+        node.handle_message(forker, header_announce(block), NOW + 119);
+    }
+    let lacks_the_fork = BlockTxHashesReply {
+        blocks: vec![],
+        not_found: vec![fork_first.hash(), fork_second.hash()],
+    };
+    node.handle_message(forker, Message::BlockTxHashes(lacks_the_fork), NOW + 119);
+    let last_listed = *node.chain().get(first.hash()).unwrap();
+    let state = node.peers.get_mut(&forker).unwrap();
+    state.headers_paused = true;
+    state.last_header = Some(last_listed);
+    node.drain_actions();
+
+    // The pin drops the fork, and the listing is asked for from where it paused.
+    node.tick(NOW + 120);
+    assert_eq!(node.finality_state().unwrap().decided, first.hash());
+    let from_the_pause = node.chain().locator_from(first.hash());
+    assert_ne!(from_the_pause, node.chain().locator());
+    assert_eq!(
+        messages_to(&node.drain_actions(), forker),
+        vec![Message::GetHeaders(GetHeaders {
+            locator: from_the_pause,
+            stop_hash: None
+        })]
+    );
+    assert_eq!(node.peer(forker).unwrap().header_queue.len(), 0);
+}
+
+#[test]
+fn a_pin_stops_the_fetching_of_the_chain_that_leaves_it_in_a_queue_that_holds_another_too() {
+    let mut node = node_with_finality_windows();
+    let (peer, forker) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let genesis = node.head().hash;
+    let first = block_on(genesis, &[], 1);
+    let second = block_on(first.hash(), &[], 2);
+    node.handle_message(peer, Message::BlockAnnounce(first.clone()), NOW + 10);
+    node.handle_message(peer, Message::BlockAnnounce(second.clone()), NOW + 25);
+    node.drain_actions();
+
+    // One peer's fetches, just before the pin: the lists of two blocks of a fork from genesis
+    // are asked for, and behind them wait a third block of the fork and then a block on the
+    // node's own chain.
+    let fork_first = block_on(genesis, &[], 11);
+    let fork_second = block_on(fork_first.hash(), &[], 12);
+    let fork_third = block_on(fork_second.hash(), &[], 13);
+    let third = block_on(second.hash(), &[], 3);
+    for block in [&fork_first, &fork_second, &fork_third, &third] {
+        node.handle_message(forker, header_announce(block), NOW + 119);
+    }
+    assert_eq!(
+        messages_to(&node.drain_actions(), forker),
+        vec![Message::GetBlockTxHashes(vec![
+            fork_first.hash(),
+            fork_second.hash()
+        ])]
+    );
+
+    // The pin. The reply's lists of the fork are not read, the fork's third block is asked
+    // for no more, and the block on the node's chain is.
+    node.tick(NOW + 120);
+    assert_eq!(node.finality_state().unwrap().decided, first.hash());
+    node.drain_actions();
+    let listed = [fork_first.clone(), fork_second.clone()];
+    node.handle_message(forker, tx_hashes_reply(&listed), NOW + 120);
+    assert_eq!(
+        messages_to(&node.drain_actions(), forker),
+        vec![Message::GetBlockTxHashes(vec![third.hash()])]
+    );
+    node.handle_message(
+        forker,
+        tx_hashes_reply(std::slice::from_ref(&third)),
+        NOW + 120,
+    );
+    assert_eq!(node.head().hash, third.hash());
+    for block in [&fork_first, &fork_second, &fork_third] {
+        assert_eq!(
+            node.chain().get(block.hash()).unwrap().status,
+            BlockStatus::HeaderOnly
+        );
+    }
+}
+
+#[test]
+fn a_list_missing_after_a_pin_is_asked_for_again_whatever_fork_was_asked_for_with_it() {
+    let mut node = node_with_finality_windows();
+    let (peer, forker) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let genesis = node.head().hash;
+    let first = block_on(genesis, &[], 1);
+    let second = block_on(first.hash(), &[], 2);
+    node.handle_message(peer, Message::BlockAnnounce(first.clone()), NOW + 10);
+    node.handle_message(peer, Message::BlockAnnounce(second.clone()), NOW + 25);
+    node.drain_actions();
+
+    // One request, just before the pin, for a block on the node's chain and then three of a
+    // fork from genesis with the chain's work: they queued behind an earlier request.
+    let third = block_on(second.hash(), &[], 3);
+    let fourth = block_on(third.hash(), &[], 4);
+    let fork_first = block_on(genesis, &[], 11);
+    let fork_second = block_on(fork_first.hash(), &[], 12);
+    let fork_third = block_on(fork_second.hash(), &[], 13);
+    for block in [&third, &fourth, &fork_first, &fork_second, &fork_third] {
+        node.handle_message(forker, header_announce(block), NOW + 119);
+    }
+    assert_eq!(
+        messages_to(&node.drain_actions(), forker),
+        vec![Message::GetBlockTxHashes(vec![third.hash()])]
+    );
+    node.handle_message(
+        forker,
+        tx_hashes_reply(std::slice::from_ref(&third)),
+        NOW + 119,
+    );
+    let asked = vec![
+        fourth.hash(),
+        fork_first.hash(),
+        fork_second.hash(),
+        fork_third.hash(),
+    ];
+    assert_eq!(
+        messages_to(&node.drain_actions(), forker),
+        vec![Message::GetBlockTxHashes(asked.clone())]
+    );
+
+    // The pin, then a reply that lacks them all: the block on the node's chain is asked for
+    // again after the wait, and the fork's are not.
+    node.tick(NOW + 120);
+    assert_eq!(node.finality_state().unwrap().decided, first.hash());
+    node.drain_actions();
+    let reply = BlockTxHashesReply {
+        blocks: vec![],
+        not_found: asked,
+    };
+    node.handle_message(forker, Message::BlockTxHashes(reply), NOW + 120);
+    assert_eq!(messages_to(&node.drain_actions(), forker), vec![]);
+    let retry_at = NOW + 120 + node.config().request_timeout_secs;
+    node.tick(retry_at);
+    assert_eq!(
+        messages_to(&node.drain_actions(), forker),
+        vec![Message::GetBlockTxHashes(vec![fourth.hash()])]
+    );
+}
+
+#[test]
+fn a_node_that_left_its_decided_block_while_finality_was_off_refuses_to_start_with_it_on() {
+    let mut node = node_with_finality_windows();
+    let peer = pool_peer(&mut node, 1);
+    let genesis = node.head().hash;
+    let first = block_on(genesis, &[], 1);
+    node.handle_message(peer, Message::BlockAnnounce(first.clone()), NOW + 10);
+    node.tick(NOW + 120);
+    assert_eq!(node.finality_state().unwrap().decided, first.hash());
+    let with_finality = node.config().clone();
+
+    // Without finality the node keeps what it decided and follows the work off it.
+    let mut without_finality = with_finality.clone();
+    without_finality.finality = None;
+    let mut node: TestNode =
+        Node::new(without_finality, node.into_storage(), rules(), NOW + 121).unwrap();
+    let peer = pool_peer(&mut node, 1);
+    let fork_head = announce_empty_fork(&mut node, peer, genesis, 11..=12);
+    assert_eq!(node.head().hash, fork_head);
+    assert_eq!(
+        node.storage().finality_state().map(|state| state.decided),
+        Some(first.hash())
+    );
+
+    let storage = node.into_storage();
+    let refusal =
+        Node::<_, FixedTargetRules>::new(with_finality, storage, rules(), NOW + 122).err();
+    assert_eq!(
+        refusal,
+        Some(ChainRecoveryError::LeftDecidedBlock(first.hash()))
+    );
+}
+
+#[test]
+fn a_node_before_its_pin_follows_the_chain_with_more_work() {
+    let mut node = node_with_finality_windows();
+    let peer = pool_peer(&mut node, 1);
+    let genesis = node.head().hash;
+    let first = block_on(genesis, &[], 1);
+    node.handle_message(peer, Message::BlockAnnounce(first.clone()), NOW + 10);
+    node.tick(NOW + 119);
+    let fork_head = announce_empty_fork(&mut node, peer, genesis, 11..=12);
+    assert_eq!(node.head().hash, fork_head);
+    // The fork's blocks came at `NOW`, on a clock that stepped back: the window of genesis
+    // opened then, with the earliest child header, and pins the child the node is on.
+    // The window of that block opened at `NOW` too and pins as well.
+    assert_eq!(node.finality_state().unwrap().decided, genesis);
+    node.tick(NOW + 119);
+    let pinned: Vec<BlockHash> = node
+        .finality_state()
+        .unwrap()
+        .pending_pins
+        .iter()
+        .map(|pin| pin.pinned)
+        .collect();
+    assert_eq!(
+        pinned,
+        vec![node.chain().main_chain_at(Height(1)).unwrap(), fork_head]
+    );
+    assert!(!node.chain().is_on_main_chain(first.hash()));
 }
 
 #[test]

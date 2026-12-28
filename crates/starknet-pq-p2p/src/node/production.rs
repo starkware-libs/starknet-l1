@@ -230,7 +230,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             aux_pow: Some(Box::new(aux_pow)),
             transactions,
         }]);
-        self.chain.insert(block_hash, stored);
+        self.insert_header(block_hash, stored);
         self.announce_stored_block(block_hash);
         self.activate_best_chain(Some(block_hash), now);
         // A new head drops expired pool transactions, which may move to `held`.

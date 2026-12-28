@@ -33,7 +33,7 @@ pub(crate) const DELAYED_META: &str = "delayed_meta";
 pub(crate) const BLOCK_UNDO: &str = "block_undo";
 /// IP address, as text → its bad points, one byte.
 pub(crate) const PEER_SCORES: &str = "peer_scores";
-/// The rows under [`HEAD_KEY`], [`CHAIN_PROOF_KEY`], [`NETWORK_PARAMS_KEY`],
+/// The rows under [`HEAD_KEY`], [`FINALITY_KEY`], [`CHAIN_PROOF_KEY`], [`NETWORK_PARAMS_KEY`],
 /// [`PRUNE_FLOORS_KEY`], [`PRUNE_LEFTOVER_KEY`] and [`FORMAT_VERSION_KEY`].
 pub(crate) const CHAIN_META: &str = "chain_meta";
 /// `after` → the encoded range of the proven chain that starts after that block (design §8.4).
@@ -73,6 +73,9 @@ pub(crate) const TABLES: [&str; 18] = [
 /// The `delayed_meta` row of the sequence number that the next transfer put in the queue takes.
 pub(crate) const NEXT_SEQUENCE_NUMBER_KEY: &str = "next_sequence_number";
 pub(crate) const HEAD_KEY: &str = "head";
+/// The `chain_meta` row of what the finality windows decided (design §4.10); absent on a node
+/// that has run none.
+pub(crate) const FINALITY_KEY: &str = "finality";
 /// The `chain_meta` row of the node's chain proof (design §8.4); absent while it holds
 /// none.
 pub(crate) const CHAIN_PROOF_KEY: &str = "chain_proof";

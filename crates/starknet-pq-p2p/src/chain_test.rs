@@ -447,3 +447,76 @@ fn from_storage_rebuilds_blocks_and_main_chain() {
         ChainRecoveryError::InvalidHeader(Height(3))
     );
 }
+
+#[test]
+fn the_children_of_a_header_are_those_held_on_it_each_once() {
+    let mut index = chain_of(2);
+    let genesis_hash = index.genesis_hash();
+    let first = index.main_chain_at(Height(1)).unwrap();
+    let second = index.main_chain_at(Height(2)).unwrap();
+    let [side] = extend(&mut index, genesis_hash, 1, 100, 1, false)[..] else {
+        panic!("one block");
+    };
+    let mut children = index.children(genesis_hash).to_vec();
+    children.sort();
+    let mut expected = vec![first, side];
+    expected.sort();
+    assert_eq!(children, expected);
+    assert_eq!(index.children(first), [second]);
+    assert_eq!(index.children(second), []);
+    // A header stored again, as when its block's transactions arrive, is still one child.
+    let stored = *index.get(side).unwrap();
+    index.insert(side, stored);
+    assert_eq!(index.children(genesis_hash).len(), 2);
+}
+
+#[test]
+fn fork_choice_takes_no_block_whose_chain_leaves_the_floor() {
+    let mut index = chain_of(3);
+    let genesis_hash = index.genesis_hash();
+    let first = index.main_chain_at(Height(1)).unwrap();
+    let second = index.main_chain_at(Height(2)).unwrap();
+    let head = index.head().hash;
+    // Two forks with more work than the chain: one from genesis, one from the second block.
+    let [low_fork] = extend(&mut index, genesis_hash, 1, 100, 10, false)[..] else {
+        panic!("one block");
+    };
+    let [high_fork] = extend(&mut index, second, 1, 200, 5, false)[..] else {
+        panic!("one block");
+    };
+    assert!(index.beats_head(low_fork));
+    assert_eq!(index.best_block(None), low_fork);
+
+    index.set_floor(second);
+    assert!(index.passes_floor(second));
+    assert!(index.passes_floor(head));
+    assert!(index.passes_floor(high_fork));
+    // Below the floor, on the chain or off it, and a hash the index does not hold.
+    assert!(!index.passes_floor(first));
+    assert!(!index.passes_floor(low_fork));
+    assert!(!index.passes_floor(BlockHash::from([9; 32])));
+    assert!(!index.beats_head(low_fork));
+    assert!(index.beats_head(high_fork));
+    assert_eq!(index.best_block(None), high_fork);
+    // Blocks further up each fork: the search goes up every branch above the floor and none
+    // below it.
+    let [_, on_low_fork] = extend(&mut index, low_fork, 2, 300, 10, false)[..] else {
+        panic!("two blocks");
+    };
+    let [_, on_high_fork] = extend(&mut index, high_fork, 2, 400, 1, false)[..] else {
+        panic!("two blocks");
+    };
+    assert!(!index.passes_floor(on_low_fork));
+    assert_eq!(index.best_block(None), on_high_fork);
+}
+
+#[test]
+#[should_panic(expected = "set_floor: the block is not on the current chain")]
+fn a_floor_off_the_current_chain_is_a_broken_invariant() {
+    let mut index = chain_of(1);
+    let genesis_hash = index.genesis_hash();
+    let [side] = extend(&mut index, genesis_hash, 1, 100, 1, false)[..] else {
+        panic!("one block");
+    };
+    index.set_floor(side);
+}

@@ -25,6 +25,7 @@ use starknet_pq_ledger_core::{
     DelayedTransferKey, RoleLists, TxBody, WatcherState,
 };
 use starknet_pq_p2p::chain_proof::ChainProof;
+use starknet_pq_p2p::finality::FinalityState;
 use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::proven_range::ProvenRange;
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
@@ -42,16 +43,16 @@ use crate::connect_write_durations::ConnectWriteDurations;
 use crate::database::{Changes, Database, KeyedRow};
 use crate::table_names::{
     ACCOUNT_POLICY_STATES, ACCOUNTS, AUX_POWS, BLOCK_RELEASES, BLOCK_TXS, BLOCK_UNDO, CHAIN_META,
-    CHAIN_PROOF_KEY, DELAYED_META, DELAYED_TRANSFERS, HEAD_KEY, HEADERS, MAIN_CHAIN,
+    CHAIN_PROOF_KEY, DELAYED_META, DELAYED_TRANSFERS, FINALITY_KEY, HEAD_KEY, HEADERS, MAIN_CHAIN,
     NETWORK_PARAMS_KEY, NEXT_SEQUENCE_NUMBER_KEY, PEER_SCORES, PROVEN_RANGES, PRUNE_FLOORS_KEY,
     PRUNE_LEFTOVER_KEY, TRANSFER_STATUS, TX_BLOCKS, TX_BODIES, TXS, WATCHER_HISTORY,
 };
 use crate::table_rows::{
     decode_account, decode_block_releases, decode_block_undo, decode_chain_head,
-    decode_proven_mark, decode_prune_floors, decode_prune_leftover, decode_stored_header,
-    decode_tx_list, encode_account, encode_authorization, encode_block_releases, encode_block_undo,
-    encode_chain_head, encode_prune_floors, encode_prune_leftover, encode_stored_header,
-    encode_tx_list, score_key,
+    decode_finality_state, decode_proven_mark, decode_prune_floors, decode_prune_leftover,
+    decode_stored_header, decode_tx_list, encode_account, encode_authorization,
+    encode_block_releases, encode_block_undo, encode_chain_head, encode_finality_state,
+    encode_prune_floors, encode_prune_leftover, encode_stored_header, encode_tx_list, score_key,
 };
 
 /// The bytes of a `transfer_status` key: a transaction hash and a block hash.
@@ -349,6 +350,9 @@ impl<D: Database> DiskStorage<D> {
                     for tx_hash in bodies {
                         changes.remove(TX_BODIES, tx_hash.as_bytes());
                     }
+                }
+                WriteOp::PutFinalityState(state) => {
+                    changes.insert(CHAIN_META, FINALITY_KEY, encode_finality_state(&state));
                 }
                 WriteOp::SetPruneFloors { floors } => {
                     changes.insert(CHAIN_META, PRUNE_FLOORS_KEY, encode_prune_floors(floors));
@@ -652,6 +656,10 @@ impl<D: Database> Storage for DiskStorage<D> {
 
     fn proven_range(&self, after: BlockHash) -> Option<ProvenRange> {
         self.row(PROVEN_RANGES, after.as_bytes(), ProvenRange::decode_from)
+    }
+
+    fn finality_state(&self) -> Option<FinalityState> {
+        self.row(CHAIN_META, FINALITY_KEY, decode_finality_state)
     }
 
     fn prune_floors(&self) -> PruneFloors {

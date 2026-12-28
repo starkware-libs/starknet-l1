@@ -39,11 +39,14 @@ pub enum ChainRecoveryError {
         stored_id: UpgradeId,
         expected_id: UpgradeId,
     },
+    /// The stored chain does not pass through the block the stored finality windows decided
+    /// last (design §4.10): the node ran without `finality` since and left it.
+    LeftDecidedBlock(BlockHash),
 }
 
 impl fmt::Display for ChainRecoveryError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if !matches!(self, Self::OtherUpgrade { .. }) {
+        if !matches!(self, Self::OtherUpgrade { .. } | Self::LeftDecidedBlock(_)) {
             formatter.write_str("inconsistent stored chain: ")?;
         }
         match self {
@@ -66,6 +69,11 @@ impl fmt::Display for ChainRecoveryError {
                 "the stored block at height {height} follows upgrade {stored_id}, and this release \
                  has {expected_id} there: read \"Upgrading a network\" in docs/DEVNET.md before \
                  deleting any data"
+            ),
+            Self::LeftDecidedBlock(decided) => write!(
+                formatter,
+                "the stored chain left block {decided:?}, which the finality windows decided: \
+                 the node ran without finality since. Run it without finality, or on new data"
             ),
         }
     }
@@ -125,6 +133,12 @@ pub struct ChainIndex {
     /// `main_chain[height]`, genesis first.
     main_chain: Vec<BlockHash>,
     head: ChainHead,
+    /// The headers held on each header that has one, in no order a rule depends on.
+    children: HashMap<BlockHash, Vec<BlockHash>>,
+    /// The height of the block of the current chain that every chain the node follows passes
+    /// through: the last block its finality windows decided (design §4.10). Genesis while
+    /// none is.
+    floor: Height,
 }
 
 impl ChainIndex {
@@ -142,6 +156,8 @@ impl ChainIndex {
         };
         Self {
             blocks: HashMap::from([(hash, stored)]),
+            children: HashMap::new(),
+            floor: Height::GENESIS,
             side_blocks: BTreeSet::new(),
             main_chain: vec![hash],
             head: ChainHead {
@@ -199,10 +215,19 @@ impl ChainIndex {
             main_chain,
             head,
             side_blocks: BTreeSet::new(),
+            children: HashMap::new(),
+            floor: Height::GENESIS,
         };
         for (&hash, stored) in &index.blocks {
             if stored.status == BlockStatus::Stored && !index.is_on_main_chain(hash) {
                 index.side_blocks.insert((stored.height, hash));
+            }
+            if stored.height != Height::GENESIS {
+                index
+                    .children
+                    .entry(stored.header.parent_hash)
+                    .or_default()
+                    .push(hash);
             }
         }
         Ok(Some(index))
@@ -285,7 +310,12 @@ impl ChainIndex {
     /// Records a stored block (design §5.3 E3) or a header held without its block. A block
     /// joins the chain only through [`Self::connect`].
     pub fn insert(&mut self, block_hash: BlockHash, stored: StoredHeader) {
-        self.blocks.insert(block_hash, stored);
+        if self.blocks.insert(block_hash, stored).is_none() {
+            self.children
+                .entry(stored.header.parent_hash)
+                .or_default()
+                .push(block_hash);
+        }
         if stored.status == BlockStatus::Stored && !self.is_on_main_chain(block_hash) {
             self.side_blocks.insert((stored.height, block_hash));
         }
@@ -371,23 +401,20 @@ impl ChainIndex {
             stored.status = BlockStatus::StateInvalid;
             marked.push(block_hash);
         }
-        // Descendants: every block whose ancestry reaches a marked block. One pass per
-        // generation; this runs only when a block fails state validation.
-        loop {
-            let children: Vec<BlockHash> = self
-                .blocks
-                .iter()
-                .filter(|(_, stored)| stored.status != BlockStatus::StateInvalid)
-                .filter(|(_, stored)| self.is_invalid(stored.header.parent_hash))
-                .map(|(hash, _)| *hash)
-                .collect();
-            if children.is_empty() {
-                break;
-            }
-            for child in children {
-                self.blocks.get_mut(&child).expect("listed above").status =
-                    BlockStatus::StateInvalid;
-                marked.push(child);
+        // Descendants: the headers held on top of a marked block. One already invalid has
+        // none that is not: a header stored under an invalid parent is stored invalid.
+        let mut next = 0;
+        while let Some(&parent) = marked.get(next) {
+            next += 1;
+            for child in self.children(parent).to_vec() {
+                let stored = self
+                    .blocks
+                    .get_mut(&child)
+                    .expect("a child is a header held");
+                if stored.status != BlockStatus::StateInvalid {
+                    stored.status = BlockStatus::StateInvalid;
+                    marked.push(child);
+                }
             }
         }
         for &hash in &marked {
@@ -396,18 +423,62 @@ impl ChainIndex {
         marked
     }
 
-    /// Whether `block_hash` is a stored block, not marked invalid, with strictly more total
-    /// work than the head (design §4.5 step 10: a tie stays).
+    /// The headers held whose parent is `block_hash`.
+    pub fn children(&self, block_hash: BlockHash) -> &[BlockHash] {
+        self.children.get(&block_hash).map_or(&[], Vec::as_slice)
+    }
+
+    /// Makes `block_hash`, a block of the current chain, the block every chain the node
+    /// follows passes through (design §4.10).
+    ///
+    /// # Panics
+    ///
+    /// If the block is not on the current chain.
+    pub fn set_floor(&mut self, block_hash: BlockHash) {
+        assert!(
+            self.is_on_main_chain(block_hash),
+            "set_floor: the block is not on the current chain"
+        );
+        self.floor = self.blocks[&block_hash].height;
+    }
+
+    /// Whether the chain that ends at the header `block_hash` passes through the floor
+    /// ([`Self::set_floor`]): the walk down from it meets the current chain at the floor or
+    /// above. It takes as many steps as the header is off the current chain, and none while
+    /// the floor is genesis, as it is on a node with no finality windows: every header is
+    /// held on top of its parent, down to genesis.
+    pub fn passes_floor(&self, block_hash: BlockHash) -> bool {
+        if self.floor == Height::GENESIS {
+            return self.blocks.contains_key(&block_hash);
+        }
+        let mut current = block_hash;
+        loop {
+            let Some(stored) = self.blocks.get(&current) else {
+                return false;
+            };
+            if stored.height < self.floor {
+                return false;
+            }
+            if self.is_on_main_chain(current) {
+                return true;
+            }
+            current = stored.header.parent_hash;
+        }
+    }
+
+    /// Whether `block_hash` is a stored block, not marked invalid, on a chain through the
+    /// floor, with strictly more total work than the head (design §4.5 step 10: a tie stays).
     pub fn beats_head(&self, block_hash: BlockHash) -> bool {
         self.blocks.get(&block_hash).is_some_and(|stored| {
             stored.status == BlockStatus::Stored && stored.total_work > self.head.total_work
-        })
+        }) && self.passes_floor(block_hash)
     }
 
-    /// The stored block with the most total work on a chain with no invalid block (design
-    /// §4.5 step 10). It looks at every stored block, so fork choice calls it only at
-    /// startup. Among equals: `prefer` if it is one of them, else the
-    /// head if it is one of them, else the lowest hash. `prefer` is the block the node stood
+    /// The stored block with the most total work on a chain with no invalid block that
+    /// passes through the floor (design §4.5 step 10). It looks once at every header held on
+    /// top of the floor's block, so fork choice calls it only at startup. Among equals:
+    /// `prefer` if it is one of them, else the head if it is one of them, else the lowest
+    /// hash. `prefer` is the block the node stood
     /// on when fork choice began: a switch that failed part of the way has moved the head, and
     /// only strictly more work keeps the node off the block it stood on.
     pub fn best_block(&self, prefer: Option<BlockHash>) -> BlockHash {
@@ -420,10 +491,23 @@ impl ChainIndex {
                 2
             }
         };
-        self.blocks
-            .iter()
-            .filter(|(_, stored)| stored.status == BlockStatus::Stored)
-            .map(|(hash, stored)| (*hash, stored.total_work))
+        // The chains through the floor are the headers on top of the current chain's block at
+        // the floor: one walk up from it finds them, where asking each stored block
+        // (`passes_floor`) would walk down from every one.
+        let floor_block = self
+            .main_chain_at(self.floor)
+            .expect("the floor is a height of the current chain");
+        let mut candidates = Vec::new();
+        let mut to_visit = vec![floor_block];
+        while let Some(hash) = to_visit.pop() {
+            let stored = &self.blocks[&hash];
+            if stored.status == BlockStatus::Stored {
+                candidates.push((hash, stored.total_work));
+            }
+            to_visit.extend_from_slice(self.children(hash));
+        }
+        candidates
+            .into_iter()
             .min_by(|(hash_a, work_a), (hash_b, work_b)| {
                 work_b
                     .cmp(work_a)
