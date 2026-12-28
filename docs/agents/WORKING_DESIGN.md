@@ -1012,13 +1012,19 @@ space for eight missing hashes require 41,157,161 bytes, within the 64 MiB frame
    of the transactions it lacks (step 5; 4.5 step 1); and if only its header is held, the block goes on from
    step 7 with the announced list.
 2. Parent unknown → don't store, don't relay. The header is held to the proof of work of the target it carries
-   itself (without the parent, the target it must carry is unknown): a failure → disconnect (no ban). A header
-   whose target stands for less work than `min_orphan_work` is dropped; its value is an open question. Otherwise
+   itself (without the parent, the target it must carry is unknown): a failure → disconnect (no ban). Then
    → `GetHeaders(locator, stop_hash = the block)` to the announcer, which may hold it off its chain (3.3 step 3).
    The gap is filled as in section 3. The headers of that listing are synced ones and are not relayed, but for
    the announced block's: once the listing stores it, it is relayed as a `HeaderAnnounce` (step 6), and a peer
    that lacks the headers under it asks for them in turn. The
-   listing is not held to the work the peer claimed (3.8): it need not end at the peer's head.
+   listing is not held to the work the peer claimed (3.8): it need not end at the peer's head. It must reach the
+   block: the target the block carries may be the easiest, so its proof of work alone costs the peer nothing,
+   and a listing that ends at the peer's head without the block's header held costs it a point (4.8). One
+   that stops earlier, at a header too far ahead in time or at one whose ancestors the difficulty rule reads
+   are not held, costs nothing, and so does a full page that ends before the block: the
+   next page is asked for. One listing at a time is open to a peer, from its first request to its
+   last page, the wait for the backlog to drain between two pages included (3.7), so a block the peer
+   announces meanwhile starts none.
 3. Invalid proof of work (the AuxPoW is no proof of work of this header with the target's work, 6.1), or the
    transaction list doesn't match the header's commitment → drop, disconnect (no ban). A failed AuxPoW says
    nothing about the block: the block is not marked invalid, and is accepted when it comes with a good AuxPoW.
@@ -1381,6 +1387,9 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
    the head a sync reaches is announced once (3.6).
 3. The reply was full (= maximum count) → `GetHeaders` again, with a locator built from the **last header received**,
    so the peer continues from there. Repeat until a reply is shorter than the maximum: we've reached the peer's head.
+   A listing asked up to a block the peer announced (2.5 step 2) also ends at a full reply that brings no header
+   we did not hold: held headers are not checked again, so such pages would keep it open at no cost to the peer.
+   It ends as one that did not reach the block, at one bad point (4.8).
    A header stamped more than `F` ahead of the local clock (6.3) ends the listing where it stands, full reply or
    not: it and the headers after it are not taken, no further page is asked for, the peer is not penalized, and
    the work-claim check of 3.8 does not hold it to the work it claimed. The peer's next announcement of a block we cannot link
@@ -1463,8 +1472,7 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
     head the interval starts at, and the interval would be discarded.
 - **A sync request has a deadline.** A node is not synced while a peer owes it a `Headers` or a `BlockTxHashes` reply.
   A sync starts when a peer claims more work in its `Handshake`, or announces a block with an unknown parent, which is
-  asked about once the block's proof of work is checked against the target it carries and that target stands
-  for at least `min_orphan_work` (2.5 step 2). A peer that has not answered a `GetHeaders` or a `GetBlockTxHashes`
+  asked about once the block's proof of work is checked against the target it carries (2.5 step 2). A peer that has not answered a `GetHeaders` or a `GetBlockTxHashes`
   within `request_timeout` of the request is disconnected, and the node is synced again if no other peer is mid-sync.
   Each request has its own deadline, counted from when it was sent. A sync can also wait with no request in flight:
   for the headers and pending blocks held from the peer to fall under their cap (3.8). That count includes the pending
@@ -1813,9 +1821,8 @@ Steps in the agreed order (2.5), with the local work.
    not wait to be forgotten. A block whose header alone is held (`HeaderOnly`) goes on: its list is checked
    (step 3) and its transactions are fetched if step 6 says so; its header is neither checked nor relayed again.
 2. **Unknown parent** (not in `headers`) → don't store, don't relay. The header is checked for the proof of
-   work of the target it carries itself, and dropped if that target stands for less work than
-   `min_orphan_work` (2.5 step 2); then fill the gap with `GetHeaders` to this peer (section 3). The target it
-   must carry can't be checked without the ancestors. While the node syncs
+   work of the target it carries itself (2.5 step 2); then fill the gap with `GetHeaders` to this peer
+   (section 3). The target it must carry can't be checked without the ancestors. While the node syncs
    an interval from proofs it sends none: the peer is synced from when that sync ends (8.5, "One at a time").
 3. **Parent marked invalid** → the block is invalid too, no penalty (the peer may not know): its header is
    stored marked invalid and relayed (step 6), and nothing more is done with it.
@@ -2044,6 +2051,7 @@ The actions:
 | Announced transaction not delivered within `request_timeout`, or answered `NotFound`: once per tick or reply | 1 | *policy* |
 | A reply to no request: each request message is owed one reply, also after the node gave up on it | 1 | *policy* |
 | A `BlockTxHashes` reply that lacks the list of a header the peer announced or listed, while its chain still has the work (3.5 step 4): once per reply | 1 | *policy* |
+| `Headers` asked up to a block the peer announced without its parent, ending without that block's header: at the peer's head, or at a full reply of headers held already | 1 | *policy* (2.5 step 2) |
 
 The events that add no points:
 

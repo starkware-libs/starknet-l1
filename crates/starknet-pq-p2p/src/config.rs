@@ -9,7 +9,6 @@ use starknet_pq_ledger_core::{
     MAX_BLOCK_TIMESTAMP, MAX_TX_GAS, encode_len,
 };
 use starknet_pq_pow::compact_target::CompactTarget;
-use starknet_pq_pow::work::Work;
 
 use crate::block::{BlockHeader, MAX_TXS_PER_BLOCK_WIRE};
 use crate::candidate_book::CandidateCap;
@@ -140,12 +139,6 @@ pub struct NodeConfig {
     pub max_tx_announces_tracked_per_peer: usize,
     /// Capacity of each of the valid signature and invalid signature caches.
     pub invalid_cache_size: usize,
-    /// The least work the target of an announced block must stand for while the block's
-    /// parent is not held, for the node to ask for the headers it hangs from: without the
-    /// parent the node cannot tell the target the block must carry, so a block of an easy
-    /// target would cost its sender nothing (design §4.5 step 2). The value a network needs is
-    /// an open question.
-    pub min_orphan_work: Work,
     /// The lengths of the node's finality windows (design §4.10); `None` runs none, and the
     /// node then follows the chain with the most work wherever it leads.
     pub finality: Option<FinalityParams>,

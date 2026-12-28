@@ -45,7 +45,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let Some(state) = self.peers.get_mut(&peer) else {
             return;
         };
-        if state.headers_in_flight {
+        // One listing at a time is open to a peer. One that waits for the backlog to drain
+        // is open too: `schedule_sync` asks for its next page, and a request sent meanwhile
+        // would be answered beside that one.
+        if state.headers_in_flight || state.headers_paused {
             return;
         }
         state.headers_in_flight = true;
@@ -264,6 +267,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             }
             PageEnd::Taken
         };
+        // A listing asked up to a block goes on only while its pages bring headers: one of
+        // headers held already, which are not checked again and cost the peer no work, ends
+        // it, so pages of them cannot keep it open without end.
+        let brings_nothing = stop_hash.is_some() && writes.is_empty();
         if !writes.is_empty() {
             self.storage.write(writes);
         }
@@ -293,7 +300,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             // it: the claim counts headers this node does not accept yet. They are listed
             // again when the peer next announces a block this node cannot link. The peer is
             // not `headers_synced`: it holds headers past the ones taken here.
-        } else if full && let Some(last) = previous {
+        } else if full
+            && !brings_nothing
+            && let Some(last) = previous
+        {
             if backlog < cap {
                 let locator = self.chain.locator_from(last.header.hash());
                 let deadline = self.config.sync_reply_deadline(now);
@@ -308,8 +318,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 state.headers_paused = true;
             }
         } else {
-            // The peer's head is reached: its header chain must hold the work it claimed
-            // (design §3.8). A listing asked up to a block says nothing of the peer's chain:
+            // The peer's head is reached, or a listing asked up to a block brought nothing:
+            // the peer's header chain must hold the work it claimed (design §3.8). A listing asked up to a block says nothing of the peer's chain:
             // the block may be off it.
             state.headers_synced = true;
             let best = state.best_header_work.max(self.chain.head().total_work);
@@ -321,6 +331,19 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     now,
                 );
                 return;
+            }
+            // A listing asked up to a block the peer announced must reach it, by pages that
+            // each bring a header. The block's own
+            // proof of work was of a target the peer chose (design §4.5 step 2), so what keeps
+            // such announcements from being free is this point.
+            if state
+                .headers_stop_hash
+                .is_some_and(|announced| !self.chain.contains(announced))
+            {
+                self.minor_fault(peer, now);
+                if !self.peers.contains_key(&peer) {
+                    return;
+                }
             }
         }
         self.schedule_sync(peer, now);

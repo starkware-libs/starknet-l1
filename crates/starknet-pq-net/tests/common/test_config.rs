@@ -6,7 +6,6 @@ use starknet_pq_p2p::retention::Retention;
 use starknet_pq_p2p::units::{ChainId, ProtocolVersion};
 use starknet_pq_p2p::upgrades::Upgrades;
 use starknet_pq_pow::compact_target::CompactTarget;
-use starknet_pq_pow::work::Work;
 
 pub(super) const NETWORK: ChainId = ChainId::from_static("DEV_7");
 
@@ -48,7 +47,6 @@ pub(super) fn default_node_config() -> NodeConfig {
         max_tx_requests_in_flight_per_peer: 256,
         max_tx_announces_tracked_per_peer: 4_096,
         invalid_cache_size: 64,
-        min_orphan_work: Work::ZERO,
         finality: None,
         known_inventory_size: 256,
         producer: None,

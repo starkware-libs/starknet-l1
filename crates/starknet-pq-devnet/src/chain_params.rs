@@ -27,7 +27,6 @@ use starknet_pq_pow::compact_target::{CompactTarget, FULL_TARGET_BYTES, FullTarg
 
 use crate::devnet_rules::DevnetRules;
 use crate::difficulty_adjustment::DifficultyAdjustment;
-use starknet_pq_pow::work::Work;
 
 // The rules of a devnet and the bounds of its parameters, which every node of a network holds
 // the same: in the order of the fields of `NodeConfig`, then of `DevnetRules`.
@@ -289,7 +288,6 @@ impl ChainParams {
             max_tx_requests_in_flight_per_peer: MAX_TX_REQUESTS_IN_FLIGHT_PER_PEER,
             max_tx_announces_tracked_per_peer: MAX_TX_ANNOUNCES_TRACKED_PER_PEER,
             invalid_cache_size: 1_024,
-            min_orphan_work: Work::ZERO,
             finality: Some(
                 FinalityParams::new(FINALITY_DELAY_SECS, FINALITY_HALF_WINDOW_SECS)
                     .expect("the devnet's window lengths are within the bound"),

@@ -3,7 +3,6 @@ use starknet_pq_ledger_core::{BLOCK_GAS_LIMIT, GasPrice};
 use super::*;
 use crate::pruning::PruneBatchTxs;
 use crate::retention::Retention;
-use starknet_pq_pow::work::Work;
 
 pub(crate) const MAX_PRICE: u128 = 1_000;
 
@@ -55,7 +54,6 @@ pub(crate) fn config() -> NodeConfig {
         max_tx_requests_in_flight_per_peer: 256,
         max_tx_announces_tracked_per_peer: 4_096,
         invalid_cache_size: 16,
-        min_orphan_work: Work::ZERO,
         finality: None,
         known_inventory_size: 64,
         producer: None,

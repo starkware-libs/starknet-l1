@@ -8299,6 +8299,8 @@ fn a_listing_asked_up_to_a_block_is_not_held_to_the_work_the_peer_claimed() {
         vec![Message::GetBlockTxHashes(vec![side.hash()])]
     );
     assert!(node.peer(peer).unwrap().headers_synced);
+    // The listing ended at the peer's head without the announced block: that costs a point.
+    assert_eq!(node.score(ip(1), NOW), 1);
 }
 
 #[test]
@@ -8320,31 +8322,236 @@ fn an_announced_block_with_an_unknown_parent_is_held_to_the_proof_of_work_it_cla
 }
 
 #[test]
-fn an_announced_block_with_an_unknown_parent_below_the_work_floor_starts_no_header_request() {
-    let block_work = CompactTarget::EASIEST.work();
-    for (min_orphan_work, asks) in [(block_work, true), (block_work.plus(Work::from(1)), false)] {
-        let mut config = funded(&[(1, FUNDS)]);
-        config.min_orphan_work = min_orphan_work;
-        let mut node = node_with(config);
-        let (peer, other) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
-        let orphan = block_on(BlockHash::from([7; 32]), &[], 1);
+fn a_listing_that_does_not_reach_the_announced_block_costs_a_point_and_the_third_disconnects() {
+    let mut node = new_node();
+    let (peer, other) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    for points in 1..=3 {
+        let orphan = block_on(BlockHash::from([7; 32]), &[], points);
         let actions = announce(&mut node, peer, &orphan);
-        assert_eq!(disconnects(&actions), vec![]);
         // Never relayed before its parent is held.
         assert_eq!(messages_to(&actions, other), vec![]);
         assert_eq!(
             messages_to(&actions, peer),
-            if asks {
-                vec![Message::GetHeaders(GetHeaders {
-                    locator: node.chain().locator(),
-                    stop_hash: Some(orphan.hash()),
-                })]
-            } else {
-                vec![]
-            }
+            vec![Message::GetHeaders(GetHeaders {
+                locator: node.chain().locator(),
+                stop_hash: Some(orphan.hash()),
+            })]
         );
+        // A second one while the request is open starts none and costs nothing.
+        let second = block_on(BlockHash::from([8; 32]), &[], points);
+        assert_eq!(
+            messages_to(&announce(&mut node, peer, &second), peer),
+            vec![]
+        );
+        assert_eq!(node.score(ip(1), NOW), u8::try_from(points).unwrap() - 1);
+
+        node.handle_message(peer, Message::Headers(vec![]), NOW);
+        assert_eq!(node.score(ip(1), NOW), u8::try_from(points).unwrap());
         assert!(!node.chain().contains(orphan.hash()));
+        let disconnected = disconnects(&node.drain_actions());
+        if points < 3 {
+            assert_eq!(disconnected, vec![]);
+        } else {
+            assert_eq!(
+                disconnected,
+                vec![(peer, DisconnectReason::RepeatedMinorFaults)]
+            );
+        }
     }
+}
+
+#[test]
+fn a_listing_that_stops_at_a_header_stamped_too_far_ahead_costs_nothing() {
+    let mut node = new_node();
+    let peer = pool_peer(&mut node, 1);
+    let max_future = node.config().max_future_timestamp_secs;
+    let parent = block_on(node.head().hash, &[], max_future + 1);
+    let child = block_on(parent.hash(), &[], max_future + 2);
+    assert_eq!(
+        messages_to(&announce(&mut node, peer, &child), peer),
+        vec![Message::GetHeaders(GetHeaders {
+            locator: node.chain().locator(),
+            stop_hash: Some(child.hash()),
+        })]
+    );
+    node.handle_message(
+        peer,
+        Message::Headers(vec![
+            with_aux_pow(parent.header),
+            with_aux_pow(child.header),
+        ]),
+        NOW,
+    );
+    assert!(!node.chain().contains(parent.hash()));
+    assert_eq!(node.score(ip(1), NOW), 0);
+    assert_eq!(node.drain_actions(), vec![]);
+}
+
+#[test]
+fn a_listing_that_stops_at_a_header_whose_target_the_rule_cannot_say_costs_nothing() {
+    // The handshake of a peer of a node on the same genesis.
+    let peer_handshake = handshake(&new_node(), true, Work::from(2));
+    let mut node = Node::new(
+        funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]),
+        MemoryStorage::new(),
+        KnowsNoTarget(rules()),
+        NOW,
+    )
+    .unwrap();
+    let peer = PeerId(1);
+    node.peer_connected(peer, ip(1), Direction::Outbound, OUR_NONCE, NOW);
+    node.handle_message(peer, peer_handshake, NOW);
+    node.drain_actions();
+    let parent = block_on(node.head().hash, &[], 1);
+    let child = block_on(parent.hash(), &[], 2);
+    node.handle_message(peer, Message::BlockAnnounce(child.clone()), NOW);
+    assert_eq!(
+        messages_to(&node.drain_actions(), peer),
+        vec![Message::GetHeaders(GetHeaders {
+            locator: node.chain().locator(),
+            stop_hash: Some(child.hash()),
+        })]
+    );
+    // The parent's own parent is held. The rule says no target, as one that reads an
+    // ancestor the node does not hold would.
+    node.handle_message(
+        peer,
+        Message::Headers(vec![
+            with_aux_pow(parent.header),
+            with_aux_pow(child.header),
+        ]),
+        NOW,
+    );
+    assert!(!node.chain().contains(parent.hash()));
+    assert_eq!(node.score(ip(1), NOW), 0);
+    assert_eq!(disconnects(&node.drain_actions()), vec![]);
+}
+
+#[test]
+fn a_full_page_of_held_headers_ends_a_listing_asked_up_to_a_block_at_a_point() {
+    let mut config = funded(&[(1, FUNDS)]);
+    config.max_headers_per_reply = 1;
+    let mut node = node_with(config);
+    let peer = pool_peer(&mut node, 1);
+    let genesis = node.head().hash;
+    let first = block_on(genesis, &[], 1);
+    announce(&mut node, peer, &first);
+    node.drain_actions();
+    assert_eq!(node.head().hash, first.hash());
+
+    // The peer announces a block the node cannot link, and answers the listing with a full
+    // page of a header the node holds: no further page is asked for.
+    let orphan = block_on(BlockHash::from([7; 32]), &[], 2);
+    announce(&mut node, peer, &orphan);
+    node.drain_actions();
+    node.handle_message(
+        peer,
+        Message::Headers(vec![with_aux_pow(first.header)]),
+        NOW,
+    );
+    let actions = node.drain_actions();
+    assert_eq!(disconnects(&actions), vec![]);
+    assert_eq!(messages_to(&actions, peer), vec![]);
+    assert!(!node.peer(peer).unwrap().headers_in_flight);
+    assert_eq!(node.score(ip(1), NOW), 1);
+}
+
+#[test]
+fn a_full_page_that_ends_before_the_announced_block_costs_nothing_and_the_next_is_asked_for() {
+    let mut config = funded(&[(1, FUNDS)]);
+    config.max_headers_per_reply = 1;
+    let mut node = node_with(config);
+    let peer = pool_peer(&mut node, 1);
+    let genesis = node.head().hash;
+    let parent = block_on(genesis, &[], 1);
+    let child = block_on(parent.hash(), &[], 2);
+    announce(&mut node, peer, &child);
+    node.handle_message(
+        peer,
+        Message::Headers(vec![with_aux_pow(parent.header)]),
+        NOW,
+    );
+    assert_eq!(node.score(ip(1), NOW), 0);
+    let actions = node.drain_actions();
+    assert_eq!(disconnects(&actions), vec![]);
+    assert_eq!(
+        messages_to(&actions, peer),
+        vec![
+            Message::GetHeaders(GetHeaders {
+                locator: vec![parent.hash(), genesis],
+                stop_hash: Some(child.hash()),
+            }),
+            Message::GetBlockTxHashes(vec![parent.hash()]),
+        ]
+    );
+}
+
+#[test]
+fn a_block_announced_while_a_listing_waits_for_the_backlog_starts_no_second_request() {
+    let mut config = funded(&[(1, FUNDS)]);
+    config.max_headers_per_reply = 2;
+    config.max_pending_headers_per_peer = 2;
+    let mut node = node_with(config);
+    let genesis = node.head().hash;
+    let first = block_on(genesis, &[], 1);
+    let second = block_on(first.hash(), &[], 2);
+    connect_with_work(&mut node, 1, true, Work::from(8));
+    let source = PeerId(1);
+    node.handle_message(
+        source,
+        Message::Headers(vec![
+            with_aux_pow(first.header),
+            with_aux_pow(second.header),
+        ]),
+        NOW,
+    );
+    node.drain_actions();
+    assert!(node.peer(source).unwrap().headers_paused);
+
+    // A block whose parent the node lacks: the listing that waits is still open.
+    let orphan = block_on(BlockHash::from([7; 32]), &[], 3);
+    assert_eq!(
+        messages_to(&announce(&mut node, source, &orphan), source),
+        vec![]
+    );
+    // The backlog drains: one request, the next page of the listing that waited.
+    let listed = [first.clone(), second.clone()];
+    node.handle_message(source, tx_hashes_reply(&listed), NOW);
+    assert_eq!(
+        messages_to(&node.drain_actions(), source),
+        vec![Message::GetHeaders(GetHeaders {
+            locator: vec![second.hash(), first.hash(), genesis],
+            stop_hash: None
+        })]
+    );
+    assert_eq!(node.score(ip(1), NOW), 0);
+}
+
+#[test]
+fn a_listing_that_reaches_the_announced_block_costs_nothing() {
+    let mut node = new_node();
+    let peer = pool_peer(&mut node, 1);
+    let parent = block_on(node.head().hash, &[], 1);
+    let child = block_on(parent.hash(), &[], 2);
+    let actions = announce(&mut node, peer, &child);
+    assert_eq!(
+        messages_to(&actions, peer),
+        vec![Message::GetHeaders(GetHeaders {
+            locator: node.chain().locator(),
+            stop_hash: Some(child.hash()),
+        })]
+    );
+    node.handle_message(
+        peer,
+        Message::Headers(vec![
+            with_aux_pow(parent.header),
+            with_aux_pow(child.header),
+        ]),
+        NOW,
+    );
+    assert!(node.chain().contains(child.hash()));
+    assert_eq!(node.score(ip(1), NOW), 0);
+    assert_eq!(disconnects(&node.drain_actions()), vec![]);
 }
 
 #[test]

@@ -943,7 +943,6 @@ fn node<S: Storage>(storage: S) -> Node<S, FixedTargetRules> {
         max_tx_requests_in_flight_per_peer: 256,
         max_tx_announces_tracked_per_peer: 4_096,
         invalid_cache_size: 16,
-        min_orphan_work: Work::ZERO,
         finality: None,
         known_inventory_size: 64,
         producer: None,

@@ -551,8 +551,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// Design §4.5 step 2: a block that hangs from headers this node does not hold. An
     /// announced one is checked for the proof of work of the target it carries itself, since
-    /// the target it must carry is unknown without its parent; one that claims less work than
-    /// the configured floor is dropped. It then starts a header sync with `peer`, or, while
+    /// the target it must carry is unknown without its parent. That target may be the easiest,
+    /// so the check alone costs the peer nothing: a listing that ends at the peer's head
+    /// without the block costs it a point (`on_headers`). It then starts a header sync with `peer`, or, while
     /// an interval syncs, marks `peer` to be synced from when that sync ends. It is relayed
     /// once its parent is held, by the sync that stores it (`on_headers`). One of a sync ends
     /// that sync, which its caller does.
@@ -573,9 +574,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         {
             self.disconnect(peer, DisconnectReason::InvalidProofOfWork, now);
             return BlockOutcome::Rejected;
-        }
-        if header.difficulty_target.work() < self.config.min_orphan_work {
-            return BlockOutcome::UnknownParent;
         }
         if self.interval_sync.is_some() {
             // A sync started now would move the head, where the interval starts, and the
