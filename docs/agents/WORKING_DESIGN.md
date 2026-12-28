@@ -742,11 +742,11 @@ Open:
 - The dialer opens one TCP connection and sends the preamble: the magic `SNPQ` and its 32-byte chain ID, 36 bytes in total. The
   acceptor reads it within `preamble_timeout` (5 s). Another network, another protocol, or silence closes the
   connection without a reply.
-- Everything after the preamble is messages, in both directions, each in a frame: a `u32` little-endian length and
-  the message's encoding. A frame is written whole, so messages arrive in the order they were queued. A length over
-  `MAX_MESSAGE_BYTES` (64 MiB) ends the connection before any of the frame is read, and so does a message that does
-  not decode. The reader's buffer grows as a frame's bytes arrive, so a peer does not make a node hold more than it
-  has sent.
+- After the preamble, in both directions, each frame contains a little-endian `u32` length followed by one encoded
+  message. The writer sends whole frames in queue order. If the length exceeds `MAX_MESSAGE_BYTES` (40 MiB), the
+  reader closes the connection without reading the payload. Otherwise it grows the buffer as bytes arrive, so a peer
+  does not make a node hold more than it has sent, and decodes the complete payload. A decoding error also closes the
+  connection.
 - The class of a message is `Message::channel()`: *bulk* for the replies that carry transactions, transaction
   lists and proofs, *control* for the rest. It is not on the wire and not a priority: it says how the receiver
   treats the message ("Reading").
@@ -772,7 +772,8 @@ throughput is not affected. With it, the node's limit is the one that counts. On
 code sets it on Linux only) a message can wait behind a socket buffer of data as well.
 
 **Reading.** A reader task per peer reads the messages. A bulk message is a reply, and goes straight to the service
-loop. A control message goes to the peer's *gate* task, which passes the peer's control messages to the service loop
+loop. The reader reads nothing more from the peer until the loop has handled it: one bulk message of a peer at a time.
+A control message goes to the peer's *gate* task, which passes the peer's control messages to the service loop
 in order and one at a time: the next goes once the loop has handled the one before and queued what the node sends
 in answer, and the peer's send queue is not busy (2.0, "Replies wait for the peer to read"). One at a time is what
 makes the limit hold: the reply to a request is counted before the next request is looked at. The reader never
@@ -1132,7 +1133,7 @@ limit on such syncs at one head bounds those. A peer the node dialed is never ne
 A peer can request up to eight blocks at once. Each block's transaction list holds at most
 8,192 entries on the wire. The same list limit applies to `BlockAnnounce`. The network can
 set a lower limit for block production and validation. Eight lists of the maximum size and
-space for eight missing hashes require 41,157,161 bytes, within the 64 MiB frame limit.
+space for eight missing hashes require 41,157,161 bytes, within the 40 MiB frame limit.
 
 1. Reply `BlockTxHashes` with the transaction list (each hash with its public keys, item 35) of every requested block we
    store or hold as pending (the receiver checks each list against the header's commitment).
@@ -1448,7 +1449,7 @@ Copied from Bitcoin's **headers-first sync** (Bitcoin Core since 0.10, 2015). On
 `Headers` carries each header with its AuxPoW, and no transactions. A block's transaction list can be long, so it
 is fetched separately, after the header chain's links and each header's target and proof of work were
 checked (3.5 step 1). An AuxPoW is at most 18,490 bytes (a coinbase transaction of up to 16,384 bytes and two
-Merkle branches), so a reply of 2,000 headers is at most about 37 MB; an AuxPoW from a miner that works on this
+Merkle branches), so a reply of 500 headers is at most about 9.3 MB; an AuxPoW from a miner that works on this
 chain alone is under 250 bytes.
 
 ### 3.2 The block locator: how to walk back without knowing the missing hashes
@@ -1484,7 +1485,7 @@ Size is about log₂(height) + 10 hashes: ~30 hashes (~1 KB) for a million block
 
 1. Go through the locator in order. The first hash on our best chain is the **fork point**. Nothing matches (not
    even genesis) → a different network → disconnect.
-2. Reply `Headers` with our headers after the fork point, up to a maximum count (Bitcoin: 2,000) or up to
+2. Reply `Headers` with our headers after the fork point, up to a maximum count (at most 500; Bitcoin: 2,000) or up to
    `stop_hash`. A sync gets the current chain: the blocks this node validated and mines on.
 3. A `stop_hash` that names a header we hold **off the current chain** asks for its branch: the fork point is
    then the highest locator hash on the branch, that header included, or else the first locator hash on the
@@ -1652,7 +1653,6 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
 
 ### 3.9 Open questions
 
-- Maximum headers per reply (Bitcoin's 2,000?).
 - Parallel transaction download across peers: testnet or later?
 - A `GetBlockBodies` message returning a block's transactions directly, to save the hash round trip when a node
   holds none of them (sync from genesis).
@@ -2909,7 +2909,7 @@ Including verification, each scheme costs at least seven gas per byte of
 key, tag and signature. The body and counts cost 16 gas per byte, so a block
 carries less than 64.3 MB of signed transactions, within the 128 MiB pool.
 Relay sends transaction lists and fetches transactions in batches of 32,
-so the whole block need not fit in one 64 MiB frame.
+so the whole block need not fit in one 40 MiB frame.
 
 A consequence of a single live transaction per account in the pool: through the pools, an account's transactions
 confirm at least one block apart. The wallet sends the next one after the block with the previous one, and it can

@@ -444,14 +444,14 @@ fn only_payloads_use_the_bulk_channel() {
 #[test]
 fn the_messages_with_an_aux_pow_fit_a_frame_at_their_largest() {
     assert_eq!(AuxPow::MAX_ENCODED_BYTES, 18_490);
-    assert_eq!(MAX_HEADERS_REPLY_BYTES, 1 + 4 + 2_000 * (160 + 18_490));
+    assert_eq!(MAX_HEADERS_REPLY_BYTES, 1 + 4 + 500 * (160 + 18_490));
     assert_eq!(TxListEntry::MAX_ENCODED_BYTES, 628);
     assert_eq!(MAX_BLOCK_ANNOUNCE_BYTES, 1 + 160 + 18_490 + 4 + 8_192 * 628);
     assert_eq!(
         MAX_BLOCK_TX_HASHES_REPLY_BYTES,
         1 + 4 + 8 * (32 + 4 + 8_192 * 628) + 4 + 8 * 32
     );
-    assert_eq!(MAX_MESSAGE_BYTES, 67_108_864);
+    assert_eq!(MAX_MESSAGE_BYTES, 41_943_040);
 }
 
 #[test]
@@ -507,17 +507,10 @@ fn test_block_list_limits_are_checked_before_reading_entries() {
 }
 
 #[test]
-fn a_headers_reply_over_the_cap_is_rejected() {
-    let mut bytes = vec![Message::HEADERS_TAG];
-    (u32::try_from(MAX_HEADERS_PER_MESSAGE).unwrap() + 1).encode_to(&mut bytes);
-    assert_eq!(
-        decode_exact::<Message>(&bytes),
-        Err(DecodeError::LengthOverCap {
-            type_name: "Headers",
-            len: u64::try_from(MAX_HEADERS_PER_MESSAGE).unwrap() + 1,
-            cap: MAX_HEADERS_PER_MESSAGE,
-        })
-    );
+fn a_headers_reply_with_500_headers_round_trips() {
+    let header = with_aux_pow(header(BlockHash::from([1; 32]), 1));
+    let reply = Message::Headers(vec![header; 500]);
+    assert_eq!(decode_exact::<Message>(&reply.encode()), Ok(reply));
 }
 
 #[test]

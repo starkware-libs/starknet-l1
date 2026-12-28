@@ -758,10 +758,11 @@ impl NodeHandle {
 }
 
 enum Inbound {
-    /// A message a peer sent. A control message comes with what its gate waits for before it
-    /// passes the peer's next one: the service drops it once it has handled the message and
-    /// queued what the node sends in answer.
-    Message(PeerId, Box<Message>, Option<OwnedSemaphorePermit>),
+    /// A message a peer sent.
+    /// The service releases the permit after dispatching the message's actions.
+    /// A control permit lets the gate forward the next control message.
+    /// A bulk permit lets the reader read the next frame from this peer.
+    Message(PeerId, Box<Message>, OwnedSemaphorePermit),
     Gone(PeerId),
     /// The connection is to be closed for a fault of the peer's.
     Faulted(PeerId, DisconnectReason),
@@ -1156,7 +1157,7 @@ where
                 Some(inbound) = self.inbound_rx.recv() => match inbound {
                     Inbound::Message(peer, message, being_handled) => {
                         self.handle_message(peer, *message);
-                        being_handled
+                        Some(being_handled)
                     }
                     Inbound::Gone(peer) => {
                         self.peer_gone(peer);
@@ -2486,7 +2487,9 @@ async fn accept(listener: Option<&TcpListener>) -> (TcpStream, SocketAddr) {
 
 /// Reads a peer's messages off its connection.
 ///
-/// A bulk message is a reply, and goes straight to the service. A control message may be a
+/// A bulk message is a reply, and goes straight to the service, which handles it whatever is
+/// queued to the peer. The reader reads nothing more until then, so the node holds one bulk
+/// message of a peer at a time. A control message may be a
 /// request, which the node handles only while the peer's send queue is not busy (design §2,
 /// "Replies wait for the peer to read"): it goes to the peer's [`gate_task`], which waits for
 /// that, so this task never does. That matters because the connection is shared: the peer's
@@ -2505,6 +2508,8 @@ async fn reader_task<R: AsyncRead + Unpin>(
     send_load: Arc<SendLoad>,
     message_stats: Arc<MessageStats>,
 ) {
+    let one_bulk_at_a_time = Arc::new(Semaphore::new(1));
+    let mut bulk_permit = next_permit(&one_bulk_at_a_time).await;
     loop {
         match read_message(&mut reader).await {
             Ok((message, wire_bytes)) => {
@@ -2512,12 +2517,14 @@ async fn reader_task<R: AsyncRead + Unpin>(
                 match message.channel() {
                     Channel::Bulk => {
                         if inbound
-                            .send(Inbound::Message(peer, Box::new(message), None))
+                            .send(Inbound::Message(peer, Box::new(message), bulk_permit))
                             .await
                             .is_err()
                         {
                             return;
                         }
+                        // Nothing more is read until the service has handled this message.
+                        bulk_permit = next_permit(&one_bulk_at_a_time).await;
                     }
                     Channel::Control => {
                         if !backlog.try_add(wire_bytes) {
@@ -2574,10 +2581,7 @@ async fn gate_task(
     while let Some(item) = backlogged.recv().await {
         match item {
             Backlogged::Message(message, wire_bytes) => {
-                let being_handled = Arc::clone(&one_at_a_time)
-                    .acquire_owned()
-                    .await
-                    .expect("this task holds the semaphore and never closes it");
+                let being_handled = next_permit(&one_at_a_time).await;
                 if !send_load.wait_for_room().await {
                     // The messages left cannot be answered.
                     let _ = inbound.send(end_of_connection(peer, &mut backlogged)).await;
@@ -2585,7 +2589,7 @@ async fn gate_task(
                 }
                 backlog.remove(wire_bytes);
                 if inbound
-                    .send(Inbound::Message(peer, message, Some(being_handled)))
+                    .send(Inbound::Message(peer, message, being_handled))
                     .await
                     .is_err()
                 {
@@ -2604,6 +2608,14 @@ async fn gate_task(
             }
         }
     }
+}
+
+/// The permit for one more message, once the service has released the one before.
+async fn next_permit(one_at_a_time: &Arc<Semaphore>) -> OwnedSemaphorePermit {
+    Arc::clone(one_at_a_time)
+        .acquire_owned()
+        .await
+        .expect("the calling task holds the semaphore and never closes it")
 }
 
 /// How a gate reports the end of a connection. A frame that no correct peer sends may wait

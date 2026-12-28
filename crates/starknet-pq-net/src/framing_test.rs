@@ -94,6 +94,20 @@ async fn preamble_and_messages_round_trip_over_a_duplex() {
 
 #[tokio::test]
 async fn bad_frames_are_refused() {
+    // A frame at the limit is read in full before its invalid tag is rejected.
+    let len = u32::try_from(MAX_MESSAGE_BYTES).unwrap();
+    let prefix = len.to_le_bytes();
+    let mut payload = tokio::io::repeat(0xff).take(u64::from(len));
+    let mut frame = prefix.as_slice().chain(&mut payload);
+    assert!(matches!(
+        read_message(&mut frame).await,
+        Err(FrameError::Decode(DecodeError::UnknownTag {
+            type_name: "Message",
+            tag: 0xff,
+        }))
+    ));
+    assert_eq!(payload.limit(), 0);
+
     // One byte longer than a message may be: refused before any of it is read. Nothing
     // follows the length here, so a reader that tried to read the frame would not return.
     let (mut client, mut server) = tokio::io::duplex(64);

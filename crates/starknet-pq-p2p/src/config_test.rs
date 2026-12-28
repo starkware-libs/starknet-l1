@@ -80,6 +80,14 @@ fn invalid_configs_are_named() {
         no_headers.validate(),
         Err(ConfigError::HeadersPerReply { value: 0 })
     );
+    let mut headers = config();
+    headers.max_headers_per_reply = 500;
+    assert_eq!(headers.validate(), Ok(()));
+    headers.max_headers_per_reply = 501;
+    assert_eq!(
+        headers.validate(),
+        Err(ConfigError::HeadersPerReply { value: 501 })
+    );
     let mut versions = config();
     versions.upgrades = TWO_UPGRADES;
     assert_eq!(

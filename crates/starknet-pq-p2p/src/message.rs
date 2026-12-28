@@ -29,17 +29,17 @@ pub const MAX_BLOCKS_PER_TX_HASHES_REQUEST: usize = 8;
 /// Most hashes in a block locator: 10 dense entries plus a doubling walk (design §3.2) stay far
 /// below this for any reachable height.
 pub const MAX_LOCATOR_HASHES: usize = 128;
-/// Most headers in one `Headers` reply on the wire (Bitcoin's 2,000). A network's
+/// Most headers in one `Headers` reply on the wire (Bitcoin's 2,000 carry no AuxPoW). A network's
 /// `max_headers_per_reply` is at most this.
-pub const MAX_HEADERS_PER_MESSAGE: usize = 2_000;
+pub const MAX_HEADERS_PER_MESSAGE: usize = 500;
 /// Most addresses in one `Addr` (Bitcoin's 1,000).
 pub const MAX_ADDRESSES_PER_MESSAGE: usize = 1_000;
 /// Longest encoded message, in bytes. Every message's worst case fits (checked below).
-pub const MAX_MESSAGE_BYTES: usize = 64 << 20;
+pub const MAX_MESSAGE_BYTES: usize = 40 << 20;
 
 /// The class of a message (design §1.4). Both classes go on the peer's one connection, in the
 /// order queued. A bulk message is a reply that carries transactions, transaction lists or
-/// proofs: a node handles one as it arrives. A control message may be a request: a node
+/// proofs: a node handles one before it reads on. A control message may be a request: a node
 /// handles one only while what it has queued to the peer is under a limit, so that the replies
 /// a peer asked for do not pile up ahead of a block announcement to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -540,7 +540,7 @@ pub const MAX_TXS_REPLY_BYTES: usize = 1
     + MAX_TX_HASHES_PER_REQUEST * Transaction::MAX_ENCODED_BYTES
     + 4
     + MAX_TX_HASHES_PER_REQUEST * 32;
-/// Longest encoded `Headers` reply, in bytes: every AuxPoW at its largest, about 37 MB. An AuxPoW a
+/// Longest encoded `Headers` reply, in bytes: every AuxPoW at its largest, about 9.3 MB. An AuxPoW a
 /// simulated miner makes is under 250 bytes.
 pub const MAX_HEADERS_REPLY_BYTES: usize =
     1 + 4 + MAX_HEADERS_PER_MESSAGE * HeaderWithAuxPow::MAX_ENCODED_BYTES;

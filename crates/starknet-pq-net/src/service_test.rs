@@ -20,6 +20,7 @@ use crate::framing::write_message;
 mod test_config;
 
 const PEER: PeerId = PeerId(1);
+const OTHER_PEER: PeerId = PeerId(2);
 const WAIT: Duration = Duration::from_secs(5);
 /// Long enough for a task that could run to have run.
 const SETTLE: Duration = Duration::from_millis(100);
@@ -365,10 +366,12 @@ fn the_send_queue_is_busy_from_its_limit_of_bytes_or_of_messages() {
 /// which the test raises so that the gate has to wait.
 struct ReceiveSide {
     peer_writes: tokio::io::DuplexStream,
+    inbound_tx: mpsc::Sender<Inbound>,
     inbound: mpsc::Receiver<Inbound>,
     send_load: Arc<SendLoad>,
     /// What a writer of this peer tells the gate through.
     gate: mpsc::UnboundedSender<Backlogged>,
+    message_stats: Arc<MessageStats>,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -381,8 +384,8 @@ impl ReceiveSide {
         next(&mut self.inbound).await
     }
 
-    /// Nothing reaches the service within [`SETTLE`]: a fixed wait, to show that the gate
-    /// holds back what it has.
+    /// Nothing reaches the service within [`SETTLE`]: a fixed wait, to show that the gate or
+    /// the reader holds back what comes next.
     async fn nothing_arrives(&mut self) {
         assert!(
             tokio::time::timeout(SETTLE, self.inbound.recv())
@@ -407,7 +410,7 @@ fn receive_side() -> ReceiveSide {
     let (gate_tx, gate_rx) = mpsc::unbounded_channel();
     let send_load = Arc::new(SendLoad::default());
     let backlog = Arc::new(Backlog::default());
-    let stats = Arc::new(MessageStats::default());
+    let message_stats = Arc::new(MessageStats::default());
     let tasks = vec![
         tokio::spawn(reader_task(
             PEER,
@@ -416,21 +419,23 @@ fn receive_side() -> ReceiveSide {
             gate_tx.clone(),
             Arc::clone(&backlog),
             Arc::clone(&send_load),
-            stats,
+            Arc::clone(&message_stats),
         )),
         tokio::spawn(gate_task(
             PEER,
             gate_rx,
             backlog,
-            inbound_tx,
+            inbound_tx.clone(),
             Arc::clone(&send_load),
         )),
     ];
     ReceiveSide {
         peer_writes,
+        inbound_tx,
         inbound,
         send_load,
         gate: gate_tx,
+        message_stats,
         tasks,
     }
 }
@@ -446,17 +451,20 @@ async fn a_busy_send_queue_holds_up_control_messages_but_not_replies() {
 
     side.peer_sends(&request()).await;
     side.peer_sends(&small_reply()).await;
-    // The reply passes the request, which waits.
-    match side.next_inbound().await {
-        Inbound::Message(PEER, message, None) => assert_eq!(*message, small_reply()),
-        _ => panic!("expected the reply first"),
+    side.peer_sends(&small_reply()).await;
+    // The replies pass the request, which waits.
+    for _ in 0..2 {
+        match side.next_inbound().await {
+            Inbound::Message(PEER, message, _) => assert_eq!(*message, small_reply()),
+            _ => panic!("expected the replies first"),
+        }
     }
     side.nothing_arrives().await;
 
     // One byte under the limit, and the request goes through.
     side.send_load.remove(1);
     match side.next_inbound().await {
-        Inbound::Message(PEER, message, Some(_being_handled)) => {
+        Inbound::Message(PEER, message, _) => {
             assert_eq!(*message, request());
         }
         _ => panic!("expected the request"),
@@ -472,7 +480,7 @@ async fn the_next_control_message_waits_until_the_one_before_is_handled() {
     side.peer_sends(&request()).await;
     side.peer_sends(&announce).await;
     let being_handled = match side.next_inbound().await {
-        Inbound::Message(PEER, message, Some(being_handled)) => {
+        Inbound::Message(PEER, message, being_handled) => {
             assert_eq!(*message, request());
             being_handled
         }
@@ -488,9 +496,75 @@ async fn the_next_control_message_waits_until_the_one_before_is_handled() {
     // The writer has written the reply.
     side.send_load.remove(SEND_QUEUE_BUSY_BYTES);
     match side.next_inbound().await {
-        Inbound::Message(PEER, message, Some(_)) => assert_eq!(*message, announce),
+        Inbound::Message(PEER, message, _) => assert_eq!(*message, announce),
         _ => panic!("expected the announcement"),
     }
+}
+
+#[tokio::test]
+async fn nothing_more_is_read_from_a_peer_until_its_last_reply_is_handled() {
+    let mut side = receive_side();
+    side.peer_sends(&small_reply()).await;
+    side.peer_sends(&small_reply()).await;
+    let first_reply = side.next_inbound().await;
+    assert!(matches!(first_reply, Inbound::Message(PEER, ..)));
+
+    // Another peer's reply goes through meanwhile.
+    let (mut other_peer_writes, reads) = tokio::io::duplex(1 << 20);
+    side.tasks.push(tokio::spawn(reader_task(
+        OTHER_PEER,
+        reads,
+        side.inbound_tx.clone(),
+        side.gate.clone(),
+        Arc::default(),
+        Arc::default(),
+        Arc::default(),
+    )));
+    write_message(&mut other_peer_writes, &small_reply())
+        .await
+        .unwrap();
+    let other_reply = side.next_inbound().await;
+    assert!(matches!(other_reply, Inbound::Message(OTHER_PEER, ..)));
+    side.nothing_arrives().await;
+    let num_read = |stats: &MessageStats| stats.snapshot()[small_reply().kind()].num_received;
+    assert_eq!(num_read(&side.message_stats), 1);
+
+    // The service is done with the first reply.
+    drop(first_reply);
+    let second_reply = side.next_inbound().await;
+    assert!(matches!(second_reply, Inbound::Message(PEER, ..)));
+    assert_eq!(num_read(&side.message_stats), 2);
+}
+
+#[tokio::test]
+async fn a_connection_that_ends_while_a_reply_is_handled_is_reported_after_it() {
+    let mut side = receive_side();
+    side.peer_sends(&small_reply()).await;
+    side.peer_writes.shutdown().await.unwrap();
+    let reply = side.next_inbound().await;
+    assert!(matches!(reply, Inbound::Message(PEER, ..)));
+    side.nothing_arrives().await;
+    drop(reply);
+    assert!(matches!(side.next_inbound().await, Inbound::Gone(PEER)));
+}
+
+#[tokio::test]
+async fn a_malformed_frame_behind_a_reply_is_a_fault_once_the_reply_is_handled() {
+    let mut side = receive_side();
+    side.peer_sends(&small_reply()).await;
+    // A whole frame of one byte, which is the tag of no message.
+    side.peer_writes
+        .write_all(&[1, 0, 0, 0, 0xff])
+        .await
+        .unwrap();
+    let reply = side.next_inbound().await;
+    assert!(matches!(reply, Inbound::Message(PEER, ..)));
+    side.nothing_arrives().await;
+    drop(reply);
+    assert!(matches!(
+        side.next_inbound().await,
+        Inbound::Faulted(PEER, DisconnectReason::MalformedMessage)
+    ));
 }
 
 #[tokio::test]
@@ -503,7 +577,7 @@ async fn control_messages_reach_the_service_in_order_and_the_end_comes_after_the
     side.peer_writes.shutdown().await.unwrap();
     for expected in [request(), announce, request()] {
         match side.next_inbound().await {
-            Inbound::Message(PEER, message, Some(_)) => assert_eq!(*message, expected),
+            Inbound::Message(PEER, message, _) => assert_eq!(*message, expected),
             _ => panic!("expected a control message"),
         }
     }
@@ -614,7 +688,7 @@ async fn a_failed_write_is_reported_after_the_control_messages_already_read() {
 
     for expected in [announce, request()] {
         match side.next_inbound().await {
-            Inbound::Message(PEER, message, Some(_)) => assert_eq!(*message, expected),
+            Inbound::Message(PEER, message, _) => assert_eq!(*message, expected),
             _ => panic!("expected the messages read before the write failed"),
         }
     }
