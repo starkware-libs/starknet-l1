@@ -5,7 +5,7 @@
 use circuits::blake::blake2s_u32s;
 use circuits::context::Context;
 use circuits::ivalue::IValue;
-use circuits::utils::{le_u32s_from_bytes, words_from_bytes};
+use circuits::utils::{le_u32s_from_bytes, words_from_le_bytes};
 use circuits::wrappers::U32_N_BYTES;
 use itertools::chain;
 use starknet_pq_ledger_core::hash::domain_prefix;
@@ -16,7 +16,7 @@ use starknet_pq_ledger_core::slh_dsa::Params;
 use starknet_pq_ledger_core::{DIGEST_BYTES, DomainTag};
 
 use crate::slh_circuit::SlhHashes;
-use crate::wires::{Byte, KeyWords, NodeWords, Word, WordOrder};
+use crate::wires::{Byte, Endianness, KeyWords, NodeWords, Word};
 
 /// Words of the ledger hash's framing of an 8-byte tag: the tag's length, then the tag.
 const TAG_PREFIX_WORDS: usize = 3;
@@ -31,7 +31,7 @@ pub(crate) struct Blake2sHashes {
 }
 
 impl SlhHashes for Blake2sHashes {
-    const WORD_ORDER: WordOrder = WordOrder::LittleEndian;
+    const ENDIANNESS: Endianness = Endianness::LittleEndian;
 
     fn new<Value: IValue>(context: &mut Context<Value>, pk_seed: &NodeWords) -> Self {
         Self {
@@ -54,7 +54,7 @@ impl SlhHashes for Blake2sHashes {
     ) -> Vec<Word> {
         // The tag's framing and the three nodes are whole words, so the message starts on a word.
         let prefix = tag_words(context, H_MSG_TAG);
-        let message_words = words_from_bytes(context, message);
+        let message_words = words_from_le_bytes(context, message);
         let input: Vec<Word> = chain!(
             &prefix,
             randomizer,

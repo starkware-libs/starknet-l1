@@ -10,9 +10,7 @@ use starknet_pq_ledger_core::{PublicKey, SignatureScheme, Transaction};
 use starknet_pq_test_utils::{FAKE_NETWORK, FakeAccount, FakeTxGenerator};
 use stwo::core::fields::qm31::QM31;
 
-use crate::authorization_circuit::{
-    AuthorizationWitness, LeafScheme, leaf_shape, leaf_with_witness,
-};
+use crate::authorization_circuit::{AuthorizationWitness, LeafScheme, build_leaf, leaf_shape};
 use crate::tx_signature::TxSignature;
 use starknet_pq_authorization_proof::{AuthorizationEntry, authorization_list_hash};
 
@@ -25,7 +23,7 @@ const SCHEMES: [LeafScheme; 2] = [LeafScheme::SlhBlake2s128s, LeafScheme::SlhDsa
 fn test_each_leaf_holds_for_signed_transactions_and_outputs_the_list_hash() {
     for scheme in SCHEMES {
         let witnesses = signed_witnesses(scheme, 2);
-        let circuit = leaf_with_witness(scheme, &witnesses);
+        let circuit = build_leaf::<QM31>(scheme, &witnesses);
         assert!(circuit.is_circuit_valid(), "{scheme:?}");
         let values = circuit.values();
         let entries: Vec<AuthorizationEntry> = witnesses
@@ -65,7 +63,7 @@ fn test_a_changed_signature_fails_each_leaf() {
             };
             second_witness.signature_words[word_index] ^= 1;
             assert!(
-                !leaf_with_witness(scheme, &changed_witnesses).is_circuit_valid(),
+                !build_leaf::<QM31>(scheme, &changed_witnesses).is_circuit_valid(),
                 "{scheme:?} word {word_index} changed"
             );
         }
@@ -76,7 +74,7 @@ fn test_a_changed_signature_fails_each_leaf() {
 #[should_panic(expected = "a leaf verifies one scheme")]
 fn test_a_witness_of_another_scheme_than_the_leaf_s_is_refused() {
     let witnesses = signed_witnesses(LeafScheme::SlhDsaSha2_128s, 1);
-    leaf_with_witness(LeafScheme::SlhBlake2s128s, &witnesses);
+    build_leaf::<QM31>(LeafScheme::SlhBlake2s128s, &witnesses);
 }
 
 #[test]
@@ -87,7 +85,7 @@ fn test_a_key_s_hash_under_the_other_scheme_s_tag_fails_the_circuit() {
     for scheme in SCHEMES {
         let mut witnesses = signed_witnesses(scheme, 1);
         assert!(
-            leaf_with_witness(scheme, &witnesses).is_circuit_valid(),
+            build_leaf::<QM31>(scheme, &witnesses).is_circuit_valid(),
             "{scheme:?}"
         );
         let [witness] = witnesses.as_mut_slice() else {
@@ -103,7 +101,7 @@ fn test_a_key_s_hash_under_the_other_scheme_s_tag_fails_the_circuit() {
             .0
             .0;
         assert!(
-            !leaf_with_witness(scheme, &witnesses).is_circuit_valid(),
+            !build_leaf::<QM31>(scheme, &witnesses).is_circuit_valid(),
             "{scheme:?}"
         );
     }
@@ -124,10 +122,10 @@ fn test_any_key_s_signature_holds_under_its_own_hash_and_under_no_other() {
         signer.signing_key().public_key().key_hash().0.0
     );
     let scheme = LeafScheme::SlhBlake2s128s;
-    assert!(leaf_with_witness(scheme, std::slice::from_ref(&witness)).is_circuit_valid());
+    assert!(build_leaf::<QM31>(scheme, std::slice::from_ref(&witness)).is_circuit_valid());
     let mut under_the_sender = witness;
     under_the_sender.key_hash = sender.signing_key().public_key().key_hash().0.0;
-    assert!(!leaf_with_witness(scheme, &[under_the_sender]).is_circuit_valid());
+    assert!(!build_leaf::<QM31>(scheme, &[under_the_sender]).is_circuit_valid());
 }
 
 #[test]
@@ -140,7 +138,7 @@ fn test_a_signature_on_another_transaction_fails_the_circuit() {
     let second = sign(&account, &mut generator);
     let mut witness = AuthorizationWitness::of(&signature_of(&first));
     witness.signature_words = AuthorizationWitness::of(&signature_of(&second)).signature_words;
-    assert!(!leaf_with_witness(LeafScheme::SlhBlake2s128s, &[witness]).is_circuit_valid());
+    assert!(!build_leaf::<QM31>(LeafScheme::SlhBlake2s128s, &[witness]).is_circuit_valid());
 }
 
 #[test]
@@ -160,7 +158,7 @@ fn test_shape_depends_only_on_the_scheme_and_the_count() {
         let three = signed_witnesses(scheme, 3);
         let shape = pad_and_preprocess(leaf_shape(scheme, 3), target_sizes);
         assert_eq!(
-            pad_and_preprocess(leaf_with_witness(scheme, &three), target_sizes),
+            pad_and_preprocess(build_leaf::<QM31>(scheme, &three), target_sizes),
             shape,
             "{scheme:?}"
         );
@@ -169,7 +167,7 @@ fn test_shape_depends_only_on_the_scheme_and_the_count() {
         other.swap(0, 2);
         other[1] = three[0].clone();
         assert_eq!(
-            pad_and_preprocess(leaf_with_witness(scheme, &other), target_sizes),
+            pad_and_preprocess(build_leaf::<QM31>(scheme, &other), target_sizes),
             shape,
             "{scheme:?}"
         );

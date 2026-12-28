@@ -37,13 +37,15 @@
 //! - The tree's shape, the config, the formats and the verifier are the stable workspace's
 //!   (`starknet_pq_proof_verifier`), which every node has; the prover proves what that
 //!   verifier checks, and [`circuit_keys`] gives the keys it pins.
-//! - `stwo_backend`: the only module that calls the proving repo's prover and multiverifier.
+//! - `stwo_backend`: the steps every circuit shares on the proving repo's prover: padding,
+//!   proving, reading a proof and the fold's shape. `authorization_prover` builds each fold it
+//!   proves on the multiverifier.
 
 mod authorization_circuit;
 mod authorization_prover;
 mod ledger_hash;
 mod slh_blake2s;
-pub mod slh_circuit;
+mod slh_circuit;
 mod slh_sha2;
 mod stwo_backend;
 mod tree_circuits;

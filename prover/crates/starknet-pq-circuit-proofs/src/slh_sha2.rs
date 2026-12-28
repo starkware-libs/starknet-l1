@@ -1,6 +1,6 @@
 //! The SHA2 hash suite of SLH-DSA-SHA2 in the circuit: FIPS 205 Section 11.2.1, the hashes of
 //! category 1 signatures (n = 16), on the SHA-256 gates. The suite's words are SHA-256's
-//! ([`WordOrder::BigEndian`]): word `i` of a node, the key or the signature holds its bytes `4i`
+//! ([`Endianness::BigEndian`]): word `i` of a node, the key or the signature holds its bytes `4i`
 //! to `4i + 3`, the first most significant, and a digest's words are its own.
 //!
 //! F, H and T_l are `Trunc_n(SHA-256(PK.seed || toByte(0, 64 − n) || ADRSc || M))`. Their first
@@ -18,16 +18,14 @@ use circuits::hash::DIGEST_N_WORDS;
 use circuits::ivalue::IValue;
 use circuits::ops::Constant;
 use circuits::sha256::{SHA256_BLOCK_N_BYTES, SHA256_IV, sha256_compress, sha256_u32s};
+use circuits::utils::words_from_be_bytes;
 use circuits::wrappers::{U8Wrapper, U32_N_BYTES};
 use itertools::chain;
 use starknet_pq_ledger_core::slh_blake2s::ADRS_WORDS;
 use starknet_pq_ledger_core::slh_dsa::{N, Params};
 
 use crate::slh_circuit::SlhHashes;
-use crate::wires::{
-    Byte, KeyWords, Limb, NODE_WORDS, NodeWords, Word, WordOrder, big_endian_words, word_bytes,
-    word_from_big_endian_bytes,
-};
+use crate::wires::{Byte, Endianness, KeyWords, Limb, NODE_WORDS, NodeWords, Word, word_bytes};
 
 /// Words of a SHA-256 block.
 const BLOCK_WORDS: usize = SHA256_BLOCK_N_BYTES / U32_N_BYTES;
@@ -67,7 +65,7 @@ pub(crate) struct Sha2Hashes {
 }
 
 impl SlhHashes for Sha2Hashes {
-    const WORD_ORDER: WordOrder = WordOrder::BigEndian;
+    const ENDIANNESS: Endianness = Endianness::BigEndian;
 
     fn new<Value: IValue>(context: &mut Context<Value>, pk_seed: &NodeWords) -> Self {
         let zero = Word::const_u32(context, 0);
@@ -90,7 +88,7 @@ impl SlhHashes for Sha2Hashes {
         message: &[Byte],
     ) -> Vec<Word> {
         // The three nodes are whole words, so the message starts on a word.
-        let message_words = big_endian_words(context, message);
+        let message_words = words_from_be_bytes(context, message);
         let input: Vec<Word> = chain!(randomizer, &key.pk_seed, &key.pk_root, &message_words)
             .copied()
             .collect();
@@ -250,12 +248,12 @@ fn tree_address_words<Value: IValue>(
     let [tree_byte_4, tree_byte_5, tree_byte_6, tree_byte_7] = word_bytes(context, tree_high);
     let zero = U8Wrapper::from(0).constant(context);
     [
-        word_from_big_endian_bytes(context, [layer, tree_byte_7, tree_byte_6, tree_byte_5]),
-        word_from_big_endian_bytes(
+        Word::from_be_bytes(context, [layer, tree_byte_7, tree_byte_6, tree_byte_5]),
+        Word::from_be_bytes(
             context,
             [tree_byte_4, tree_byte_3, tree_byte_2, tree_byte_1],
         ),
-        word_from_big_endian_bytes(context, [tree_byte_0, kind, zero, zero]),
+        Word::from_be_bytes(context, [tree_byte_0, kind, zero, zero]),
     ]
 }
 

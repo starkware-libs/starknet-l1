@@ -9,6 +9,7 @@
 
 use circuit_common::finalize::{ComponentSizes, raw_component_sizes};
 use circuit_verifier::multiverifier::shared_config;
+use circuit_verifier::verify::CircuitConfig;
 use circuits_stark_verifier::order_hash_map::OrderedHashMap;
 use stwo::core::fri::FriParams;
 use stwo_constraint_framework::preprocessed_columns::PreProcessedColumnId;
@@ -18,7 +19,7 @@ use starknet_pq_proof_verifier::{
     AuthorizationProofConfig, InvalidLeavesError, LeafConfig, ProofFormat,
 };
 
-use crate::stwo_backend::{CircuitProver, circuit_config_of, fold_shape};
+use crate::stwo_backend::{CircuitProver, fold_shape};
 use crate::tree_circuits::{SetupError, TreeCircuit, TreeProvers, check_fits, circuit_keys};
 
 const SHA2: SignatureScheme = SignatureScheme::SlhDsaSha2_128s;
@@ -29,7 +30,7 @@ fn test_the_standard_leaves_are_on_2_24_and_2_25_row_traces_and_the_folds_on_2_2
     // As the commitment configs say, which are computed from the targets, so no circuit is built.
     let config = AuthorizationProofConfig::standard();
     let lifting_log_size = |target_sizes| {
-        circuit_config_of(target_sizes, config.fri_params)
+        CircuitConfig::padded_to(config.fri_params, target_sizes)
             .pcs_config()
             .trace_lifting_log_size
     };
@@ -185,7 +186,7 @@ fn test_the_standard_folds_take_these_rows_to_verify_two_proofs() {
     // proofs take fewer of each.
     let config = AuthorizationProofConfig::standard();
     let rows_to_verify = |child_target_sizes| {
-        let circuit_config = circuit_config_of(child_target_sizes, config.fri_params);
+        let circuit_config = CircuitConfig::padded_to(config.fri_params, child_target_sizes);
         raw_component_sizes(&fold_shape(&shared_config(circuit_config)))
     };
     assert_eq!(
@@ -237,7 +238,7 @@ fn test_the_insecure_test_folds_take_these_rows_to_verify_two_proofs() {
     // `triple_xor` rows and 2^15 `eq` rows.
     let config = ProofFormat::InsecureTest.config();
     let rows_to_verify = |child_target_sizes| {
-        let circuit_config = circuit_config_of(child_target_sizes, config.fri_params);
+        let circuit_config = CircuitConfig::padded_to(config.fri_params, child_target_sizes);
         raw_component_sizes(&fold_shape(&shared_config(circuit_config)))
     };
     assert_eq!(

@@ -112,7 +112,7 @@ fn test_each_format_pins_keys_of_its_own() {
     assert_eq!(
         first_bytes(ProofFormat::Standard),
         [
-            [0x06, 0xce],
+            [0x34, 0x07],
             [0x01, 0x34],
             [0xe1, 0x12],
             [0x15, 0x8b],
@@ -123,7 +123,7 @@ fn test_each_format_pins_keys_of_its_own() {
     assert_eq!(
         first_bytes(ProofFormat::InsecureTest),
         [
-            [0x14, 0xb4],
+            [0x45, 0x2a],
             [0xee, 0x6d],
             [0x0e, 0x4d],
             [0xc3, 0x07],

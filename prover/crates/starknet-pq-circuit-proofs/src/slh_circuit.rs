@@ -9,7 +9,7 @@
 //! signature value, hash addresses `digit` to `digit + 14`, and a multiplexer on the digit's bits
 //! picks the value after `w − 1 − digit` of them; the steps past it are unused (`chain`).
 //!
-//! A suite fixes the order of the bytes in its words (`SlhHashes::WORD_ORDER`): the key, the
+//! A suite fixes the order of the bytes in its words (`SlhHashes::ENDIANNESS`): the key, the
 //! signature, every node and the digest are words in that order, and the digest's bits and the
 //! WOTS+ digits are read off them accordingly.
 //!
@@ -31,10 +31,8 @@ use starknet_pq_ledger_core::slh_dsa::{
     AdrsType, FAST_128, LEN, LEN1, LEN2, LG_W, Params, SMALL_128, W,
 };
 
-use crate::slh_blake2s::Blake2sHashes;
-use crate::slh_sha2::Sha2Hashes;
 use crate::wires::{
-    Bit, Byte, KeyWords, Limb, NODE_WORDS, NodeWords, Word, WordOrder, assert_equal_words, half,
+    Bit, Byte, Endianness, KeyWords, Limb, NODE_WORDS, NodeWords, Word, assert_equal_words, half,
 };
 
 /// The address words that do not change along a tree: the first word, layer | type << 16, and
@@ -116,7 +114,7 @@ fn parent_index<Value: IValue>(context: &mut Context<Value>, index: Limb, bit: B
 pub(crate) trait SlhHashes {
     /// The order of the bytes in the suite's words: the key's, the signature's, every node's and
     /// the digest's.
-    const WORD_ORDER: WordOrder;
+    const ENDIANNESS: Endianness;
 
     /// The suite for the key whose PK.seed is `pk_seed`.
     fn new<Value: IValue>(context: &mut Context<Value>, pk_seed: &NodeWords) -> Self;
@@ -156,13 +154,14 @@ pub(crate) trait SlhHashes {
     ) -> NodeWords;
 }
 
-/// Constrain a BLAKE2s signature under the parameter set fixed when the circuit is built.
-/// The witness cannot choose the parameter set. The key and the signature are little-endian words.
+/// FIPS 205 Algorithm 20, `slh_verify_internal`, under the hash suite `Hashes`, for the parameter
+/// set fixed when the circuit is built: the witness cannot choose it. The key and the signature
+/// are words in `Hashes::ENDIANNESS`.
 ///
 /// # Panics
 ///
 /// The circuit builder must supply [`SMALL_128`] or [`FAST_128`] and a whole signature.
-pub fn verify_blake2s_signature<Value: IValue>(
+pub(crate) fn verify_signature<Value: IValue, Hashes: SlhHashes>(
     context: &mut Context<Value>,
     params: &Params,
     key: &KeyWords,
@@ -173,32 +172,6 @@ pub fn verify_blake2s_signature<Value: IValue>(
         matches!(*params, SMALL_128 | FAST_128),
         "unsupported SLH parameters"
     );
-    verify_signature::<_, Blake2sHashes>(context, params, key, signature, message);
-}
-
-/// Constrain an SLH-DSA-SHA2-128s signature over the complete FIPS 205 message. The key and the
-/// signature are big-endian words.
-///
-/// # Panics
-///
-/// The circuit builder must supply exactly one 128s signature.
-pub fn verify_sha2_128s_signature<Value: IValue>(
-    context: &mut Context<Value>,
-    key: &KeyWords,
-    signature: &[Word],
-    message: &[Byte],
-) {
-    verify_signature::<_, Sha2Hashes>(context, &SMALL_128, key, signature, message);
-}
-
-/// FIPS 205 Algorithm 20, `slh_verify_internal`, under the hash suite `Hashes`.
-fn verify_signature<Value: IValue, Hashes: SlhHashes>(
-    context: &mut Context<Value>,
-    params: &Params,
-    key: &KeyWords,
-    signature: &[Word],
-    message: &[Byte],
-) {
     assert_eq!(
         signature.len(),
         params.signature_bytes() / U32_N_BYTES,
@@ -216,7 +189,7 @@ fn verify_signature<Value: IValue, Hashes: SlhHashes>(
     // The suite's wires come before H_msg's: the leaf's pinned keys fix this order.
     let hashes = Hashes::new(context, &key.pk_seed);
     let digest = Hashes::h_msg(context, params, randomizer, key, message);
-    let split_digest = split_digest(context, params, &digest, Hashes::WORD_ORDER);
+    let split_digest = split_digest(context, params, &digest, Hashes::ENDIANNESS);
     let fors_pk = fors_pk_from_sig(context, params, &hashes, fors_signature, &split_digest);
     let root = ht_root(
         context,
@@ -239,20 +212,20 @@ struct SplitDigest {
     leaf_bits: Vec<Bit>,
 }
 
-/// Decomposes `digest`'s words, in `order`, into bits, each constrained, and reads
+/// Decomposes `digest`'s words, in `endianness`, into bits, each constrained, and reads
 /// [`SplitDigest`] off them.
 fn split_digest<Value: IValue>(
     context: &mut Context<Value>,
     params: &Params,
     digest: &[Word],
-    order: WordOrder,
+    endianness: Endianness,
 ) -> SplitDigest {
     let digest_bits: Vec<[Bit; U32_N_BITS]> =
         digest.iter().map(|word| word.bits(context)).collect();
     // Bit `position` of the stream: byte position / 8, from its most significant bit.
     let stream_bit = |position: usize| -> Bit {
         let byte = position / 8;
-        digest_bits[byte / U32_N_BYTES][order.bit_index(byte % U32_N_BYTES, position % 8)]
+        digest_bits[byte / U32_N_BYTES][endianness.bit_index(byte % U32_N_BYTES, position % 8)]
     };
     // Each FORS index is a run of a bits, read least significant bit first.
     let fors_height = params.fors_height;
@@ -415,7 +388,7 @@ fn wots_pk_from_sig<Value: IValue, Hashes: SlhHashes>(
     signature: &[NodeWords],
     message: &NodeWords,
 ) -> NodeWords {
-    let digits = wots_digits(context, message, Hashes::WORD_ORDER);
+    let digits = wots_digits(context, message, Hashes::ENDIANNESS);
     let chain_address = TreeAddress::new(context, layer, AdrsType::WotsHash, tree);
     let ends: Vec<NodeWords> = zip_eq(&digits, signature)
         .enumerate()
@@ -494,12 +467,12 @@ impl Digit {
 const CHECKSUM_BITS: u32 = 12;
 const _: () = assert!(CHECKSUM_BITS as usize == LEN2 * LG_W);
 
-/// The len WOTS+ digits of `message`, words in `order`: its 32 nibbles, high nibble of each byte
-/// first, then the three nibbles of its checksum (FIPS 205 Algorithm 8, lines 1 to 9).
+/// The len WOTS+ digits of `message`, words in `endianness`: its 32 nibbles, high nibble of each
+/// byte first, then the three nibbles of its checksum (FIPS 205 Algorithm 8, lines 1 to 9).
 fn wots_digits<Value: IValue>(
     context: &mut Context<Value>,
     message: &NodeWords,
-    order: WordOrder,
+    endianness: Endianness,
 ) -> [Digit; LEN] {
     let mut digits = Vec::with_capacity(LEN);
     for word in message {
@@ -507,7 +480,8 @@ fn wots_digits<Value: IValue>(
         for byte_in_word in 0..U32_N_BYTES {
             // The byte's bits, least significant first; each byte is its high nibble, then its
             // low one.
-            let byte: [Bit; 8] = from_fn(|bit| word_bits[order.bit_index(byte_in_word, 7 - bit)]);
+            let byte: [Bit; 8] =
+                from_fn(|bit| word_bits[endianness.bit_index(byte_in_word, 7 - bit)]);
             digits.push(Digit::from_bits(context, &byte[LG_W..]));
             digits.push(Digit::from_bits(context, &byte[..LG_W]));
         }

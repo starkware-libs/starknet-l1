@@ -5,16 +5,18 @@
 
 use core::fmt;
 
+use circuit_verifier::multiverifier::{CircuitVerifierInput, build_multiverifier_circuit};
+use circuits::hash::HashValue;
 use starknet_pq_ledger_core::{Digest, SignatureScheme};
 use starknet_pq_proof_verifier::authorization_tree::TreeBuilder;
 use starknet_pq_proof_verifier::{
     AuthorizationProofConfig, AuthorizationVerifier, LeafConfig, VerifyError,
 };
+use stwo::core::fields::qm31::QM31;
+use stwo::core::vcs::blake2_hash::Blake2sHash;
 
-use crate::authorization_circuit::{AuthorizationWitness, leaf_with_witness};
-use crate::stwo_backend::{
-    ProvenNode, deserialize_proof, fold_with_witness, output_value, prove_padded, serialize_proof,
-};
+use crate::authorization_circuit::{AuthorizationWitness, build_leaf};
+use crate::stwo_backend::{ProvenNode, deserialize_proof, prove_padded, serialize_proof};
 use crate::tree_circuits::{LeafProvers, SetupError, TreeKeys, TreeProvers};
 use crate::tx_signature::TxSignature;
 
@@ -224,7 +226,7 @@ impl AuthorizationProver {
         Ok(ProvenNode {
             proof,
             preprocessed_root: self.keys.fold_root,
-            output_digest: output_value(output),
+            output_digest: HashValue::from(Blake2sHash(*output.as_bytes())),
         })
     }
 
@@ -236,7 +238,7 @@ impl AuthorizationProver {
     ) -> Result<ProvenNode, ProveError> {
         // Every signature verified natively, so the circuit holds; one that does not is a
         // fault of this crate.
-        let context = leaf_with_witness(leaf.scheme, witnesses);
+        let context = build_leaf::<QM31>(leaf.scheme, witnesses);
         if !context.is_circuit_valid() {
             return Err(ProveError::ProvingFailed);
         }
@@ -260,7 +262,13 @@ impl AuthorizationProver {
         // Each child was proven here by the circuit `fold` takes its children from, or accepted
         // by the fold circuit's verifier for the output it is folded under (`fold_proof`), so
         // the fold holds.
-        let context = fold_with_witness(left, right, children_shared_config);
+        let input = |node: &ProvenNode| CircuitVerifierInput {
+            proof: node.proof.clone(),
+            preprocessed_root: HashValue::from(node.preprocessed_root),
+            output_digest: node.output_digest.clone(),
+        };
+        let context =
+            build_multiverifier_circuit(vec![input(left), input(right)], children_shared_config);
         if !context.is_circuit_valid() {
             return Err(ProveError::ProvingFailed);
         }

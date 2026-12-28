@@ -28,20 +28,21 @@
 use circuits::context::{Context, FinalizedContext};
 use circuits::ivalue::{IValue, NoValue};
 use circuits::ops::Guess;
-use circuits::utils::{le_u32s_from_bytes, pack_be_u32s, words_from_bytes};
+use circuits::utils::{le_u32s_from_bytes, pack_be_u32s, words_from_le_bytes};
 use circuits::wrappers::{U8Wrapper, U32_N_BYTES};
 use itertools::chain;
 use starknet_pq_ledger_core::authorization::TX_AUTHORIZATION_CONTEXT;
 use starknet_pq_ledger_core::domain_tags::{ADDRESS_TAG, AUTHORIZATION_LIST_TAG};
 use starknet_pq_ledger_core::slh_dsa::{SMALL_128, pure_message};
 use starknet_pq_ledger_core::{DIGEST_BYTES, Encode, SignatureScheme};
-use stwo::core::fields::qm31::QM31;
 
 use crate::ledger_hash::ledger_hash;
-use crate::slh_circuit::{verify_blake2s_signature, verify_sha2_128s_signature};
+use crate::slh_blake2s::Blake2sHashes;
+use crate::slh_circuit::verify_signature;
+use crate::slh_sha2::Sha2Hashes;
 use crate::tx_signature::TxSignature;
 use crate::wires::{
-    Byte, KeyWords, PUBLIC_KEY_BYTES, Word, WordOrder, assert_equal_words, constant_bytes,
+    Byte, Endianness, KeyWords, PUBLIC_KEY_BYTES, Word, assert_equal_words, constant_bytes,
 };
 
 /// Bytes of a signature of either leaf scheme: both are 128s parameter sets.
@@ -77,10 +78,10 @@ impl LeafScheme {
     }
 
     /// The order of the bytes in the scheme's words: its hash suite's.
-    const fn word_order(self) -> WordOrder {
+    const fn endianness(self) -> Endianness {
         match self {
-            Self::SlhBlake2s128s => WordOrder::LittleEndian,
-            Self::SlhDsaSha2_128s => WordOrder::BigEndian,
+            Self::SlhBlake2s128s => Endianness::LittleEndian,
+            Self::SlhDsaSha2_128s => Endianness::BigEndian,
         }
     }
 }
@@ -107,9 +108,9 @@ impl AuthorizationWitness {
             .as_bytes()
             .try_into()
             .expect("a 128s signature is 7,856 bytes");
-        let signature_words = match scheme.word_order() {
-            WordOrder::LittleEndian => le_u32s_from_bytes(signature_bytes),
-            WordOrder::BigEndian => pack_be_u32s(&signature_bytes)
+        let signature_words = match scheme.endianness() {
+            Endianness::LittleEndian => le_u32s_from_bytes(signature_bytes),
+            Endianness::BigEndian => pack_be_u32s(&signature_bytes)
                 .try_into()
                 .expect("a signature is whole words"),
         };
@@ -165,29 +166,22 @@ impl<Value: IValue> Guess<Value> for AuthorizationWitness {
     }
 }
 
-/// The leaf circuit of `scheme` for `witnesses`, in list order, with every wire's value: what the
-/// prover proves. Not yet padded.
-///
-/// # Panics
-///
-/// If a witness is of another scheme: a leaf verifies one.
-pub(crate) fn leaf_with_witness(
-    scheme: LeafScheme,
-    witnesses: &[AuthorizationWitness],
-) -> FinalizedContext<QM31> {
-    build::<QM31>(scheme, witnesses)
-}
-
 /// The leaf circuit of `scheme` for `num_signatures` entries, without values. Its gates and
-/// wiring are those of [`leaf_with_witness`] for every list of that length. Not yet padded.
+/// wiring are those of [`build_leaf`] for every list of that length. Not yet padded.
 pub(crate) fn leaf_shape(scheme: LeafScheme, num_signatures: usize) -> FinalizedContext<NoValue> {
-    build::<NoValue>(
+    build_leaf::<NoValue>(
         scheme,
         &vec![AuthorizationWitness::zero(scheme); num_signatures],
     )
 }
 
-fn build<Value: IValue>(
+/// The leaf circuit of `scheme` for `witnesses`, in list order: with every wire's value when
+/// `Value` is `QM31`, what the prover proves. Not yet padded.
+///
+/// # Panics
+///
+/// If a witness is of another scheme: a leaf verifies one.
+pub(crate) fn build_leaf<Value: IValue>(
     scheme: LeafScheme,
     witnesses: &[AuthorizationWitness],
 ) -> FinalizedContext<Value> {
@@ -215,21 +209,31 @@ fn verify_signature_of_key<Value: IValue>(
     let scheme_tag = constant_bytes(context, &scheme.scheme().encode());
     let encoded_key: Vec<Byte> = chain!(&scheme_tag, &wires.public_key).copied().collect();
     let hash_of_key = ledger_hash(context, ADDRESS_TAG, &encoded_key);
-    let key_hash_words = words_from_bytes(context, &wires.key_hash);
+    let key_hash_words = words_from_le_bytes(context, &wires.key_hash);
     assert_equal_words(context, &hash_of_key.0, &key_hash_words);
 
-    let key = KeyWords::from_bytes(context, &wires.public_key, scheme.word_order());
+    let key = KeyWords::from_bytes(context, &wires.public_key, scheme.endianness());
     // FIPS 205 Section 10.2's framing of a pure signature's message, before the message itself.
     let message_prefix = pure_message(TX_AUTHORIZATION_CONTEXT, &[])
         .expect("the transaction context is under 256 bytes");
     let message_prefix = constant_bytes(context, &message_prefix);
     let message: Vec<Byte> = chain!(&message_prefix, &wires.tx_hash).copied().collect();
     match scheme {
-        LeafScheme::SlhBlake2s128s => {
-            verify_blake2s_signature(context, &SMALL_128, &key, &wires.signature, &message);
-        }
+        LeafScheme::SlhBlake2s128s => verify_signature::<_, Blake2sHashes>(
+            context,
+            &SMALL_128,
+            &key,
+            &wires.signature,
+            &message,
+        ),
         LeafScheme::SlhDsaSha2_128s => {
-            verify_sha2_128s_signature(context, &key, &wires.signature, &message);
+            verify_signature::<_, Sha2Hashes>(
+                context,
+                &SMALL_128,
+                &key,
+                &wires.signature,
+                &message,
+            );
         }
     }
 }

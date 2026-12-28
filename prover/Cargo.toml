@@ -72,14 +72,14 @@ sha2 = { version = "0.11", default-features = false }
 itertools = { version = "0.12.1", default-features = false, features = ["use_alloc"] }
 
 # The public proving repo, pinned to one revision. Every crate below must use the same `rev`.
-circuit-common = { git = "https://github.com/starkware-libs/proving", rev = "0c0df722740b8ad294c7a1652a091f1bf7378989", features = ["prover"] }
-circuit-prover = { git = "https://github.com/starkware-libs/proving", rev = "0c0df722740b8ad294c7a1652a091f1bf7378989" }
-circuit-serialize = { git = "https://github.com/starkware-libs/proving", rev = "0c0df722740b8ad294c7a1652a091f1bf7378989" }
-circuit-verifier = { git = "https://github.com/starkware-libs/proving", rev = "0c0df722740b8ad294c7a1652a091f1bf7378989" }
-circuits = { git = "https://github.com/starkware-libs/proving", rev = "0c0df722740b8ad294c7a1652a091f1bf7378989" }
-circuits-stark-verifier = { git = "https://github.com/starkware-libs/proving", rev = "0c0df722740b8ad294c7a1652a091f1bf7378989" }
-stwo = { git = "https://github.com/starkware-libs/proving", rev = "0c0df722740b8ad294c7a1652a091f1bf7378989" }
-stwo-constraint-framework = { git = "https://github.com/starkware-libs/proving", rev = "0c0df722740b8ad294c7a1652a091f1bf7378989" }
+circuit-common = { git = "https://github.com/starkware-libs/proving", rev = "3537306c024afd36f743dc49268c7bb59471d106", features = ["prover"] }
+circuit-prover = { git = "https://github.com/starkware-libs/proving", rev = "3537306c024afd36f743dc49268c7bb59471d106" }
+circuit-serialize = { git = "https://github.com/starkware-libs/proving", rev = "3537306c024afd36f743dc49268c7bb59471d106" }
+circuit-verifier = { git = "https://github.com/starkware-libs/proving", rev = "3537306c024afd36f743dc49268c7bb59471d106" }
+circuits = { git = "https://github.com/starkware-libs/proving", rev = "3537306c024afd36f743dc49268c7bb59471d106" }
+circuits-stark-verifier = { git = "https://github.com/starkware-libs/proving", rev = "3537306c024afd36f743dc49268c7bb59471d106" }
+stwo = { git = "https://github.com/starkware-libs/proving", rev = "3537306c024afd36f743dc49268c7bb59471d106" }
+stwo-constraint-framework = { git = "https://github.com/starkware-libs/proving", rev = "3537306c024afd36f743dc49268c7bb59471d106" }
 
 # Every test binary links the whole proving stack; without debug info for dependencies the
 # build directory stays a fraction of the size. The wildcard covers every non-member, so the

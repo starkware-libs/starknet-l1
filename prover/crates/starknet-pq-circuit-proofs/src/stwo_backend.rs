@@ -1,7 +1,7 @@
 //! The steps every circuit in this crate shares: padding a finalized circuit to its tree's target
 //! sizes and building its prover, which commits to the circuit once (every proof of it opens the
-//! commitment), proving it, folding two proofs in the multiverifier, and reading a serialized
-//! proof.
+//! commitment), proving it, the shape of the fold that verifies two proofs in the multiverifier,
+//! and reading a serialized proof.
 
 use std::sync::Arc;
 
@@ -10,15 +10,13 @@ use circuit_prover::prover::prepare_circuit_proof_for_circuit_verifier;
 use circuit_serialize::deserialize::deserialize_proof_with_config;
 use circuit_serialize::serialize::CircuitSerialize;
 use circuit_verifier::multiverifier::{
-    CircuitVerifierInput, SharedConfig, build_multiverifier_circuit,
-    build_multiverifier_context_from_shared_config,
+    SharedConfig, build_multiverifier_context_from_shared_config,
 };
 use circuit_verifier::verify::CircuitConfig;
 use circuits::context::FinalizedContext;
 use circuits::hash::HashValue;
 use circuits::ivalue::{IValue, NoValue};
 use circuits_stark_verifier::proof::Proof;
-use starknet_pq_ledger_core::Digest;
 use stwo::core::fields::qm31::QM31;
 use stwo::core::fri::FriParams;
 use stwo::core::vcs::blake2_hash::Blake2sHash;
@@ -96,20 +94,6 @@ pub(crate) fn fold_shape(shared_config: &SharedConfig) -> FinalizedContext<NoVal
     build_multiverifier_context_from_shared_config(shared_config)
 }
 
-/// The fold circuit that verifies `left` and then `right`, with every wire's value.
-pub(crate) fn fold_with_witness(
-    left: &ProvenNode,
-    right: &ProvenNode,
-    shared_config: &SharedConfig,
-) -> FinalizedContext<QM31> {
-    let input = |node: &ProvenNode| CircuitVerifierInput {
-        proof: node.proof.clone(),
-        preprocessed_root: HashValue::from(node.preprocessed_root),
-        output_digest: node.output_digest.clone(),
-    };
-    build_multiverifier_circuit(vec![input(left), input(right)], shared_config)
-}
-
 /// `proof`'s bytes in the circuit verifier's format.
 pub(crate) fn serialize_proof(proof: &Proof<QM31>) -> Vec<u8> {
     let mut proof_bytes = Vec::new();
@@ -120,15 +104,6 @@ pub(crate) fn serialize_proof(proof: &Proof<QM31>) -> Vec<u8> {
 /// The bytes are not exactly one proof in the circuit's layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MalformedProof;
-
-/// The config of a circuit padded to `target_sizes` and proven under `fri_params`: what a
-/// proof of it is verified against, and what a fold over such proofs is built with.
-pub(crate) fn circuit_config_of(
-    target_sizes: &ComponentSizes,
-    fri_params: FriParams,
-) -> CircuitConfig {
-    CircuitConfig::padded_to(fri_params, target_sizes)
-}
 
 /// `proof_bytes` as exactly one proof of a circuit with `circuit_config`. Nothing is verified.
 pub(crate) fn deserialize_proof(
@@ -143,9 +118,4 @@ pub(crate) fn deserialize_proof(
         return Err(MalformedProof);
     }
     Ok(proof)
-}
-
-/// A node's public output as the fold reads it.
-pub(crate) fn output_value(output_digest: &Digest) -> HashValue<QM31> {
-    HashValue::from(Blake2sHash(*output_digest.as_bytes()))
 }

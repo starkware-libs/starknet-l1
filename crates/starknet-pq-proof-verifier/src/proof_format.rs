@@ -109,7 +109,7 @@ impl ProofFormat {
                     LeafKeys {
                         scheme: SignatureScheme::SlhDsaSha2_128s,
                         leaf_circuit_hash: digest_of_hex(
-                            b"06cef78bea934e99fe4a15e52a2c62d7ad5a23759ac9ad6357f3214866e40337",
+                            b"3407954cecdd0f848b4cad2f1f6bf6f33b0c0b343a7e0551c69d6b6238512345",
                         ),
                         leaf_fold_circuit_hash: digest_of_hex(
                             b"0134bd3671101d35d969c1c60ea9474dd16292265cd83cd282987bab6b7640a3",
@@ -137,7 +137,7 @@ impl ProofFormat {
                     LeafKeys {
                         scheme: SignatureScheme::SlhDsaSha2_128s,
                         leaf_circuit_hash: digest_of_hex(
-                            b"14b4d1dd03a723729792306bf07682bdde2f03abf2ce0325e0196be66b84ab10",
+                            b"452aeefc0f8338be4b2a67ebb8a55ce9da3fd707281fa3e7f70c45cddd9615c4",
                         ),
                         leaf_fold_circuit_hash: digest_of_hex(
                             b"ee6ddfb6731b0b6685af6682c3051cde54691ddb65481b11e93c9adb8376613c",

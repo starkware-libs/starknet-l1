@@ -27,9 +27,7 @@ use stwo::core::fri::FriParams;
 use stwo::core::vcs::blake2_hash::Blake2sHash;
 
 use crate::authorization_circuit::{LeafScheme, leaf_shape};
-use crate::stwo_backend::{
-    Caches, CircuitProver, circuit_config_of, fold_shape, pad_and_build_prover,
-};
+use crate::stwo_backend::{Caches, CircuitProver, fold_shape, pad_and_build_prover};
 
 /// One of the tree's circuits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -289,7 +287,7 @@ pub fn circuit_keys(config: &AuthorizationProofConfig) -> Result<CircuitKeys, Se
 
 /// The config of a proof of a circuit padded to `target_sizes`, as a fold verifies it.
 fn shared_config_of(target_sizes: &ComponentSizes, fri_params: FriParams) -> SharedConfig {
-    shared_config(circuit_config_of(target_sizes, fri_params))
+    shared_config(CircuitConfig::padded_to(fri_params, target_sizes))
 }
 
 /// The prover of `context` padded to `target_sizes`, under `fri_params` and with `caches`,

@@ -6,13 +6,13 @@
 //! A word is a `u32` in the in-circuit form of the circuits crate: one QM31 wire
 //! `(low_u16, high_u16, 0, 0)`, that is `low + high · i`. A byte is a wire range-checked to
 //! `0..256`, the circuits crate's `U8Wrapper`. Bytes pack into words in the order of the hash that
-//! reads them ([`WordOrder`]): little-endian for BLAKE2s, big-endian for SHA-256. A bit is a
+//! reads them ([`Endianness`]): little-endian for BLAKE2s, big-endian for SHA-256. A bit is a
 //! base-field wire constrained to 0 or 1, as the circuits crate's `extract_bits` gives them.
 
 use circuits::context::{Context, Var};
 use circuits::ivalue::{IValue, qm31_from_u32s};
 use circuits::ops::{Constant, Guess, eq};
-use circuits::utils::words_from_bytes;
+use circuits::utils::{words_from_be_bytes, words_from_le_bytes};
 use circuits::wrappers::{M31Wrapper, U8Wrapper, U16Wrapper, U32_N_BYTES, U32Wrapper};
 use itertools::zip_eq;
 use starknet_pq_ledger_core::slh_dsa::N;
@@ -41,14 +41,14 @@ pub const PUBLIC_KEY_BYTES: usize = 2 * N;
 /// The order of a word's bytes: how a hash packs the bytes it reads into its words, and so how a
 /// hash suite holds its nodes, keys, signatures and digests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WordOrder {
+pub enum Endianness {
     /// The first byte is the least significant: BLAKE2s's words.
     LittleEndian,
     /// The first byte is the most significant: SHA-256's words (FIPS 180-4 Section 3.1).
     BigEndian,
 }
 
-impl WordOrder {
+impl Endianness {
     /// The words of `bytes`, the last padded with zero bytes after them.
     pub(crate) fn words<Value: IValue>(
         self,
@@ -56,8 +56,8 @@ impl WordOrder {
         bytes: &[Byte],
     ) -> Vec<Word> {
         match self {
-            Self::LittleEndian => words_from_bytes(context, bytes),
-            Self::BigEndian => big_endian_words(context, bytes),
+            Self::LittleEndian => words_from_le_bytes(context, bytes),
+            Self::BigEndian => words_from_be_bytes(context, bytes),
         }
     }
 
@@ -80,13 +80,13 @@ pub struct KeyWords {
 }
 
 impl KeyWords {
-    /// The two halves, PK.seed and PK.root, of an SLH public key's bytes, as words in `order`.
+    /// The two halves, PK.seed and PK.root, of an SLH public key's bytes, as words in `endianness`.
     pub fn from_bytes<Value: IValue>(
         context: &mut Context<Value>,
         public_key: &[Byte; PUBLIC_KEY_BYTES],
-        order: WordOrder,
+        endianness: Endianness,
     ) -> Self {
-        let words = order.words(context, public_key);
+        let words = endianness.words(context, public_key);
         let (&[pk_seed, pk_root], []) = words.as_chunks::<NODE_WORDS>() else {
             unreachable!("a public key is two nodes");
         };
@@ -116,34 +116,6 @@ pub(crate) fn assert_equal_words<Value: IValue>(
     }
 }
 
-/// The big-endian words of `bytes`: four bytes each, the first most significant, the last word
-/// padded with zero bytes after the last byte.
-pub(crate) fn big_endian_words<Value: IValue>(
-    context: &mut Context<Value>,
-    bytes: &[Byte],
-) -> Vec<Word> {
-    let zero = U8Wrapper::from(0).constant(context);
-    bytes
-        .chunks(U32_N_BYTES)
-        .map(|chunk| {
-            let mut word_bytes = [zero; U32_N_BYTES];
-            word_bytes[..chunk.len()].copy_from_slice(chunk);
-            word_from_big_endian_bytes(context, word_bytes)
-        })
-        .collect()
-}
-
-/// The word whose bytes are `bytes`, the first most significant: its high limb is the first two,
-/// its low limb the last two.
-pub(crate) fn word_from_big_endian_bytes<Value: IValue>(
-    context: &mut Context<Value>,
-    [byte_0, byte_1, byte_2, byte_3]: [Byte; U32_N_BYTES],
-) -> Word {
-    let high = Limb::from_bytes(context, [byte_1, byte_0]);
-    let low = Limb::from_bytes(context, [byte_3, byte_2]);
-    Word::from_limbs(context, low, high)
-}
-
 /// The bytes of `word`, least significant first: constants if `word` is a constant, else
 /// guessed, each range-checked, and bound to `word`.
 pub(crate) fn word_bytes<Value: IValue>(
@@ -167,7 +139,7 @@ pub(crate) fn word_bytes<Value: IValue>(
         .to_le_bytes()
         .map(U8Wrapper::<Value>::from_u8)
         .guess(context);
-    let packed = Word::from_bytes(context, bytes);
+    let packed = Word::from_le_bytes(context, bytes);
     eq(context, *packed.raw(), *word.raw());
     bytes
 }
