@@ -487,14 +487,14 @@ fn fork_choice_takes_no_block_whose_chain_leaves_the_floor() {
     assert!(index.beats_head(low_fork));
     assert_eq!(index.best_block(None), low_fork);
 
-    index.set_floor(second);
-    assert!(index.passes_floor(second));
-    assert!(index.passes_floor(head));
-    assert!(index.passes_floor(high_fork));
+    index.set_decided_floor(second);
+    assert!(index.passes_decided_floor(second));
+    assert!(index.passes_decided_floor(head));
+    assert!(index.passes_decided_floor(high_fork));
     // Below the floor, on the chain or off it, and a hash the index does not hold.
-    assert!(!index.passes_floor(first));
-    assert!(!index.passes_floor(low_fork));
-    assert!(!index.passes_floor(BlockHash::from([9; 32])));
+    assert!(!index.passes_decided_floor(first));
+    assert!(!index.passes_decided_floor(low_fork));
+    assert!(!index.passes_decided_floor(BlockHash::from([9; 32])));
     assert!(!index.beats_head(low_fork));
     assert!(index.beats_head(high_fork));
     assert_eq!(index.best_block(None), high_fork);
@@ -506,17 +506,67 @@ fn fork_choice_takes_no_block_whose_chain_leaves_the_floor() {
     let [_, on_high_fork] = extend(&mut index, high_fork, 2, 400, 1, false)[..] else {
         panic!("two blocks");
     };
-    assert!(!index.passes_floor(on_low_fork));
+    assert!(!index.passes_decided_floor(on_low_fork));
     assert_eq!(index.best_block(None), on_high_fork);
 }
 
 #[test]
-#[should_panic(expected = "set_floor: the block is not on the current chain")]
+fn a_header_passes_the_header_floor_if_its_chain_meets_the_current_one_at_the_floor_or_above() {
+    let mut index = chain_of(3);
+    let genesis_hash = index.genesis_hash();
+    let first = index.main_chain_at(Height(1)).unwrap();
+    let second = index.main_chain_at(Height(2)).unwrap();
+    let head = index.head().hash;
+    let [low_fork] = extend(&mut index, genesis_hash, 1, 100, 1, false)[..] else {
+        panic!("one block");
+    };
+    let [high_fork] = extend(&mut index, second, 1, 200, 1, false)[..] else {
+        panic!("one block");
+    };
+    // With the floor at genesis, a header on any header held passes.
+    for parent in [genesis_hash, first, low_fork, high_fork, head] {
+        assert!(index.passes_header_floor(parent));
+    }
+    assert!(!index.passes_header_floor(BlockHash::from([9; 32])));
+
+    index.set_header_floor(second);
+    // On the floor's block, on the chain above it, and on a fork from it.
+    assert!(index.passes_header_floor(second));
+    assert!(index.passes_header_floor(head));
+    assert!(index.passes_header_floor(high_fork));
+    // On the block below the floor's, on a fork from under it, and on a header not held.
+    assert!(!index.passes_header_floor(first));
+    assert!(!index.passes_header_floor(genesis_hash));
+    assert!(!index.passes_header_floor(low_fork));
+    assert!(!index.passes_header_floor(BlockHash::from([9; 32])));
+
+    // The two floors are apart: the decided one, higher, leaves this one where it is.
+    index.set_decided_floor(head);
+    assert!(!index.passes_decided_floor(high_fork));
+    assert!(index.passes_header_floor(high_fork));
+    assert!(index.passes_header_floor(second));
+    assert!(!index.passes_decided_floor(low_fork));
+    assert!(!index.passes_header_floor(low_fork));
+}
+
+#[test]
+#[should_panic(expected = "set_header_floor: the block is not on the current chain")]
+fn a_header_floor_off_the_current_chain_is_a_broken_invariant() {
+    let mut index = chain_of(1);
+    let genesis_hash = index.genesis_hash();
+    let [side] = extend(&mut index, genesis_hash, 1, 100, 1, false)[..] else {
+        panic!("one block");
+    };
+    index.set_header_floor(side);
+}
+
+#[test]
+#[should_panic(expected = "set_decided_floor: the block is not on the current chain")]
 fn a_floor_off_the_current_chain_is_a_broken_invariant() {
     let mut index = chain_of(1);
     let genesis_hash = index.genesis_hash();
     let [side] = extend(&mut index, genesis_hash, 1, 100, 1, false)[..] else {
         panic!("one block");
     };
-    index.set_floor(side);
+    index.set_decided_floor(side);
 }

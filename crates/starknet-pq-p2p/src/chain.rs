@@ -138,7 +138,12 @@ pub struct ChainIndex {
     /// The height of the block of the current chain that every chain the node follows passes
     /// through: the last block its finality windows decided (design §4.10). Genesis while
     /// none is.
-    floor: Height,
+    decided_floor: Height,
+    /// The height of the block of the current chain that every header the node takes hangs
+    /// from: the last block its finality windows left final (design §3.8). Genesis while
+    /// none is. At or below `decided_floor`: a block is decided before it is final, and a
+    /// locked one is decided and never final.
+    header_floor: Height,
 }
 
 impl ChainIndex {
@@ -157,7 +162,8 @@ impl ChainIndex {
         Self {
             blocks: HashMap::from([(hash, stored)]),
             children: HashMap::new(),
-            floor: Height::GENESIS,
+            decided_floor: Height::GENESIS,
+            header_floor: Height::GENESIS,
             side_blocks: BTreeSet::new(),
             main_chain: vec![hash],
             head: ChainHead {
@@ -216,7 +222,8 @@ impl ChainIndex {
             head,
             side_blocks: BTreeSet::new(),
             children: HashMap::new(),
-            floor: Height::GENESIS,
+            decided_floor: Height::GENESIS,
+            header_floor: Height::GENESIS,
         };
         for (&hash, stored) in &index.blocks {
             if stored.status == BlockStatus::Stored && !index.is_on_main_chain(hash) {
@@ -434,21 +441,52 @@ impl ChainIndex {
     /// # Panics
     ///
     /// If the block is not on the current chain.
-    pub fn set_floor(&mut self, block_hash: BlockHash) {
+    pub fn set_decided_floor(&mut self, block_hash: BlockHash) {
         assert!(
             self.is_on_main_chain(block_hash),
-            "set_floor: the block is not on the current chain"
+            "set_decided_floor: the block is not on the current chain"
         );
-        self.floor = self.blocks[&block_hash].height;
+        self.decided_floor = self.blocks[&block_hash].height;
     }
 
-    /// Whether the chain that ends at the header `block_hash` passes through the floor
-    /// ([`Self::set_floor`]): the walk down from it meets the current chain at the floor or
+    /// Makes `block_hash`, a block of the current chain, the block every header the node
+    /// takes from now on hangs from (design §3.8).
+    ///
+    /// # Panics
+    ///
+    /// If the block is not on the current chain.
+    pub fn set_header_floor(&mut self, block_hash: BlockHash) {
+        assert!(
+            self.is_on_main_chain(block_hash),
+            "set_header_floor: the block is not on the current chain"
+        );
+        self.header_floor = self.blocks[&block_hash].height;
+    }
+
+    /// Whether a header on `parent_hash` passes the header floor
+    /// ([`Self::set_header_floor`]): the walk down from its parent meets the current chain
+    /// at the floor or above. It takes as many steps as the parent is off the current chain,
+    /// which is at most the head's height less the floor's on a chain as high as the head,
+    /// and none while the floor is genesis.
+    pub fn passes_header_floor(&self, parent_hash: BlockHash) -> bool {
+        self.joins_main_chain_from(parent_hash, self.header_floor)
+    }
+
+    /// Whether the chain that ends at the header `block_hash` passes through the decided
+    /// floor ([`Self::set_decided_floor`]): the walk down from it meets the current chain at that floor or
     /// above. It takes as many steps as the header is off the current chain, and none while
     /// the floor is genesis, as it is on a node with no finality windows: every header is
     /// held on top of its parent, down to genesis.
-    pub fn passes_floor(&self, block_hash: BlockHash) -> bool {
-        if self.floor == Height::GENESIS {
+    pub fn passes_decided_floor(&self, block_hash: BlockHash) -> bool {
+        self.joins_main_chain_from(block_hash, self.decided_floor)
+    }
+
+    /// Whether the walk down from the header `block_hash` meets the current chain at
+    /// `floor` or above: `false` at the first header below that height, `true` at the first
+    /// on the current chain before one. With the floor at genesis every header held does,
+    /// since each is held on top of its parent, down to genesis.
+    fn joins_main_chain_from(&self, block_hash: BlockHash, floor: Height) -> bool {
+        if floor == Height::GENESIS {
             return self.blocks.contains_key(&block_hash);
         }
         let mut current = block_hash;
@@ -456,7 +494,7 @@ impl ChainIndex {
             let Some(stored) = self.blocks.get(&current) else {
                 return false;
             };
-            if stored.height < self.floor {
+            if stored.height < floor {
                 return false;
             }
             if self.is_on_main_chain(current) {
@@ -471,12 +509,12 @@ impl ChainIndex {
     pub fn beats_head(&self, block_hash: BlockHash) -> bool {
         self.blocks.get(&block_hash).is_some_and(|stored| {
             stored.status == BlockStatus::Stored && stored.total_work > self.head.total_work
-        }) && self.passes_floor(block_hash)
+        }) && self.passes_decided_floor(block_hash)
     }
 
     /// The stored block with the most total work on a chain with no invalid block that
-    /// passes through the floor (design §4.5 step 10). It looks once at every header held on
-    /// top of the floor's block, so fork choice calls it only at startup. Among equals:
+    /// passes through the decided floor (design §4.5 step 10). It looks once at every header held on
+    /// top of that floor's block, so fork choice calls it only at startup. Among equals:
     /// `prefer` if it is one of them, else the head if it is one of them, else the lowest
     /// hash. `prefer` is the block the node stood
     /// on when fork choice began: a switch that failed part of the way has moved the head, and
@@ -491,12 +529,12 @@ impl ChainIndex {
                 2
             }
         };
-        // The chains through the floor are the headers on top of the current chain's block at
+        // The chains through the decided floor are the headers on top of the current chain's block at
         // the floor: one walk up from it finds them, where asking each stored block
-        // (`passes_floor`) would walk down from every one.
+        // (`passes_decided_floor`) would walk down from every one.
         let floor_block = self
-            .main_chain_at(self.floor)
-            .expect("the floor is a height of the current chain");
+            .main_chain_at(self.decided_floor)
+            .expect("the decided floor is a height of the current chain");
         let mut candidates = Vec::new();
         let mut to_visit = vec![floor_block];
         while let Some(hash) = to_visit.pop() {

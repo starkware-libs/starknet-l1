@@ -1024,7 +1024,11 @@ space for eight missing hashes require 41,157,161 bytes, within the 64 MiB frame
    are not held, costs nothing, and so does a full page that ends before the block: the
    next page is asked for. One listing at a time is open to a peer, from its first request to its
    last page, the wait for the backlog to drain between two pages included (3.7), so a block the peer
-   announces meanwhile starts none.
+   announces meanwhile starts none. With the parent held, a block or a header the node does not hold yet whose chain does not pass
+   through the last final block is dropped silently, before any other check: not stored, not relayed, and
+   at no cost to the peer (3.8). A listing that hangs below that block is cut by this node. One asked up to
+   a block the peer announced then costs the point of a listing that did not reach the block: the header
+   that cut it is not checked, so such announcements would otherwise be free.
 3. Invalid proof of work (the AuxPoW is no proof of work of this header with the target's work, 6.1), or the
    transaction list doesn't match the header's commitment → drop, disconnect (no ban). A failed AuxPoW says
    nothing about the block: the block is not marked invalid, and is accepted when it comes with a good AuxPoW.
@@ -1379,7 +1383,9 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
    previous one. Each must pass the header checks of a relayed block (4.5 step 3): its upgrade, the target its
    ancestors prescribe, its AuxPoW as that target's worth of work (6.1), the height after its parent's
    (item 37), and a timestamp after its parent's and within the bound (6.3). Otherwise → drop, disconnect. A
-   header we hold already is not checked again.
+   header we hold already is not checked again. A header we do not hold whose chain does not pass through
+   the last final block (3.8) is dropped silently and ends the sync: no further page is asked for, the peer
+   is not held to the work it claimed, and it is not penalized.
 2. Store each header as it passes, with its AuxPoW and without its block's transactions (status `HeaderOnly`,
    5.1). One whose parent is invalid is stored invalid, and its list is never asked for. We now know the peer's
    chain and its total work, before downloading any transaction. Synced headers
@@ -1487,12 +1493,25 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
   - a built-in **minimum chain work** constant: a header chain isn't accepted until its total work exceeds it;
   - since v24 (2022), **headers presync**: download the peer's headers keeping only a compact commitment, check that
     their total work beats our chain, and only then download them again and store them.
-- **How we handle it is open** (3.9). Candidates:
-  - testnet: cap the headers we hold from a peer beyond our best chain until their total work exceeds ours, and
-    disconnect a peer whose header chain ends with less work than it claimed in its `Handshake`. A listing
-    asked up to a block the peer announced (2.5 step 2) is not held to the claim: the block may be off the
-    peer's chain;
-  - mainnet: Bitcoin's presync.
+- **What the node does: the header floor.** A header is stored and relayed only if its chain passes through
+  `S`, the node's last **final** block (4.10): the walk down from its parent meets the current chain at `S` or
+  above. A header the node does not hold yet that does not is dropped silently, whether announced or listed (2.5,
+  3.5): not stored, not relayed, no penalty, no disconnect, but for the one point of a listing asked up to
+  an announced block that such a header cuts (2.5 step 2). One it holds already is handled as before, and
+  the headers of an interval from proofs are not checked: they are on the chain the proof covers. There is no cap per sync. A fork from far back, where difficulty was low, hangs below
+  `S` and costs the node nothing but the walk, which is at most as long as the headers it holds off its chain.
+  - `S` is the last final block, not the last decided one. A locked block may yet be rejected by an operator,
+    so the forks above the last final block are still collected, weaker ones included. After a lock no block
+    becomes final, so the floor stays where it is.
+  - With no finality windows `S` is genesis and every header on a header held is taken.
+  - A header stored before `S` moved past its fork point stays stored, and nothing is taken on top of it.
+    Deleting such headers when `S` moves is left to do.
+  - **Not covered:** a node whose last final block is far below the tip, at its first sync or after a long
+    stop, takes every fork above that block until it catches up. Bitcoin's presync or a minimum chain work
+    would cover it: open, for mainnet (3.9).
+- A peer whose header chain ends with less work than it claimed in its `Handshake` is disconnected. A listing
+  asked up to a block the peer announced (2.5 step 2) is not held to the claim: the block may be off the
+  peer's chain. Nor is a listing the header floor cut: this node ended it.
 
 ### 3.9 Open questions
 
@@ -1501,8 +1520,8 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
 - A `GetBlockBodies` message returning a block's transactions directly, to save the hash round trip when a node
   holds none of them (sync from genesis).
 - The exact "synced" definition (head age?).
-- **Fake low-work header chains (3.8): how to handle them**, on testnet and on mainnet (cap per peer + work-claim
-  check, a minimum-chain-work constant, or Bitcoin's presync).
+- **Fake low-work header chains (3.8)** above the header floor, which is far below the tip at a first sync or
+  after a long stop: how to handle them on mainnet (a minimum-chain-work constant, or Bitcoin's presync).
 - Sync from a snapshot (a node's own choice, outside the protocol) and a chain proof: section 7. Fast sync, by
   proofs of the signatures: section 8.
 
@@ -2051,7 +2070,7 @@ The actions:
 | Announced transaction not delivered within `request_timeout`, or answered `NotFound`: once per tick or reply | 1 | *policy* |
 | A reply to no request: each request message is owed one reply, also after the node gave up on it | 1 | *policy* |
 | A `BlockTxHashes` reply that lacks the list of a header the peer announced or listed, while its chain still has the work (3.5 step 4): once per reply | 1 | *policy* |
-| `Headers` asked up to a block the peer announced without its parent, ending without that block's header: at the peer's head, or at a full reply of headers held already | 1 | *policy* (2.5 step 2) |
+| `Headers` asked up to a block the peer announced without its parent, ending without that block's header: at the peer's head, at a full reply of headers held already, or at a header below the header floor (3.8) | 1 | *policy* (2.5 step 2) |
 
 The events that add no points:
 
@@ -2119,7 +2138,10 @@ Nothing of it is in a message: each node decides alone, from the times its own h
 were validated (`arrival` and the validated time, 5.1), and whether the nodes of a network agree is checked
 outside the protocol. `D` (`delay_secs`) and `L` (`half_window_secs`) are the configuration's; `L` must be
 more than twice `d`, a time within which two things hold. A header one node holds reaches every node: a
-header is relayed whatever becomes of its block (2.5 step 6). And a chain one node validated is validated by
+header is relayed whatever becomes of its block (2.5 step 6), but for one whose chain leaves the node's last
+final block, which is dropped (3.8). That departure costs the windows nothing: once a node's window at a
+block ended with the block final, every honest node has pinned there, since their pins are within `d` of
+each other, and a rival chain that comes later cannot change a pin. And a chain one node validated is validated by
 every node on which it has at least the work of the current chain: such a chain's transactions are fetched
 (2.5 step 7), the node that validated it serves them, and a node that lacks them asks the block's announcers
 again (4.5 step 5). The devnet sets `D` = 3,600 s and `L` = 60 s.
@@ -2237,7 +2259,7 @@ populated database is opened.
 |---|---|---|---|
 | `tx_bodies` | `tx_hash` → encoded body | One body shared by all copies on every fork. | Block storage (E3, 8.5) |
 | `txs` | `tx_hash ‖ signer_keys_hash` → encoded authorization or proven mark | The two 32-byte hashes form a 64-byte key (item 35). A mark is `0xff` followed by the hash of the block the proven range starts after. An authorization starts with the sender count, always below `0xff`. | Block storage (E3, 8.5), signature replacement (8.7) and verified signatures after a reorg (E1) |
-| `headers` | `block_hash` → `(header, height, total_work, status, arrival, validated time)` | Every header that passed the header checks, current chain and side chains. `status`: header only (its block's transactions are not held), stored (the block passed stateless validation), or invalid (it or an ancestor failed stateless or state validation). `arrival`: the block's time on this node's clock and how the header came. The time is when the header was stored, and never before its parent's time: a block is stored only once its parent is held, so a block that came before its parent has the time the gap was filled. A header of an interval from proofs is stored only when the interval is committed (8.5): its time is when its page of headers came, and never before its parent's. The source is live (announced by a peer unasked with its parent held, or mined here) or synced (in reply to a request: a header sync, the filling of a gap, an interval from proofs; genesis). Both are set once, when the header is stored, and the block's transactions arriving later change neither, whether they come by a block's own fetch or with an interval from proofs. The validated time is when the node held the block's transactions and the block passed stateless validation, on the same clock and never before the arrival; for a block of an interval from proofs it is when the interval is committed, and a header whose block never did has none. The finality windows read them (4.10). | A header stored before its block (4.5 step 6, 3.5 step 2); E3, E8 |
+| `headers` | `block_hash` → `(header, height, total_work, status, arrival, validated time)` | Every header that passed the header checks and whose chain passed through the last final block when it came (3.8), current chain and side chains. `status`: header only (its block's transactions are not held), stored (the block passed stateless validation), or invalid (it or an ancestor failed stateless or state validation). `arrival`: the block's time on this node's clock and how the header came. The time is when the header was stored, and never before its parent's time: a block is stored only once its parent is held, so a block that came before its parent has the time the gap was filled. A header of an interval from proofs is stored only when the interval is committed (8.5): its time is when its page of headers came, and never before its parent's. The source is live (announced by a peer unasked with its parent held, or mined here) or synced (in reply to a request: a header sync, the filling of a gap, an interval from proofs; genesis). Both are set once, when the header is stored, and the block's transactions arriving later change neither, whether they come by a block's own fetch or with an interval from proofs. The validated time is when the node held the block's transactions and the block passed stateless validation, on the same clock and never before the arrival; for a block of an interval from proofs it is when the interval is committed, and a header whose block never did has none. The finality windows read them (4.10). | A header stored before its block (4.5 step 6, 3.5 step 2); E3, E8 |
 | `aux_pows` | `block_hash` → `aux_pow` | The AuxPoW each block or header arrived with, in its one encoding (6.1), for relaying the block and serving its header. Genesis has none. | A header stored before its block (4.5 step 6, 3.5 step 2); E3 |
 | `block_txs` | `block_hash` → `List[tx_entry]` | Ordered hashes and public keys for the block's copies (item 35). The node can recompute and serve the commitment after replacing signatures. | E3 |
 | `tx_blocks` | `tx_hash ‖ block_hash ‖ position` → empty | Reverse index of `block_txs` with the zero-based `u32` position on each fork. | E3 |

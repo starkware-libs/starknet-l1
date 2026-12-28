@@ -61,6 +61,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let Some(parent) = self.block_view(header.parent_hash) else {
             return self.unknown_parent(peer, &header, &block.aux_pow, origin, now);
         };
+        // A header whose chain leaves the last final block is not taken (design §3.8): no
+        // other check is made of it, and nothing is held against the peer.
+        if held_header.is_none() && !self.chain.passes_header_floor(header.parent_hash) {
+            return BlockOutcome::BelowHeaderFloor;
+        }
         // A violation in the header or in its list disconnects the peer. The header comes first:
         // its upgrade says which rules the list follows.
         if held_header.is_none() {
@@ -131,7 +136,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         // list by the same rule (`queue_bodies_to`).
         let has_the_work = stored.status != BlockStatus::StateInvalid
             && stored.total_work >= self.chain.head().total_work
-            && self.chain.passes_floor(block_hash);
+            && self.chain.passes_decided_floor(block_hash);
         let parent_is_fetched =
             parent.status == BlockStatus::Stored || self.pending.contains(header.parent_hash);
         if held_header.is_none() && origin == BlockOrigin::Announce {
@@ -188,6 +193,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 self.unknown_parent(peer, &header, &aux_pow, BlockOrigin::Announce, now);
                 return;
             };
+            // As for an announced block: one whose chain leaves the last final block is
+            // dropped (design §3.8).
+            if !self.chain.passes_header_floor(header.parent_hash) {
+                return;
+            }
             let header_check =
                 self.check_header(&header, &aux_pow, &parent, &|hash| self.block_view(hash));
             match header_check {

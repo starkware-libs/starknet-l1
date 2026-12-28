@@ -558,6 +558,9 @@ enum BlockOutcome {
     TooNew,
     /// A synced block that the peer's pending cap has no room for.
     PendingCapReached,
+    /// Its chain leaves the last final block (design §3.8): dropped, and no fault of the
+    /// peer's.
+    BelowHeaderFloor,
     /// Pending or stored.
     Accepted,
 }
@@ -822,7 +825,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             if !chain.is_on_main_chain(decided) {
                 return Err(ChainRecoveryError::LeftDecidedBlock(decided));
             }
-            chain.set_floor(decided);
+            chain.set_decided_floor(decided);
+            // An ancestor of the decided block, so on the current chain as that one is.
+            chain.set_header_floor(finality.state().last_final);
         }
         // Time spent down halves nothing: the table keeps no time.
         let scores = PeerScores::new(storage.peer_scores(), now);

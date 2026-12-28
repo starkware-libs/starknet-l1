@@ -7740,6 +7740,201 @@ fn a_node_does_not_leave_a_pinned_block_for_a_chain_with_more_work_and_locks_the
     assert_eq!(node.head().hash, second.hash());
 }
 
+/// A node with finality windows, and its peers 1 and 2, whose first block is final: the
+/// node is on two blocks, announced by peer 1, and the window of the first ended clean at
+/// `NOW` + 130. Returns the node and the two blocks. `max_headers_per_reply` is 2.
+fn node_with_a_final_block() -> (TestNode, RelayedBlock, RelayedBlock) {
+    let mut config = funded(&[(1, FUNDS), (2, FUNDS)]);
+    config.finality = Some(FinalityParams::new(100, 10).unwrap());
+    config.max_headers_per_reply = 2;
+    let mut node = node_with(config);
+    let peer = pool_peer(&mut node, 1);
+    pool_peer(&mut node, 2);
+    let first = block_on(node.head().hash, &[], 1);
+    let second = block_on(first.hash(), &[], 2);
+    node.handle_message(peer, Message::BlockAnnounce(first.clone()), NOW + 10);
+    node.handle_message(peer, Message::BlockAnnounce(second.clone()), NOW + 25);
+    node.tick(NOW + 120);
+    node.tick(NOW + 130);
+    assert_eq!(node.finality_state().unwrap().last_final, first.hash());
+    assert_eq!(node.head().hash, second.hash());
+    node.drain_actions();
+    (node, first, second)
+}
+
+#[test]
+fn a_header_is_taken_only_if_its_chain_passes_through_the_last_final_block() {
+    let (mut node, first, _) = node_with_a_final_block();
+    let (peer, observer) = (PeerId(1), PeerId(2));
+    let genesis = node.chain().genesis_hash();
+
+    // A fork from the last final block: stored and relayed.
+    let at_floor = block_on(first.hash(), &[], 21);
+    node.handle_message(peer, header_announce(&at_floor), NOW + 131);
+    assert_eq!(
+        messages_to(&node.drain_actions(), observer),
+        vec![header_announce(&at_floor)]
+    );
+    assert_eq!(
+        node.storage().header(at_floor.hash()).unwrap().status,
+        BlockStatus::HeaderOnly
+    );
+
+    // A fork from the block below it, as a header and as a block: not stored, not relayed,
+    // and nothing is held against the peer.
+    let below = block_on(genesis, &[], 22);
+    for message in [
+        header_announce(&below),
+        Message::BlockAnnounce(below.clone()),
+    ] {
+        node.handle_message(peer, message, NOW + 131);
+        assert_eq!(node.drain_actions(), vec![]);
+        assert!(!node.chain().contains(below.hash()));
+        assert_eq!(node.storage().header(below.hash()), None);
+        assert_eq!(node.score(ip(1), NOW + 131), 0);
+    }
+
+    // A node started on what it stored refuses the same header.
+    let mut node: TestNode = Node::new(
+        node.config().clone(),
+        node.into_storage(),
+        rules(),
+        NOW + 131,
+    )
+    .unwrap();
+    let peer = pool_peer(&mut node, 1);
+    node.drain_actions();
+    node.handle_message(peer, header_announce(&below), NOW + 131);
+    assert_eq!(node.drain_actions(), vec![]);
+    assert!(!node.chain().contains(below.hash()));
+}
+
+#[test]
+fn a_listing_that_hangs_below_the_last_final_block_ends_the_sync_with_no_fault() {
+    let (mut node, _, _) = node_with_a_final_block();
+    let genesis = node.chain().genesis_hash();
+    // A peer that claims more work than the node holds is asked for its headers.
+    let asked = connect_with_work(&mut node, 3, true, Work::from(100));
+    let source = PeerId(3);
+    assert!(
+        messages_to(&asked, source)
+            .iter()
+            .any(|message| matches!(message, Message::GetHeaders(_)))
+    );
+    assert!(!node.is_synced());
+
+    // A full page from genesis: nothing of it is stored, no further page is asked for, and
+    // the peer is not held to the work it claimed.
+    let fork_first = block_on(genesis, &[], 31);
+    let fork_second = block_on(fork_first.hash(), &[], 32);
+    node.handle_message(
+        source,
+        Message::Headers(vec![
+            with_aux_pow(fork_first.header),
+            with_aux_pow(fork_second.header),
+        ]),
+        NOW + 131,
+    );
+    assert_eq!(node.drain_actions(), vec![]);
+    assert!(!node.chain().contains(fork_first.hash()));
+    assert_eq!(node.score(ip(3), NOW + 131), 0);
+    assert!(node.is_synced());
+}
+
+#[test]
+fn an_announced_block_whose_listing_the_last_final_block_cuts_costs_a_point() {
+    let (mut node, _, _) = node_with_a_final_block();
+    let peer = PeerId(1);
+    let genesis = node.chain().genesis_hash();
+    let fork_first = block_on(genesis, &[], 31);
+    let orphan = block_on(fork_first.hash(), &[], 32);
+    node.handle_message(peer, Message::BlockAnnounce(orphan.clone()), NOW + 131);
+    assert_eq!(
+        messages_to(&node.drain_actions(), peer),
+        vec![Message::GetHeaders(GetHeaders {
+            locator: node.chain().locator(),
+            stop_hash: Some(orphan.hash()),
+        })]
+    );
+    // The node cuts the listing at a header it does not check, so the listing did not reach
+    // the announced block: that costs the point it costs when the peer ends it (design §2.5
+    // step 2). Nothing of the listing is stored.
+    node.handle_message(
+        peer,
+        Message::Headers(vec![with_aux_pow(fork_first.header)]),
+        NOW + 131,
+    );
+    assert_eq!(node.drain_actions(), vec![]);
+    assert!(!node.chain().contains(fork_first.hash()));
+    assert_eq!(node.score(ip(1), NOW + 131), 1);
+}
+
+#[test]
+fn a_fork_above_the_last_final_block_is_taken_under_a_locked_block_and_after_later_decisions() {
+    let mut node = node_with_finality_windows();
+    let (peer, observer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let genesis = node.head().hash;
+    let first = block_on(genesis, &[], 1);
+    let second = block_on(first.hash(), &[], 2);
+    node.handle_message(peer, Message::BlockAnnounce(first.clone()), NOW + 10);
+    node.handle_message(peer, Message::BlockAnnounce(second.clone()), NOW + 25);
+    node.tick(NOW + 120);
+    // A fork from genesis with more work than the chain by the window's end: the first
+    // block is locked, and the last final block stays genesis.
+    announce_empty_fork_at(&mut node, peer, genesis, 11..=13, NOW + 121);
+    node.tick(NOW + 130);
+    let state = node.finality_state().unwrap();
+    assert_eq!(state.last_final, genesis);
+    assert_eq!(state.first_locked, Some(first.hash()));
+    node.drain_actions();
+
+    // Weaker forks, from under the locked block and from it: an operator may yet reject
+    // the locked block, so both are stored and relayed.
+    let under_locked = block_on(genesis, &[], 41);
+    let on_locked = block_on(first.hash(), &[], 42);
+    for block in [&under_locked, &on_locked] {
+        node.handle_message(peer, header_announce(block), NOW + 131);
+        assert_eq!(
+            messages_to(&node.drain_actions(), observer),
+            vec![header_announce(block)]
+        );
+        assert!(node.chain().contains(block.hash()));
+    }
+
+    // The next window decides the second block, locked as every block after a locked one:
+    // the last final block does not move, and a fork from genesis is taken still.
+    node.tick(NOW + 135);
+    node.tick(NOW + 145);
+    let state = node.finality_state().unwrap();
+    assert_eq!(state.decided, second.hash());
+    assert_eq!(state.last_final, genesis);
+    node.drain_actions();
+    let later = block_on(genesis, &[], 43);
+    node.handle_message(peer, header_announce(&later), NOW + 146);
+    assert_eq!(
+        messages_to(&node.drain_actions(), observer),
+        vec![header_announce(&later)]
+    );
+    assert!(node.chain().contains(later.hash()));
+}
+
+#[test]
+fn a_node_with_no_finality_windows_takes_a_fork_from_genesis_under_a_long_chain() {
+    let mut node = new_node();
+    let (peer, observer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let genesis = node.head().hash;
+    announce_empty_fork(&mut node, peer, genesis, 1..=3);
+    node.tick(NOW + 1_000);
+    node.drain_actions();
+    let side = block_on(genesis, &[], 11);
+    node.handle_message(peer, header_announce(&side), NOW + 1_000);
+    assert_eq!(
+        messages_to(&node.drain_actions(), observer),
+        vec![header_announce(&side)]
+    );
+    assert!(node.chain().contains(side.hash()));
+}
+
 /// [`announce_fork_at`] of a fork of empty blocks on `parent`, one per salt. Returns its tip.
 fn announce_empty_fork_at(
     node: &mut TestNode,

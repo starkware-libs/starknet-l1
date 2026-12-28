@@ -116,7 +116,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             if !was_halted && state.halted_start_secs.is_some() {
                 error!(target: "finality", decided = %state.decided, "{FINALITY_HALTED}");
             }
-            self.chain.set_floor(state.decided);
+            self.chain.set_decided_floor(state.decided);
+            // TODO(yoav): When this floor moves up, delete the headers off the
+            // current chain that no longer pass it, from the chain index and from storage.
+            // Until then they stay stored, and no header is taken on top of them.
+            self.chain.set_header_floor(state.last_final);
             self.storage.write(vec![WriteOp::PutFinalityState(state)]);
             self.drop_fetches_off_the_floor(now);
         }
@@ -130,7 +134,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     fn drop_fetches_off_the_floor(&mut self, now: u64) {
         for state in self.peers.values_mut() {
             let num_fetched = state.header_queue.len() + state.tx_hashes_in_flight.len();
-            let passes = |queued: &StoredHeader| self.chain.passes_floor(queued.header.hash());
+            let passes =
+                |queued: &StoredHeader| self.chain.passes_decided_floor(queued.header.hash());
             let first_queued = state.first_queued();
             state.header_queue.retain(passes);
             state.end_wait_if_first_queued_changed(first_queued);
@@ -156,7 +161,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .pending
             .iter()
             .map(|(block_hash, _)| *block_hash)
-            .filter(|block_hash| !self.chain.passes_floor(*block_hash))
+            .filter(|block_hash| !self.chain.passes_decided_floor(*block_hash))
             .collect();
         for block_hash in off_the_floor {
             self.drop_pending_subtree(block_hash, false, now);

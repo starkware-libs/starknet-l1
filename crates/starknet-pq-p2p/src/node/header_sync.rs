@@ -28,6 +28,8 @@ enum PageEnd {
     Fault(DisconnectReason),
     /// At a header whose target the difficulty rule cannot say from the headers held.
     UnknownAncestor,
+    /// At a header whose chain leaves the last final block: this node cut the listing.
+    BelowHeaderFloor,
 }
 
 impl<S: Storage, R: ConsensusRules> Node<S, R> {
@@ -223,6 +225,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 let stored = match self.chain.get(block_hash).copied() {
                     Some(stored) => stored,
                     None => {
+                        // A header in the page passes with its parent, so only the first
+                        // one the node does not hold can leave the last final block: the
+                        // walk is made once a page.
+                        if writes.is_empty() && !self.chain.passes_header_floor(header.parent_hash)
+                        {
+                            break 'page PageEnd::BelowHeaderFloor;
+                        }
                         let header_check = self.check_header(&header, &aux_pow, &parent, &|hash| {
                             self.block_view(hash)
                         });
@@ -279,6 +288,23 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             PageEnd::TooNew => true,
             PageEnd::Fault(reason) => {
                 self.disconnect(peer, reason, now);
+                return;
+            }
+            PageEnd::BelowHeaderFloor => {
+                // The listing hangs below the last final block (design §3.8). This node cut
+                // it: no further page is asked for, and the work the peer claimed is not
+                // checked. A listing of the peer's chain costs it nothing. One asked up to a
+                // block the peer announced costs the point of a listing that did not reach
+                // the block: the header that cut it was not checked, so without the point
+                // such announcements would be free.
+                if stop_hash.is_some_and(|announced| !self.chain.contains(announced)) {
+                    self.minor_fault(peer, now);
+                    if !self.peers.contains_key(&peer) {
+                        return;
+                    }
+                }
+                self.abandon_header_queue(peer);
+                self.schedule_sync(peer, now);
                 return;
             }
             PageEnd::UnknownAncestor => {
@@ -356,7 +382,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let has_the_work = self.chain.get(tip).is_some_and(|stored| {
             stored.status == BlockStatus::HeaderOnly
                 && stored.total_work >= self.chain.head().total_work
-        }) && self.chain.passes_floor(tip);
+        }) && self.chain.passes_decided_floor(tip);
         if !has_the_work {
             return;
         }
@@ -415,7 +441,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             let block_hash = header.hash();
             // Asked for before the last decided block moved off its chain (design §4.10):
             // the list is not read, and one the reply lacks is not asked for again.
-            if !self.chain.passes_floor(block_hash) {
+            if !self.chain.passes_decided_floor(block_hash) {
                 continue;
             }
             let Some(tx_list) = lists.remove(&block_hash) else {
@@ -442,7 +468,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             );
             match outcome {
                 BlockOutcome::Known | BlockOutcome::Accepted => {}
-                BlockOutcome::Rejected | BlockOutcome::TooNew => {
+                BlockOutcome::Rejected | BlockOutcome::TooNew | BlockOutcome::BelowHeaderFloor => {
                     // Its descendants cannot be accepted either.
                     self.abandon_header_queue(peer);
                     break;
@@ -453,7 +479,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                         // A block of this reply may have moved the decided block: what left
                         // it is not put back.
                         while let Some(queued) = expected.pop_back() {
-                            if self.chain.passes_floor(queued.header.hash()) {
+                            if self.chain.passes_decided_floor(queued.header.hash()) {
                                 state.header_queue.push_front(queued);
                             }
                         }
@@ -503,7 +529,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         for queued in unanswered_headers.into_iter().rev() {
             // One asked for before the last decided block moved off its chain is asked for no
             // more.
-            if self.chain.passes_floor(queued.header.hash()) {
+            if self.chain.passes_decided_floor(queued.header.hash()) {
                 state.header_queue.push_front(queued);
             }
         }
