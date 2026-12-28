@@ -707,7 +707,8 @@ Open:
   limit on what a node queues to a peer (1.4).
 - Post-quantum scope of the network (1.3), including session authentication: its design. Its post-quantum
   signature is SLH-DSA (hash-only, like the rest of Starknet L1).
-- Inbound cap.
+- Inbound cap: **decided: `max_inbound` connections in all and `max_inbound_per_ip` from one IP, and a full node
+  closes one inbound connection for a new one** (1.4).
 - **Wallet connections.** A wallet is a full peer today: the preamble (1.4), then a `Handshake` with head and
   work. TLS and session authentication are planned, not built. Each wallet takes an inbound slot, so many
   wallets (or one party posing as many) can fill the slots that producers need: a DoS risk, and an eclipse
@@ -799,8 +800,9 @@ answers a peer's `Ping(nonce)` with `Pong(nonce)`. A `Pong` with the number of t
 with another number answers nothing. No second `Ping` is sent while one is in flight, and a peer that leaves one
 unanswered for `ping_timeout` (20 minutes) is dropped. The node itself takes no `Ping` or `Pong` from a peer whose
 handshake is done; from another, a `Ping` or `Pong` reaches the node as a message that came before the peer's
-`Handshake`, and the node disconnects the peer. The time a peer takes to answer is not
-measured yet.
+`Handshake`, and the node disconnects the peer. Of the times a peer took to answer its `Ping`s
+the service keeps the shortest, which is one of the things that keep an inbound connection from being closed for a
+new one (below).
 
 **Addresses.** The transport also asks for addresses and answers (1.5).
 
@@ -810,6 +812,27 @@ limit per IP for a loopback address, so a development network on one machine is 
 holds its place from then until it closes, whether or not it completes its preamble, so the tasks that wait on strangers
 are at most the cap. A connection that fails its preamble frees the place at once; it is not scored, since there is no
 peer yet (4.8).
+
+**A full node takes a new connection by closing another.** When `max_inbound` alone refuses a connection, the node
+closes one inbound connection for it, chosen as Bitcoin Core's `SelectNodeToEvict` does, so that whoever fills the
+slots first cannot shut the node off from honest peers. The inbound connections, those whose preamble is awaited
+included, are the candidates. The node protects, in this order: the 4 whose network groups a secret hash places highest
+(the address book's key, 1.1), so no peer knows which groups are safe; the 8 that answered a `Ping` fastest; the 4 that
+last sent a transaction the node took into its pool; up to 8 peers that asked for no transactions, by the last block
+they sent that the node connected; the 4 that last sent such a block; and half of what is left, the longest
+connected. Each step but the one for peers that asked for no transactions protects its full number, as Bitcoin
+Core's does: where fewer peers answered a `Ping`, or sent a transaction or a block, the places left go to peers that
+did not: for transactions first to peers that asked for them, and among those the longest connected, and for
+blocks to the longest connected. A connection is as old as when the node accepted it. Of the rest it closes the youngest connection of
+the network group that has the most, and of groups with
+as many the one with the youngest connection. If nothing is left, the new connection is refused. With 20 inbound
+connections or fewer every one is protected, so a cap below 21 never closes one. A connection closed this way is
+not scored, and its end dials no address again but one the node was given; the address book may still choose its
+address later, as any other. Unlike Bitcoin Core, no part of the longest connected is kept for peers of a kind of
+network (Tor, I2P, localhost): the network runs over IP alone, and a connection from the node's own machine is
+given no place of its own. The node reads its own counts of
+transactions pooled and blocks connected before and after each message a peer sends, and a rise is recorded as
+something new that peer brought.
 
 The manager refuses an inbound connection if the same remote IP and port already have a live
 connection or a dial in progress. An accepted inbound connection removes a queued dial only

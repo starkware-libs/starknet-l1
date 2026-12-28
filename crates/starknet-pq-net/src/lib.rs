@@ -4,6 +4,8 @@
 //!   its address book and its anchors in over a restart, written through [`private_file`].
 //! - `address_exchange`, private to the crate: what a node asks one peer about addresses,
 //!   takes from it and forwards to it, and when it announces its own address to it.
+//! - `inbound_eviction`, private to the crate: which inbound connection a node closes to
+//!   take a new one when its inbound slots are full.
 //! - [`framing`]: length-prefixed frames and the preamble that opens every connection.
 //! - [`transport`]: the one TCP connection per peer (design §1.4), dialing, and reading the
 //!   preamble of an accepted connection.
@@ -30,6 +32,7 @@ mod address_book_file;
 mod address_exchange;
 mod anchors_file;
 pub mod framing;
+mod inbound_eviction;
 pub mod message_stats;
 pub mod peer_manager;
 pub mod private_file;

@@ -53,6 +53,7 @@ use crate::address_exchange::{
 };
 use crate::anchors_file::{self, MAX_ANCHORS};
 use crate::framing::{FrameError, encode_frame, read_message};
+use crate::inbound_eviction::{EvictionCandidate, select_to_evict};
 use crate::message_stats::{MessageKindStats, MessageStats, NUM_MESSAGE_KINDS};
 use crate::peer_manager::{OutboundSlot, PeerManager, PeerManagerConfig};
 use crate::proof_check_stats::{ProofCheckCounts, ProofCheckStats};
@@ -902,9 +903,19 @@ enum LinkEvent {
     },
 }
 
+/// An inbound connection whose preamble is awaited.
+struct AwaitedInbound {
+    accepted_at: Instant,
+    /// The task that reads the preamble.
+    task: JoinHandle<()>,
+}
+
 struct ConnectedPeer {
     addr: SocketAddr,
     direction: Direction,
+    /// When the connection was made: for one the node accepted, when it accepted it, so that
+    /// the preamble makes no connection younger.
+    connected_at: Instant,
     /// Whether the connection is the node's feeler, which it closes once the peer's handshake
     /// is taken (design §1.1).
     is_feeler: bool,
@@ -916,8 +927,15 @@ struct ConnectedPeer {
     tasks: Vec<JoinHandle<()>>,
     /// The number of the `Ping` the peer has yet to answer, which was sent at `last_ping`.
     ping_in_flight: Option<PingNonce>,
-    /// When the last `Ping` was sent to the peer, or when it connected if none was.
+    /// When the last `Ping` was sent to the peer, or when the peer was registered if none
+    /// was: for a connection the node accepted, after its preamble.
     last_ping: Instant,
+    /// The shortest time the peer took to answer a `Ping`, or `None` if it answered none.
+    min_ping: Option<Duration>,
+    /// When the peer last sent a transaction that the node took into its pool, if it did.
+    last_novel_tx: Option<Instant>,
+    /// When the peer last sent a block that the node connected, if it did.
+    last_novel_block: Option<Instant>,
     address_exchange: AddressExchange,
     /// The node's address as the peer sees it, from the peer's handshake once the node has
     /// taken it.
@@ -936,6 +954,24 @@ impl ConnectedPeer {
             self.send_queue.try_send(outgoing),
             Err(mpsc::error::TrySendError::Full(_))
         )
+    }
+
+    /// Records that the peer answered a `Ping` after `ping`.
+    fn record_ping(&mut self, ping: Duration) {
+        self.min_ping = Some(self.min_ping.map_or(ping, |min_ping| min_ping.min(ping)));
+    }
+
+    /// Records what a message of the peer, handled at `handled_at`, brought that the node
+    /// did not have: a transaction it took into its pool, a block it connected. The node
+    /// counted `before` when the message came and `after` once it was handled. These
+    /// protect the peer's connection when the inbound slots are full (design §1.4).
+    fn record_novelty(&mut self, before: NodeMetrics, after: NodeMetrics, handled_at: Instant) {
+        if after.txs_pooled > before.txs_pooled {
+            self.last_novel_tx = Some(handled_at);
+        }
+        if after.blocks_connected > before.blocks_connected {
+            self.last_novel_block = Some(handled_at);
+        }
     }
 
     fn close(self) {
@@ -1044,6 +1080,7 @@ where
         next_book_save_at,
         book_save: None,
         anchors,
+        awaited_inbound: HashMap::new(),
     };
     let handle = NodeHandle {
         admission_rules,
@@ -1098,6 +1135,9 @@ struct Service<S, R> {
     /// The anchors the node has yet to dial: the peers it was connected to for blocks alone
     /// when it last stopped (design §1.5).
     anchors: Vec<PeerAddress>,
+    /// The inbound connections whose preamble is awaited, which hold an inbound slot and
+    /// may be closed for a new connection like those of peers.
+    awaited_inbound: HashMap<SocketAddr, AwaitedInbound>,
 }
 
 impl<S, R> Service<S, R>
@@ -1257,7 +1297,12 @@ where
             _ => None,
         };
         if !self.handle_keepalive(peer, &message) && !self.handle_address_message(peer, &message) {
+            let metrics_before = self.node.metrics();
             self.node.handle_message(peer, message, now_secs());
+            let metrics_after = self.node.metrics();
+            if let Some(connected) = self.peers.get_mut(&peer) {
+                connected.record_novelty(metrics_before, metrics_after, started);
+            }
         }
         // The address of a handshake the node took: a second handshake disconnects the peer.
         if let Some(address) = observed_own_address
@@ -1741,19 +1786,27 @@ where
     }
 
     /// A connection was accepted. Whether it may stay (its IP is not banned, and the caps on
-    /// connections leave room) is decided here, before a byte is read from it; only then does a
-    /// task wait for its preamble. The connection holds its place from here on, so the number
-    /// of tasks waiting on strangers is bounded by the caps.
+    /// connections leave room, if need be by closing another inbound connection) is decided
+    /// here, before a byte is read from it; only then does a task wait for its preamble. The
+    /// connection holds its place from here on, so the number of tasks waiting on strangers
+    /// is bounded by the caps.
     fn on_inbound(&mut self, stream: TcpStream, addr: SocketAddr) {
         let now = now_secs();
-        if self.node.is_banned(addr.ip(), now) || !self.manager.accept_inbound(addr) {
+        if self.node.is_banned(addr.ip(), now) {
+            debug!(target: "net::service", %addr, "inbound refused");
+            return;
+        }
+        if self.manager.is_refused_by_inbound_cap_alone(addr) {
+            self.evict_inbound();
+        }
+        if !self.manager.accept_inbound(addr) {
             debug!(target: "net::service", %addr, "inbound refused");
             return;
         }
         let chain_id = self.config.chain_id;
         let preamble_timeout = self.config.preamble_timeout;
         let links_tx = self.links_tx.clone();
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let event = match accept_peer(stream, addr, chain_id, preamble_timeout).await {
                 Ok(link) => LinkEvent::Ready(link),
                 Err(error) => {
@@ -1763,16 +1816,85 @@ where
             };
             let _ = links_tx.send(event).await;
         });
+        self.awaited_inbound.insert(
+            addr,
+            AwaitedInbound {
+                accepted_at: Instant::now(),
+                task,
+            },
+        );
+    }
+
+    /// Closes one inbound connection to make room for a new one, if one may be closed
+    /// (design §1.4): of a peer, or one whose preamble is awaited.
+    fn evict_inbound(&mut self) {
+        let mut candidates: Vec<EvictionCandidate> = self
+            .peers
+            .iter()
+            .filter(|(_, connected)| connected.direction == Direction::Inbound)
+            .map(|(peer, connected)| EvictionCandidate {
+                addr: connected.addr,
+                group_place: self
+                    .address_book
+                    .group_place(PeerAddress::new(connected.addr)),
+                connected_at: connected.connected_at,
+                min_ping: connected.min_ping,
+                last_novel_tx: connected.last_novel_tx,
+                last_novel_block: connected.last_novel_block,
+                relay_txs: self.node.peer(*peer).and_then(|peer| peer.relay_txs),
+            })
+            .chain(
+                self.awaited_inbound
+                    .iter()
+                    .map(|(addr, awaited)| EvictionCandidate {
+                        addr: *addr,
+                        group_place: self.address_book.group_place(PeerAddress::new(*addr)),
+                        connected_at: awaited.accepted_at,
+                        min_ping: None,
+                        last_novel_tx: None,
+                        last_novel_block: None,
+                        relay_txs: None,
+                    }),
+            )
+            .collect();
+        // In the order of the addresses, not the maps', so that the same connections give
+        // the same choice.
+        candidates.sort_unstable_by_key(|candidate| candidate.addr);
+        let Some(addr) = select_to_evict(candidates) else {
+            return;
+        };
+        info!(target: "net::service", %addr, "closing an inbound connection for a new one");
+        if let Some(awaited) = self.awaited_inbound.remove(&addr) {
+            awaited.task.abort();
+            self.manager.disconnected(addr, now_secs());
+        } else if let Some(peer) = self
+            .peers
+            .iter()
+            .find(|(_, connected)| connected.addr == addr)
+            .map(|(peer, _)| *peer)
+        {
+            self.peer_gone(peer);
+        }
     }
 
     fn handle_link_event(&mut self, event: LinkEvent) {
         let now = now_secs();
         match event {
             LinkEvent::Ready(link) => {
-                if link.direction == Direction::Outbound {
-                    self.manager.dial_succeeded(link.addr);
-                }
-                self.register(link);
+                let connected_at = match link.direction {
+                    Direction::Outbound => {
+                        self.manager.dial_succeeded(link.addr);
+                        Instant::now()
+                    }
+                    Direction::Inbound => match self.awaited_inbound.remove(&link.addr) {
+                        // A connection is as old as when the node accepted it.
+                        Some(awaited) => awaited.accepted_at,
+                        // The connection was closed for another while its task was ending,
+                        // and its slot is given away: dropping the link closes it.
+                        None => return,
+                    },
+                };
+                self.register(link, connected_at);
             }
             LinkEvent::DialFailed { addr, failures } => {
                 // Once at the first failure, then once a minute at the static interval.
@@ -1785,12 +1907,19 @@ where
                     .mark_attempt(PeerAddress::new(addr), AttemptOutcome::Failed, now);
                 self.manager.dial_failed(addr, now, failures)
             }
-            LinkEvent::InboundFailed { addr } => self.manager.disconnected(addr, now),
+            // Unless the connection was closed for another, which gave its slot away.
+            LinkEvent::InboundFailed { addr } => {
+                if self.awaited_inbound.remove(&addr).is_some() {
+                    self.manager.disconnected(addr, now);
+                }
+            }
         }
     }
 
     /// Spawns the tasks of a connected peer (a reader, a gate and a writer) and tells the node.
-    fn register(&mut self, link: PeerLink) {
+    /// `connected_at` is when the connection was made: for one the node accepted, when it
+    /// accepted it, before the preamble.
+    fn register(&mut self, link: PeerLink, connected_at: Instant) {
         // The handshake's number must be one no peer can guess, so without the system's
         // random numbers there is no connection.
         let connection_nonce = match getrandom::u64() {
@@ -1806,11 +1935,11 @@ where
         let is_feeler = link.direction == Direction::Outbound && self.manager.is_feeler(link.addr);
         let is_blocks_only =
             link.direction == Direction::Outbound && self.manager.is_blocks_only(link.addr);
-        let connected_at = Instant::now();
+        let registered_at = Instant::now();
         let address_exchange = if is_blocks_only {
-            AddressExchange::without_addresses(connected_at)
+            AddressExchange::without_addresses(registered_at)
         } else {
-            AddressExchange::new(link.direction, connected_at)
+            AddressExchange::new(link.direction, registered_at)
         };
         let (reader, writer) = link.stream.into_split();
         let (send_queue_tx, send_queue_rx) = mpsc::channel(SEND_QUEUE);
@@ -1848,13 +1977,17 @@ where
             ConnectedPeer {
                 addr: link.addr,
                 direction: link.direction,
+                connected_at,
                 is_feeler,
                 is_marked_good: false,
                 send_queue: send_queue_tx,
                 send_load,
                 tasks,
                 ping_in_flight: None,
-                last_ping: Instant::now(),
+                last_ping: registered_at,
+                min_ping: None,
+                last_novel_tx: None,
+                last_novel_block: None,
                 address_exchange,
                 observed_own_address: None,
             },
@@ -1900,6 +2033,7 @@ where
                     && connected.ping_in_flight == Some(*nonce)
                 {
                     connected.ping_in_flight = None;
+                    connected.record_ping(connected.last_ping.elapsed());
                 }
                 true
             }

@@ -621,11 +621,12 @@ async fn a_failed_write_is_reported_after_the_control_messages_already_read() {
     assert!(matches!(side.next_inbound().await, Inbound::Gone(PEER)));
 }
 
-#[tokio::test]
-async fn a_peer_is_stalled_when_its_send_queue_is_full_not_when_its_writer_has_ended() {
-    let connected = |send_queue| ConnectedPeer {
-        addr: SocketAddr::from(([127, 0, 0, 1], 1)),
+/// An inbound peer at `addr` whose messages go to `send_queue`, with nothing recorded.
+fn connected_peer(addr: SocketAddr, send_queue: mpsc::Sender<Outgoing>) -> ConnectedPeer {
+    ConnectedPeer {
+        addr,
         direction: Direction::Inbound,
+        connected_at: Instant::now(),
         is_feeler: false,
         is_marked_good: false,
         send_queue,
@@ -633,9 +634,79 @@ async fn a_peer_is_stalled_when_its_send_queue_is_full_not_when_its_writer_has_e
         tasks: Vec::new(),
         ping_in_flight: None,
         last_ping: Instant::now(),
+        min_ping: None,
+        last_novel_tx: None,
+        last_novel_block: None,
         address_exchange: AddressExchange::new(Direction::Inbound, Instant::now()),
         observed_own_address: None,
+    }
+}
+
+#[test]
+fn shortest_time_a_ping_took_is_recorded() {
+    let (send_queue, _queued) = mpsc::channel(1);
+    let mut connected = connected_peer(SocketAddr::from(([127, 0, 0, 1], 1)), send_queue);
+
+    connected.record_ping(Duration::from_millis(30));
+    assert_eq!(connected.min_ping, Some(Duration::from_millis(30)));
+    connected.record_ping(Duration::from_millis(40));
+    assert_eq!(connected.min_ping, Some(Duration::from_millis(30)));
+    connected.record_ping(Duration::from_millis(20));
+    assert_eq!(connected.min_ping, Some(Duration::from_millis(20)));
+}
+
+/// The time of a message is recorded for what the node's counts say it brought: a
+/// transaction taken into the pool, a block connected, both or neither.
+#[test]
+fn time_of_a_message_that_brought_a_transaction_or_a_block_is_recorded() {
+    let (send_queue, _queued) = mpsc::channel(1);
+    let mut connected = connected_peer(SocketAddr::from(([127, 0, 0, 1], 1)), send_queue);
+    let before = NodeMetrics::default();
+    let first = Instant::now();
+    let second = first + Duration::from_secs(1);
+    let third = first + Duration::from_secs(2);
+
+    connected.record_novelty(before, before, first);
+    assert_eq!(
+        (connected.last_novel_tx, connected.last_novel_block),
+        (None, None)
+    );
+
+    let with_tx = NodeMetrics {
+        txs_pooled: 1,
+        ..before
     };
+    connected.record_novelty(before, with_tx, first);
+    assert_eq!(
+        (connected.last_novel_tx, connected.last_novel_block),
+        (Some(first), None)
+    );
+
+    let with_block = NodeMetrics {
+        blocks_connected: 1,
+        ..with_tx
+    };
+    connected.record_novelty(with_tx, with_block, second);
+    assert_eq!(
+        (connected.last_novel_tx, connected.last_novel_block),
+        (Some(first), Some(second))
+    );
+
+    let with_both = NodeMetrics {
+        txs_pooled: 3,
+        blocks_connected: 2,
+        ..with_block
+    };
+    connected.record_novelty(with_block, with_both, third);
+    assert_eq!(
+        (connected.last_novel_tx, connected.last_novel_block),
+        (Some(third), Some(third))
+    );
+}
+
+#[tokio::test]
+async fn a_peer_is_stalled_when_its_send_queue_is_full_not_when_its_writer_has_ended() {
+    let connected = |send_queue| connected_peer(SocketAddr::from(([127, 0, 0, 1], 1)), send_queue);
     // A queue of one message, which nobody writes: the second does not fit.
     let (send_queue, _queued) = mpsc::channel(1);
     let full = connected(send_queue);
@@ -1052,19 +1123,7 @@ async fn a_ban_made_while_dispatching_is_known_before_the_next_dials() {
     // A queue of one message, full already, so the node's handshake stalls it.
     let addr = SocketAddr::from(([127, 0, 0, 1], 1));
     let (send_queue, _queued) = mpsc::channel(1);
-    let connected = ConnectedPeer {
-        addr,
-        direction: Direction::Inbound,
-        is_feeler: false,
-        is_marked_good: false,
-        send_queue,
-        send_load: Arc::new(SendLoad::default()),
-        tasks: Vec::new(),
-        ping_in_flight: None,
-        last_ping: Instant::now(),
-        address_exchange: AddressExchange::new(Direction::Inbound, Instant::now()),
-        observed_own_address: None,
-    };
+    let connected = connected_peer(addr, send_queue);
     assert!(connected.queue(&request()));
     service.peers.insert(PEER, connected);
     service.node.peer_connected(
@@ -1121,4 +1180,38 @@ fn the_backlog_admits_one_message_of_any_size_and_then_stops_at_its_limits() {
     assert!(!backlog.try_add(1));
     backlog.remove(1);
     assert!(backlog.try_add(1));
+}
+
+/// An inbound connection is as old as when the node accepted it, not as when its preamble
+/// came: the wait for the preamble makes no connection younger to the choice of the one to
+/// close for a new one.
+#[tokio::test]
+async fn inbound_peer_is_as_old_as_when_its_connection_was_accepted() {
+    let (mut service, _handle) = service_on(MemoryStorage::new()).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let _dialing_end = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (stream, addr) = listener.accept().await.unwrap();
+    assert!(service.manager.accept_inbound(addr));
+    let accepted_at = Instant::now() - Duration::from_secs(60);
+    service.awaited_inbound.insert(
+        addr,
+        AwaitedInbound {
+            accepted_at,
+            task: tokio::spawn(async {}),
+        },
+    );
+
+    service.handle_link_event(LinkEvent::Ready(PeerLink {
+        stream,
+        addr,
+        direction: Direction::Inbound,
+    }));
+    let connected_ats: Vec<Instant> = service
+        .peers
+        .values()
+        .map(|connected| connected.connected_at)
+        .collect();
+    assert_eq!(connected_ats, [accepted_at]);
 }

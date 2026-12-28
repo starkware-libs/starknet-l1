@@ -278,6 +278,31 @@ fn by_default_ten_connections_of_one_ip_are_accepted_and_the_eleventh_is_refused
     assert_eq!(manager.num_inbound(), 10);
 }
 
+/// Closing an inbound connection makes room for a new one only where the cap on all of
+/// them is what refuses it: not for an address in use, nor past the cap of its IP.
+#[test]
+fn only_the_cap_on_all_inbound_connections_refuses_what_closing_one_makes_room_for() {
+    let mut manager = PeerManager::new(PeerManagerConfig {
+        max_inbound: 3,
+        max_inbound_per_ip: 2,
+        ..PeerManagerConfig::default()
+    });
+    assert!(manager.accept_inbound(addr(1, 1)));
+    assert!(manager.accept_inbound(addr(1, 2)));
+    // Below the cap nothing is refused, so there is nothing to close a connection for.
+    assert!(!manager.is_refused_by_inbound_cap_alone(addr(2, 1)));
+    assert!(manager.accept_inbound(addr(2, 1)));
+
+    assert!(manager.is_refused_by_inbound_cap_alone(addr(3, 1)));
+    assert!(!manager.is_refused_by_inbound_cap_alone(addr(2, 1)));
+    assert!(!manager.is_refused_by_inbound_cap_alone(addr(1, 3)));
+    assert!(!manager.accept_inbound(addr(3, 1)));
+
+    manager.disconnected(addr(1, 1), 0);
+    assert!(!manager.is_refused_by_inbound_cap_alone(addr(3, 1)));
+    assert!(manager.accept_inbound(addr(3, 1)));
+}
+
 #[test]
 fn an_inbound_connection_over_the_cap_is_refused() {
     let mut manager = manager(8, 1);

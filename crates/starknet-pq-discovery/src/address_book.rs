@@ -123,6 +123,7 @@ const TRIED_BUCKET_TAG: DomainTag = DomainTag::new("SNPQ/ADDRESS-BOOK/TRIED-BUCK
 const NEW_SLOT_TAG: DomainTag = DomainTag::new("SNPQ/ADDRESS-BOOK/NEW-SLOT");
 const TRIED_SLOT_TAG: DomainTag = DomainTag::new("SNPQ/ADDRESS-BOOK/TRIED-SLOT");
 const FORWARD_DAY_TAG: DomainTag = DomainTag::new("SNPQ/ADDRESS-BOOK/FORWARD-DAY");
+const GROUP_PLACE_TAG: DomainTag = DomainTag::new("SNPQ/ADDRESS-BOOK/GROUP-PLACE");
 const FORWARD_RANK_TAG: DomainTag = DomainTag::new("SNPQ/ADDRESS-BOOK/FORWARD-RANK");
 
 /// What a peer says of an address.
@@ -578,6 +579,15 @@ impl AddressBook {
         self.keyed_hash(FORWARD_DAY_TAG, |preimage| {
             address.encode_to(preimage);
         }) % DAY_SECS
+    }
+
+    /// The place of the network group of `address` in an order of the groups that the book's
+    /// key decides, so that no peer can compute it: equal for two addresses of one group. A
+    /// node protects from eviction the 4 inbound connections whose groups place highest
+    /// (Core's `nKeyedNetGroup`).
+    pub fn group_place(&self, address: PeerAddress) -> u64 {
+        let group = self.policy.group(address);
+        self.keyed_hash(GROUP_PLACE_TAG, |preimage| group.encode_to(preimage))
     }
 
     /// The occupant of a tried slot that an address of the new table waits for, for the node

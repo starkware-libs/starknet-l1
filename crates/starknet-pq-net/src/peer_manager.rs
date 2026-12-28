@@ -365,18 +365,35 @@ impl PeerManager {
     /// dial already uses the same IP and port.
     /// The connection counts until [`Self::disconnected`], even during the preamble.
     pub fn accept_inbound(&mut self, addr: SocketAddr) -> bool {
-        if self.is_in_use(addr) || self.inbound.len() >= self.config.max_inbound {
+        if self.is_in_use(addr)
+            || self.inbound.len() >= self.config.max_inbound
+            || !self.is_under_inbound_cap_of_ip(addr)
+        {
             return false;
-        }
-        if !addr.ip().is_loopback() {
-            let from_ip = self.inbound.iter().filter(|other| other.ip() == addr.ip());
-            if from_ip.count() >= self.config.max_inbound_per_ip {
-                return false;
-            }
         }
         self.candidates.remove(&addr);
         self.inbound.insert(addr);
         true
+    }
+
+    /// Whether [`Self::accept_inbound`] refuses `addr` for the cap on inbound connections
+    /// alone, so that closing one of them makes room for it.
+    pub fn is_refused_by_inbound_cap_alone(&self, addr: SocketAddr) -> bool {
+        !self.is_in_use(addr)
+            && self.inbound.len() >= self.config.max_inbound
+            && self.is_under_inbound_cap_of_ip(addr)
+    }
+
+    /// Whether one more inbound connection from the IP of `addr` is within the cap for one
+    /// IP, which a loopback address is exempt from.
+    fn is_under_inbound_cap_of_ip(&self, addr: SocketAddr) -> bool {
+        addr.ip().is_loopback()
+            || self
+                .inbound
+                .iter()
+                .filter(|other| other.ip() == addr.ip())
+                .count()
+                < self.config.max_inbound_per_ip
     }
 
     /// Retry configured addresses in either direction and discovered outbound peers only,

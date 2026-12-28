@@ -2,11 +2,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use proptest::prelude::*;
-use starknet_pq_primitives::DecodeError;
+use starknet_pq_primitives::{DecodeError, Encode, LedgerHash, LedgerHasher};
 
 use crate::address_book::{
-    AddressBook, AddressReport, AttemptOutcome, BUCKET_SLOTS, DAY_SECS, Entry, GoodOutcome,
-    HORIZON_SECS, HOUR_SECS, MAX_NEW_BUCKETS_PER_ADDRESS, MAX_STORED_ATTEMPTS,
+    AddressBook, AddressReport, AttemptOutcome, BUCKET_SLOTS, DAY_SECS, Entry, GROUP_PLACE_TAG,
+    GoodOutcome, HORIZON_SECS, HOUR_SECS, MAX_NEW_BUCKETS_PER_ADDRESS, MAX_STORED_ATTEMPTS,
     MAX_TRIED_COLLISIONS, MIN_FAIL_SECS, NEW_BUCKETS_PER_SOURCE_GROUP, NEW_SLOT_TAG,
     NUM_NEW_BUCKETS, NUM_TRIED_BUCKETS, Placement, REPLACEMENT_SECS, SelectFrom, TEST_WINDOW_SECS,
     TRIED_BUCKETS_PER_GROUP,
@@ -2351,4 +2351,23 @@ fn address_was_tried_recently_for_ten_minutes_after_an_attempt_or_an_answer() {
         assert!(!book.was_tried_recently(address, NOW + 10 * 60));
     }
     assert!(!book.was_tried_recently(unknown, NOW));
+}
+
+/// The place of a group is the hash of the key and the group alone, so the same for every
+/// address of the group.
+#[test]
+fn group_place_is_the_keyed_hash_of_the_group_of_an_address() {
+    let book = AddressBook::new(BookKey::new([7; 32]), AddressPolicy::Internet);
+    let place_of = |group: u8| {
+        let mut preimage = vec![7; 32];
+        AddressPolicy::Internet
+            .group(in_group(group, 0, 1))
+            .encode_to(&mut preimage);
+        let digest = LedgerHasher::hash(GROUP_PLACE_TAG, &preimage);
+        u64::from_le_bytes(digest.0[..8].try_into().unwrap())
+    };
+
+    assert_eq!(book.group_place(in_group(1, 0, 1)), place_of(1));
+    assert_eq!(book.group_place(in_group(1, 200, 9)), place_of(1));
+    assert_eq!(book.group_place(in_group(2, 0, 1)), place_of(2));
 }
