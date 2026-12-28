@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tracing::subscriber::with_default;
 use tracing::{Event, Level, Subscriber, span};
 
+use super::header_sync::TX_LIST_RETRY_WAIT_SECS;
 use super::*;
 use crate::block::test_support::{
     aux_pow, aux_pow_with_extra_nonce, header, relayed, with_aux_pow,
@@ -6958,8 +6959,8 @@ fn a_fork_whose_relay_is_still_fetching_its_lists_is_asked_again_and_followed() 
     assert_eq!(node.drain_actions(), vec![]);
 
     // Asked again after the wait, it holds the first list alone.
-    let timeout = node.config().request_timeout_secs;
-    node.tick(NOW + timeout);
+    let retry_wait_secs = TX_LIST_RETRY_WAIT_SECS;
+    node.tick(NOW + retry_wait_secs);
     assert_eq!(
         messages_to(&node.drain_actions(), relay),
         vec![Message::GetBlockTxHashes(vec![
@@ -6976,7 +6977,7 @@ fn a_fork_whose_relay_is_still_fetching_its_lists_is_asked_again_and_followed() 
             }],
             not_found: vec![side_b.hash()],
         }),
-        NOW + timeout,
+        NOW + retry_wait_secs,
     );
     assert_eq!(node.drain_actions(), vec![]);
     assert_eq!(
@@ -6985,7 +6986,7 @@ fn a_fork_whose_relay_is_still_fetching_its_lists_is_asked_again_and_followed() 
     );
 
     // Then the second, and the node holds the fork.
-    node.tick(NOW + 2 * timeout);
+    node.tick(NOW + 2 * retry_wait_secs);
     assert_eq!(
         messages_to(&node.drain_actions(), relay),
         vec![Message::GetBlockTxHashes(vec![side_b.hash()])]
@@ -6993,7 +6994,7 @@ fn a_fork_whose_relay_is_still_fetching_its_lists_is_asked_again_and_followed() 
     node.handle_message(
         relay,
         tx_hashes_reply(std::slice::from_ref(&side_b)),
-        NOW + 2 * timeout,
+        NOW + 2 * retry_wait_secs,
     );
     node.drain_actions();
     assert_eq!(
@@ -7030,7 +7031,7 @@ fn a_fork_that_fell_behind_the_chain_is_not_asked_for_again() {
         }),
         NOW,
     );
-    node.tick(NOW + node.config().request_timeout_secs);
+    node.tick(NOW + TX_LIST_RETRY_WAIT_SECS);
     assert_eq!(messages_to(&node.drain_actions(), relay), vec![]);
     assert!(node.is_synced());
 }
@@ -7204,7 +7205,7 @@ fn a_list_asked_for_again_is_not_of_a_chain_the_head_passed_while_it_was_asked_f
         not_found: fork.clone(),
     };
     node.handle_message(forker, Message::BlockTxHashes(lacks_the_fork), NOW);
-    let asked_again_at = NOW + node.config().request_timeout_secs;
+    let asked_again_at = NOW + TX_LIST_RETRY_WAIT_SECS;
     node.tick(asked_again_at);
     let all_queued = vec![fork[0], fork[1], third.hash(), fourth.hash()];
     assert_eq!(
@@ -8124,6 +8125,34 @@ fn a_pin_that_drops_a_fork_from_a_queue_drops_the_retry_that_waited_for_its_list
 }
 
 #[test]
+fn a_pin_drops_a_paused_listing_of_a_chain_that_leaves_it_with_nothing_queued() {
+    let mut node = node_with_finality_windows();
+    let (peer, forker) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let genesis = node.head().hash;
+    let first = block_on(genesis, &[], 1);
+    let second = block_on(first.hash(), &[], 2);
+    node.handle_message(peer, Message::BlockAnnounce(first.clone()), NOW + 10);
+    node.handle_message(peer, Message::BlockAnnounce(second.clone()), NOW + 25);
+    // A fork from genesis whose header the node holds, with nothing of it queued with the
+    // peer whose listing of that fork is paused.
+    let fork_first = block_on(genesis, &[], 11);
+    node.handle_message(peer, header_announce(&fork_first), NOW + 119);
+    let last_listed = *node.chain().get(fork_first.hash()).unwrap();
+    let state = node.peers.get_mut(&forker).unwrap();
+    state.headers_paused = true;
+    state.last_header = Some(last_listed);
+    node.drain_actions();
+
+    // The pin leaves the fork behind: the listing is not asked for further.
+    node.tick(NOW + 120);
+    assert_eq!(node.finality_state().unwrap().decided, first.hash());
+    assert_eq!(messages_to(&node.drain_actions(), forker), vec![]);
+    let state = node.peer(forker).unwrap();
+    assert!(!state.headers_paused);
+    assert_eq!(state.last_header, None);
+}
+
+#[test]
 fn a_pin_that_empties_a_queue_leaves_a_paused_listing_of_the_node_s_chain_to_go_on() {
     let mut node = node_with_finality_windows();
     let (peer, forker) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
@@ -8273,7 +8302,7 @@ fn a_list_missing_after_a_pin_is_asked_for_again_whatever_fork_was_asked_for_wit
     };
     node.handle_message(forker, Message::BlockTxHashes(reply), NOW + 120);
     assert_eq!(messages_to(&node.drain_actions(), forker), vec![]);
-    let retry_at = NOW + 120 + node.config().request_timeout_secs;
+    let retry_at = NOW + 120 + TX_LIST_RETRY_WAIT_SECS;
     node.tick(retry_at);
     assert_eq!(
         messages_to(&node.drain_actions(), forker),
@@ -9269,16 +9298,19 @@ fn a_list_the_peer_lacks_is_asked_for_again_at_a_bad_point_each_until_the_peer_i
         blocks: vec![],
         not_found: vec![block.hash()],
     });
-    let timeout = node.config().request_timeout_secs;
+    // The first miss falls where a minute of the scores starts, so they are halved at the
+    // third: it leaves the peer at two points, and the fourth, a minute and a half after
+    // the first, disconnects it. A first miss in the second half of that minute makes it
+    // the fifth.
     let mut now = NOW;
-    for misses in 1..REFUSAL_SCORE {
+    for points in [1, 2, 2] {
         // The peer may be fetching the list itself: it is asked again, and not before the
         // wait ends.
         node.handle_message(source, not_found.clone(), now);
-        assert_eq!(node.peer(source).unwrap().bad_points, misses);
-        node.tick(now + timeout - 1);
+        assert_eq!(node.peer(source).unwrap().bad_points, points);
+        node.tick(now + TX_LIST_RETRY_WAIT_SECS - 1);
         assert_eq!(messages_to(&node.drain_actions(), source), vec![]);
-        now += timeout;
+        now += TX_LIST_RETRY_WAIT_SECS;
         node.tick(now);
         let actions = node.drain_actions();
         assert_eq!(disconnects(&actions), vec![]);

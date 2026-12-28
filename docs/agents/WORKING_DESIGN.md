@@ -1019,9 +1019,10 @@ space for eight missing hashes require 41,157,161 bytes, within the 64 MiB frame
    that lacks the headers under it asks for them in turn. The
    listing is not held to the work the peer claimed (3.8): it need not end at the peer's head. It must reach the
    block: the target the block carries may be the easiest, so its proof of work alone costs the peer nothing,
-   and a listing that ends at the peer's head without the block's header held costs it a point (4.8). One
+   and a listing that ends without the block's header held, at the peer's head or at a full page that brings
+   no header the node did not hold (3.5 step 3), costs it a point (4.8). One
    that stops earlier, at a header too far ahead in time or at one whose ancestors the difficulty rule reads
-   are not held, costs nothing, and so does a full page that ends before the block: the
+   are not held, costs nothing, and so does a full page that brings a header and ends before the block: the
    next page is asked for. One listing at a time is open to a peer, from its first request to its
    last page, the wait for the backlog to drain between two pages included (3.7), so a block the peer
    announces meanwhile starts none. With the parent held, a block or a header the node does not hold yet whose chain does not pass
@@ -1242,7 +1243,7 @@ P2 ── HeaderAnnounce(B, parent A) ──▶ P3    (the fork now has the work
 P3 ── HeaderAnnounce(B) ──▶ its other peers
 P3 ── GetBlockTxHashes(A, B) ──▶ P2
 P2 ── BlockTxHashes() + NotFound(A, B) ──▶ P3     (P2 is still fetching the lists itself)
-P3 ── GetBlockTxHashes(A, B) ──▶ P2         (`request_timeout` later)
+P3 ── GetBlockTxHashes(A, B) ──▶ P2         (30 s later)
 P2 ── BlockTxHashes(A, B) ──▶ P3            [then the transactions, block by block]
 ```
 
@@ -1385,7 +1386,8 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
    (item 37), and a timestamp after its parent's and within the bound (6.3). Otherwise → drop, disconnect. A
    header we hold already is not checked again. A header we do not hold whose chain does not pass through
    the last final block (3.8) is dropped silently and ends the sync: no further page is asked for, the peer
-   is not held to the work it claimed, and it is not penalized.
+   is not held to the work it claimed, and it is not penalized, but for the one point of a listing asked up
+   to a block it announced that ends so without that block's header (2.5 step 2).
 2. Store each header as it passes, with its AuxPoW and without its block's transactions (status `HeaderOnly`,
    5.1). One whose parent is invalid is stored invalid, and its list is never asked for. We now know the peer's
    chain and its total work, before downloading any transaction. Synced headers
@@ -1395,7 +1397,8 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
    so the peer continues from there. Repeat until a reply is shorter than the maximum: we've reached the peer's head.
    A listing asked up to a block the peer announced (2.5 step 2) also ends at a full reply that brings no header
    we did not hold: held headers are not checked again, so such pages would keep it open at no cost to the peer.
-   It ends as one that did not reach the block, at one bad point (4.8).
+   It then costs the peer one bad point (4.8) if the block's header is still not held, as a listing that ends
+   at the peer's head without it does.
    A header stamped more than `F` ahead of the local clock (6.3) ends the listing where it stands, full reply or
    not: it and the headers after it are not taken, no further page is asked for, the peer is not penalized, and
    the work-claim check of 3.8 does not hold it to the work it claimed. The peer's next announcement of a block we cannot link
@@ -1411,9 +1414,11 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
    of the blocks being fetched.
    - **A list the peer lacks.** A peer relays a header before it fetches the block (2.5 step 6), so it may
      hold a header whose list it is still fetching itself. A `BlockTxHashes` reply that lacks a list asked for
-     leaves that header and those after it queued, and they are asked for again `request_timeout` later.
-     Each such reply is a minor fault of the peer (one bad point, 4.8): a peer that
-     gave headers and never has their lists is disconnected at its third in a short time, so no sync waits
+     leaves that header and those after it queued, and they are asked for again 30 s later: the time a
+     relay needs to fetch the block. Each such reply is a minor fault of the peer (one bad point, 4.8). With
+     the scores halved each minute (4.8), a peer that gave headers and never has their lists is disconnected
+     at its fourth or fifth such reply in a row, by where in the minute the first one fell: a minute and a
+     half to two minutes after it. So no sync waits
      on it for good, and no count of retries ends the asking. Headers whose chain has less work than our
      current chain by then, or leaves the last block the finality windows decided (4.10), are not asked for
      again: they leave the queue. When the first list the reply lacked is of such a header, the reply costs
@@ -2152,7 +2157,7 @@ again (4.5 step 5). The devnet sets `D` = 3,600 s and `L` = 60 s.
   fetched (2.5 step 7); its headers are stored and relayed like any. When `B` moves, what the node was
   fetching of such a chain is dropped: the headers queued for their lists and the pending blocks at once,
   and a list already asked for when its reply comes, where it is not read. A peer of whose sync nothing
-  is left then has it dropped, unless its listing of headers, judged by the last header it gave, still
+  is left then has it dropped, a paused listing that waited on pending blocks alone included, unless its listing of headers, judged by the last header it gave, still
   passes through `B`: that one goes on.
 - **`F`.** `B` with the synced headers held on top of it through synced headers alone. A *child of `F`* is a
   live header whose parent is in `F`. A node that never synced has `F` = `B`, and the children of `F` are the

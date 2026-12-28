@@ -18,6 +18,12 @@ use starknet_pq_pow::work::Work;
 
 use crate::node::{BlockOutcome, DisconnectReason, HeaderRefusal, Node, check_timestamp};
 
+/// The wait before a peer is asked again for a list it lacked (design §3.5 step 4), in
+/// seconds: a peer that relayed a header before fetching its block is given the time to fetch
+/// it, and each miss costs it a bad point, so with the scores halved each minute the peer is
+/// disconnected at its fourth or fifth miss in a row.
+pub(super) const TX_LIST_RETRY_WAIT_SECS: u64 = 30;
+
 /// How the reading of one `Headers` page ended.
 enum PageEnd {
     /// Every header was taken.
@@ -297,11 +303,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 // block the peer announced costs the point of a listing that did not reach
                 // the block: the header that cut it was not checked, so without the point
                 // such announcements would be free.
-                if stop_hash.is_some_and(|announced| !self.chain.contains(announced)) {
-                    self.minor_fault(peer, now);
-                    if !self.peers.contains_key(&peer) {
-                        return;
-                    }
+                if !self.charge_a_listing_that_missed_its_block(peer, stop_hash, now) {
+                    return;
                 }
                 self.abandon_header_queue(peer);
                 self.schedule_sync(peer, now);
@@ -344,9 +347,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 state.headers_paused = true;
             }
         } else {
-            // The peer's head is reached, or a listing asked up to a block brought nothing:
-            // the peer's header chain must hold the work it claimed (design §3.8). A listing asked up to a block says nothing of the peer's chain:
-            // the block may be off it.
+            // The listing ended. At the peer's head, the peer's header chain must hold the
+            // work it claimed (design §3.8). A listing asked up to a block is not held to
+            // that, whether it ended at the peer's head or at a page that brought nothing:
+            // it says nothing of the peer's chain, and the block may be off it.
             state.headers_synced = true;
             let best = state.best_header_work.max(self.chain.head().total_work);
             if state.headers_stop_hash.is_none() && state.claimed_work > best {
@@ -359,20 +363,29 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 return;
             }
             // A listing asked up to a block the peer announced must reach it, by pages that
-            // each bring a header. The block's own
-            // proof of work was of a target the peer chose (design §4.5 step 2), so what keeps
-            // such announcements from being free is this point.
-            if state
-                .headers_stop_hash
-                .is_some_and(|announced| !self.chain.contains(announced))
-            {
-                self.minor_fault(peer, now);
-                if !self.peers.contains_key(&peer) {
-                    return;
-                }
+            // each bring a header.
+            if !self.charge_a_listing_that_missed_its_block(peer, stop_hash, now) {
+                return;
             }
         }
         self.schedule_sync(peer, now);
+    }
+
+    /// Gives `peer` the bad point of a listing that ended without the header of the block it
+    /// was asked up to, `stop_hash`, the block the peer announced (design §2.5 step 2). The
+    /// block's own proof of work was of a target the peer chose (design §4.5 step 2), so what
+    /// keeps such announcements from being free is this point. A listing of the peer's chain
+    /// has no such block and costs nothing. Returns whether the peer is still connected.
+    fn charge_a_listing_that_missed_its_block(
+        &mut self,
+        peer: PeerId,
+        stop_hash: Option<BlockHash>,
+        now: u64,
+    ) -> bool {
+        if stop_hash.is_some_and(|announced| !self.chain.contains(announced)) {
+            self.minor_fault(peer, now);
+        }
+        self.peers.contains_key(&peer)
     }
 
     /// Queues with `peer`, for their transaction lists, the headers up to `tip` whose blocks
@@ -506,9 +519,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// headers asked for that are not handled yet, in chain order (design §3.5 step 4). The
     /// peer may hold the header alone and be fetching the list itself, since a header is
     /// relayed before its block is fetched: the headers go back to the head of its queue and
-    /// are asked for again after `request_timeout_secs`, and the peer gets a bad point (design
-    /// §4.8), so it is disconnected at the third such reply in a short time: no count of
-    /// retries ends the asking. Those whose chain has less work than the current one by now, or
+    /// are asked for again after `TX_LIST_RETRY_WAIT_SECS`, and the peer gets a bad point
+    /// (design §4.8), so one that never has the list is disconnected: no count of retries
+    /// ends the asking. Those whose chain has less work than the current one by now, or
     /// leaves the last block the finality windows decided (design §4.10), leave the queue
     /// instead, as any queued do, and cost the peer no bad point.
     fn tx_lists_not_found(
@@ -517,7 +530,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         unanswered_headers: VecDeque<StoredHeader>,
         now: u64,
     ) {
-        let retry_at = self.config.sync_reply_deadline(now);
+        // Saturating is the safe side of a local timer.
+        let retry_at = now.saturating_add(TX_LIST_RETRY_WAIT_SECS);
         let Some(state) = self.peers.get_mut(&peer) else {
             return;
         };

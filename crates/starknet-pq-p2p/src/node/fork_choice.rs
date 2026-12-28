@@ -150,9 +150,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             // A reply being read holds its headers itself, so they are not counted here:
             // the listing is judged by its last header, and one that passes goes on.
             let listing_passes = state.last_header.as_ref().is_some_and(passes);
-            if num_kept == 0 && num_fetched > 0 && !listing_passes {
+            let had_a_sync = num_fetched > 0 || state.headers_paused;
+            if num_kept == 0 && had_a_sync && !listing_passes {
                 // Nothing of the sync is left and its listing left the floor: the queue, the
-                // lists asked for and a paused listing are dropped. A page of headers asked
+                // lists asked for and a paused listing are dropped, also one that waited on
+                // pending blocks alone, which go below. A page of headers asked
                 // for is still read when it comes, and what of it passes is queued again.
                 state.abandon_header_queue();
             }
