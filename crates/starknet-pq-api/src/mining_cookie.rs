@@ -13,11 +13,10 @@
 //! cookie of the one that runs.
 
 use std::fs;
-use std::io::{self, Write};
-#[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt;
+use std::io;
 use std::path::{Path, PathBuf};
 
+use starknet_pq_net::private_file::write_replacing;
 use zeroize::Zeroizing;
 
 use crate::mining_credential::UserPassword;
@@ -62,27 +61,8 @@ impl CookieFile {
 
         // The process's ID is in the name, so that two processes that start on one path do
         // not write, remove or rename each other's temporary file.
-        let mut temporary_name = path.as_os_str().to_owned();
-        temporary_name.push(format!(".{}.tmp", std::process::id()));
-        let temporary_path = PathBuf::from(temporary_name);
-        // A leftover of an earlier process of the same ID that died between the write and
-        // the rename.
-        match fs::remove_file(&temporary_path) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-            _ => {}
-        }
-        let written = owner_only(&temporary_path)
-            .and_then(|mut file| {
-                file.write_all(line.as_bytes())?;
-                file.sync_all()
-            })
-            .and_then(|()| fs::rename(&temporary_path, path));
-        if let Err(error) = written {
-            // Nothing of a cookie that is not in use stays behind; the first error is the
-            // one reported.
-            let _ = fs::remove_file(&temporary_path);
-            return Err(error);
-        }
+        let temporary_suffix = format!(".{}.tmp", std::process::id());
+        write_replacing(path, &temporary_suffix, line.as_bytes())?;
         Ok((
             Self {
                 path: path.to_path_buf(),
@@ -102,17 +82,6 @@ impl Drop for CookieFile {
         // The process is stopping its listener: a file that is gone already is as good.
         let _ = fs::remove_file(&self.path);
     }
-}
-
-/// A new file at `path`, which must not exist, that only its owner reads and writes.
-fn owner_only(path: &Path) -> io::Result<fs::File> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        options.mode(0o600);
-    }
-    options.open(path)
 }
 
 /// The lowercase hex digit of `nibble`, which is below 16. Without a branch or a table: the

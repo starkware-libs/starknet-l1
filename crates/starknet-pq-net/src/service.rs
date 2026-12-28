@@ -7,6 +7,7 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 use std::io;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -46,6 +47,7 @@ use tokio::task::{JoinError, JoinHandle, JoinSet};
 use tracing::{debug, error, info, warn};
 use zeroize::Zeroizing;
 
+use crate::address_book_file;
 use crate::address_exchange::{
     AddressExchange, RELAYED_ADDRESS_PENALTY_SECS, forward_delay, is_fresh_to_forward,
 };
@@ -79,7 +81,7 @@ const BACKLOG_BYTES: usize = 8 << 20;
 /// Events kept for a slow subscriber before it starts missing some.
 const EVENT_QUEUE: usize = 256;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServiceConfig {
     /// Where to accept peers; `None` for a dial-only node.
     pub listen: Option<SocketAddr>,
@@ -105,6 +107,12 @@ pub struct ServiceConfig {
     /// A mean near that of the waits between two feeler connections, which are drawn as those
     /// of `address_forward_interval`.
     pub feeler_interval: Duration,
+    /// The file the node keeps its address book in over a restart: read when the service
+    /// starts, and written every `address_book_save_interval` and when it stops. `None`: the
+    /// book starts empty, with a new key, and is stored nowhere.
+    pub address_book_file: Option<PathBuf>,
+    /// The time between two writes of `address_book_file`.
+    pub address_book_save_interval: Duration,
 }
 
 impl ServiceConfig {
@@ -125,6 +133,9 @@ impl ServiceConfig {
             address_forward_interval: Duration::from_secs(30),
             self_announcement_interval: Duration::from_secs(24 * 60 * 60),
             feeler_interval: Duration::from_secs(2 * 60),
+            address_book_file: None,
+            // Bitcoin Core's.
+            address_book_save_interval: Duration::from_secs(15 * 60),
         }
     }
 }
@@ -964,13 +975,31 @@ where
     let verification_stats = Arc::new(VerificationStats::default());
     let manager = PeerManager::new(config.peer_manager);
     let admission_rules = node.admission_rules();
-    // The key must be one no peer can guess, so without the system's random numbers there is
-    // no address book and no service.
-    // The key's bytes are wiped here too: the key takes a copy of them.
-    let mut book_key_bytes = Zeroizing::new([0; BookKey::BYTES]);
-    getrandom::fill(book_key_bytes.as_mut_slice()).map_err(io::Error::other)?;
-    let address_book = AddressBook::new(BookKey::new(*book_key_bytes), config.address_policy);
+    // Read on the caller's task, before the service runs: at most
+    // `AddressBook::MAX_ENCODED_BYTES`, about 9 MB, once.
+    let stored_book = match &config.address_book_file {
+        Some(path) => address_book_file::load(path, config.address_policy)?,
+        None => None,
+    };
+    let address_book = match stored_book {
+        Some(stored_book) => {
+            info!(target: "net::service", num_new = stored_book.num_new(), num_tried = stored_book.num_tried(), "loaded the address book");
+            stored_book
+        }
+        None => {
+            // The key must be one no peer can guess, so without the system's random numbers
+            // there is no address book and no service.
+            // The key's bytes are wiped here too: the key takes a copy of them.
+            let mut book_key_bytes = Zeroizing::new([0; BookKey::BYTES]);
+            getrandom::fill(book_key_bytes.as_mut_slice()).map_err(io::Error::other)?;
+            AddressBook::new(BookKey::new(*book_key_bytes), config.address_policy)
+        }
+    };
+    // Local timers: a time that cannot be represented is now.
     let started = Instant::now();
+    let next_book_save_at = started
+        .checked_add(config.address_book_save_interval)
+        .unwrap_or(started);
     let first_feeler_delay = forward_delay(
         config.feeler_interval,
         getrandom::u64().map_err(io::Error::other)?,
@@ -999,6 +1028,8 @@ where
         address_book,
         listen_address: local_addr.map(PeerAddress::new),
         next_feeler_at,
+        next_book_save_at,
+        book_save: None,
     };
     let handle = NodeHandle {
         admission_rules,
@@ -1039,13 +1070,17 @@ struct Service<S, R> {
     /// Who waits for the result of each listing a caller gave ([`Command::ExtendProvenChain`]),
     /// by the check of its proof.
     listing_replies: HashMap<ProofCheckId, oneshot::Sender<Result<(), ExtendProvenChainError>>>,
-    /// The addresses of nodes the service heard of from its peers (design §1.5). It starts
-    /// empty with a new key: nothing stores it yet.
+    /// The addresses of nodes the service heard of from its peers (design §1.5): the book of
+    /// its file, if it has one and the file is there, and else an empty one with a new key.
     address_book: AddressBook,
     /// The address the service listens at, or `None` if it takes no connections.
     listen_address: Option<PeerAddress>,
     /// When the next feeler connection is due.
     next_feeler_at: Instant,
+    /// When the address book is next written to its file.
+    next_book_save_at: Instant,
+    /// The task that writes the address book to its file, if one was started: one at a time.
+    book_save: Option<JoinHandle<()>>,
 }
 
 impl<S, R> Service<S, R>
@@ -1104,6 +1139,7 @@ where
                     self.ping_peers();
                     self.announce_own_address();
                     self.send_forwarded_addresses();
+                    self.save_address_book_when_due();
                     None
                 }
             };
@@ -1113,7 +1149,54 @@ where
         for (_, peer) in self.peers.drain() {
             peer.close();
         }
+        self.save_address_book_at_stop().await;
         info!(target: "net::service", "stopped");
+    }
+
+    /// Writes the address book to its file when a write is due and none is under way
+    /// (design §1.5), on a thread that may block: the file is synced to disk.
+    fn save_address_book_when_due(&mut self) {
+        let Some(path) = &self.config.address_book_file else {
+            return;
+        };
+        let now = Instant::now();
+        if now < self.next_book_save_at
+            || self
+                .book_save
+                .as_ref()
+                .is_some_and(|save| !save.is_finished())
+        {
+            return;
+        }
+        // A local timer: a time that cannot be represented is now.
+        self.next_book_save_at = now
+            .checked_add(self.config.address_book_save_interval)
+            .unwrap_or(now);
+        let path = path.clone();
+        let encoded_book = self.address_book.encode();
+        self.book_save = Some(tokio::task::spawn_blocking(move || {
+            if let Err(error) = address_book_file::store(&path, &encoded_book) {
+                error!(target: "net::service", path = %path.display(), %error, "the address book was not stored");
+            }
+        }));
+    }
+
+    /// Writes the address book to its file as the service stops, after a write under way: a
+    /// node that starts again knows the addresses it knew.
+    async fn save_address_book_at_stop(&mut self) {
+        let Some(path) = &self.config.address_book_file else {
+            return;
+        };
+        if let Some(save) = self.book_save.take()
+            && let Err(error) = save.await
+        {
+            // A write that failed logged it. Either way the write below takes its place.
+            error!(target: "net::service", %error, "the task that stored the address book did not finish");
+        }
+        // The service does nothing else any more, so the write may block it.
+        if let Err(error) = address_book_file::store(path, &self.address_book.encode()) {
+            error!(target: "net::service", path = %path.display(), %error, "the address book was not stored");
+        }
     }
 
     /// Hands the node a message `peer` sent, unless it is one the service takes itself (a

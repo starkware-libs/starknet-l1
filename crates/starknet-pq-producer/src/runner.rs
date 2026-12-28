@@ -6,6 +6,7 @@ use core::fmt;
 use std::collections::BTreeSet;
 use std::io;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -36,6 +37,9 @@ pub struct RunConfig {
     /// Peers to dial by `host:port` name. A name is resolved again every few seconds, so a peer
     /// whose address changes (a restarted pod) is found again.
     pub peer_names: Vec<String>,
+    /// The file the node keeps its address book in over a restart (design §1.5). `None`: the
+    /// book starts empty and is stored nowhere.
+    pub address_book_file: Option<PathBuf>,
 }
 
 /// How often a peer's name is resolved again.
@@ -238,7 +242,10 @@ where
         }
     });
     let chain_watch = Arc::new(Mutex::new(ChainWatch::from_main_chain(stored_chain)));
-    let service_config = ServiceConfig::new(chain_id, Some(run.listen));
+    let mut service_config = ServiceConfig::new(chain_id, Some(run.listen));
+    service_config
+        .address_book_file
+        .clone_from(&run.address_book_file);
     let (handle, service_task) = start(node, service_config).await?;
     for peer in &run.peers {
         handle.add_static_peer(*peer).await?;

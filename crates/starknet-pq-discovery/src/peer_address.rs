@@ -24,6 +24,10 @@ pub struct PeerAddress {
 }
 
 impl PeerAddress {
+    /// The most bytes an address encodes to: the tag, the 16 bytes of an IPv6 address and
+    /// the port.
+    pub const MAX_ENCODED_BYTES: usize = 1 + 16 + 2;
+
     /// The tag of an IPv4 address in the encoding: its network ID in BIP 155.
     const IPV4_TAG: u8 = 1;
     /// The tag of an IPv6 address in the encoding: its network ID in BIP 155.

@@ -665,6 +665,16 @@ Contents:
       answer, which may be the first of a time the node was offline. (Bitcoin Core takes any try of the last 4
       hours that got no answer as the test.) If it was not tested, the address takes the slot untested once its own last answer is
       over 40 minutes old.
+    - *Stored form.* The book encodes to bytes and decodes from them, for a node to keep it over a restart;
+      a node stores it in a file (1.5). The bytes begin with the key, so they are as secret as it; then come the
+      time an address last answered, the addresses in ascending order, each with its first source, its times,
+      its counted attempts and its table (for the new table its slots, ascending), and the addresses that wait
+      for a tried slot. Decoding refuses what no book of the same policy encodes to: an address the policy
+      refuses, a tried address that never answered or whose slot another holds, a new slot that is not the
+      one the key gives the address in its bucket, more than 2^31 counted attempts, times and counts that do
+      not agree (an address that answered but was never tried). Which buckets of the new table an address is
+      in is not checked: each depends on the peer that reported the address when it took that slot, and the
+      book keeps only the first.
     - *Addresses to share.* What a node is to tell a peer that asks for addresses: a uniformly random choice
       among the addresses of both tables, without those that would give their slot to another, each with the
       time it was last seen (the address's encoding, then the time as a `u64`). At most the number the caller
@@ -878,7 +888,16 @@ the node disconnects the peer.
   policy (1.1). The devnet's runner does not set it, so the nodes of a devnet whose addresses the internet
   does not route (one machine, one cluster) record no address, tell none and dial none but those they are
   given: discovery is off there. Nodes at addresses the internet routes exchange them and dial them.
-- **Not stored.** The book starts empty, with a new key, every time a node starts.
+- **Stored.** A node given a file for its book (a devnet node with a data directory: `address_book` in it)
+  reads the book from it when it starts, writes it every 15 minutes, as Bitcoin Core does, and when its
+  service is stopped, in the book's stored form (1.1). The file holds the book's key: on Unix only its owner
+  reads and writes it. It is written under a temporary name beside it and renamed, so a node that dies
+  halfway leaves the file of before. A node does not start on a file it cannot decode: its operator moves
+  the file away, as with Bitcoin Core's `peers.dat`. The file names neither its network nor its address
+  policy: a book stored under another policy is decoded under the node's, and refused only if it is no
+  book under that one (an address the policy refuses, two tried addresses in one slot). Without a file, the
+  book starts empty with a new key every time a node starts. A node killed without its service being
+  stopped loses what it heard since the last write.
 
 ---
 

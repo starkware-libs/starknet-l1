@@ -1,5 +1,6 @@
 //! A node on localhost and a peer of it that a test drives by hand, message by message.
 
+use std::io;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -17,6 +18,7 @@ use starknet_pq_p2p::units::{ConnectionNonce, ProtocolVersion};
 use starknet_pq_pow::compact_target::CompactTarget;
 use starknet_pq_pow::work::Work;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::task::JoinHandle;
 
 use crate::test_config::{NETWORK, default_node_config};
 
@@ -28,6 +30,22 @@ pub(super) const NOT_WITHIN_A_TEST: Duration = Duration::from_secs(3_600);
 /// A node on a free port of localhost, with the service's default configuration as
 /// `configure` changes it.
 pub(super) async fn spawn_node(configure: impl FnOnce(&mut ServiceConfig)) -> NodeHandle {
+    let (handle, _task) = spawn_node_with_task(configure).await;
+    handle
+}
+
+/// [`spawn_node`], with the task of the node's service, which ends when the service has
+/// stopped.
+pub(super) async fn spawn_node_with_task(
+    configure: impl FnOnce(&mut ServiceConfig),
+) -> (NodeHandle, JoinHandle<()>) {
+    try_spawn_node(configure).await.unwrap()
+}
+
+/// [`spawn_node_with_task`], or why the service did not start.
+pub(super) async fn try_spawn_node(
+    configure: impl FnOnce(&mut ServiceConfig),
+) -> io::Result<(NodeHandle, JoinHandle<()>)> {
     let rules = FixedTargetRules {
         target: CompactTarget::EASIEST,
         reward: Amount(1),
@@ -41,8 +59,7 @@ pub(super) async fn spawn_node(configure: impl FnOnce(&mut ServiceConfig)) -> No
     let mut config = ServiceConfig::new(NETWORK, Some(listen));
     config.tick_interval = Duration::from_millis(20);
     configure(&mut config);
-    let (handle, _task) = start(node, config).await.unwrap();
-    handle
+    start(node, config).await
 }
 
 /// A peer that dials `node`, with the handshakes exchanged.

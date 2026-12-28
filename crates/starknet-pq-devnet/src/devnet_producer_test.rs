@@ -204,6 +204,17 @@ async fn a_database_bodies_were_deleted_from_is_refused_beside_a_proof_verifier(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_node_on_disk_stores_its_address_book_when_it_stops() {
+    let data_dir = TempDir::new().unwrap();
+    launch(&on_disk_config(data_dir.path()))
+        .await
+        .unwrap()
+        .shutdown()
+        .await;
+    assert!(data_dir.path().join(ADDRESS_BOOK_FILE_NAME).is_file());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_node_on_disk_reports_the_size_of_its_database() {
     let data_dir = TempDir::new().unwrap();
     let producer = launch(&on_disk_config(data_dir.path())).await.unwrap();

@@ -2962,6 +2962,7 @@ dependencies = [
  "starknet-pq-p2p",
  "starknet-pq-pow",
  "starknet-pq-test-utils",
+ "tempfile",
  "tokio",
  "tracing",
  "zeroize",

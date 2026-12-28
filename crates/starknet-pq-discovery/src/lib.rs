@@ -11,7 +11,8 @@
 //! - [`address_book`]: the addresses a node has heard of and those it has connected to, in
 //!   two tables whose slots a secret key assigns ([`book_key`]), with the choice of an address
 //!   to dial, the replacement of an address a node has connected to, the addresses to tell a
-//!   peer that asks for some, and the peers to forward an address to.
+//!   peer that asks for some, the peers to forward an address to, and the book as bytes to
+//!   store and load.
 //! - [`seen_address`]: an address with the time it was last seen, as nodes tell each other.
 //!
 //! The messages of address gossip are `starknet-pq-p2p`'s, and `starknet-pq-net` exchanges

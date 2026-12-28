@@ -11,6 +11,7 @@ proptest! {
     fn encoding_round_trips(socket_addr in any::<SocketAddr>()) {
         let peer_address = PeerAddress::new(socket_addr);
         prop_assert_eq!(decode_exact::<PeerAddress>(&peer_address.encode()), Ok(peer_address));
+        prop_assert!(peer_address.encode().len() <= PeerAddress::MAX_ENCODED_BYTES);
     }
 
     /// Bytes shaped as an IPv4 address decode to the address they are the one encoding of.

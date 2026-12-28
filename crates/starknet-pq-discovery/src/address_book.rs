@@ -31,7 +31,10 @@
 use std::collections::HashMap;
 use std::mem;
 
-use starknet_pq_primitives::{DomainTag, Encode, LedgerHash, LedgerHasher};
+use starknet_pq_primitives::{
+    Decode, DecodeError, DomainTag, Encode, LedgerHash, LedgerHasher, Reader, decode_option,
+    encode_len, encode_option,
+};
 use zeroize::Zeroizing;
 
 use crate::address_policy::AddressPolicy;
@@ -86,6 +89,26 @@ const MAX_ATTEMPTS_THAT_LOWER_CHANCE: u32 = 8;
 const CHANCE_ONE: u128 = 1 << 30;
 /// The age given to a report whose last-seen time is not believed.
 const UNBELIEVED_REPORT_AGE_SECS: u64 = 5 * DAY_SECS;
+/// The most counted attempts of an address a stored book may hold. A book counts one attempt
+/// at most between two connections that work, so it leaves room for every count to come.
+const MAX_STORED_ATTEMPTS: u32 = 1 << 31;
+/// The most bytes [`AddressBook::encode`] writes for one address: two addresses of at most 19
+/// bytes each, the last-seen time, three optional times, the attempts, the table, and the
+/// count and indexes of [`MAX_NEW_BUCKETS_PER_ADDRESS`] slots.
+const MAX_ENCODED_ENTRY_BYTES: usize =
+    2 * PeerAddress::MAX_ENCODED_BYTES + 8 + 3 * 9 + 4 + 1 + 4 + 4 * MAX_NEW_BUCKETS_PER_ADDRESS;
+/// The bytes [`AddressBook::encode`] writes beside the addresses: the key, the optional time
+/// an address last answered, the count of addresses, and the count and addresses, of at most
+/// 19 bytes each, of those that wait for a tried slot.
+const ENCODED_FRAME_BYTES: usize =
+    BookKey::BYTES + 9 + 4 + 4 + PeerAddress::MAX_ENCODED_BYTES * MAX_TRIED_COLLISIONS;
+/// The slots of both tables, which is the most addresses a book holds.
+const NUM_SLOTS: usize = (NUM_NEW_BUCKETS + NUM_TRIED_BUCKETS) * BUCKET_SLOTS;
+/// The tags of the table an encoded address is in.
+const TRIED_TABLE_TAG: u8 = 0;
+const NEW_TABLE_TAG: u8 = 1;
+/// The name of the book in decoding errors.
+const BOOK_NAME: &str = "AddressBook";
 /// Room for the longest preimage of a keyed hash: the key, then two groups of at most 20
 /// bytes each, or a bucket and an address of at most 19 bytes, or an address, a day and a
 /// peer's number.
@@ -177,6 +200,10 @@ pub struct AddressBook {
 }
 
 impl AddressBook {
+    /// The most bytes [`Self::encode`] gives: every slot of both tables holding an address
+    /// of its own. A node reads no more of a stored book than this.
+    pub const MAX_ENCODED_BYTES: usize = ENCODED_FRAME_BYTES + NUM_SLOTS * MAX_ENCODED_ENTRY_BYTES;
+
     /// An empty book that places addresses under `key` and takes those `policy` accepts.
     pub fn new(key: BookKey, policy: AddressPolicy) -> Self {
         Self {
@@ -370,7 +397,7 @@ impl AddressBook {
             entry.num_attempts = entry
                 .num_attempts
                 .checked_add(1)
-                .expect("an attempt counts at most once between two calls, far fewer than 2^32");
+                .expect("at most 2^31 when loaded, and a node counts far fewer than 2^31 more");
         }
     }
 
@@ -627,6 +654,219 @@ impl AddressBook {
                 self.tried_collisions.push(candidate);
             }
         }
+    }
+
+    /// The book as bytes, for a node to store and to load with [`Self::decode`] when it
+    /// starts again. The bytes begin with the book's key, so they are as secret as the key
+    /// and are wiped when dropped.
+    ///
+    /// After the key come the time an address last counted as having answered, the addresses
+    /// in ascending order, each with what the book knows of it and its table (for the new
+    /// table its slots, in ascending order), and the addresses that wait for a tried slot, in
+    /// the order the book holds them. A tried slot is not written: the key gives it.
+    pub fn encode(&self) -> Zeroizing<Vec<u8>> {
+        // Room for everything, so that the key is never moved to a larger buffer that would
+        // leave it behind unwiped.
+        let capacity = self
+            .entries
+            .len()
+            .checked_mul(MAX_ENCODED_ENTRY_BYTES)
+            .and_then(|entries_bytes| entries_bytes.checked_add(ENCODED_FRAME_BYTES))
+            .expect("at most 81,920 addresses of at most 114 bytes each");
+        let mut out = Zeroizing::new(Vec::with_capacity(capacity));
+        out.extend_from_slice(self.key.as_bytes());
+        encode_option(self.last_good.as_ref(), &mut out);
+        let mut addresses: Vec<PeerAddress> = self.entries.keys().copied().collect();
+        addresses.sort_unstable();
+        encode_len(addresses.len(), &mut out);
+        for address in addresses {
+            let Entry {
+                source,
+                last_seen,
+                last_try,
+                last_counted_attempt,
+                last_success,
+                num_attempts,
+                placement,
+            } = self.entry(address);
+            address.encode_to(&mut out);
+            source.encode_to(&mut out);
+            last_seen.encode_to(&mut out);
+            encode_option(last_try.as_ref(), &mut out);
+            encode_option(last_counted_attempt.as_ref(), &mut out);
+            encode_option(last_success.as_ref(), &mut out);
+            num_attempts.encode_to(&mut out);
+            match placement {
+                Placement::Tried => out.push(TRIED_TABLE_TAG),
+                Placement::New { slot_indexes } => {
+                    out.push(NEW_TABLE_TAG);
+                    let mut slot_indexes = slot_indexes.clone();
+                    slot_indexes.sort_unstable();
+                    encode_len(slot_indexes.len(), &mut out);
+                    for slot_index in slot_indexes {
+                        u32::try_from(slot_index)
+                            .expect("a slot index is below 2^16")
+                            .encode_to(&mut out);
+                    }
+                }
+            }
+        }
+        encode_len(self.tried_collisions.len(), &mut out);
+        for waiting in &self.tried_collisions {
+            waiting.encode_to(&mut out);
+        }
+        debug_assert!(out.len() <= capacity);
+        out
+    }
+
+    /// The book that [`Self::encode`] wrote as `bytes`, for a network of `policy`, which must
+    /// be the policy of the book that was encoded: it decides the slot of a tried address.
+    ///
+    /// Refused unless the bytes are what a book of `policy` could encode to: every address is
+    /// one the policy takes, the addresses ascend, a tried address answered at least once
+    /// and its slot is its alone, an address of the new table holds one to eight slots, in
+    /// ascending order, one a bucket and none shared, each the slot the key gives the
+    /// address in its bucket, and an address that waits for a tried slot is in the new
+    /// table, answered at least once and waits once, for a slot that is taken. What the book
+    /// knows of an address agrees with itself: one that answered was tried, one with a
+    /// counted attempt was tried and has the time of the last, and the book has the time an
+    /// address last answered if any did. Which buckets of the new table an address is in is
+    /// not checked: each depends on the peer that reported the address when it took that
+    /// slot, and the book keeps only the first.
+    pub fn decode(bytes: &[u8], policy: AddressPolicy) -> Result<Self, DecodeError> {
+        let invalid = |reason| DecodeError::Invalid {
+            type_name: BOOK_NAME,
+            reason,
+        };
+        let mut reader = Reader::new(bytes);
+        let key_bytes = Zeroizing::new(reader.take_array::<{ BookKey::BYTES }>()?);
+        let mut book = Self::new(BookKey::new(*key_bytes), policy);
+        book.last_good = decode_option(&mut reader, "AddressBook.last_good")?;
+        let num_entries = reader.read_len("AddressBook.entries", NUM_SLOTS)?;
+        let mut previous_address = None;
+        for _ in 0..num_entries {
+            let address = PeerAddress::decode_from(&mut reader)?;
+            if previous_address.is_some_and(|previous| previous >= address) {
+                return Err(invalid("the addresses do not ascend"));
+            }
+            previous_address = Some(address);
+            if !policy.accepts(address) {
+                return Err(invalid("an address the policy refuses"));
+            }
+            let source = PeerAddress::decode_from(&mut reader)?;
+            let last_seen = reader.read_u64()?;
+            let last_try = decode_option(&mut reader, "AddressBook.last_try")?;
+            let last_counted_attempt =
+                decode_option(&mut reader, "AddressBook.last_counted_attempt")?;
+            let last_success: Option<u64> = decode_option(&mut reader, "AddressBook.last_success")?;
+            let num_attempts = reader.read_u32()?;
+            if num_attempts > MAX_STORED_ATTEMPTS {
+                return Err(invalid("more attempts than a book counts"));
+            }
+            if last_try.is_none() && (last_success.is_some() || last_counted_attempt.is_some()) {
+                return Err(invalid(
+                    "an address that answered or failed was never tried",
+                ));
+            }
+            if num_attempts > 0 && last_counted_attempt.is_none() {
+                return Err(invalid("counted attempts without the time of the last"));
+            }
+            if last_success.is_some() && book.last_good.is_none() {
+                return Err(invalid(
+                    "an address answered and the book has no time one did",
+                ));
+            }
+            let placement = match reader.read_u8()? {
+                TRIED_TABLE_TAG => {
+                    if last_success.is_none() {
+                        return Err(invalid("a tried address that never answered"));
+                    }
+                    let slot_index = book.tried_slot_index(address);
+                    let slot = &mut book.tried_slots[slot_index];
+                    if slot.is_some() {
+                        return Err(invalid("two addresses in one tried slot"));
+                    }
+                    *slot = Some(address);
+                    book.num_tried = book
+                        .num_tried
+                        .checked_add(1)
+                        .expect("the tried table has 2^14 slots");
+                    Placement::Tried
+                }
+                NEW_TABLE_TAG => {
+                    let num_slots =
+                        reader.read_len("AddressBook.new_slots", MAX_NEW_BUCKETS_PER_ADDRESS)?;
+                    if num_slots == 0 {
+                        return Err(DecodeError::Empty {
+                            type_name: "AddressBook.new_slots",
+                        });
+                    }
+                    let mut slot_indexes = Vec::with_capacity(num_slots);
+                    let mut previous_bucket = None;
+                    for _ in 0..num_slots {
+                        let slot_index = usize::try_from(reader.read_u32()?)
+                            .ok()
+                            .filter(|slot_index| *slot_index < book.new_slots.len())
+                            .ok_or_else(|| invalid("a slot past the new table"))?;
+                        // Ascending slots, one a bucket: ascending buckets.
+                        let bucket = slot_index / BUCKET_SLOTS;
+                        if previous_bucket.is_some_and(|previous| previous >= bucket) {
+                            return Err(invalid("the buckets of an address do not ascend"));
+                        }
+                        previous_bucket = Some(bucket);
+                        if book.slot_index(NEW_SLOT_TAG, to_u64(bucket), address) != slot_index {
+                            return Err(invalid("not the slot of the address in its bucket"));
+                        }
+                        let slot = &mut book.new_slots[slot_index];
+                        if slot.is_some() {
+                            return Err(invalid("two addresses in one new slot"));
+                        }
+                        *slot = Some(address);
+                        slot_indexes.push(slot_index);
+                    }
+                    Placement::New { slot_indexes }
+                }
+                tag => {
+                    return Err(DecodeError::UnknownTag {
+                        type_name: "AddressBook.table",
+                        tag,
+                    });
+                }
+            };
+            book.entries.insert(
+                address,
+                Entry {
+                    source,
+                    last_seen,
+                    last_try,
+                    last_counted_attempt,
+                    last_success,
+                    num_attempts,
+                    placement,
+                },
+            );
+        }
+        let num_waiting = reader.read_len("AddressBook.tried_collisions", MAX_TRIED_COLLISIONS)?;
+        for _ in 0..num_waiting {
+            let waiting_address = PeerAddress::decode_from(&mut reader)?;
+            let is_answered_and_new = book.entries.get(&waiting_address).is_some_and(|entry| {
+                entry.last_success.is_some() && entry.placement != Placement::Tried
+            });
+            if !is_answered_and_new {
+                return Err(invalid(
+                    "an address that waits for a tried slot is not in the new table or never answered",
+                ));
+            }
+            if book.tried_slots[book.tried_slot_index(waiting_address)].is_none() {
+                return Err(invalid("an address waits for a tried slot that is free"));
+            }
+            if book.tried_collisions.contains(&waiting_address) {
+                return Err(invalid("an address waits twice for a tried slot"));
+            }
+            book.tried_collisions.push(waiting_address);
+        }
+        reader.finish()?;
+        Ok(book)
     }
 
     /// Moves `address`, which waited for its slot of the tried table, into it at `now`.

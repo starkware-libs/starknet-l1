@@ -1,13 +1,15 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use proptest::prelude::*;
+use starknet_pq_primitives::DecodeError;
 
 use crate::address_book::{
     AddressBook, AddressReport, AttemptOutcome, BUCKET_SLOTS, DAY_SECS, Entry, GoodOutcome,
-    HORIZON_SECS, HOUR_SECS, MAX_NEW_BUCKETS_PER_ADDRESS, MAX_TRIED_COLLISIONS, MIN_FAIL_SECS,
-    NEW_BUCKETS_PER_SOURCE_GROUP, NUM_NEW_BUCKETS, NUM_TRIED_BUCKETS, Placement, REPLACEMENT_SECS,
-    SelectFrom, TEST_WINDOW_SECS, TRIED_BUCKETS_PER_GROUP,
+    HORIZON_SECS, HOUR_SECS, MAX_NEW_BUCKETS_PER_ADDRESS, MAX_STORED_ATTEMPTS,
+    MAX_TRIED_COLLISIONS, MIN_FAIL_SECS, NEW_BUCKETS_PER_SOURCE_GROUP, NEW_SLOT_TAG,
+    NUM_NEW_BUCKETS, NUM_TRIED_BUCKETS, Placement, REPLACEMENT_SECS, SelectFrom, TEST_WINDOW_SECS,
+    TRIED_BUCKETS_PER_GROUP,
 };
 use crate::address_policy::AddressPolicy;
 use crate::book_key::BookKey;
@@ -1422,6 +1424,7 @@ proptest! {
             }
         }
         assert_consistent(&book);
+        assert_round_trips(&book);
     }
 }
 
@@ -1825,6 +1828,511 @@ fn random_numbers(mut state: u64) -> impl FnMut() -> u64 {
         mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         mixed ^ (mixed >> 31)
     }
+}
+
+/// What decoding the encoding of `book` gives, under the book's own policy.
+fn reloaded(book: &AddressBook) -> Result<AddressBook, DecodeError> {
+    AddressBook::decode(&book.encode(), book.policy)
+}
+
+/// The error of an encoding that is no book, for `reason`.
+fn not_a_book(reason: &'static str) -> Option<DecodeError> {
+    Some(DecodeError::Invalid {
+        type_name: "AddressBook",
+        reason,
+    })
+}
+
+/// The entries of `book`, each with its new slots in ascending order, which is the order a
+/// decoded book holds them in.
+fn entries_with_sorted_slots(book: &AddressBook) -> BTreeMap<PeerAddress, Entry> {
+    book.entries
+        .iter()
+        .map(|(address, entry)| {
+            let mut entry = entry.clone();
+            if let Placement::New { slot_indexes } = &mut entry.placement {
+                slot_indexes.sort_unstable();
+            }
+            (*address, entry)
+        })
+        .collect()
+}
+
+/// Asserts that `book` decodes from its encoding to a book that holds the same and encodes
+/// to the same bytes.
+fn assert_round_trips(book: &AddressBook) {
+    let encoded = book.encode();
+    let decoded = AddressBook::decode(&encoded, book.policy)
+        .unwrap_or_else(|error| panic!("the encoding of a book does not decode: {error:?}"));
+    assert_consistent(&decoded);
+    assert_eq!(
+        entries_with_sorted_slots(&decoded),
+        entries_with_sorted_slots(book)
+    );
+    assert_eq!(decoded.new_slots, book.new_slots);
+    assert_eq!(decoded.tried_slots, book.tried_slots);
+    assert_eq!(decoded.num_tried, book.num_tried);
+    assert_eq!(decoded.last_good, book.last_good);
+    assert_eq!(decoded.tried_collisions, book.tried_collisions);
+    assert_eq!(*decoded.encode(), *encoded);
+}
+
+/// A book with an address in the tried table, one in the new table that waits for that
+/// address's slot, and one in the new table that no connection was tried to, and those
+/// addresses in that order.
+fn stored_book() -> (AddressBook, [PeerAddress; 3]) {
+    let mut book = book();
+    let (occupant, waiting) = tried_slot_collision(&book);
+    let untried = in_group(200, 0, 1);
+    assert!(add_from(&mut book, occupant, source(1)));
+    assert!(add_from(&mut book, waiting, source(2)));
+    assert!(add_from(&mut book, untried, source(3)));
+    assert_eq!(book.mark_good(occupant, NOW), GoodOutcome::MovedToTried);
+    assert_eq!(
+        book.mark_good(waiting, NOW + 1),
+        GoodOutcome::TriedSlotTaken { occupant }
+    );
+    book.mark_attempt(untried, AttemptOutcome::Failed, NOW + 2);
+    (book, [occupant, waiting, untried])
+}
+
+fn entry_mut(book: &mut AddressBook, address: PeerAddress) -> &mut Entry {
+    book.entries.get_mut(&address).unwrap()
+}
+
+proptest! {
+    /// Every other byte string is refused or decodes to a book that encodes to the same
+    /// bytes: here the encoding of a book with one byte changed.
+    #[test]
+    fn book_with_a_changed_byte_is_refused_or_encodes_to_the_same_bytes(
+        index in any::<prop::sample::Index>(),
+        change in 1..=255_u8,
+    ) {
+        let (book, _) = stored_book();
+        let mut encoded = book.encode().to_vec();
+        let index = index.index(encoded.len());
+        encoded[index] ^= change;
+        if let Ok(decoded) = AddressBook::decode(&encoded, book.policy) {
+            assert_consistent(&decoded);
+            prop_assert_eq!(&*decoded.encode(), &encoded);
+        }
+    }
+}
+
+#[test]
+fn empty_book_round_trips_as_its_key_and_three_empty_fields() {
+    let book = book();
+    assert_round_trips(&book);
+    let mut expected = vec![7; 32];
+    // No time an address answered, no addresses, none that waits.
+    expected.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(*book.encode(), expected);
+}
+
+#[test]
+fn encoding_of_a_book_fits_the_most_bytes_a_book_encodes_to() {
+    // An address of each table at its longest: IPv6, from an IPv6 source, with every time
+    // known, and for the new one a slot in each of eight buckets.
+    let mut book = book();
+    let v6 = |last: u16| address(&format!("[2001:db8:{last:x}::1]:9000"));
+    for (index, peer) in [v6(1), v6(2)].into_iter().enumerate() {
+        let slot_indexes = (0..8)
+            .map(|bucket| book.slot_index(NEW_SLOT_TAG, bucket, peer))
+            .collect();
+        book.entries.insert(
+            peer,
+            Entry {
+                source: v6(3),
+                last_seen: NOW,
+                last_try: Some(NOW),
+                last_counted_attempt: Some(NOW),
+                last_success: Some(NOW),
+                num_attempts: 1,
+                placement: if index == 0 {
+                    Placement::New { slot_indexes }
+                } else {
+                    Placement::Tried
+                },
+            },
+        );
+    }
+    book.last_good = Some(NOW);
+    let frame_bytes = 32 + 9 + 4 + 4;
+    let new_entry_bytes = 2 * 19 + 8 + 3 * 9 + 4 + 1 + 4 + 4 * 8;
+    let tried_entry_bytes = 2 * 19 + 8 + 3 * 9 + 4 + 1;
+    assert_eq!(
+        book.encode().len(),
+        frame_bytes + new_entry_bytes + tried_entry_bytes
+    );
+    // Ten addresses that wait, and every slot of both tables holding the longest entry.
+    assert_eq!(
+        AddressBook::MAX_ENCODED_BYTES,
+        frame_bytes + 10 * 19 + (1_024 + 256) * 64 * new_entry_bytes
+    );
+}
+
+#[test]
+fn book_with_both_tables_and_a_waiting_address_round_trips() {
+    let (book, [_, waiting, _]) = stored_book();
+    assert_eq!(book.tried_collisions, [waiting]);
+    assert_eq!((book.num_new(), book.num_tried()), (2, 1));
+    assert_round_trips(&book);
+}
+
+#[test]
+fn decoded_book_places_a_new_report_as_the_book_it_was_encoded_from() {
+    let (mut book, _) = stored_book();
+    let mut decoded = reloaded(&book).unwrap();
+    let (peer, peer_source) = (in_group(77, 0, 1), source(77));
+    assert!(add_from(&mut book, peer, peer_source));
+    assert!(add_from(&mut decoded, peer, peer_source));
+    assert_eq!(
+        new_slot_indexes(&decoded, peer),
+        new_slot_indexes(&book, peer)
+    );
+}
+
+#[test]
+fn rejects_every_truncation_of_a_book_and_a_byte_after_it() {
+    let (book, _) = stored_book();
+    let encoded = book.encode();
+    for len in 0..encoded.len() {
+        assert!(
+            AddressBook::decode(&encoded[..len], book.policy).is_err(),
+            "the first {len} bytes decoded"
+        );
+    }
+    let mut with_trailing_byte = encoded.to_vec();
+    with_trailing_byte.push(0);
+    assert_eq!(
+        AddressBook::decode(&with_trailing_byte, book.policy).err(),
+        Some(DecodeError::TrailingBytes { num_bytes: 1 })
+    );
+}
+
+#[test]
+fn rejects_addresses_that_do_not_ascend() {
+    // The key, no time an address answered and the count, then two entries of one length:
+    // two IPv4 addresses, a time, three absent times, the attempts, the table and one slot.
+    const ENTRIES_START: usize = 32 + 1 + 4;
+    const ENTRY_BYTES: usize = 2 * 7 + 8 + 3 + 4 + 1 + 4 + 4;
+    let mut book = book();
+    let (lower, higher) = (in_group(1, 0, 1), in_group(2, 0, 1));
+    assert!(lower < higher);
+    assert!(add_from(&mut book, lower, source(1)));
+    assert!(add_from(&mut book, higher, source(2)));
+    let encoded = book.encode();
+    assert_eq!(encoded.len(), ENTRIES_START + 2 * ENTRY_BYTES + 4);
+    let (first, second) = encoded[ENTRIES_START..][..2 * ENTRY_BYTES].split_at(ENTRY_BYTES);
+    let mut swapped = encoded[..ENTRIES_START].to_vec();
+    swapped.extend_from_slice(second);
+    swapped.extend_from_slice(first);
+    swapped.extend_from_slice(&encoded[ENTRIES_START + 2 * ENTRY_BYTES..]);
+    assert_eq!(
+        AddressBook::decode(&swapped, book.policy).err(),
+        not_a_book("the addresses do not ascend")
+    );
+
+    // The same address twice does not ascend either.
+    let mut repeated = encoded[..ENTRIES_START].to_vec();
+    repeated.extend_from_slice(first);
+    repeated.extend_from_slice(first);
+    repeated.extend_from_slice(&encoded[ENTRIES_START + 2 * ENTRY_BYTES..]);
+    assert_eq!(
+        AddressBook::decode(&repeated, book.policy).err(),
+        not_a_book("the addresses do not ascend")
+    );
+}
+
+#[test]
+fn rejects_an_address_the_policy_refuses() {
+    let mut book = AddressBook::new(BookKey::new([7; 32]), AddressPolicy::PrivateNetwork);
+    assert!(add_from(&mut book, address("127.0.0.1:9000"), source(1)));
+    // An IPv6 address, which answered.
+    let v6 = address("[2001:db8::1]:9000");
+    assert!(add_from(&mut book, v6, address("[2001:db8::2]:9000")));
+    assert_eq!(book.mark_good(v6, NOW), GoodOutcome::MovedToTried);
+    assert_round_trips(&book);
+    assert_eq!(
+        AddressBook::decode(&book.encode(), AddressPolicy::Internet).err(),
+        not_a_book("an address the policy refuses")
+    );
+}
+
+#[test]
+fn accepts_the_most_attempts_a_book_stores_and_rejects_one_more() {
+    let (mut book, [_, _, untried]) = stored_book();
+    entry_mut(&mut book, untried).num_attempts = MAX_STORED_ATTEMPTS;
+    assert_round_trips(&book);
+    entry_mut(&mut book, untried).num_attempts = MAX_STORED_ATTEMPTS + 1;
+    assert_eq!(
+        reloaded(&book).err(),
+        not_a_book("more attempts than a book counts")
+    );
+}
+
+/// Breaks what a book knows of an address.
+type BreakEntry = fn(&mut AddressBook, PeerAddress);
+
+#[test]
+fn rejects_what_a_book_knows_of_an_address_that_does_not_agree_with_itself() {
+    let never_tried = "an address that answered or failed was never tried";
+    // The address that waits answered, and the untried one failed once.
+    let (book, [_, waiting, untried]) = stored_book();
+    assert_eq!(entry(&book, untried).num_attempts, 1);
+    let break_book: [(BreakEntry, PeerAddress, &str); 4] = [
+        (
+            |book, address| entry_mut(book, address).last_try = None,
+            waiting,
+            never_tried,
+        ),
+        (
+            |book, address| entry_mut(book, address).last_try = None,
+            untried,
+            never_tried,
+        ),
+        (
+            |book, address| entry_mut(book, address).last_counted_attempt = None,
+            untried,
+            "counted attempts without the time of the last",
+        ),
+        (
+            |book, _| book.last_good = None,
+            waiting,
+            "an address answered and the book has no time one did",
+        ),
+    ];
+    for (break_it, address, reason) in break_book {
+        let (mut book, _) = stored_book();
+        break_it(&mut book, address);
+        assert_eq!(reloaded(&book).err(), not_a_book(reason));
+    }
+}
+
+#[test]
+fn rejects_more_addresses_than_a_book_has_slots() {
+    let mut encoded = book().encode().to_vec();
+    // The count of addresses follows the key and the absent time an address answered.
+    assert_eq!(encoded[33..37], [0; 4]);
+    encoded[33..37].copy_from_slice(&81_921_u32.to_le_bytes());
+    assert_eq!(
+        AddressBook::decode(&encoded, AddressPolicy::Internet).err(),
+        Some(DecodeError::LengthOverCap {
+            type_name: "AddressBook.entries",
+            len: 81_921,
+            cap: 81_920
+        })
+    );
+}
+
+/// The slots of an address are written in ascending order. Two that are each the slot of
+/// the address in its bucket, written the other way round, are no book's encoding.
+#[test]
+fn rejects_the_slots_of_an_address_in_descending_order() {
+    let mut book = book();
+    let peer = in_group(1, 0, 1);
+    assert!(add_from(&mut book, peer, source(1)));
+    let [first_slot] = new_slot_indexes(&book, peer)[..] else {
+        panic!("not one slot");
+    };
+    // A slot of the address in another bucket, above the first.
+    let second_bucket = first_slot / BUCKET_SLOTS + 1;
+    let second_slot = book.slot_index(NEW_SLOT_TAG, u64::try_from(second_bucket).unwrap(), peer);
+    entry_mut(&mut book, peer).placement = Placement::New {
+        slot_indexes: vec![first_slot, second_slot],
+    };
+    book.new_slots[second_slot] = Some(peer);
+    assert_round_trips(&book);
+
+    let mut encoded = book.encode().to_vec();
+    // The two slots are the last bytes before the count of the addresses that wait.
+    let slots_start = encoded.len() - 4 - 8;
+    let (first_bytes, second_bytes) = (
+        u32::try_from(first_slot).unwrap().to_le_bytes(),
+        u32::try_from(second_slot).unwrap().to_le_bytes(),
+    );
+    assert_eq!(encoded[slots_start..][..4], first_bytes);
+    encoded[slots_start..][..4].copy_from_slice(&second_bytes);
+    encoded[slots_start + 4..][..4].copy_from_slice(&first_bytes);
+    assert_eq!(
+        AddressBook::decode(&encoded, book.policy).err(),
+        not_a_book("the buckets of an address do not ascend")
+    );
+}
+
+#[test]
+fn rejects_a_tried_address_that_never_answered() {
+    let (mut book, [occupant, _, _]) = stored_book();
+    entry_mut(&mut book, occupant).last_success = None;
+    assert_eq!(
+        reloaded(&book).err(),
+        not_a_book("a tried address that never answered")
+    );
+}
+
+#[test]
+fn rejects_two_addresses_in_one_tried_slot() {
+    let (mut book, [_, waiting, _]) = stored_book();
+    book.tried_collisions.clear();
+    entry_mut(&mut book, waiting).placement = Placement::Tried;
+    assert_eq!(
+        reloaded(&book).err(),
+        not_a_book("two addresses in one tried slot")
+    );
+}
+
+#[test]
+fn rejects_an_unknown_table() {
+    let mut book = book();
+    let peer = in_group(1, 0, 1);
+    assert!(add_from(&mut book, peer, source(1)));
+    assert_eq!(book.mark_good(peer, NOW), GoodOutcome::MovedToTried);
+    let mut encoded = book.encode().to_vec();
+    // The table of the one address is the last byte before the count of those that wait.
+    let table_index = encoded.len() - 4 - 1;
+    assert_eq!(encoded[table_index], 0);
+    encoded[table_index] = 2;
+    assert_eq!(
+        AddressBook::decode(&encoded, book.policy).err(),
+        Some(DecodeError::UnknownTag {
+            type_name: "AddressBook.table",
+            tag: 2
+        })
+    );
+}
+
+#[test]
+fn rejects_a_new_address_with_no_slot_or_more_than_eight() {
+    let (mut book, [_, _, untried]) = stored_book();
+    let [slot_index] = new_slot_indexes(&book, untried)[..] else {
+        panic!("not one slot");
+    };
+    entry_mut(&mut book, untried).placement = Placement::New {
+        slot_indexes: vec![],
+    };
+    assert_eq!(
+        reloaded(&book).err(),
+        Some(DecodeError::Empty {
+            type_name: "AddressBook.new_slots"
+        })
+    );
+    entry_mut(&mut book, untried).placement = Placement::New {
+        slot_indexes: vec![slot_index; MAX_NEW_BUCKETS_PER_ADDRESS + 1],
+    };
+    assert_eq!(
+        reloaded(&book).err(),
+        Some(DecodeError::LengthOverCap {
+            type_name: "AddressBook.new_slots",
+            len: 9,
+            cap: 8
+        })
+    );
+}
+
+#[test]
+fn rejects_a_new_slot_that_is_not_the_one_of_the_address() {
+    let (book, [_, _, untried]) = stored_book();
+    let [slot_index] = new_slot_indexes(&book, untried)[..] else {
+        panic!("not one slot");
+    };
+    // Another slot of the same bucket.
+    let other_in_bucket = slot_index ^ 1;
+    let cases = [
+        (vec![book.new_slots.len()], "a slot past the new table"),
+        (
+            vec![other_in_bucket],
+            "not the slot of the address in its bucket",
+        ),
+        (
+            vec![slot_index, slot_index],
+            "the buckets of an address do not ascend",
+        ),
+    ];
+    for (slot_indexes, reason) in cases {
+        let (mut book, _) = stored_book();
+        entry_mut(&mut book, untried).placement = Placement::New { slot_indexes };
+        assert_eq!(reloaded(&book).err(), not_a_book(reason));
+    }
+}
+
+#[test]
+fn rejects_two_addresses_in_one_new_slot() {
+    let mut book = book();
+    // Two addresses that the key gives the same slot of the first bucket.
+    let slot_in_first_bucket =
+        |book: &AddressBook, fourth: u8| book.slot_index(NEW_SLOT_TAG, 0, in_group(1, 0, fourth));
+    let (first, second) = (1..=255_u8)
+        .flat_map(|first| (first + 1..=255).map(move |second| (first, second)))
+        .find(|(first, second)| {
+            slot_in_first_bucket(&book, *first) == slot_in_first_bucket(&book, *second)
+        })
+        .expect("of 255 addresses two share one of 64 slots");
+    for fourth in [first, second] {
+        book.entries.insert(
+            in_group(1, 0, fourth),
+            Entry {
+                source: source(1),
+                last_seen: NOW,
+                last_try: None,
+                last_counted_attempt: None,
+                last_success: None,
+                num_attempts: 0,
+                placement: Placement::New {
+                    slot_indexes: vec![slot_in_first_bucket(&book, fourth)],
+                },
+            },
+        );
+    }
+    assert_eq!(
+        reloaded(&book).err(),
+        not_a_book("two addresses in one new slot")
+    );
+}
+
+#[test]
+fn rejects_an_address_that_must_not_wait_for_a_tried_slot() {
+    let (_, [occupant, waiting, untried]) = stored_book();
+    let not_in_the_book = in_group(99, 0, 1);
+    let not_new_and_answered =
+        "an address that waits for a tried slot is not in the new table or never answered";
+    let cases = [
+        (vec![not_in_the_book], not_new_and_answered),
+        (vec![occupant], not_new_and_answered),
+        (vec![untried], not_new_and_answered),
+        (
+            vec![waiting, waiting],
+            "an address waits twice for a tried slot",
+        ),
+    ];
+    for (tried_collisions, reason) in cases {
+        let (mut book, _) = stored_book();
+        book.tried_collisions = tried_collisions;
+        assert_eq!(reloaded(&book).err(), not_a_book(reason));
+    }
+
+    // An address whose tried slot is free does not wait for it.
+    let mut free_slot_book = book();
+    assert!(add_from(&mut free_slot_book, waiting, source(2)));
+    entry_mut(&mut free_slot_book, waiting).last_success = Some(NOW);
+    entry_mut(&mut free_slot_book, waiting).last_try = Some(NOW);
+    free_slot_book.last_good = Some(NOW);
+    free_slot_book.tried_collisions = vec![waiting];
+    assert_eq!(
+        reloaded(&free_slot_book).err(),
+        not_a_book("an address waits for a tried slot that is free")
+    );
+
+    // More wait than a book lets.
+    let (mut crowded_book, _) = stored_book();
+    crowded_book.tried_collisions = vec![waiting; MAX_TRIED_COLLISIONS + 1];
+    assert_eq!(
+        reloaded(&crowded_book).err(),
+        Some(DecodeError::LengthOverCap {
+            type_name: "AddressBook.tried_collisions",
+            len: 11,
+            cap: 10
+        })
+    );
 }
 
 #[test]

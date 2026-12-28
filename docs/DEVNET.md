@@ -138,6 +138,13 @@ to start, or stops when it reads the damaged place: start it on an empty directo
 the chain from its peers, but not the signatures they dropped, so do not do this on the only node
 that keeps them.
 
+Beside the chain, a node keeps its address book in `DIR/address_book`: it writes the file every
+15 minutes and when it stops, and reads it when it starts. A node records only addresses the
+internet routes, so on a devnet whose nodes have none (one machine, a cluster's private
+network) the nodes dial only the peers they are given and the file holds little but the book's
+key. Nodes on public addresses record what their peers tell them and dial it. A node does not
+start on a file it cannot read: move the file away.
+
 ## Pruning by depth
 
 A node is pruned unless told otherwise: it deletes signatures, bodies and undo records once

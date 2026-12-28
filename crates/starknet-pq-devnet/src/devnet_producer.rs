@@ -417,6 +417,10 @@ async fn launch_node<S: Storage + Send + 'static>(
         listen: config.listen,
         peers: config.peers.clone(),
         peer_names: config.peer_names.clone(),
+        address_book_file: config
+            .data_dir
+            .as_ref()
+            .map(|data_dir| data_dir.join(ADDRESS_BOOK_FILE_NAME)),
     };
     let verifier = config
         .proof_format
@@ -493,6 +497,9 @@ fn storage_bytes(path: &Path) -> io::Result<u64> {
 /// The commit the binary was built from, when the build named one in `SPQ_NODE_COMMIT` (the
 /// image build does: see the `Dockerfile`).
 pub const NODE_COMMIT: Option<&str> = option_env!("SPQ_NODE_COMMIT");
+
+/// The file of a node's address book in its data directory.
+const ADDRESS_BOOK_FILE_NAME: &str = "address_book";
 
 const TX_VERSIONS: &[u8] = &[TransactionVersion::V1.number()];
 
