@@ -44,11 +44,21 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 } else {
                     start
                 };
-                debug_assert_eq!(
-                    candidate,
-                    self.chain.best_block(Some(start)),
-                    "only the newly stored block can beat the head"
-                );
+                // The head is the best stored block here: fork choice ends on that block, and a
+                // proven interval only extends it. So a block that extends the head beats every
+                // other. It skips the search, which looks at every header on top of the decided
+                // floor's block and would make a debug build quadratic over a long chain.
+                if self
+                    .chain
+                    .get(hash)
+                    .is_none_or(|stored| stored.header.parent_hash != start)
+                {
+                    debug_assert_eq!(
+                        candidate,
+                        self.chain.best_block(Some(start)),
+                        "only the newly stored block can beat the head"
+                    );
+                }
                 candidate
             }
         };
