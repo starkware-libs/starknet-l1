@@ -2,9 +2,10 @@
 //! transactions, and storing a block once its stateless validation ends.
 
 use std::collections::HashSet;
-use std::collections::hash_map::Entry;
 
-use crate::block::{BlockHeader, RelayedBlock};
+use starknet_pq_pow::aux_pow::{AUX_POW_CHAIN_ID, AuxPow};
+
+use crate::block::{BlockHeader, HeaderWithAuxPow, RelayedBlock};
 use crate::hash::{BlockHash, TxHash};
 use crate::merkle::tx_list_root;
 use crate::message::Message;
@@ -15,13 +16,19 @@ use crate::transaction::TxBody;
 use crate::tx_list_entry::TxListEntry;
 use crate::units::{Height, PeerId};
 
-use crate::node::{BlockOutcome, BlockRuleFailure, DisconnectReason, HeaderRefusal, Node, Relay};
+use crate::node::{BlockOutcome, BlockRuleFailure, DisconnectReason, HeaderRefusal, Node};
 
 impl<S: Storage, R: ConsensusRules> Node<S, R> {
+    /// A block as a peer announced it, or a synced header with its transaction list (design
+    /// §4.5). The header and the list's size, commitment and hashes are checked first. The
+    /// header is then stored and, if it was announced, relayed, before any of the block's
+    /// transactions is fetched or validated and whatever becomes of them. Those are asked for
+    /// only if the block is on the chain the node builds on, and only then does the list go
+    /// with the header the node relays.
     pub(super) fn on_block(
         &mut self,
         peer: PeerId,
-        block: RelayedBlock,
+        mut block: RelayedBlock,
         origin: BlockOrigin,
         now: u64,
     ) -> BlockOutcome {
@@ -29,7 +36,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let header = block.header;
 
         // Step 1: known.
-        if self.chain.contains(block_hash) || self.invalid_blocks.contains(&block_hash) {
+        let held_header = self.chain.get(block_hash).copied();
+        if held_header.is_some_and(|stored| stored.status != BlockStatus::HeaderOnly) {
             return BlockOutcome::Known;
         }
         if self.pending.contains(block_hash) {
@@ -37,37 +45,37 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             return BlockOutcome::Known;
         }
 
-        // Step 2: unknown parent. A parent that failed stateless validation was never
-        // stored: its child is invalid too, with no penalty.
-        let Some(parent) = self.block_view(header.parent_hash) else {
-            if self.invalid_blocks.contains(&header.parent_hash) {
-                self.mark_invalid(block_hash);
-                return BlockOutcome::Rejected;
-            }
-            return self.unknown_parent(peer, origin, now);
-        };
-        let height = parent.height + 1;
-
-        // Step 3: a parent marked invalid makes the block invalid too; no penalty.
-        if parent.status == BlockStatus::StateInvalid {
-            self.mark_invalid(block_hash);
-            return BlockOutcome::Rejected;
+        // The proof of work of a header held was checked when the header was stored: that one
+        // is kept, and the one a peer sends with the block again is neither checked nor stored.
+        if held_header.is_some() && origin == BlockOrigin::Announce {
+            block.aux_pow = Box::new(
+                self.storage
+                    .aux_pow(block_hash)
+                    .expect("a header held is stored with its AuxPoW"),
+            );
         }
+
+        // Step 2: unknown parent.
+        let Some(parent) = self.block_view(header.parent_hash) else {
+            return self.unknown_parent(peer, &header, &block.aux_pow, origin, now);
+        };
         // A violation in the header or in its list disconnects the peer. The header comes first:
         // its upgrade says which rules the list follows.
-        let header_check = self.check_header(&header, &block.aux_pow, &parent, &|hash| {
-            self.block_view(hash)
-        });
-        match header_check {
-            Ok(()) => {}
-            Err(HeaderRefusal::Violation(reason)) => {
-                self.disconnect(peer, reason, now);
-                return BlockOutcome::Rejected;
-            }
-            // The block hangs from headers this node does not hold, as one with an unknown
-            // parent does.
-            Err(HeaderRefusal::UnknownAncestor) => {
-                return self.unknown_parent(peer, origin, now);
+        if held_header.is_none() {
+            let header_check = self.check_header(&header, &block.aux_pow, &parent, &|hash| {
+                self.block_view(hash)
+            });
+            match header_check {
+                Ok(()) => {}
+                Err(HeaderRefusal::Violation(reason)) => {
+                    self.disconnect(peer, reason, now);
+                    return BlockOutcome::Rejected;
+                }
+                // The block hangs from headers this node does not hold, as one with an unknown
+                // parent does.
+                Err(HeaderRefusal::UnknownAncestor) => {
+                    return self.unknown_parent(peer, &header, &block.aux_pow, origin, now);
+                }
             }
         }
         if block.tx_list.len() > self.config.max_txs_per_block {
@@ -100,6 +108,144 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         if self.config.is_too_new(header.timestamp, now) {
             return BlockOutcome::TooNew;
         }
+
+        // Step 3: the header is stored and relayed before anything is known of the block's
+        // transactions. One that descends from an invalid block is invalid too, and is
+        // relayed all the same: its proof of work was paid for.
+        let stored = match held_header {
+            Some(stored) => stored,
+            None => self.store_header(&header, &block.aux_pow, &parent),
+        };
+        // The transactions are fetched only for a chain with at least the work of the current
+        // one (design §3.5), a tie included, and a block's only once its parent's are held or
+        // being fetched. A header of a fork with less work stays a header. A synced header
+        // was queued for its list by the same rule (`queue_bodies_to`).
+        let has_the_work = stored.status != BlockStatus::StateInvalid
+            && stored.total_work >= self.chain.head().total_work;
+        let parent_is_fetched =
+            parent.status == BlockStatus::Stored || self.pending.contains(header.parent_hash);
+        if held_header.is_none() && origin == BlockOrigin::Announce {
+            self.announced.insert(block_hash);
+            // The list goes with the header only if the node goes on to fetch this block and
+            // so keeps the list (`start_body`), which it does not for a peer at its cap of
+            // pending blocks.
+            let keeps_list = has_the_work
+                && parent_is_fetched
+                && self.pending.count_from(peer) < self.config.max_pending_blocks_per_peer;
+            if keeps_list {
+                for other in self.handshaken_peers(Some(block_hash.0)) {
+                    self.send(other, Message::BlockAnnounce(block.clone()));
+                }
+            } else {
+                self.relay_header(&header, &block.aux_pow);
+            }
+        }
+        if stored.status == BlockStatus::StateInvalid {
+            return BlockOutcome::Rejected;
+        }
+
+        // Step 4.
+        if origin == BlockOrigin::Announce {
+            if !has_the_work {
+                return BlockOutcome::Accepted;
+            }
+            if !parent_is_fetched {
+                // The fork grew to the chain's work from below it: the lists of its headers
+                // are asked of the announcer, this block's among them.
+                self.queue_bodies_to(peer, block_hash);
+                self.schedule_sync(peer, now);
+                return BlockOutcome::Accepted;
+            }
+        }
+        self.start_body(peer, block, stored, origin, now)
+    }
+
+    /// A header a peer pushed without its block's transaction list (design §4.5 step 6): it
+    /// is checked, stored and relayed as the header of an announced block is. If its chain
+    /// has the work of the current one, the lists of the headers on it whose blocks the node
+    /// lacks are asked of `peer`, as in a sync (design §3.5 step 4). A header held already
+    /// is not relayed again, and `peer` is one more source of those lists.
+    pub(super) fn on_header_announce(
+        &mut self,
+        peer: PeerId,
+        announced: HeaderWithAuxPow,
+        now: u64,
+    ) {
+        let HeaderWithAuxPow { header, aux_pow } = announced;
+        let block_hash = header.hash();
+        if !self.chain.contains(block_hash) {
+            let Some(parent) = self.block_view(header.parent_hash) else {
+                self.unknown_parent(peer, &header, &aux_pow, BlockOrigin::Announce, now);
+                return;
+            };
+            let header_check =
+                self.check_header(&header, &aux_pow, &parent, &|hash| self.block_view(hash));
+            match header_check {
+                Ok(()) => {}
+                Err(HeaderRefusal::Violation(reason)) => {
+                    self.disconnect(peer, reason, now);
+                    return;
+                }
+                Err(HeaderRefusal::UnknownAncestor) => {
+                    self.unknown_parent(peer, &header, &aux_pow, BlockOrigin::Announce, now);
+                    return;
+                }
+            }
+            if self.config.is_too_new(header.timestamp, now) {
+                return;
+            }
+            self.store_header(&header, &aux_pow, &parent);
+            self.relay_header(&header, &aux_pow);
+        }
+        self.queue_bodies_to(peer, block_hash);
+        // A peer with nothing queued has no sync to drive.
+        if self
+            .peers
+            .get(&peer)
+            .is_some_and(|state| !state.header_queue.is_empty())
+        {
+            self.schedule_sync(peer, now);
+        }
+    }
+
+    /// Pushes a header the node holds, without its block's transaction list, to every peer
+    /// not known to have it, as a `HeaderAnnounce` (design §4.5 step 6).
+    pub(super) fn relay_header(&mut self, header: &BlockHeader, aux_pow: &AuxPow) {
+        let announced = Box::new(HeaderWithAuxPow {
+            header: *header,
+            aux_pow: aux_pow.clone(),
+        });
+        for peer in self.handshaken_peers(Some(header.hash().0)) {
+            self.send(peer, Message::HeaderAnnounce(announced.clone()));
+        }
+    }
+
+    /// Design §4.5 steps 4 to 7 for a block whose header is held and whose list passed the
+    /// checks of [`Self::on_block`]: the block becomes pending, its missing transactions are
+    /// asked for, and it is validated once none is missing.
+    fn start_body(
+        &mut self,
+        peer: PeerId,
+        block: RelayedBlock,
+        stored: StoredHeader,
+        origin: BlockOrigin,
+        now: u64,
+    ) -> BlockOutcome {
+        let header = block.header;
+        let block_hash = header.hash();
+        let parent_pending = self.pending.contains(header.parent_hash);
+        let parent_status = self
+            .chain
+            .get(header.parent_hash)
+            .map(|parent| parent.status);
+        match parent_status {
+            Some(BlockStatus::Stored) => {}
+            Some(BlockStatus::HeaderOnly) if parent_pending => {}
+            Some(BlockStatus::StateInvalid) => return BlockOutcome::Rejected,
+            // The parent's transactions are neither held nor being fetched: a pending block
+            // this node forgot since, by age or past the held-bytes cap (§4.5 step 8).
+            Some(BlockStatus::HeaderOnly) | None => return BlockOutcome::UnknownParent,
+        }
         let (pending_cap, cap_outcome) = match origin {
             BlockOrigin::Announce => (
                 self.config.max_pending_blocks_per_peer,
@@ -123,50 +269,20 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             }
         };
 
-        // Step 6: forward to pool peers if first at its height. A block the chain already has
-        // at this height came before this one, whatever the map says: the map is empty after
-        // a restart and has no entry for a block that came by header sync.
-        let mut forwarded = false;
-        if origin == BlockOrigin::Announce {
-            if self.chain.main_chain_at(height).is_none()
-                && let Entry::Vacant(first_seen) = self.first_seen_at_height.entry(height)
-            {
-                first_seen.insert(block_hash);
-                forwarded = true;
-            }
-            if forwarded {
-                self.announced.insert(block_hash);
-                for other in self.pool_peers(Some(peer), block_hash.0) {
-                    self.send(other, Message::BlockAnnounce(block.clone()));
-                }
-            }
-            self.relay.insert(
-                block_hash,
-                if forwarded {
-                    Relay::ForwardedToPoolPeers
-                } else {
-                    Relay::NotForwarded
-                },
-            );
-        }
-
         // Step 7: pending.
-        let total_work = parent.total_work.plus(header.difficulty_target.work());
-        let parent_pending = self.pending.contains(header.parent_hash);
         self.pending.insert(
             block_hash,
             PendingBlock {
                 header,
                 aux_pow: block.aux_pow,
                 tx_list: block.tx_list,
-                height,
-                total_work,
+                height: stored.height,
+                total_work: stored.total_work,
                 missing: missing.iter().copied().collect(),
                 announcers: vec![peer],
                 first_received: now,
                 txs_asked_at: now,
                 origin,
-                forwarded,
             },
             parent_pending,
         );
@@ -177,13 +293,54 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         if origin == BlockOrigin::Sync
             && let Some(state) = self.peers.get_mut(&peer)
         {
-            state.best_header_work = state.best_header_work.max(total_work);
+            state.best_header_work = state.best_header_work.max(stored.total_work);
             state.sync_queue.push_back(block_hash);
         }
         if missing.is_empty() && !parent_pending {
             self.try_validate(block_hash, now, &mut Vec::new());
         }
         BlockOutcome::Accepted
+    }
+
+    /// Stores a header that passed [`Self::check_header`] against `parent`, without its
+    /// block's transactions.
+    fn store_header(
+        &mut self,
+        header: &BlockHeader,
+        aux_pow: &AuxPow,
+        parent: &StoredHeader,
+    ) -> StoredHeader {
+        let (stored, write) = self.hold_header(header, aux_pow, parent);
+        self.storage.write(vec![write]);
+        stored
+    }
+
+    /// [`Self::store_header`] but for the write, which the caller makes: a page of headers
+    /// is written at once (`on_headers`), since each write waits for the disk.
+    pub(super) fn hold_header(
+        &mut self,
+        header: &BlockHeader,
+        aux_pow: &AuxPow,
+        parent: &StoredHeader,
+    ) -> (StoredHeader, WriteOp) {
+        let stored = StoredHeader {
+            header: *header,
+            height: parent.height + 1,
+            total_work: parent.total_work.plus(header.difficulty_target.work()),
+            status: if parent.status == BlockStatus::StateInvalid {
+                BlockStatus::StateInvalid
+            } else {
+                BlockStatus::HeaderOnly
+            },
+        };
+        let block_hash = header.hash();
+        self.chain.insert(block_hash, stored);
+        let write = WriteOp::PutHeader {
+            block_hash,
+            stored,
+            aux_pow: Box::new(aux_pow.clone()),
+        };
+        (stored, write)
     }
 
     /// Step 9: stateless validation completes once nothing is missing; then E3, releasing
@@ -220,7 +377,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         if !pending.missing.is_empty() {
             return false;
         }
-        let Some(parent) = self.chain.get(pending.header.parent_hash) else {
+        // A parent held as a header alone: its block is stored first.
+        let Some(parent) = self
+            .chain
+            .get(pending.header.parent_hash)
+            .filter(|parent| parent.status != BlockStatus::HeaderOnly)
+        else {
             return false;
         };
         let header = pending.header;
@@ -287,9 +449,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         if head.height == Height::GENESIS || self.announced.contains(&head.hash) {
             return;
         }
-        self.announced.insert(head.hash);
-        let block = self.relayed(head.hash);
-        for peer in self.handshaken_peers(Some(head.hash.0)) {
+        self.announce_stored_block(head.hash);
+    }
+
+    /// Announces a stored block to every peer not known to have it.
+    pub(super) fn announce_stored_block(&mut self, block_hash: BlockHash) {
+        self.announced.insert(block_hash);
+        let block = self.relayed(block_hash);
+        for peer in self.handshaken_peers(Some(block_hash.0)) {
             self.send(peer, Message::BlockAnnounce(block.clone()));
         }
     }
@@ -365,30 +532,70 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// Design §4.5 step 2: a block that hangs from headers this node does not hold. An
-    /// announced one starts a header sync with `peer`, or, while an interval syncs, marks
-    /// `peer` to be synced from when that sync ends; one of a sync ends that sync, which its
-    /// caller does.
-    fn unknown_parent(&mut self, peer: PeerId, origin: BlockOrigin, now: u64) -> BlockOutcome {
-        if origin == BlockOrigin::Announce {
-            if self.interval_sync.is_some() {
-                // A sync started now would move the head, where the interval starts, and the
-                // interval would be discarded once fetched (design §8.5).
-                if let Some(state) = self.peers.get_mut(&peer) {
-                    state.announced_during_interval = true;
-                }
-            } else {
-                self.request_headers(peer, now);
+    /// announced one is checked for the proof of work of the target it carries itself, since
+    /// the target it must carry is unknown without its parent; one that claims less work than
+    /// the configured floor is dropped. It then starts a header sync with `peer`, or, while
+    /// an interval syncs, marks `peer` to be synced from when that sync ends. It is relayed
+    /// once its parent is held, by the sync that stores it (`on_headers`). One of a sync ends
+    /// that sync, which its caller does.
+    fn unknown_parent(
+        &mut self,
+        peer: PeerId,
+        header: &BlockHeader,
+        aux_pow: &AuxPow,
+        origin: BlockOrigin,
+        now: u64,
+    ) -> BlockOutcome {
+        if origin != BlockOrigin::Announce {
+            return BlockOutcome::UnknownParent;
+        }
+        if aux_pow
+            .check(&header.hash(), AUX_POW_CHAIN_ID, header.difficulty_target)
+            .is_err()
+        {
+            self.disconnect(peer, DisconnectReason::InvalidProofOfWork, now);
+            return BlockOutcome::Rejected;
+        }
+        if header.difficulty_target.work() < self.config.min_orphan_work {
+            return BlockOutcome::UnknownParent;
+        }
+        if self.interval_sync.is_some() {
+            // A sync started now would move the head, where the interval starts, and the
+            // interval would be discarded once fetched (design §8.5).
+            if let Some(state) = self.peers.get_mut(&peer) {
+                state.announced_during_interval = true;
             }
+        } else {
+            self.request_headers(peer, Some(header.hash()), now);
         }
         BlockOutcome::UnknownParent
     }
 
-    /// Records that `block_hash` failed stateless validation (design §4.5 steps 4 and 9).
+    /// Records that `block_hash` failed stateless validation (design §4.5 steps 4 and 9). Its
+    /// header stays, marked invalid with the headers and blocks that descend from it.
     fn mark_invalid(&mut self, block_hash: BlockHash) {
-        self.relay.remove(&block_hash);
-        if self.invalid_blocks.insert(block_hash) {
+        if !self.mark_invalid_with_descendants(block_hash).is_empty() {
             self.metrics.invalid_blocks += 1;
         }
+    }
+
+    /// Marks a block or header that is not on the current chain invalid, with everything held
+    /// that descends from it. Returns those newly marked, `block_hash` first.
+    pub(super) fn mark_invalid_with_descendants(
+        &mut self,
+        block_hash: BlockHash,
+    ) -> Vec<BlockHash> {
+        let marked = self.chain.mark_invalid(block_hash);
+        self.storage.write(
+            marked
+                .iter()
+                .map(|hash| WriteOp::SetBlockStatus {
+                    block_hash: *hash,
+                    status: BlockStatus::StateInvalid,
+                })
+                .collect(),
+        );
+        marked
     }
 
     /// Removes a pending block and its pending descendants, marking them invalid if
@@ -399,8 +606,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             if self.pending.remove(hash).is_some() {
                 if invalid {
                     self.mark_invalid(hash);
-                } else {
-                    self.relay.remove(&hash);
                 }
                 removed_hashes.push(hash);
             }

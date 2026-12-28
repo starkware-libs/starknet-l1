@@ -8,8 +8,8 @@ use crate::message::{
     BlockTxHashes, BlockTxHashesReply, BodiesReply, GetHeaders, Message, TxsReply,
 };
 use crate::node::node_test::{
-    FUNDS, NOW, TestNode, announce, balance, block_on, disconnects, funded, messages_to, node_with,
-    pool_peer, txs_reply,
+    FUNDS, NOW, TestNode, announce, announce_fork, balance, block_on, disconnects, funded,
+    messages_to, node_with, pool_peer, txs_reply,
 };
 use crate::node::{Node, Refusal, SubmitOutcome};
 use crate::pruning::test_support::keeping_every_body;
@@ -451,9 +451,8 @@ fn a_reorg_above_the_cut_off_works_on_a_pruned_node() {
 
     // A branch from height 4 that leaves the blocks at heights 5 and 6 behind.
     let branch = blocks_on(blocks[3].block.hash(), 15, 1, &[false, false, false]);
-    for fed in &branch {
-        announce(&mut node, peer, &fed.block);
-    }
+    let announced: Vec<RelayedBlock> = branch.iter().map(|fed| fed.block.clone()).collect();
+    announce_fork(&mut node, peer, &announced);
     assert_eq!(node.head().hash, branch[2].block.hash());
     assert_eq!(node.head().height, Height(7));
     assert_eq!(node.metrics().reorgs, 1);

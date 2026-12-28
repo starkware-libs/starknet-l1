@@ -11,7 +11,6 @@ use crate::recent::RecentSet;
 use crate::storage::StoredHeader;
 use crate::tx_list_entry::TxListEntry;
 use crate::units::{ConnectionNonce, PeerId, ProtocolVersion};
-use starknet_pq_pow::aux_pow::AuxPow;
 use starknet_pq_pow::work::Work;
 
 /// Who opened the connection.
@@ -97,6 +96,10 @@ pub struct Peer {
     pub known_inventory: RecentSet<Digest>,
     /// A `GetHeaders` awaits its reply.
     pub headers_in_flight: bool,
+    /// The block the header sync under way was asked up to, which every further request of it
+    /// names again: a side branch is served only to a request that names its end (design
+    /// §3.3). `None` for a sync of the peer's chain.
+    pub headers_stop_hash: Option<BlockHash>,
     /// Seconds since the Unix epoch by which the `GetHeaders` in flight must be answered.
     /// Read only while `headers_in_flight`.
     pub headers_deadline: u64,
@@ -112,23 +115,25 @@ pub struct Peer {
     /// Headers from this peer's header sync, checked for links and proof of work (design §3.5
     /// step 1), whose transaction lists are still to be requested, in chain order (step 4).
     pub header_queue: VecDeque<StoredHeader>,
+    /// The work of the node's chain when `header_queue` was last cleared of the headers of
+    /// chains with less (design §3.5 step 4): the queue is looked through again only once the
+    /// chain has more, or once a reply lacked a list and the headers asked for are put back
+    /// (`tx_lists_not_found`), which sets this to zero.
+    pub header_queue_pruned_at_work: Work,
     /// Headers whose transaction lists were requested with `GetBlockTxHashes`, in chain order.
     pub tx_hashes_in_flight: VecDeque<StoredHeader>,
-    /// The AuxPoWs of the headers in `header_queue` and `tx_hashes_in_flight`, by block hash: a
-    /// queued header becomes a block with the AuxPoW it came with.
-    pub queued_aux_pows: HashMap<BlockHash, AuxPow>,
     /// Seconds since the Unix epoch by which the `GetBlockTxHashes` in flight must be answered.
     /// Read only while `tx_hashes_in_flight` is not empty.
     pub tx_hashes_deadline: u64,
+    /// Seconds since the Unix epoch before which no `GetBlockTxHashes` is sent to the peer: it
+    /// lacked a list it was asked for, which a peer that relayed the header may still be
+    /// fetching itself (design §3.5 step 4). Zero while no request waits.
+    pub tx_lists_retry_at: u64,
     /// Pending blocks from this peer's sync whose transactions are still to be requested, in
     /// chain order.
     pub sync_queue: VecDeque<BlockHash>,
     /// Blocks from `sync_queue` whose transactions were requested.
     pub sync_in_flight: BTreeSet<BlockHash>,
-    /// The `GetHeaders` in flight was asked before the peer's sync ended (design §3.5 step
-    /// 4): a reply that continues from the old position and does not link is dropped, with no
-    /// fault of the peer's.
-    pub excuse_unlinked_headers: bool,
     /// The peer announced a block that hangs from headers the node does not hold while the
     /// node synced an interval (design §8.5): it is synced from once that sync ends, whatever
     /// work its `Handshake` claimed, until a sync by signatures with it starts. An interval it
@@ -188,18 +193,19 @@ impl Peer {
             claimed_work: Work::ZERO,
             known_inventory: RecentSet::new(inventory_capacity),
             headers_in_flight: false,
+            headers_stop_hash: None,
             headers_deadline: 0,
             headers_paused: false,
             headers_synced: false,
             best_header_work: Work::ZERO,
             last_header: None,
             header_queue: VecDeque::new(),
+            header_queue_pruned_at_work: Work::ZERO,
             tx_hashes_in_flight: VecDeque::new(),
-            queued_aux_pows: HashMap::new(),
             tx_hashes_deadline: 0,
+            tx_lists_retry_at: 0,
             sync_queue: VecDeque::new(),
             sync_in_flight: BTreeSet::new(),
-            excuse_unlinked_headers: false,
             announced_during_interval: false,
             bad_points: 0,
             replies_owed: [0; NUM_REPLY_KINDS],
@@ -230,8 +236,8 @@ impl Peer {
         !self.is_handshaken() && self.handshake_deadline <= now
     }
 
-    /// Whether the peer keeps a transaction pool: it gets transaction announcements, and blocks
-    /// right after the cheap header checks (design §2.0).
+    /// Whether the peer keeps a transaction pool: it gets transaction announcements. Blocks
+    /// and headers go to every peer alike (design §2.0).
     pub fn is_pool_peer(&self) -> bool {
         self.relay_txs == Some(true)
     }
@@ -258,7 +264,7 @@ impl Peer {
     pub(crate) fn abandon_header_queue(&mut self) {
         self.header_queue.clear();
         self.tx_hashes_in_flight.clear();
-        self.queued_aux_pows.clear();
+        self.tx_lists_retry_at = 0;
         self.headers_paused = false;
         self.last_header = None;
     }

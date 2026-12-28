@@ -21,7 +21,7 @@ use starknet_pq_pow::submitted_aux_pow::{SubmittedAuxPowError, read_submitted_au
 
 use crate::node::{
     AddressCandidate, AuxProofRefusal, CandidateRefusal, IDLE_PRODUCTION_INTERVALS, Node,
-    NotStored, ProducerState, RECENT_HEAD_INTERVALS, Relay,
+    NotStored, ProducerState, RECENT_HEAD_INTERVALS,
 };
 use crate::peer::Peer;
 
@@ -221,11 +221,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             transactions,
         }]);
         self.chain.insert(block_hash, stored);
-        self.first_seen_at_height
-            .entry(template.height)
-            .or_insert(block_hash);
-        // We validated it ourselves: it goes to all peers once it is connected.
-        self.relay.insert(block_hash, Relay::NotForwarded);
+        self.announce_stored_block(block_hash);
         self.activate_best_chain(Some(block_hash), now);
         // A new head drops expired pool transactions, which may move to `held`.
         self.forget_past_held_cap(now);

@@ -42,7 +42,6 @@ fn block_listing(
         first_received: received,
         txs_asked_at: received,
         origin: BlockOrigin::Announce,
-        forwarded: false,
     }
 }
 

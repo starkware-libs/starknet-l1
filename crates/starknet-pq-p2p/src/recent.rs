@@ -1,5 +1,5 @@
 //! A bounded set that forgets its oldest entries: the pure caches of design §5.2
-//! (`valid_signatures`, `invalid_signatures`, `invalid_blocks`, `known_inventory`).
+//! (`valid_signatures`, `invalid_signatures`, `known_inventory`).
 
 use std::hash::{Hash, RandomState};
 

@@ -283,6 +283,11 @@ pub enum Message {
     /// Addresses of nodes, each with the time it was last seen, in answer to a `GetAddr` or
     /// unasked. At most [`MAX_ADDRESSES_PER_MESSAGE`].
     Addr(Vec<SeenAddress>),
+    /// A header with its AuxPoW, pushed without its block's transaction list (design §2.5
+    /// step 6): the sender does not fetch that block's transactions, since its chain has less
+    /// work than the sender's or the sender lacks the blocks under it. Boxed: an AuxPoW is
+    /// larger than any other variant.
+    HeaderAnnounce(Box<HeaderWithAuxPow>),
 }
 
 impl Message {
@@ -306,6 +311,7 @@ impl Message {
     const PONG_TAG: u8 = 17;
     const GET_ADDR_TAG: u8 = 18;
     const ADDR_TAG: u8 = 19;
+    const HEADER_ANNOUNCE_TAG: u8 = 20;
 
     /// The connection this message travels on.
     pub const fn channel(&self) -> Channel {
@@ -320,7 +326,7 @@ impl Message {
     }
 
     /// The names of the kinds of message, at each kind's [`Self::kind`].
-    pub const KIND_NAMES: [&'static str; 20] = [
+    pub const KIND_NAMES: [&'static str; 21] = [
         "Handshake",
         "TxAnnounce",
         "GetTxs",
@@ -341,6 +347,7 @@ impl Message {
         "Pong",
         "GetAddr",
         "Addr",
+        "HeaderAnnounce",
     ];
 
     /// The message's kind as an index into [`Self::KIND_NAMES`]: its tag on the wire.
@@ -366,6 +373,7 @@ impl Message {
             Self::Pong(_) => Self::PONG_TAG,
             Self::GetAddr => Self::GET_ADDR_TAG,
             Self::Addr(_) => Self::ADDR_TAG,
+            Self::HeaderAnnounce(_) => Self::HEADER_ANNOUNCE_TAG,
         }) as usize
     }
 
@@ -455,6 +463,10 @@ impl Encode for Message {
                 out.push(Self::ADDR_TAG);
                 encode_list(addresses, out);
             }
+            Self::HeaderAnnounce(header) => {
+                out.push(Self::HEADER_ANNOUNCE_TAG);
+                header.encode_to(out);
+            }
         }
     }
 }
@@ -502,6 +514,9 @@ impl Decode for Message {
             Self::PONG_TAG => Self::Pong(PingNonce::decode_from(reader)?),
             Self::GET_ADDR_TAG => Self::GetAddr,
             Self::ADDR_TAG => Self::Addr(decode_list(reader, "Addr", MAX_ADDRESSES_PER_MESSAGE)?),
+            Self::HEADER_ANNOUNCE_TAG => {
+                Self::HeaderAnnounce(Box::new(HeaderWithAuxPow::decode_from(reader)?))
+            }
             tag => {
                 return Err(DecodeError::UnknownTag {
                     type_name: "Message",

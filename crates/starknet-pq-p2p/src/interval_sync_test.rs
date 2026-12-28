@@ -13,7 +13,7 @@ use starknet_pq_ledger_core::{
 };
 
 use crate::block::test_support::{header, relayed};
-use crate::block::{BlockHeader, RelayedBlock};
+use crate::block::{BlockHeader, HeaderWithAuxPow, RelayedBlock};
 use crate::chain_proof::ChainProof;
 use crate::config::NodeConfig;
 use crate::hash::{Address, BlockHash, TxHash};
@@ -32,9 +32,9 @@ use crate::node::interval_sync::{
     INTERVAL_REPLY_TIMEOUT_SECS, IntervalState, MAX_INTERVAL_BLOCKS, MAX_INTERVAL_SYNCS_PER_HEAD,
 };
 use crate::node::node_test::{
-    CountingStorage, FUNDS, NOW, TestNode, announce, backup_key_config, balance, block_on,
-    connect_with_work, deliver, deliver_listed, disconnects, extend_by, first_key, funded,
-    messages_to, node_with, node_with_a_backup_key, node_with_policy, pool_peer,
+    CountingStorage, FUNDS, NOW, TestNode, announce, announce_fork, backup_key_config, balance,
+    block_on, connect_with_work, deliver, deliver_listed, disconnects, extend_by, first_key,
+    funded, messages_to, node_with, node_with_a_backup_key, node_with_policy, pool_peer,
     signed_by_first_key, store_proven_entry, txs_reply, upgraded, with_producer,
 };
 use crate::node::{
@@ -50,8 +50,8 @@ use crate::release_outcome::{
 };
 use crate::rules::test_support::rules;
 use crate::storage::{
-    AccountPolicyState, AccountRecord, DelayedTransfer, DelayedTransferKey, MemoryStorage,
-    StateRow, StateStorage, Storage, WatcherState, WriteOp,
+    AccountPolicyState, AccountRecord, BlockStatus, DelayedTransfer, DelayedTransferKey,
+    MemoryStorage, StateRow, StateStorage, Storage, WatcherState, WriteOp,
 };
 use crate::transaction::Transaction;
 use crate::transaction::test_support::{
@@ -952,11 +952,13 @@ fn the_blocks_of_a_synced_interval_are_undone_like_any_other() {
     // them.
     let peer = pool_peer(&mut syncer, 9);
     let mut parent = hashes[0];
+    let mut blocks = Vec::new();
     for salt in 50..57 {
         let block: RelayedBlock = block_on(parent, &[], salt);
-        announce(&mut syncer, peer, &block);
         parent = block.hash();
+        blocks.push(block);
     }
+    announce_fork(&mut syncer, peer, &blocks);
     assert_eq!(syncer.head().hash, parent);
     for seed in [1, 2, 3] {
         assert_eq!(balance(&syncer, seed), FUNDS, "account {seed}");
@@ -1589,6 +1591,35 @@ fn a_complete_interval_waits_for_the_verdict_with_no_deadline_and_is_executed_an
         kinds_sent_to_lister(&syncer.drain_actions()),
         vec!["GetProvenRanges"]
     );
+}
+
+#[test]
+fn a_header_the_interval_peer_announces_starts_no_request_for_lists_beside_the_interval() {
+    let (mut syncer, lister, hashes, check) = syncer_awaiting_the_verdict();
+    let announced = HeaderWithAuxPow {
+        header: lister.storage.header(hashes[1]).unwrap().header,
+        aux_pow: lister.storage.aux_pow(hashes[1]).unwrap(),
+    };
+    // A header with the work of the node's chain, whose list the node would ask its
+    // announcer for: the peer's next `BlockTxHashes` is the interval's to read.
+    syncer.handle_message(LISTER, Message::HeaderAnnounce(Box::new(announced)), NOW);
+    assert_eq!(
+        syncer.chain().get(hashes[1]).unwrap().status,
+        BlockStatus::HeaderOnly
+    );
+    assert_eq!(sent_to_lister(&syncer.drain_actions()), vec![]);
+    assert!(syncer.interval_sync.is_some());
+    // Nor is the header queued: a queue would pass for a sync by signatures under way.
+    assert!(syncer.peer(LISTER).unwrap().header_queue.is_empty());
+    // The peer is marked instead, to be synced from once the interval ends.
+    assert!(syncer.peer(LISTER).unwrap().announced_during_interval);
+
+    assert_eq!(syncer.proof_verified(check, true, NOW), None);
+    assert_eq!(syncer.head().hash, hashes[3]);
+    // The peer holds more work still: its next interval is asked for, not its headers.
+    let actions = syncer.drain_actions();
+    assert_eq!(disconnects(&actions), vec![]);
+    assert_eq!(kinds_sent_to_lister(&actions), vec!["GetProvenRanges"]);
 }
 
 #[test]

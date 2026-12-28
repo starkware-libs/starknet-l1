@@ -195,6 +195,18 @@ impl<D: Database> DiskStorage<D> {
                     );
                     changes.insert(BLOCK_TXS, block_hash.as_bytes(), encode_tx_list(&tx_list));
                 }
+                WriteOp::PutHeader {
+                    block_hash,
+                    stored,
+                    aux_pow,
+                } => {
+                    changes.insert(AUX_POWS, block_hash.as_bytes(), aux_pow.encode());
+                    changes.insert(
+                        HEADERS,
+                        block_hash.as_bytes(),
+                        encode_stored_header(&stored),
+                    );
+                }
                 WriteOp::SetBlockStatus { block_hash, status } => {
                     let stored =
                         self.read_after(&changes, HEADERS, block_hash.as_bytes(), |row| {

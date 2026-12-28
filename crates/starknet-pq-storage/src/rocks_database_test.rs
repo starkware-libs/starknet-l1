@@ -227,7 +227,7 @@ fn a_storage_opened_on_a_cut_log_keeps_its_next_writes() {
 
     let directory = TempDir::new().unwrap();
     let mut storage = open(&directory);
-    let [first, second, third, ..] = <[Vec<WriteOp>; 9]>::try_from(writes()).unwrap();
+    let [first, second, third, ..] = <[Vec<WriteOp>; 11]>::try_from(writes()).unwrap();
     storage.write(first);
     let start = fs::metadata(newest_log(&directory)).unwrap().len();
     storage.write(second);

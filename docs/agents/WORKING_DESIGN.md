@@ -829,10 +829,10 @@ validation, execution) is section 4.
   - `chain_id`: the same 32-byte chain ID as the preamble. A mismatch → disconnect.
   - `relay_txs`: whether the node wants transaction announcements, as the `relay` flag of Bitcoin's `version`
     message. It is not a permission: **any peer may send transactions to any node**, whatever its own flag.
-    - Set (a **pool peer**): the node keeps a transaction pool: producers and relays. We send it `TxAnnounce`, and
-      blocks right after the cheap header checks, since it holds most of a block's transactions already.
-    - Not set (a **non-pool peer**): wallets, explorers, observers. We send it no transaction announcements, and
-      blocks only after we validated them.
+    - Set (a **pool peer**): the node keeps a transaction pool: producers and relays. We send it `TxAnnounce`.
+    - Not set (a **non-pool peer**): wallets, explorers, observers. We send it no transaction announcements.
+    - Blocks and headers go to both alike, right after the cheap checks of the header and the list (4.5
+      step 6).
     - Whether a node *produces blocks* doesn't matter to its peers, so it isn't in the handshake.
   - `head`: hash of the peer's best block.
   - `work`: the peer's **total accumulated proof of work** up to its head, i.e. the sum over its chain of the expected
@@ -859,6 +859,7 @@ validation, execution) is section 4.
 | `Ping(nonce)` | `Pong(nonce)` | the transport's check that a peer is still there (1.4) |
 | `GetAddr` | `Addr(List[(address, last_seen)])`, or nothing | addresses of other nodes (1.5); an `Addr` is also sent unasked, with news a node forwards |
 | `BlockAnnounce(header, aux_pow, List[tx_entry])` | (none) | a block is relayed as its header, its AuxPoW (6.1) and its transaction list, not the full block |
+| `HeaderAnnounce(header, aux_pow)` | (none) | a header relayed without its block's transaction list: the sender does not fetch that block, since its chain has less work than the sender's or the sender lacks the blocks under it (2.5 step 6) |
 | `GetHeaders(locator, stop_hash?)` | `Headers(List[(header, aux_pow)])` | unknown parent, sync (section 3) |
 | `GetBlockTxHashes(List[block_hash])` | `BlockTxHashes(List[(block_hash, List[tx_entry])])` + `NotFound(List[block_hash])` | the transaction list of a block known only by its header (section 3) |
 
@@ -1007,10 +1008,17 @@ space for eight missing hashes require 41,157,161 bytes, within the 64 MiB frame
 
 ### 2.5 Received `BlockAnnounce(header, List[tx_entry])`
 
-1. Block already known → ignore. One exception: if it is still pending here, the announcer is another source of
-   the transactions it lacks (step 5; 4.5 step 1).
-2. Parent unknown → don't store, don't forward → `GetHeaders(locator)` to the announcer. The gap is filled as in
-   section 3.
+1. Block already known → ignore. Two exceptions: if it is still pending here, the announcer is another source
+   of the transactions it lacks (step 5; 4.5 step 1); and if only its header is held, the block goes on from
+   step 7 with the announced list.
+2. Parent unknown → don't store, don't relay. The header is held to the proof of work of the target it carries
+   itself (without the parent, the target it must carry is unknown): a failure → disconnect (no ban). A header
+   whose target stands for less work than `min_orphan_work` is dropped; its value is an open question. Otherwise
+   → `GetHeaders(locator, stop_hash = the block)` to the announcer, which may hold it off its chain (3.3 step 3).
+   The gap is filled as in section 3. The headers of that listing are synced ones and are not relayed, but for
+   the announced block's: once the listing stores it, it is relayed as a `HeaderAnnounce` (step 6), and a peer
+   that lacks the headers under it asks for them in turn. The
+   listing is not held to the work the peer claimed (3.8): it need not end at the peer's head.
 3. Invalid proof of work (the AuxPoW is no proof of work of this header with the target's work, 6.1), or the
    transaction list doesn't match the header's commitment → drop, disconnect (no ban). A failed AuxPoW says
    nothing about the block: the block is not marked invalid, and is accepted when it comes with a good AuxPoW.
@@ -1029,18 +1037,34 @@ space for eight missing hashes require 41,157,161 bytes, within the 64 MiB frame
      peer that forwarded the block before it held the transactions (step 6) holds them once it has validated
      the block, and tells nobody.
    - Invalid signature → ban that peer (policy). The block stays pending until a valid signature arrives.
-6. First block we received at this height, and our current chain has no block at that height (4.5 step 6) →
-   `BlockAnnounce` to **all pool peers except the peer it came from**, right now, in parallel with step 5 and
-   before validation, so the fetch delay doesn't compound across hops. Otherwise → don't forward now.
-7. The block is validated, **state included**, and joins our current chain (it extends the head, or we switch to its
-   branch; 4.5 step 10, 4.6):
-   - we forwarded it in step 6 → `BlockAnnounce` to **all non-pool peers**;
-   - we did **not** forward it in step 6 (it was not the first at its height, or our chain already had a block
-     there) → `BlockAnnounce` to **all peers**,
-     pool and non-pool. This holds for any block that becomes part of our chain, a plain extension of the head
-     included: if the first block at a height turns out invalid, the valid competitor must still reach pool peers.
-8. Invalid → drop. **No ban**: the peer may have relayed it honestly before validating. A block of a side
-   branch is stored without state validation and is not forwarded.
+6. The header passed its checks and the list matches its commitment → the header is **stored** and relayed
+   to **all peers except those known to have it**, pool and non-pool, right now and
+   once: before the transactions are fetched and whatever the block's validity turns out to be, so the fetch
+   delay doesn't compound across hops. The list goes with the header, as a `BlockAnnounce`, only if we go on to
+   fetch the block ourselves (step 7): its chain has at least the work of ours, a tie included, we hold or
+   are fetching the block under it, and its announcer is under its cap of pending blocks (4.5 step 7). Otherwise the header goes alone, as a `HeaderAnnounce`: a list is relayed
+   as transactions are, only for a chain that has the work, and a node relays no list it could not serve.
+   This is independent of the relay of transactions. A block that
+   descends from an invalid block is invalid too, and its header is stored and relayed all the same, alone: its
+   proof of work was paid for.
+7. The transactions are fetched (step 5) only if the block's chain has **at least the work of our current
+   chain**; a block of a fork with less work stays a header (4.5 step 6). A fork that reaches the chain's work
+   from below has the lists of its headers asked of the announcer of the block that got it there, lowest
+   block first (3.5 step 4). That announcer may hold those headers alone and be fetching the lists itself: a
+   list it lacks is asked for again (3.5 step 4).
+8. The block is validated, **state included**, when it joins our current chain (it extends the head, or we
+   switch to its branch; 4.5 step 10, 4.6). Nothing is relayed then: step 6 did it.
+9. Invalid → the header stays, marked invalid with what descends from it. **No ban**: the peer relayed it
+   honestly before validating. The transactions of a stored block that failed state validation are still
+   served to a peer that asks (2.3, 2.4).
+
+**Received `HeaderAnnounce(header, aux_pow)`.** The header is handled as that of a `BlockAnnounce`: one we hold
+is not stored or relayed again; parent unknown → step 2; the header checks of step 3; then it is stored and
+relayed as a `HeaderAnnounce`, once (step 6). It comes with no list. If its chain has at least the work of
+ours, the lists of the headers on it whose blocks we lack are asked of the announcer, lowest block first
+(`GetBlockTxHashes`, 3.5 step 4), and each block then goes on from step 4. A `HeaderAnnounce` of a header we
+hold already does the same with its sender, for the headers whose blocks are not being fetched and that are not
+queued with that sender already.
 
 ### 2.6 Received `GetHeaders` / `Headers`
 
@@ -1076,8 +1100,7 @@ P1 ⇄ P2  session authentication (hybrid PQ signature, 1.2; not built yet)
 [if P2's total work > ours → start sync, section 3]
 ```
 
-`relay_txs` decides how blocks are forwarded to this peer: a pool peer gets them after the cheap header checks, a
-non-pool peer only after validation.
+`relay_txs` does not change how blocks reach a peer: every peer gets a block after the cheap header checks.
 
 #### A transaction enters the network
 
@@ -1105,9 +1128,8 @@ M  ── submitauxblock(B, proof) ──▶ P1
 P1 [proof ok → block B]
 P1 ── BlockAnnounce(B) ──▶ P2, P3, N     (P1 validated B, so it goes to all its peers)
 P2 [PoW ok, holds all transactions]
-P2 ── BlockAnnounce(B) ──▶ its pool peers     (right after the cheap checks)
+P2 ── BlockAnnounce(B) ──▶ all its other peers     (right after the cheap checks)
 P2 [B extends the head → apply to the state: nonces and balances ok]
-P2 ── BlockAnnounce(B) ──▶ its non-pool peers     (only after validation)
 ```
 
 No transaction traffic at all: a block is a header plus its transaction list, each hash with the public keys
@@ -1118,15 +1140,14 @@ that signed it.
 ```
 P2 ── BlockAnnounce(B: t1, t2, t7) ──▶ P3
 P3 [PoW ok; holds t1, t2; t7 missing → B is pending]
-P3 ── BlockAnnounce(B) ──▶ its pool peers     (forwarded before validation)
+P3 ── BlockAnnounce(B) ──▶ all its other peers    (relayed before validation)
 P3 ── GetListedTxs(t7) ──▶ P2                     (from the announcer)
 P2 ── Txs(t7) ─────▶ P3                           [verify t7's signature → validate B → apply B]
-P3 ── BlockAnnounce(B) ──▶ its non-pool peers
 ```
 
 #### The announcer doesn't hold the transaction either *(policy)*
 
-A pool peer forwards a block before validating it, so it may not hold all its transactions yet:
+A peer relays a block before validating it, so it may not hold all its transactions yet:
 
 ```
 P2 ── BlockAnnounce(B) ──▶ P3        (P2 itself is still fetching t7)
@@ -1165,13 +1186,15 @@ P2 ── BlockAnnounce(B102) ──▶ P3            (P3 doesn't know B101)
 P3 [don't store, don't forward]
 P3 ── GetHeaders(locator) ──▶ P2
 P2 ── Headers(B101, B102) ──▶ P3            [check links + headers]
+P3 ── HeaderAnnounce(B102) ──▶ its other peers   (the announced block, now linked)
 P3 ── GetBlockTxHashes(B101, B102) ──▶ P2
 P2 ── BlockTxHashes ─────────────────▶ P3      [check each list against its header's commitment]
 P3 ── GetListedTxs(B101's missing) ──▶ P2   (block by block)
 P3 ── GetListedTxs(B102's missing) ──▶ P2
 ```
 
-Each block received this way is then handled like a `BlockAnnounce` (forwarding included).
+Each block received this way then goes through the checks of a `BlockAnnounce`. Of the headers, only that of
+B102, the announced block, is relayed (2.5 step 2).
 
 #### New node sync from genesis (testnet: no snapshots)
 
@@ -1189,17 +1212,32 @@ New [synced] → handles BlockAnnounce / TxAnnounce like any node; may produce b
 #### Two blocks at the same height
 
 ```
-P1 ── BlockAnnounce(A, height 100) ──▶ P3     first at 100 → forward; extends the head → apply
-P2 ── BlockAnnounce(A', height 100) ─▶ P3     second → stateless checks, store, do NOT forward;
-                                              its nonces and balances are NOT checked
+P1 ── BlockAnnounce(A, height 100) ──▶ P3     relay; extends the head → apply
+P2 ── BlockAnnounce(A', height 100) ─▶ P3     relay; the same work as the chain → fetch, stateless
+                                              checks, store; its nonces and balances are NOT checked
 ...
 P4 ── BlockAnnounce(C, height 101, parent A') ──▶ P3
+P3 ── BlockAnnounce(C) ───▶ its other peers
 P3 [A' chain now has more work → switch: revert A, apply A' then C, checking nonces and balances]
-P3 ── BlockAnnounce(A') ──▶ peers             (forwarded now that P3 switched to it)
-P3 ── BlockAnnounce(C) ───▶ peers
 ```
 
-Peers that never got A' and receive C fall into 2.5 step 2 (unknown parent → `GetHeaders`).
+A block of a fork with less work than the chain is relayed as a `HeaderAnnounce`, without its list, and kept
+as a header alone (2.5 steps 6 and 7).
+
+#### A fork that catches up
+
+```
+P2 ── HeaderAnnounce(A) ──▶ P3              (less work than P3's chain: stored, relayed, nothing fetched)
+P2 ── HeaderAnnounce(B, parent A) ──▶ P3    (the fork now has the work of P3's chain)
+P3 ── HeaderAnnounce(B) ──▶ its other peers
+P3 ── GetBlockTxHashes(A, B) ──▶ P2
+P2 ── BlockTxHashes() + NotFound(A, B) ──▶ P3     (P2 is still fetching the lists itself)
+P3 ── GetBlockTxHashes(A, B) ──▶ P2         (`request_timeout` later)
+P2 ── BlockTxHashes(A, B) ──▶ P3            [then the transactions, block by block]
+```
+
+The lists of a fork exist only where it had the work when it was announced, so they travel from there hop by
+hop (3.5 step 4).
 
 #### Reorg
 
@@ -1240,10 +1278,11 @@ it is forgotten.
 
 ```
 P2 ── BlockAnnounce(B) ──▶ P3       (B passes PoW, fails a later rule, e.g. a sender's balance is too low)
-P3 [validation fails] → drop B; do NOT forward to non-pool peers; NO ban of P2
+P3 ── BlockAnnounce(B) ──▶ its other peers     (before validation)
+P3 [validation fails] → B's header stays, marked invalid; NO ban of P2
 ```
 
-P3 may already have forwarded B to its pool peers. Each of them rejects it the same way.
+Each peer that P3 relayed B to rejects it the same way.
 
 ---
 
@@ -1303,7 +1342,15 @@ Size is about log₂(height) + 10 hashes: ~30 hashes (~1 KB) for a million block
 1. Go through the locator in order. The first hash on our best chain is the **fork point**. Nothing matches (not
    even genesis) → a different network → disconnect.
 2. Reply `Headers` with our headers after the fork point, up to a maximum count (Bitcoin: 2,000) or up to
-   `stop_hash`.
+   `stop_hash`. A sync gets the current chain: the blocks this node validated and mines on.
+3. A `stop_hash` that names a header we hold **off the current chain** asks for its branch: the fork point is
+   then the highest locator hash on the branch, that header included, or else the first locator hash on the
+   current chain at or below the branch, and the reply is the headers after it on the way to `stop_hash`, with the same maximum. We walk
+   down from `stop_hash` no more than that maximum of headers: a branch that meets neither a locator hash nor
+   the current chain within it gets an empty reply, so a request costs a page's work however long the
+   branch. A peer
+   names the block it was announced and cannot link (2.5 step 2), which we may hold as a header alone: we
+   relayed it without it being on our chain. No such locator hash → disconnect, as in step 1.
 
 ### 3.4 Examples
 
@@ -1322,21 +1369,41 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
 
 ### 3.5 Receiving `Headers`
 
-1. The first header must link to a block we know (the fork point), and each next header to the previous one. Each
-   must pass the upgrade, work, height and timestamp checks of a relayed block (4.5 step 3). Otherwise → drop,
-   disconnect. The AuxPoW is kept with the queued header and becomes the block's.
-2. Store the headers. We now know the peer's chain and its total work, before downloading any transaction.
+1. The first header must link to a block or header we hold (the fork point), and each next header to the
+   previous one. Each must pass the header checks of a relayed block (4.5 step 3): its upgrade, the target its
+   ancestors prescribe, its AuxPoW as that target's worth of work (6.1), the height after its parent's
+   (item 37), and a timestamp after its parent's and within the bound (6.3). Otherwise → drop, disconnect. A
+   header we hold already is not checked again.
+2. Store each header as it passes, with its AuxPoW and without its block's transactions (status `HeaderOnly`,
+   5.1). One whose parent is invalid is stored invalid, and its list is never asked for. We now know the peer's
+   chain and its total work, before downloading any transaction. Synced headers
+   are not relayed, but for the header of a block the peer announced that the listing was asked up to (2.5 step 2);
+   the head a sync reaches is announced once (3.6).
 3. The reply was full (= maximum count) → `GetHeaders` again, with a locator built from the **last header received**,
    so the peer continues from there. Repeat until a reply is shorter than the maximum: we've reached the peer's head.
    A header stamped more than `F` ahead of the local clock (6.3) ends the listing where it stands, full reply or
    not: it and the headers after it are not taken, no further page is asked for, the peer is not penalized, and
    the work-claim check of 3.8 does not hold it to the work it claimed. The peer's next announcement of a block we cannot link
    lists them again.
-4. **Download the blocks' transactions block by block**, in chain order, from the same peer: `GetBlockTxHashes` for
-   the transaction lists (several blocks per request), then `GetListedTxs(the entries we lack)`. Each block then goes
+4. **Download the transactions block by block**, lowest block first, from the same peer, **only if the chain
+   the headers end at has at least the work of our current chain**: `GetBlockTxHashes` for the transaction lists
+   (several blocks per request), then `GetListedTxs(the entries we lack)`, for several blocks in parallel.
+   The headers of a chain with less work stay headers: nothing is asked for them. Each fetched block goes
    through stateless validation and is stored (section 4). Its nonces and balances are checked when it joins the
    current chain: at once if it extends the head, otherwise when the new chain has more work and the node switches
-   to it (4.6).
+   to it (4.6). While the lists and transactions of a peer's headers are as many as its cap
+   (`max_pending_headers_per_peer`), its next page of headers waits: the headers stay no more than a page ahead
+   of the blocks being fetched.
+   - **A list the peer lacks.** A peer relays a header before it fetches the block (2.5 step 6), so it may
+     hold a header whose list it is still fetching itself. A `BlockTxHashes` reply that lacks a list asked for
+     leaves that header and those after it queued, and they are asked for again `request_timeout` later.
+     Each such reply is a minor fault of the peer (one bad point, 4.8): a peer that
+     gave headers and never has their lists is disconnected at its third in a short time, so no sync waits
+     on it for good, and no count of retries ends the asking. Headers whose chain has less work than our
+     current chain by then are not asked for again: they leave the queue. When the first list the reply
+     lacked is of such a header, the reply costs the peer no bad point, and the headers left in the
+     queue are asked for with no wait: the reply is read up to its first missing list, so it says
+     nothing of theirs. And whenever our chain gains work, the headers queued on which no queued chain has that work are taken out, before the next lists are asked for.
    - **A block that is already pending.** A header of the sync may be of a block the node holds as pending,
      from an announcement or from another peer's sync. The peer is then another source of it, and the block joins
      this sync's window like the others: what it lacks is asked for within the window's blocks in flight, not all
@@ -1347,18 +1414,15 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
      that is in the window with every request for it given up (`NotFound`, a timeout) is asked for again when
      the peer lists it again: it goes back to the head of the sync's queue, so within the same caps.
    - **When a sync's block goes.** A sync's pending block can be forgotten, by age or past the held-bytes cap
-     (4.5 step 8). A queued header whose parent is gone by the time its transaction list arrives (the headers linked in
-     step 1, so this node forgot that parent) then ends the sync there, with no fault of the peer's: its queued
-     headers are dropped, and the peer's next announcement of a heavier chain starts another sync, as on any
-     chain the node falls behind. A page already asked for continues from the old position and may not link: if
-     it does not, it is dropped when it arrives, again with no fault of the peer's.
-     A page can also link and still hang from forgotten headers: the last header the peer sent is kept as the
-     place a paused sync resumes from, and the headers under it are not. The Work rule (4.1) reads ancestor
-     headers, so the target such a page must carry is then unknown. A header whose target cannot be computed is
-     not judged by it: the sync ends there in the same way, and the peer is not disconnected for a wrong
-     target. A bad AuxPoW against the declared target still disconnects the peer.
-     A block whose parent is known but whose required ancestor is missing is handled
-     as a block with an unknown parent (4.5 step 2).
+     (4.5 step 8); its header stays. A queued header whose parent is then neither stored nor pending by the
+     time its transaction list arrives ends the queue there, with no fault of the peer's: its queued headers are
+     dropped. The peer's next page of headers, or its next announcement of a block on that chain, queues the
+     headers again from the forgotten block up, since they are all held.
+     A header whose target the Work rule (4.1) cannot compute, because it reads an ancestor this node does not
+     hold (a node that synced an interval holds none below it, 8.5), is not judged by it: the sync ends there in
+     the same way, and the peer is not disconnected for a wrong target. A bad AuxPoW against the declared
+     target still disconnects the peer. An announced block in that state is handled as a block with an unknown
+     parent (4.5 step 2).
 
 *Later optimization* (Bitcoin): download blocks from **several peers in parallel**. Bitcoin uses a moving window of
 1,024 blocks with at most 16 in flight per peer.
@@ -1371,8 +1435,9 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
   so it's
   a bulk download. This is where parallel download pays off.
 - **Forwarding during sync** *(policy)*: don't announce the historical blocks we fetch; peers already have them.
-  Announce only our new head once caught up. A block that arrived as a normal `BlockAnnounce` with a short gap is
-  forwarded by the normal rules (2.5) once its gap is filled.
+  Announce only our new head once caught up. A block that was announced with a gap under it is
+  not relayed on arrival (2.5 step 2): its header is relayed, as a `HeaderAnnounce`, once the listing that fills
+  the gap stores it.
 
 ### 3.7 When is a node synced? *(policy)*
 
@@ -1396,7 +1461,8 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
     head the interval starts at, and the interval would be discarded.
 - **A sync request has a deadline.** A node is not synced while a peer owes it a `Headers` or a `BlockTxHashes` reply.
   A sync starts when a peer claims more work in its `Handshake`, or announces a block with an unknown parent, which is
-  asked about before any proof of work is checked. A peer that has not answered a `GetHeaders` or a `GetBlockTxHashes`
+  asked about once the block's proof of work is checked against the target it carries and that target stands
+  for at least `min_orphan_work` (2.5 step 2). A peer that has not answered a `GetHeaders` or a `GetBlockTxHashes`
   within `request_timeout` of the request is disconnected, and the node is synced again if no other peer is mid-sync.
   Each request has its own deadline, counted from when it was sent. A sync can also wait with no request in flight:
   for the headers and pending blocks held from the peer to fall under their cap (3.8). That count includes the pending
@@ -1413,7 +1479,9 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
     their total work beats our chain, and only then download them again and store them.
 - **How we handle it is open** (3.9). Candidates:
   - testnet: cap the headers we hold from a peer beyond our best chain until their total work exceeds ours, and
-    disconnect a peer whose header chain ends with less work than it claimed in its `Handshake`;
+    disconnect a peer whose header chain ends with less work than it claimed in its `Handshake`. A listing
+    asked up to a block the peer announced (2.5 step 2) is not held to the claim: the block may be off the
+    peer's chain;
   - mainnet: Bitcoin's presync.
 
 ### 3.9 Open questions
@@ -1452,8 +1520,7 @@ are marked *policy*.
 | The queue of delayed transfers and its next sequence number (read and written by the executor's rules for transactions) | tables `delayed_transfers` and `delayed_meta` (5.1), read from the storage and not cached (4.2) |
 | Undo records of the current chain's blocks | table `block_undo` (5.1) |
 | Pending blocks and the transactions only they need | maps `pending_blocks`, `waiting_on_tx`, `waiting_on_parent`, `listed_by_pending`, `held_for_pending` (memory only) |
-| First block received per height | map `first_seen_at_height`, read together with the current chain (4.5 step 6) |
-| Invalid blocks | `status` in table `headers` (stored blocks that failed state validation), map `invalid_blocks` (the rest) |
+| Invalid blocks | `status` in table `headers`: a block that failed stateless or state validation, and every header and block that descends from one |
 | Requests in flight, what each peer has | maps `in_flight`, `known_inventory` |
 | Bans | table `peer_scores` |
 
@@ -1738,13 +1805,18 @@ A refusal in step 4 or by the pool in step 5 is never a violation: the peer may 
 
 Steps in the agreed order (2.5), with the local work.
 
-1. **Known:** in `headers`, `pending_blocks` or `invalid_blocks` → ignore. If the block is pending, the peer is
-   another source of its transactions: it is asked for those still missing with no request in flight, and is a
-   fallback for those with one. So a block whose first request was given up does not wait to be forgotten.
-2. **Unknown parent** (neither in `headers` nor in `pending_blocks`) → don't store, don't forward; fill the gap with
-   `GetHeaders` to this peer (section 3). The PoW can't be checked without the ancestors. While the node syncs
+1. **Known:** in `headers` with its block stored or marked invalid, or in `pending_blocks` → ignore. If the block
+   is pending, the peer is another source of its transactions: it is asked for those still missing with no
+   request in flight, and is a fallback for those with one. So a block whose first request was given up does
+   not wait to be forgotten. A block whose header alone is held (`HeaderOnly`) goes on: its list is checked
+   (step 3) and its transactions are fetched if step 6 says so; its header is neither checked nor relayed again.
+2. **Unknown parent** (not in `headers`) → don't store, don't relay. The header is checked for the proof of
+   work of the target it carries itself, and dropped if that target stands for less work than
+   `min_orphan_work` (2.5 step 2); then fill the gap with `GetHeaders` to this peer (section 3). The target it
+   must carry can't be checked without the ancestors. While the node syncs
    an interval from proofs it sends none: the peer is synced from when that sync ends (8.5, "One at a time").
-3. **Parent marked invalid** → the block is invalid too: Ignore, no penalty (the peer may not know).
+3. **Parent marked invalid** → the block is invalid too, no penalty (the peer may not know): its header is
+   stored marked invalid and relayed (step 6), and nothing more is done with it.
    **Cheap header checks**, no transaction needed. A failure of any of these → protocol violation (4.8), since an
    honest relayer makes the same checks before forwarding:
    - **Upgrade**: the ID of the parent header's height plus one (item 38). It comes first, since a block of
@@ -1766,7 +1838,9 @@ Steps in the agreed order (2.5), with the local work.
    penalty and no invalid mark (6.3): being ahead of the clock excuses none of the checks above.
 4. **Check the declared gas and available transactions.** Require `gas_used ≤ block_gas_limit`
    even if no bodies are available. Check each body already held, including its network price bounds.
-   On failure, add the block to `invalid_blocks` and stop without forwarding or penalizing the relayer.
+   On failure, mark the block's header invalid (`status` in `headers`, with every header and block held that
+   descends from it) and stop without penalizing the relayer. The header was relayed already (step 6, which
+   comes before this one in the code: the checks of this step need the fetch decision).
 5. **Missing transactions** lack both a signed copy for the listed keys in
    `pool`, `held_for_pending` or `txs` and a proven mark for those keys (8.7).
    → send `GetListedTxs` with their entries to the announcer and don't wait. `NotFound` → while pending
@@ -1800,11 +1874,19 @@ Steps in the agreed order (2.5), with the local work.
      is not a bound on a peer's own doing: a peer that announces a pending block again is asked at once,
      every time, for the missing transactions that have no request in flight, and becomes a fallback for the
      rest (step 1). That is before any check of the header and whoever announced the block first.
-6. **Forward to pool peers now** (except the peer it came from and peers known to have it), **only if** it is the first
-   block received at its height: `first_seen_at_height[height]` is empty and the current chain has no block at that
-   height → set it and forward. Not first → don't forward now; forward later only when it joins
-   the current chain (2.5 step 7). The current chain is asked as well because the map is memory only and is filled by announcements: after
-   a restart, or for a block that came by header sync, it has no entry though the node holds a block at that height.
+6. **Store the header and relay the block now**, to every peer but those known to have it, once the checks
+   of step 3 passed, the list's among them, and before any of its transactions is fetched or validated: `headers[block_hash]` with status
+   `HeaderOnly` (or invalid, step 3) and the AuxPoW. What is relayed is the `BlockAnnounce`, with its list, if
+   the node goes on to fetch the block as decided next, and otherwise a `HeaderAnnounce`, the header alone
+   (2.5 step 6). A block announced again over a header the node holds keeps the AuxPoW stored with
+   the header: the one sent with it again is not checked, and is not stored or relayed. Then decide whether to fetch: only a block whose chain has
+   **at least the total work of the current chain** goes on to steps 4, 5 and 7. A block of a fork with less
+   work stays a header. If the block has the work but its parent's transactions are neither stored nor being
+   fetched (the fork grew from below the chain's work), the lists of the fork's headers are asked of this
+   peer, lowest first, as in a sync (3.5 step 4). Ties are fetched: two tips of equal work are the common
+   fork, and the node switches without a fetch when one of them is extended. A `HeaderAnnounce` goes through
+   steps 1 to 3 without a list and through this step, where this peer is asked for the lists of the headers
+   whenever their chain has the work.
 7. **Pending** when stateless validation can't finish yet: a transaction is missing, or the parent is pending. Put it
    in `pending_blocks` (header, transaction list, missing set, announcers, `first_received`, and when its
    transactions were last asked for, step 5), and register it in
@@ -1844,7 +1926,7 @@ Steps in the agreed order (2.5), with the local work.
      and entries in one batch. Remove the block from `pending_blocks` and `listed_by_pending`.
      Release its copies in `held_for_pending` and unblock its children in
      `waiting_on_parent[block_hash]`. Continue to step 10.
-   - **Failed →** `invalid_blocks`; drop it and its pending descendants, releasing their held transactions as in
+   - **Failed →** its header is marked invalid (step 4); drop it and its pending descendants, releasing their held transactions as in
      step 8; **no penalty** for the relayer.
 10. **Fork choice and state validation**. The node follows the chain with the **most total work** among the
     stored chains that hold no block marked invalid: the sum, over its blocks, of the work each block's target
@@ -1857,26 +1939,25 @@ Steps in the agreed order (2.5), with the local work.
     searched only at startup (E9), when the head is not yet known to be the best: a stop
     between storing a block and connecting it leaves a better one behind. For
     the block just stored:
-    - **It extends the head** → state validation: `apply` (4.2). Valid → E4; forward it (2.5 step 7: to non-pool
-      peers, and to pool peers too if it was not forwarded in step 6). Invalid →
+    - **It extends the head** → state validation: `apply` (4.2). Valid → E4. Invalid →
       E8: mark it invalid; the head does not move.
     - **Its branch now has more work than the current chain** → switch to it (4.6).
-    - **Otherwise** → it stays a stored side-branch block. Its nonces and balances are **not checked** now, and it is
-      not forwarded to non-pool peers.
+    - **Otherwise** → it stays a stored side-branch block. Its nonces and balances are **not checked** now.
 11. **New head** → E6 (pool) and a template rebuild (6.5). Mine only on the head, which is always fully
     validated.
 
 **What is checked before forwarding:**
 
-| Requirement | Before forwarding to pool peers | Before forwarding to non-pool peers |
-|---|---|---|
-| Parent known | yes (stored or pending) | yes (on the current chain) |
-| Work and Commitment rules, transaction count and declared gas within their respective limits | yes | yes |
-| First block received at its height, with no block of the current chain there (else only when it joins the current chain, 2.5 step 7) | yes | yes |
-| Price and Amount rules on the transactions already held | yes | (part of stateless validation) |
-| All listed entries held, signed or proven (8.7) | **no** | yes |
-| Price and Amount rules over the whole block | **no** | yes |
-| Nonce, Balance and Gas rules (the block was applied to the state) | **no** | yes |
+| Requirement | Before forwarding, to every peer |
+|---|---|
+| Parent's header held | yes |
+| Work rules: the header checks (4.5 step 3) | yes |
+| Commitment rule and transaction count within its limit | yes for a block relayed with its list; a header relayed alone carries none |
+| Declared gas within the block gas limit | **no** |
+| Price and Amount rules on the transactions already held | **no** |
+| All listed entries held, signed or proven (8.7) | **no** |
+| Price and Amount rules over the whole block | **no** |
+| Nonce, Balance and Gas rules (the block was applied to the state) | **no** |
 
 The node indexes stored side blocks by height and hash in memory, excluding those marked
 state-invalid. It rebuilds the index on startup and updates it on storage, connection,
@@ -1908,8 +1989,9 @@ validation; their nonces and balances have not been looked at. With `F` the last
    It ends: every round marks at least one block invalid. In practice the answer is the old chain, known without
    looking at the stored chains, whenever the head was the best stored block before the switch (4.5 step 10); the
    other outcomes can arise only during startup fork choice (E9).
-5. E6 once for the whole switch (returning transactions, pool revalidation, template). Announce the new head's blocks
-   as in 2.5 step 7: to all peers if not forwarded before, otherwise to non-pool peers.
+5. E6 once for the whole switch (returning transactions, pool revalidation, template). Nothing is announced: a
+   block that was announced was relayed when its header was stored (4.5 step 6), and of the headers of a sync
+   only the head it reaches is announced, once (3.6).
 
 Notes:
 
@@ -1947,7 +2029,7 @@ The actions:
 | Event | Points | Source |
 |---|---|---|
 | Invalid authorization, on a transaction that passed the state checks or that a pending block lists | 16 | *policy* |
-| `Headers` ending with less work than the `Handshake` claimed | 16 | *policy* |
+| `Headers` ending with less work than the `Handshake` claimed, but for a listing asked up to a block (2.5 step 2) | 16 | *policy* |
 | Header failing PoW or its target, carrying the wrong height or timestamp, or not linked | 16 | *policy* |
 | Transaction list not matching the commitment, repeating a hash, or over the size bound | 16 | *policy* |
 | Malformed or oversized message; a message before the `Handshake`, or a second one | 16 | *policy* |
@@ -1959,6 +2041,7 @@ The actions:
 | A send queue the peer does not read | 3 | *policy* |
 | Announced transaction not delivered within `request_timeout`, or answered `NotFound`: once per tick or reply | 1 | *policy* |
 | A reply to no request: each request message is owed one reply, also after the node gave up on it | 1 | *policy* |
+| A `BlockTxHashes` reply that lacks the list of a header the peer announced or listed, while its chain still has the work (3.5 step 4): once per reply | 1 | *policy* |
 
 The events that add no points:
 
@@ -2057,8 +2140,8 @@ populated database is opened.
 |---|---|---|---|
 | `tx_bodies` | `tx_hash` → encoded body | One body shared by all copies on every fork. | Block storage (E3, 8.5) |
 | `txs` | `tx_hash ‖ signer_keys_hash` → encoded authorization or proven mark | The two 32-byte hashes form a 64-byte key (item 35). A mark is `0xff` followed by the hash of the block the proven range starts after. An authorization starts with the sender count, always below `0xff`. | Block storage (E3, 8.5), signature replacement (8.7) and verified signatures after a reorg (E1) |
-| `headers` | `block_hash` → `(header, height, total_work, status)` | Every block that passed stateless validation, current chain and side chains. `status`: stored, or failed state validation. | E3, E8 |
-| `aux_pows` | `block_hash` → `aux_pow` | The AuxPoW each stored block arrived with, in its one encoding (6.1), for relaying the block and serving its header. Genesis has none. | E3 |
+| `headers` | `block_hash` → `(header, height, total_work, status)` | Every header that passed the header checks, current chain and side chains. `status`: header only (its block's transactions are not held), stored (the block passed stateless validation), or invalid (it or an ancestor failed stateless or state validation). | A header stored before its block (4.5 step 6, 3.5 step 2); E3, E8 |
+| `aux_pows` | `block_hash` → `aux_pow` | The AuxPoW each block or header arrived with, in its one encoding (6.1), for relaying the block and serving its header. Genesis has none. | A header stored before its block (4.5 step 6, 3.5 step 2); E3 |
 | `block_txs` | `block_hash` → `List[tx_entry]` | Ordered hashes and public keys for the block's copies (item 35). The node can recompute and serve the commitment after replacing signatures. | E3 |
 | `tx_blocks` | `tx_hash ‖ block_hash ‖ position` → empty | Reverse index of `block_txs` with the zero-based `u32` position on each fork. | E3 |
 | `main_chain` | `height` → `block_hash` | The current chain. | E4, E5 |
@@ -2112,8 +2195,6 @@ those keys. The body is needed as long as any stored block lists the hash.
 | `waiting_on_parent` | pending parent `block_hash` → {child `block_hash`} | `pending_blocks` | with `pending_blocks` |
 | `listed_by_pending` | `tx_hash` → {pending `block_hash` → `tx_entry`}: every transaction a pending block lists, missing or held, with the keys each block lists it with | `pending_blocks` | with `pending_blocks` |
 | `held_for_pending` | `tx_entry` → body + authorization: the authorized copies a pending block lists that neither `pool` nor `txs` holds, by the keys of their signatures (4.4 step 3, 4.5 step 7) | nothing (memory only; lost on restart with the blocks) | until the pool or a stored block takes it (E1, E3), or no pending block lists it (4.5 step 8); at most `max_held_bytes` once each step is handled (4.5 step 8, 4.9) |
-| `invalid_blocks` | `block_hash` → `()`: blocks that failed stateless validation (never stored) | nothing (pure cache) | LRU, size *policy* |
-| `first_seen_at_height` | height → first block hash received there by announcement, or mined here; a height the current chain has reached counts as taken without an entry (4.5 step 6) | nothing | heights near the head |
 | `in_flight` | `tx_hash` → (asked peer, fallback announcers, deadline, the entry asked for or any copy, the entries the asked peer declined) | nothing | request timeout |
 | `delayed_requests` | `tx_hash` → inbound announcers not asked yet, first announcer first, by batch (4.3 step 3) | nothing | `inbound_tx_request_delay_millis` after the first of them announced |
 | `held_announces` | peer → the hashes it announced while new (2.2), at most `max_tx_announces_tracked_per_peer` | nothing | the end of the peer's wait |
@@ -2192,7 +2273,8 @@ held copy only if the keys match. An announcement by hash can use any signed cop
 **E3. A block passes stateless validation** on any branch (4.5 step 9).
 Its state is checked when the block connects.
 
-1. `PutBlock` writes the header, AuxPoW, `block_txs`, the positions in
+1. `PutBlock` writes the header, in place of the one `PutHeader` wrote when the header
+   passed its checks (4.5 step 6), with the AuxPoW, `block_txs`, the positions in
    `tx_blocks` and all new bodies and entries in one atomic batch. Reuse each
    stored entry, signed or proven. For a new entry take the listed copy from
    `pool`, `held_for_pending` or `candidate_txs`. A pending sibling listing the
@@ -2335,7 +2417,7 @@ assumes a reverted block's entry is signed. E6 skips proven entries (8.7).
 
 - Pool limits: total bytes and count; `pool_tx_ttl`.
 - Side-chain retention: how long to keep side-chain blocks and the transactions only they include.
-- Sizes of the `valid_signatures`, `invalid_signatures`, `invalid_blocks` and `known_inventory` caches; the request timeout.
+- Sizes of the `valid_signatures`, `invalid_signatures` and `known_inventory` caches; the request timeout.
 - A local hash of `accounts` in the logs, per block, so that two operators can compare states when debugging. Not
   part of the protocol.
 - The maturity rule for templates.

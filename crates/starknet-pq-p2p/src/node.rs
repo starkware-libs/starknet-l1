@@ -86,9 +86,8 @@ use fast_sync::{
     count_of,
 };
 
-/// Heights below `head - FIRST_SEEN_RETENTION` leave `first_seen_at_height` (design §5.2:
-/// "heights near the head").
-const FIRST_SEEN_RETENTION: u64 = 64;
+/// How many blocks the node remembers it announced (`Node::announced`).
+const ANNOUNCED_RETENTION: usize = 64;
 
 /// The block that includes a transaction on the current chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -571,15 +570,6 @@ enum BlockRuleFailure {
     MissingTx,
 }
 
-/// How far an announced block was relayed (design §2.5 steps 6–7).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Relay {
-    /// Forwarded to pool peers on arrival: non-pool peers get it once it joins the chain.
-    ForwardedToPoolPeers,
-    /// Not forwarded on arrival: every peer gets it once it joins the chain.
-    NotForwarded,
-}
-
 /// Where a transaction offered to the pool comes from.
 #[derive(Clone, Copy, Debug)]
 struct Offer {
@@ -660,15 +650,10 @@ pub struct Node<S, R> {
     executor: Executor,
     pool: TxPool,
     pending: PendingBlocks,
-    first_seen_at_height: HashMap<Height, BlockHash>,
-    /// Blocks that failed stateless validation (design §5.2).
-    invalid_blocks: RecentSet<BlockHash>,
     /// Exact copies that passed cryptographic checks. Account rules still apply.
     valid_signatures: RecentSet<(TxHash, AuthorizationDigest)>,
     /// Keep failures separately so normal traffic cannot evict them.
     invalid_signatures: RecentSet<(TxHash, AuthorizationDigest)>,
-    /// Announced blocks not yet relayed to everyone (design §2.5 steps 6–7).
-    relay: HashMap<BlockHash, Relay>,
     /// Blocks announced to at least one peer, so that a head reached by sync is announced once
     /// the node is caught up (design §3.6) and never twice.
     announced: RecentSet<BlockHash>,
@@ -829,7 +814,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let mut node = Self {
             executor: Executor::new(config.account_cache_size),
             pool: TxPool::new(config.pool_limits),
-            invalid_blocks: RecentSet::new(config.invalid_cache_size),
             valid_signatures: RecentSet::new(config.invalid_cache_size),
             invalid_signatures: RecentSet::new(config.invalid_cache_size),
             config,
@@ -837,11 +821,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             rules,
             chain,
             pending: PendingBlocks::new(),
-            first_seen_at_height: HashMap::new(),
-            relay: HashMap::new(),
-            announced: RecentSet::new(
-                usize::try_from(FIRST_SEEN_RETENTION).expect("64 heights fit in memory"),
-            ),
+            announced: RecentSet::new(ANNOUNCED_RETENTION),
             in_flight: InFlightRequests::default(),
             delayed_requests: HashMap::new(),
             delayed_batches: HashMap::new(),
@@ -1166,6 +1146,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 self.known(peer, block.hash().0);
                 self.on_block(peer, block, BlockOrigin::Announce, now);
             }
+            Message::HeaderAnnounce(announced) => {
+                self.known(peer, announced.hash().0);
+                self.on_header_announce(peer, *announced, now);
+            }
             Message::GetHeaders(request) => self.on_get_headers(peer, &request, now),
             Message::Headers(headers) => self.on_headers(peer, headers, now),
             Message::GetBlockTxHashes(block_hashes) => {
@@ -1391,6 +1375,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let hashes: Vec<Digest> = match &message {
             Message::TxAnnounce(tx_hashes) => tx_hashes.iter().map(|tx_hash| tx_hash.0).collect(),
             Message::BlockAnnounce(block) => vec![block.hash().0],
+            Message::HeaderAnnounce(announced) => vec![announced.hash().0],
             Message::Txs(reply) => reply
                 .txs
                 .iter()
@@ -1462,22 +1447,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .iter()
             .filter(|(id, peer)| Some(**id) != except && peer.is_pool_peer())
             .filter(|(_, peer)| !peer.known_inventory.contains(&hash))
-            .map(|(id, _)| *id)
-            .collect();
-        peers.sort();
-        peers
-    }
-
-    /// Handshaken peers without a pool not known to have `hash`, in id order.
-    fn non_pool_peers(&self, hash: Digest) -> Vec<PeerId> {
-        let mut peers: Vec<PeerId> = self
-            .peers
-            .iter()
-            .filter(|(_, peer)| {
-                peer.is_handshaken()
-                    && !peer.is_pool_peer()
-                    && !peer.known_inventory.contains(&hash)
-            })
             .map(|(id, _)| *id)
             .collect();
         peers.sort();

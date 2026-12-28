@@ -1,8 +1,9 @@
-//! The stored blocks and the current chain (design §4.0: tables `headers`, `main_chain`,
-//! `chain_meta`, mirrored in memory), the block locator (§3.2), serving `GetHeaders` (§3.3)
-//! and fork choice by most work among the chains with no invalid block (§4.5 step 10, §4.6).
+//! The stored blocks and headers and the current chain (design §4.0: tables `headers`,
+//! `main_chain`, `chain_meta`, mirrored in memory), the block locator (§3.2), serving
+//! `GetHeaders` (§3.3) and fork choice by most work among the chains of stored blocks with no
+//! invalid block (§4.5 step 10, §4.6).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::ops::Bound::{Excluded, Unbounded};
 
@@ -114,7 +115,8 @@ pub struct Forks {
     pub truncated: bool,
 }
 
-/// Every stored block (stateless validation passed), and which of them form the current chain.
+/// Every stored block (stateless validation passed) and every header held without its block,
+/// and which of the blocks form the current chain.
 #[derive(Debug)]
 pub struct ChainIndex {
     blocks: HashMap<BlockHash, StoredHeader>,
@@ -174,7 +176,7 @@ impl ChainIndex {
                 .ok_or(ChainRecoveryError::InvalidHeader(height))?;
             if stored.height != height
                 || stored.header.height != height
-                || stored.status == BlockStatus::StateInvalid
+                || stored.status != BlockStatus::Stored
                 || main_chain
                     .last()
                     .is_some_and(|parent| *parent != stored.header.parent_hash)
@@ -278,8 +280,8 @@ impl ChainIndex {
         (self.main_chain_at(height) == Some(block_hash)).then_some(height)
     }
 
-    /// Records a stored block (design §5.3 E3). It joins the chain only through
-    /// [`Self::connect`].
+    /// Records a stored block (design §5.3 E3) or a header held without its block. A block
+    /// joins the chain only through [`Self::connect`].
     pub fn insert(&mut self, block_hash: BlockHash, stored: StoredHeader) {
         self.blocks.insert(block_hash, stored);
         if stored.status == BlockStatus::Stored && !self.is_on_main_chain(block_hash) {
@@ -396,7 +398,7 @@ impl ChainIndex {
     /// work than the head (design §4.5 step 10: a tie stays).
     pub fn beats_head(&self, block_hash: BlockHash) -> bool {
         self.blocks.get(&block_hash).is_some_and(|stored| {
-            stored.status != BlockStatus::StateInvalid && stored.total_work > self.head.total_work
+            stored.status == BlockStatus::Stored && stored.total_work > self.head.total_work
         })
     }
 
@@ -418,7 +420,7 @@ impl ChainIndex {
         };
         self.blocks
             .iter()
-            .filter(|(_, stored)| stored.status != BlockStatus::StateInvalid)
+            .filter(|(_, stored)| stored.status == BlockStatus::Stored)
             .map(|(hash, stored)| (*hash, stored.total_work))
             .min_by(|(hash_a, work_a), (hash_b, work_b)| {
                 work_b
@@ -494,6 +496,48 @@ impl ChainIndex {
             height = height + 1;
         }
         blocks
+    }
+
+    /// Up to `max` headers on the way from the fork point of `locator` to `target`, a header
+    /// held off the current chain, oldest first: those after the highest locator entry on the
+    /// side branch, or else after the first that is a block of the current chain at or below
+    /// the branch (design §3.3 step 3). `None` if no locator entry is one.
+    ///
+    /// It walks down from `target` no more than `max` headers: a request costs a page's work
+    /// however long the branch. A branch that neither a locator entry nor the current chain
+    /// meets within that gives no header.
+    pub fn side_branch_after(
+        &self,
+        locator: &[BlockHash],
+        target: BlockHash,
+        max: usize,
+    ) -> Option<Vec<BlockHash>> {
+        let in_locator: HashSet<&BlockHash> = locator.iter().collect();
+        let mut side_branch = Vec::new();
+        let mut current = target;
+        while !self.is_on_main_chain(current) {
+            if in_locator.contains(&current) {
+                side_branch.reverse();
+                return Some(side_branch);
+            }
+            if side_branch.len() == max {
+                return Some(Vec::new());
+            }
+            side_branch.push(current);
+            current = self.blocks.get(&current)?.header.parent_hash;
+        }
+        side_branch.reverse();
+        let branch_height = self.blocks.get(&current)?.height;
+        locator.iter().find_map(|entry| {
+            let height = self.blocks.get(entry)?.height;
+            (self.is_on_main_chain(*entry) && height <= branch_height).then(|| {
+                (height.0 + 1..=branch_height.0)
+                    .filter_map(|main_height| self.main_chain_at(Height(main_height)))
+                    .chain(side_branch.iter().copied())
+                    .take(max)
+                    .collect()
+            })
+        })
     }
 
     /// The path from the head to `target`: the current-chain blocks to disconnect and the

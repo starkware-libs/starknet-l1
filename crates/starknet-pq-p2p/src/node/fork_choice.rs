@@ -6,14 +6,13 @@ use std::time::Instant;
 
 use crate::executor::SignedBody;
 use crate::hash::{Address, BlockHash};
-use crate::message::Message;
 use crate::node::fast_sync::count_of;
 use crate::rules::ConsensusRules;
-use crate::storage::{BlockStatus, ChainHead, Storage, WriteOp};
+use crate::storage::{ChainHead, Storage, WriteOp};
 use crate::transaction::{Transaction, TxBody};
 use crate::tx_list_entry::listed_tx_hashes;
 
-use crate::node::{Action, FIRST_SEEN_RETENTION, Node, Offer, Relay, touched_address};
+use crate::node::{Action, Node, Offer, touched_address};
 
 impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// Moves the node to the stored chain with the most work that holds no invalid block,
@@ -28,7 +27,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let start = previous_head.hash;
         let mut moved = false;
         let mut reorged = false;
-        let mut connected = Vec::new();
         let mut best = match stored_block {
             None => self.best_stored_block(start),
             Some(hash) => {
@@ -59,7 +57,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     self.metrics
                         .block_connect_durations
                         .observe(connect_started.elapsed());
-                    connected.push(block_hash);
                     moved = true;
                 } else {
                     failed = true;
@@ -92,25 +89,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let new_head = self.chain.head().hash != start;
         if reorged && new_head {
             self.metrics.reorgs += 1;
-        }
-        // Design §2.5 step 7, once for the whole switch: a block that joined the chain goes to
-        // non-pool peers if it was forwarded on arrival, to all peers if it was not.
-        for block_hash in connected {
-            if !self.chain.is_on_main_chain(block_hash) {
-                continue;
-            }
-            let Some(relay) = self.relay.remove(&block_hash) else {
-                continue;
-            };
-            self.announced.insert(block_hash);
-            let block = self.relayed(block_hash);
-            let peers = match relay {
-                Relay::ForwardedToPoolPeers => self.non_pool_peers(block_hash.0),
-                Relay::NotForwarded => self.handshaken_peers(Some(block_hash.0)),
-            };
-            for peer in peers {
-                self.send(peer, Message::BlockAnnounce(block.clone()));
-            }
         }
         // Startup publishes the final head even without a move. It builds no template: a node
         // starts producing at its first mining call.
@@ -240,18 +218,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// block and its ancestors.
     fn state_invalid(&mut self, block_hash: BlockHash, now: u64) {
         self.metrics.state_invalid_blocks += 1;
-        let marked = self.chain.mark_invalid(block_hash);
-        self.storage.write(
-            marked
-                .iter()
-                .map(|hash| WriteOp::SetBlockStatus {
-                    block_hash: *hash,
-                    status: BlockStatus::StateInvalid,
-                })
-                .collect(),
-        );
+        let marked = self.mark_invalid_with_descendants(block_hash);
         for hash in marked {
-            self.relay.remove(&hash);
             for child in self.pending.take_children(hash) {
                 self.drop_pending_subtree(child, true, now);
             }
@@ -304,16 +272,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         // Steps 3–4: the time limits.
         self.age_out(now);
 
-        self.first_seen_at_height
-            .retain(|height, _| height.plus(FIRST_SEEN_RETENTION) >= head.height);
-        let (chain, pending) = (&self.chain, &self.pending);
-        self.relay.retain(|hash, _| {
-            let height = chain
-                .get(*hash)
-                .map(|stored| stored.height)
-                .or_else(|| pending.get(*hash).map(|block| block.height));
-            height.is_some_and(|height| height.plus(FIRST_SEEN_RETENTION) >= head.height)
-        });
         if new_head {
             self.actions.push(Action::HeadChanged(head));
         }

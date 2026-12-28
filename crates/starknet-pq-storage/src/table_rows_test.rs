@@ -35,8 +35,12 @@ fn stored_header(status: BlockStatus) -> StoredHeader {
 }
 
 #[test]
-fn a_stored_header_round_trips_with_either_status() {
-    for status in [BlockStatus::Stored, BlockStatus::StateInvalid] {
+fn a_stored_header_round_trips_with_each_status() {
+    for status in [
+        BlockStatus::HeaderOnly,
+        BlockStatus::Stored,
+        BlockStatus::StateInvalid,
+    ] {
         let stored = stored_header(status);
         let bytes = encode_stored_header(&stored);
         let mut reader = Reader::new(&bytes);
@@ -48,12 +52,12 @@ fn a_stored_header_round_trips_with_either_status() {
 #[test]
 fn an_unknown_block_status_is_refused() {
     let mut bytes = encode_stored_header(&stored_header(BlockStatus::Stored));
-    *bytes.last_mut().unwrap() = 2;
+    *bytes.last_mut().unwrap() = 3;
     assert_eq!(
         decode_stored_header(&mut Reader::new(&bytes)),
         Err(DecodeError::UnknownTag {
             type_name: "BlockStatus",
-            tag: 2
+            tag: 3
         })
     );
 }

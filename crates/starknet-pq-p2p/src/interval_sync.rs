@@ -389,7 +389,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         } else if may_sync_an_interval && self.another_peer_may_list(peer) {
             // It gave no interval at this head: it waits while another peer may give one.
         } else {
-            self.request_headers(peer, now);
+            self.request_headers(peer, None, now);
             if let Some(state) = self.peers.get_mut(&peer) {
                 state.announced_during_interval = false;
             }

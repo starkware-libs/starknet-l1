@@ -108,6 +108,7 @@ fn every_message_round_trips() {
         Message::GetAddr,
         Message::Addr(vec![]),
         Message::Addr(vec![seen_address(1), seen_address(2)]),
+        Message::HeaderAnnounce(Box::new(with_aux_pow(block.header))),
         Message::RangeDigests(RangeDigestsReply::Digests(
             DigestListing::new(
                 vec![ProofOutput([23; 32]), ProofOutput([24; 32])],
@@ -117,7 +118,7 @@ fn every_message_round_trips() {
             .expect("a listing"),
         )),
     ];
-    let mut kinds_seen = [false; 20];
+    let mut kinds_seen = [false; 21];
     for message in messages {
         let encoded = message.encode();
         assert_eq!(
@@ -131,7 +132,7 @@ fn every_message_round_trips() {
         assert_eq!(message.name(), Message::KIND_NAMES[message.kind()]);
         kinds_seen[message.kind()] = true;
     }
-    assert_eq!(kinds_seen, [true; 20]);
+    assert_eq!(kinds_seen, [true; 21]);
 }
 
 #[test]
@@ -159,8 +160,11 @@ fn kinds_are_named_in_tag_order() {
             "Pong",
             "GetAddr",
             "Addr",
+            "HeaderAnnounce",
         ]
     );
+    let announced = with_aux_pow(header(BlockHash::from([1; 32]), 5));
+    assert_eq!(Message::HeaderAnnounce(Box::new(announced)).kind(), 20);
     assert_eq!(Message::GetBlockTxHashes(vec![]).kind(), 7);
     assert_eq!(Message::GetBodies(vec![]).kind(), 9);
     assert_eq!(Message::Bodies(BodiesReply::default()).kind(), 10);
@@ -181,8 +185,8 @@ fn kinds_are_named_in_tag_order() {
 
 #[test]
 fn unknown_tags_are_rejected() {
-    // 20 is the first tag with no message.
-    for tag in 20..=25 {
+    // 21 is the first tag with no message.
+    for tag in 21..=25 {
         assert_eq!(
             decode_exact::<Message>(&[tag]),
             Err(DecodeError::UnknownTag {
@@ -535,6 +539,10 @@ fn a_message_whose_aux_pow_is_not_in_its_one_encoding_is_rejected() {
         // The tag and the count of headers come first.
         (Message::Headers(vec![header_with_aux_pow.clone()]), 1 + 4),
         (Message::BlockAnnounce(block), 1),
+        (
+            Message::HeaderAnnounce(Box::new(header_with_aux_pow.clone())),
+            1,
+        ),
     ] {
         let encoded = message.encode();
         assert_eq!(decode_exact::<Message>(&encoded), Ok(message));

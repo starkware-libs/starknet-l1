@@ -23,9 +23,9 @@ use crate::message::Message;
 use crate::node::fast_sync::{check_listed_entries, count_interval_txs};
 use crate::node::interval_sync::INTERVAL_REPLY_TIMEOUT_SECS;
 use crate::node::node_test::{
-    FUNDS, NOW, OUR_NONCE, TestNode, announce, block_on, block_with_gas, connect_with_work,
-    deliver, disconnects, first_key, funded, handshake, ip, messages_to, node_with, pool_peer,
-    txs_reply,
+    FUNDS, NOW, OUR_NONCE, TestNode, announce, announce_fork, block_on, block_with_gas,
+    connect_with_work, deliver, disconnects, first_key, funded, handshake, ip, messages_to,
+    node_with, pool_peer, txs_reply,
 };
 use crate::node::{
     Action, DisconnectReason, ExtendProvenChainError, Node, PROOF_REQUEST_TIMEOUT_SECS,
@@ -1252,11 +1252,13 @@ fn no_listing_extends_a_proven_chain_that_ends_off_the_current_chain() {
     // back there, as in a node whose rows were not cleaned.
     let peer = pool_peer(&mut node, 2);
     let mut branch = vec![hashes[2]];
+    let mut blocks = Vec::new();
     for salt in 50..55 {
         let block: RelayedBlock = block_on(*branch.last().unwrap(), &[], salt);
-        announce(&mut node, peer, &block);
         branch.push(block.hash());
+        blocks.push(block);
     }
+    announce_fork(&mut node, peer, &blocks);
     assert_eq!(node.head().hash, branch[5]);
     assert_eq!(node.proven_head().end, hashes[1]);
     node.proven_head.end = hashes[3];
@@ -1380,12 +1382,14 @@ fn reorg_to_a_branch_on(
 ) -> Vec<BlockHash> {
     let peer = pool_peer(node, 9);
     let mut branch = vec![parent];
+    let mut blocks = Vec::new();
     for index in 0..num_blocks {
         let block_txs = if index == 0 { first_block_txs } else { &[] };
         let block: RelayedBlock = block_on(*branch.last().unwrap(), block_txs, 50 + index);
-        announce(node, peer, &block);
         branch.push(block.hash());
+        blocks.push(block);
     }
+    announce_fork(node, peer, &blocks);
     assert_eq!(node.head().hash, *branch.last().unwrap(), "the branch wins");
     branch
 }

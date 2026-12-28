@@ -147,6 +147,19 @@ pub(crate) fn store_block(stored: StoredHeader, transactions: Vec<BlockTx>) -> W
     }
 }
 
+/// The write of `stored`'s header before its transactions are held.
+fn header_alone(stored: StoredHeader) -> WriteOp {
+    let stored = StoredHeader {
+        status: BlockStatus::HeaderOnly,
+        ..stored
+    };
+    WriteOp::PutHeader {
+        block_hash: stored.header.hash(),
+        stored,
+        aux_pow: Box::new(aux_pow_of(&stored)),
+    }
+}
+
 fn head_of(block_hash: BlockHash, stored: &StoredHeader) -> ChainHead {
     ChainHead {
         hash: block_hash,
@@ -408,6 +421,13 @@ pub(crate) fn writes() -> Vec<Vec<WriteOp>> {
             tx_hash: hash_b,
             transaction: transaction(2, 0),
         }],
+        // A header without its block, and one whose block replaces it once its transactions
+        // are held.
+        vec![
+            header_alone(block(first_hash, 2, 7).1),
+            header_alone(block(first_hash, 2, 8).1),
+        ],
+        vec![store_block(block(first_hash, 2, 8).1, vec![])],
     ]
 }
 
@@ -789,7 +809,16 @@ fn every_write_reads_back_as_from_the_memory_storage() {
     let end = contents(&on_disk);
     assert_eq!(end.head.unwrap().height, Height(1));
     assert_eq!(end.main_chain.iter().flatten().count(), 2);
-    assert_eq!(end.blocks.len(), 4);
+    assert_eq!(end.blocks.len(), 6);
+    assert_eq!(
+        end.blocks
+            .iter()
+            .filter(|block| block.header.status == BlockStatus::HeaderOnly)
+            .map(|block| (block.aux_pow.is_some(), block.tx_list.is_some()))
+            .collect::<Vec<_>>(),
+        vec![(true, false)],
+        "one header is left without its block, with its AuxPoW and no list"
+    );
     assert_eq!(end.scores.len(), 2);
     // The queue reads in key order whatever the order of the writes, and its end is the
     // greatest release time.
@@ -890,6 +919,7 @@ fn node<S: Storage>(storage: S) -> Node<S, FixedTargetRules> {
         max_tx_requests_in_flight_per_peer: 256,
         max_tx_announces_tracked_per_peer: 4_096,
         invalid_cache_size: 16,
+        min_orphan_work: Work::ZERO,
         known_inventory_size: 64,
         producer: None,
         replace_proven_signatures: false,

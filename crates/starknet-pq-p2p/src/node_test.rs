@@ -314,6 +314,63 @@ pub(super) fn announce<S: Storage>(
     node.drain_actions()
 }
 
+/// The header of `block` as a peer pushes it without the block's transaction list.
+pub(super) fn header_announce(block: &RelayedBlock) -> Message {
+    Message::HeaderAnnounce(Box::new(HeaderWithAuxPow {
+        header: block.header,
+        aux_pow: *block.aux_pow.clone(),
+    }))
+}
+
+/// Announces the blocks of a fork in order. The node holds a block of less work than its
+/// chain as a header, and asks `peer` for the lists of those headers once the fork has the
+/// chain's work: they are given here.
+pub(super) fn announce_fork<S: Storage>(
+    node: &mut Node<S, FixedTargetRules>,
+    peer: PeerId,
+    blocks: &[RelayedBlock],
+) {
+    for block in blocks {
+        let mut actions = announce(node, peer, block);
+        loop {
+            let asked: Vec<BlockHash> = messages_to(&actions, peer)
+                .into_iter()
+                .filter_map(|message| match message {
+                    Message::GetBlockTxHashes(block_hashes) => Some(block_hashes),
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+            if asked.is_empty() {
+                break;
+            }
+            let listed: Vec<RelayedBlock> = blocks
+                .iter()
+                .filter(|block| asked.contains(&block.hash()))
+                .cloned()
+                .collect();
+            node.handle_message(peer, tx_hashes_reply(&listed), NOW);
+            actions = node.drain_actions();
+        }
+    }
+}
+
+/// [`announce_fork`] of a fork of empty blocks on `parent`, one per salt. Returns its tip.
+pub(super) fn announce_empty_fork(
+    node: &mut TestNode,
+    peer: PeerId,
+    parent: BlockHash,
+    salts: impl IntoIterator<Item = u64>,
+) -> BlockHash {
+    let mut blocks: Vec<RelayedBlock> = Vec::new();
+    for salt in salts {
+        let on = blocks.last().map_or(parent, RelayedBlock::hash);
+        blocks.push(block_on(on, &[], salt));
+    }
+    announce_fork(node, peer, &blocks);
+    blocks.last().map_or(parent, RelayedBlock::hash)
+}
+
 fn bid(from: u8, to: u8, price: u128) -> Transaction {
     transaction(from, 0, price, to, 100)
 }
@@ -3247,16 +3304,17 @@ fn a_block_with_a_missing_transaction_is_pending_until_it_arrives() {
     let tx = transaction(1, 0, 2, 2, 100);
     let block = block_on(node.head().hash, &[&tx], 1);
     let actions = announce(&mut node, announcer, &block);
-    // Fetched from the announcer; forwarded to pool peers before validation.
+    // Fetched from the announcer; relayed to every other peer before validation.
     assert_eq!(
         messages_to(&actions, announcer),
         vec![listed_request(&[&tx])]
     );
-    assert_eq!(
-        messages_to(&actions, other),
-        vec![Message::BlockAnnounce(block.clone())]
-    );
-    assert!(messages_to(&actions, observer).is_empty());
+    for peer in [other, observer] {
+        assert_eq!(
+            messages_to(&actions, peer),
+            vec![Message::BlockAnnounce(block.clone())]
+        );
+    }
     assert!(node.pending().contains(block.hash()));
     assert_eq!(node.head().height, Height::GENESIS);
 
@@ -3290,9 +3348,9 @@ fn a_block_with_a_missing_transaction_is_pending_until_it_arrives() {
     let actions = node.drain_actions();
     assert_eq!(node.head().hash, block.hash());
     assert!(node.pending().is_empty());
-    assert_eq!(
-        messages_to(&actions, observer),
-        vec![Message::BlockAnnounce(block)]
+    assert!(
+        messages_to(&actions, observer).is_empty(),
+        "relayed once, on arrival"
     );
     assert!(node.pool().is_empty(), "included, so not in the pool");
     assert_eq!(balance(&node, 2), FUNDS + 100);
@@ -4923,13 +4981,24 @@ fn a_block_failing_state_validation_is_marked_invalid_without_penalty() {
         BlockStatus::StateInvalid
     );
 
-    // A child of the invalid block is invalid too, again without penalty.
+    // A child of the invalid block is invalid too, again without penalty. Its header is
+    // held and relayed all the same, without its list: its proof of work was paid for.
     let child = block_on(block.hash(), &[], 2);
     let actions = announce(&mut node, announcer, &child);
-    assert!(actions.is_empty());
+    assert_eq!(
+        actions,
+        vec![Action::Send {
+            peer: observer,
+            message: header_announce(&child)
+        }]
+    );
     assert!(!node.pending().contains(child.hash()));
-    assert!(!node.chain().contains(child.hash()));
-    assert_eq!(node.metrics().invalid_blocks, 1);
+    assert_eq!(
+        node.storage().header(child.hash()).unwrap().status,
+        BlockStatus::StateInvalid
+    );
+    assert_eq!(node.storage().block_txs(child.hash()), None);
+    assert_eq!(node.metrics().invalid_blocks, 0);
     assert_eq!(node.num_peers(), 2);
 }
 
@@ -5369,12 +5438,7 @@ fn test_the_pool_gets_the_undone_blocks_listed_copy() {
             assert_eq!(node.head().hash, first_hash);
             first_tx
         };
-        let mut parent = genesis;
-        for salt in 4..=6 {
-            let empty_block = block_on(parent, &[], salt);
-            announce(&mut node, peer, &empty_block);
-            parent = empty_block.hash();
-        }
+        let parent = announce_empty_fork(&mut node, peer, genesis, 4..=6);
         assert_eq!(node.head().hash, parent);
         assert_eq!(
             node.pool().transaction(returning_tx.tx_hash(TEST_NETWORK)),
@@ -6094,7 +6158,12 @@ fn blocks_breaking_a_rule_on_their_transactions_are_invalid_without_penalty() {
     // request: the parent is not unknown, it is known to be invalid.
     let child = block_on(over_limit.hash(), &[], 9);
     assert!(announce(&mut node, peer, &child).is_empty());
-    assert_eq!(node.metrics().invalid_blocks, 2);
+    assert!(node.chain().is_invalid(child.hash()));
+    assert_eq!(
+        node.metrics().invalid_blocks,
+        1,
+        "the child itself failed nothing"
+    );
 
     // Seed a stored body below the network minimum. Admission would refuse it.
     let underpriced = transaction(2, 0, 0, 1, 100);
@@ -6104,7 +6173,7 @@ fn blocks_breaking_a_rule_on_their_transactions_are_invalid_without_penalty() {
         transaction: underpriced,
     }]);
     assert!(announce(&mut node, peer, &block).is_empty());
-    assert_eq!(node.metrics().invalid_blocks, 3);
+    assert_eq!(node.metrics().invalid_blocks, 2);
     assert_eq!(node.num_peers(), 1);
 }
 
@@ -6173,7 +6242,7 @@ fn an_announced_block_with_an_unknown_parent_starts_a_header_request() {
         messages_to(&actions, peer),
         vec![Message::GetHeaders(GetHeaders {
             locator: vec![node.head().hash],
-            stop_hash: None
+            stop_hash: Some(orphan.hash())
         })]
     );
     assert!(node.pending().is_empty());
@@ -6223,15 +6292,15 @@ fn a_silent_peer_after_a_block_with_an_unknown_parent_is_dropped_and_mining_goes
     let template = node.template().cloned();
     assert!(template.is_some());
 
-    // The parent is unknown: the node asks for the headers before it. It has caught up, so it
-    // keeps its template.
+    // The parent is unknown, so the proof of work is of the target the block itself claims, and
+    // the node asks for the headers before it. It has caught up, so it keeps its template.
     let orphan = block_on(BlockHash::from([9; 32]), &[], 1);
     let actions = announce(&mut node, peer, &orphan);
     assert_eq!(
         messages_to(&actions, peer),
         vec![Message::GetHeaders(GetHeaders {
             locator: vec![node.head().hash],
-            stop_hash: None
+            stop_hash: Some(orphan.hash())
         })]
     );
     assert!(!node.is_synced());
@@ -6422,7 +6491,7 @@ fn a_header_sync_paused_behind_blocks_the_peer_announced_resumes_and_then_times_
 // Fork choice and state validation (design §4.5 step 10, §4.6, §5.4).
 
 #[test]
-fn a_competing_block_is_stored_unvalidated_and_adopted_when_its_branch_is_heavier() {
+fn a_competing_block_is_relayed_stored_unvalidated_and_adopted_when_its_branch_is_heavier() {
     let mut node = new_node();
     let (first, second, observer) = (
         pool_peer(&mut node, 1),
@@ -6446,13 +6515,20 @@ fn a_competing_block_is_stored_unvalidated_and_adopted_when_its_branch_is_heavie
     // A competitor at the same height spends the same nonce differently.
     let rival_tx = transaction(1, 0, 2, 3, 500);
     let rival = block_on(genesis, &[&rival_tx], 2);
-    announce(&mut node, second, &rival);
+    let actions = announce(&mut node, second, &rival);
+    // Relayed on arrival to every other peer, though it is not on the node's chain.
+    for peer in [first, observer] {
+        assert_eq!(
+            messages_to(&actions, peer),
+            vec![Message::BlockAnnounce(rival.clone())]
+        );
+    }
     assert_eq!(node.pending().len(), 1);
     node.handle_message(second, txs_reply(&[&rival_tx]), NOW);
     let actions = node.drain_actions();
     // The service tells by this count that the message cost more than its signature.
     assert!(node.pending().is_empty());
-    // Stored, not forwarded, and its state not looked at: the head and the state stay.
+    // Stored, not relayed again, and its state not looked at: the head and the state stay.
     assert!(node.chain().contains(rival.hash()));
     assert!(messages_to(&actions, first).is_empty());
     assert!(messages_to(&actions, observer).is_empty());
@@ -6510,19 +6586,14 @@ fn a_competing_block_is_stored_unvalidated_and_adopted_when_its_branch_is_heavie
     assert_eq!(balance(&node, 2), FUNDS, "the reverted payment is gone");
     assert_eq!(balance(&node, 3), FUNDS + 500);
     assert_eq!(balance(&node, PRODUCER), 2 * REWARD + 2 * gas());
-    // The competitor, never forwarded, now goes to every peer that lacks it; the child was
-    // forwarded to pool peers on arrival and reaches the observer after the switch.
-    assert_eq!(
-        messages_to(&actions, first),
-        vec![
-            Message::BlockAnnounce(child.clone()),
-            Message::BlockAnnounce(rival.clone())
-        ]
-    );
-    assert_eq!(
-        messages_to(&actions, observer),
-        vec![Message::BlockAnnounce(rival), Message::BlockAnnounce(child)]
-    );
+    // The child was relayed on arrival, like the competitor before it: the switch sends
+    // no block again.
+    for peer in [first, observer] {
+        assert_eq!(
+            messages_to(&actions, peer),
+            vec![Message::BlockAnnounce(child.clone())]
+        );
+    }
     // The reverted block's transaction is expired on the new chain: not in the pool, but
     // kept with its block, so a switch back needs nothing.
     assert!(node.pool().is_empty());
@@ -6551,8 +6622,7 @@ fn a_fork_that_fails_state_validation_is_abandoned_for_the_old_chain() {
     let side_a = block_on(genesis, &[], 11);
     let side_b = block_on(side_a.hash(), &[&bad], 12);
     let side_c = block_on(side_b.hash(), &[], 13);
-    announce(&mut node, peer, &side_a);
-    announce(&mut node, peer, &side_b);
+    announce_fork(&mut node, peer, &[side_a.clone(), side_b.clone()]);
     node.handle_message(peer, txs_reply(&[&bad]), NOW);
     node.drain_actions();
     assert_eq!(node.head().hash, block_b.hash(), "a tie stays");
@@ -6668,9 +6738,11 @@ fn fork_choice_searches_the_stored_blocks_only_at_startup() {
     let side_c = block_on(side_b.hash(), &[], 13);
     let bad = transaction(1, 9, 2, 2, 100);
     let invalid = block_on(side_c.hash(), &[&bad], 14);
-    for block in [&side_a, &side_b, &side_c, &invalid] {
-        announce(&mut node, peer, block);
-    }
+    announce_fork(
+        &mut node,
+        peer,
+        &[side_a, side_b, side_c.clone(), invalid.clone()],
+    );
     node.handle_message(peer, txs_reply(&[&bad]), NOW);
     node.drain_actions();
     assert!(node.chain().is_invalid(invalid.hash()));
@@ -6699,7 +6771,7 @@ fn fork_choice_searches_the_stored_blocks_only_at_startup() {
 }
 
 #[test]
-fn a_valid_block_reaches_pool_peers_even_if_an_invalid_one_was_first_at_its_height() {
+fn a_valid_block_reaches_every_peer_though_an_invalid_one_came_first_at_its_height() {
     let mut node = new_node();
     let (first, second, observer) = (
         pool_peer(&mut node, 1),
@@ -6712,14 +6784,13 @@ fn a_valid_block_reaches_pool_peers_even_if_an_invalid_one_was_first_at_its_heig
     assert_eq!(
         messages_to(&actions, second),
         vec![Message::BlockAnnounce(invalid.clone())],
-        "first at its height: forwarded before validation"
+        "relayed before validation"
     );
     node.handle_message(first, txs_reply(&[&bad]), NOW);
     node.drain_actions();
     assert!(node.chain().is_invalid(invalid.hash()));
 
-    // The valid competitor was not first at its height, so it was not forwarded on arrival;
-    // once it joins the chain it goes to every peer.
+    // The valid competitor is relayed on arrival too, to every peer that lacks it.
     let valid = block_on(node.head().hash, &[], 2);
     let actions = announce(&mut node, second, &valid);
     assert_eq!(node.head().hash, valid.hash());
@@ -6734,57 +6805,841 @@ fn a_valid_block_reaches_pool_peers_even_if_an_invalid_one_was_first_at_its_heig
 }
 
 #[test]
-fn after_a_restart_a_competitor_of_a_block_on_the_chain_is_not_forwarded() {
+fn a_block_of_a_fork_with_less_work_is_relayed_and_kept_as_a_header_alone() {
     let mut node = new_node();
-    let peer = pool_peer(&mut node, 1);
-    let genesis = node.head().hash;
-    let on_chain = block_on(genesis, &[], 1);
-    announce(&mut node, peer, &on_chain);
-    assert_eq!(node.head().hash, on_chain.hash());
-
-    // The restart forgets which block arrived first at each height; the chain still has one.
-    let mut node: TestNode =
-        Node::new(node.config().clone(), node.into_storage(), rules(), NOW).unwrap();
-    node.drain_actions();
-    assert_eq!(node.head().hash, on_chain.hash());
     let (first, second) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
-    let competitor = block_on(genesis, &[], 2);
-    let actions = announce(&mut node, first, &competitor);
-    assert_eq!(node.head().hash, on_chain.hash(), "a tie stays");
-    assert_eq!(messages_to(&actions, second), vec![]);
+    let genesis = node.head().hash;
+    let head = announce_empty_fork(&mut node, first, genesis, 1..=2);
+    assert_eq!(node.head().hash, head);
+    node.drain_actions();
 
-    // A block at a height the chain has not reached is the first there: forwarded.
-    let next = block_on(on_chain.hash(), &[], 3);
-    let actions = announce(&mut node, first, &next);
-    assert_eq!(node.head().hash, next.hash());
+    // A block on genesis, with a transaction the node does not hold: one block of work
+    // against the chain's two.
+    let tx = transaction(1, 0, 2, 2, 100);
+    let side = block_on(genesis, &[&tx], 11);
+    let actions = announce(&mut node, first, &side);
+    // Its header is relayed to the other peer, without the list; nothing is asked of the
+    // announcer.
     assert_eq!(
-        messages_to(&actions, second),
-        vec![Message::BlockAnnounce(next)]
+        actions,
+        vec![Action::Send {
+            peer: second,
+            message: header_announce(&side)
+        }]
+    );
+    assert!(node.pending().is_empty());
+    assert_eq!(
+        node.storage().header(side.hash()).unwrap().status,
+        BlockStatus::HeaderOnly
+    );
+    assert_eq!(
+        node.storage().aux_pow(side.hash()),
+        Some(*side.aux_pow.clone())
+    );
+    assert_eq!(node.storage().block_txs(side.hash()), None);
+    assert!(!node.storage().has_tx(tx.tx_hash(TEST_NETWORK)));
+
+    // Announced again, by the other peer: known, and relayed to nobody.
+    assert_eq!(announce(&mut node, second, &side), vec![]);
+    // The node has no list of it to serve.
+    node.handle_message(second, Message::GetBlockTxHashes(vec![side.hash()]), NOW);
+    assert_eq!(
+        messages_to(&node.drain_actions(), second),
+        vec![Message::BlockTxHashes(BlockTxHashesReply {
+            blocks: vec![],
+            not_found: vec![side.hash()]
+        })]
+    );
+
+    // The header outlives a restart.
+    let node: TestNode =
+        Node::new(node.config().clone(), node.into_storage(), rules(), NOW).unwrap();
+    assert_eq!(node.head().hash, head);
+    assert_eq!(
+        node.chain().get(side.hash()).unwrap().status,
+        BlockStatus::HeaderOnly
     );
 }
 
 #[test]
-fn a_competitor_of_a_block_that_arrived_by_header_sync_is_not_forwarded() {
+fn a_fork_that_reaches_the_work_of_the_chain_is_fetched_from_its_announcer_lowest_block_first() {
     let mut node = new_node();
+    let (first, second) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
     let genesis = node.head().hash;
-    let synced = block_on(genesis, &[], 1);
-    connect_with_work(&mut node, 1, true, Work::from(4));
-    let source = PeerId(1);
+    let head = announce_empty_fork(&mut node, first, genesis, 1..=2);
+    let tx = transaction(1, 0, 2, 2, 100);
+    let side_a = block_on(genesis, &[&tx], 11);
+    let side_b = block_on(side_a.hash(), &[], 12);
+    let side_c = block_on(side_b.hash(), &[], 13);
+    announce(&mut node, first, &side_a);
+
+    // The second block of the fork gives it the chain's work: its header is relayed, without
+    // the list while the node lacks the block under it, and the lists of both are asked of
+    // its announcer, not of the first block's.
+    let actions = announce(&mut node, second, &side_b);
+    assert_eq!(messages_to(&actions, first), vec![header_announce(&side_b)]);
+    assert_eq!(
+        messages_to(&actions, second),
+        vec![Message::GetBlockTxHashes(vec![
+            side_a.hash(),
+            side_b.hash()
+        ])]
+    );
     node.handle_message(
-        source,
-        Message::Headers(vec![with_aux_pow(synced.header)]),
+        second,
+        tx_hashes_reply(&[side_a.clone(), side_b.clone()]),
         NOW,
     );
+    assert_eq!(
+        messages_to(&node.drain_actions(), second),
+        vec![listed_request(&[&tx])]
+    );
+    node.handle_message(second, txs_reply(&[&tx]), NOW);
     node.drain_actions();
-    node.handle_message(source, tx_hashes_reply(std::slice::from_ref(&synced)), NOW);
-    node.drain_actions();
-    assert_eq!(node.head().hash, synced.hash());
+    for block in [&side_a, &side_b] {
+        assert_eq!(
+            node.storage().header(block.hash()).unwrap().status,
+            BlockStatus::Stored
+        );
+    }
+    assert_eq!(node.head().hash, head, "a tie stays");
 
-    let (second, third) = (pool_peer(&mut node, 2), pool_peer(&mut node, 3));
-    let competitor = block_on(genesis, &[], 2);
-    let actions = announce(&mut node, second, &competitor);
-    assert_eq!(node.head().hash, synced.hash(), "a tie stays");
-    assert_eq!(messages_to(&actions, third), vec![]);
+    // One more block and the fork has more work: its blocks are held, so the node moves.
+    announce(&mut node, second, &side_c);
+    assert_eq!(node.head().hash, side_c.hash());
+    assert_eq!(balance(&node, 2), FUNDS + 100);
+}
+
+#[test]
+fn a_fork_whose_relay_is_still_fetching_its_lists_is_asked_again_and_followed() {
+    let mut node = new_node();
+    let (first, relay) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let genesis = node.head().hash;
+    announce_empty_fork(&mut node, first, genesis, 1..=2);
+    let side_a = block_on(genesis, &[], 11);
+    let side_b = block_on(side_a.hash(), &[], 12);
+    let side_c = block_on(side_b.hash(), &[], 13);
+
+    // The relay pushes each header of the fork as it gets it, before the block's list.
+    node.handle_message(relay, header_announce(&side_a), NOW);
+    assert_eq!(messages_to(&node.drain_actions(), relay), vec![]);
+    node.handle_message(relay, header_announce(&side_b), NOW);
+    assert_eq!(
+        messages_to(&node.drain_actions(), relay),
+        vec![Message::GetBlockTxHashes(vec![
+            side_a.hash(),
+            side_b.hash()
+        ])]
+    );
+    // It holds neither list yet. The fork stays queued: no header sync starts over.
+    node.handle_message(
+        relay,
+        Message::BlockTxHashes(BlockTxHashesReply {
+            blocks: vec![],
+            not_found: vec![side_a.hash(), side_b.hash()],
+        }),
+        NOW,
+    );
+    assert_eq!(node.drain_actions(), vec![]);
+
+    // Asked again after the wait, it holds the first list alone.
+    let timeout = node.config().request_timeout_secs;
+    node.tick(NOW + timeout);
+    assert_eq!(
+        messages_to(&node.drain_actions(), relay),
+        vec![Message::GetBlockTxHashes(vec![
+            side_a.hash(),
+            side_b.hash()
+        ])]
+    );
+    node.handle_message(
+        relay,
+        Message::BlockTxHashes(BlockTxHashesReply {
+            blocks: vec![BlockTxHashes {
+                block_hash: side_a.hash(),
+                tx_list: vec![],
+            }],
+            not_found: vec![side_b.hash()],
+        }),
+        NOW + timeout,
+    );
+    assert_eq!(node.drain_actions(), vec![]);
+    assert_eq!(
+        node.storage().header(side_a.hash()).unwrap().status,
+        BlockStatus::Stored
+    );
+
+    // Then the second, and the node holds the fork.
+    node.tick(NOW + 2 * timeout);
+    assert_eq!(
+        messages_to(&node.drain_actions(), relay),
+        vec![Message::GetBlockTxHashes(vec![side_b.hash()])]
+    );
+    node.handle_message(
+        relay,
+        tx_hashes_reply(std::slice::from_ref(&side_b)),
+        NOW + 2 * timeout,
+    );
+    node.drain_actions();
+    assert_eq!(
+        node.storage().header(side_b.hash()).unwrap().status,
+        BlockStatus::Stored
+    );
+    assert!(node.is_synced());
+
+    // One more block and the fork has more work: the node moves to it.
+    announce(&mut node, relay, &side_c);
+    assert_eq!(node.head().hash, side_c.hash());
+}
+
+#[test]
+fn a_fork_that_fell_behind_the_chain_is_not_asked_for_again() {
+    let mut node = new_node();
+    let (first, relay) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let genesis = node.head().hash;
+    let head = announce_empty_fork(&mut node, first, genesis, 1..=1);
+    // A block with the work of the chain, which its relay does not hold the list of.
+    let side = block_on(genesis, &[], 11);
+    node.handle_message(relay, header_announce(&side), NOW);
+    assert_eq!(
+        messages_to(&node.drain_actions(), relay),
+        vec![Message::GetBlockTxHashes(vec![side.hash()])]
+    );
+    // The chain grows before the relay answers.
+    announce_empty_fork(&mut node, first, head, 2..=2);
+    node.handle_message(
+        relay,
+        Message::BlockTxHashes(BlockTxHashesReply {
+            blocks: vec![],
+            not_found: vec![side.hash()],
+        }),
+        NOW,
+    );
+    node.tick(NOW + node.config().request_timeout_secs);
+    assert_eq!(messages_to(&node.drain_actions(), relay), vec![]);
+    assert!(node.is_synced());
+}
+
+#[test]
+fn a_block_past_its_announcers_cap_of_pending_blocks_is_relayed_as_a_header_alone() {
+    let mut config = funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]);
+    config.max_pending_blocks_per_peer = 1;
+    let mut node = node_with(config);
+    let (announcer, other) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let genesis = node.head().hash;
+    // A block that stays pending for a transaction: the node keeps its list and relays it.
+    let tx = transaction(1, 0, 2, 2, 100);
+    let kept = block_on(genesis, &[&tx], 1);
+    let actions = announce(&mut node, announcer, &kept);
+    assert_eq!(
+        messages_to(&actions, other),
+        vec![Message::BlockAnnounce(kept.clone())]
+    );
+    assert!(node.pending().contains(kept.hash()));
+
+    // One more from the same peer is past its cap: the node keeps no list of it to serve,
+    // and relays its header alone.
+    let other_tx = transaction(2, 0, 2, 3, 100);
+    let dropped = block_on(genesis, &[&other_tx], 2);
+    let actions = announce(&mut node, announcer, &dropped);
+    assert_eq!(
+        messages_to(&actions, other),
+        vec![header_announce(&dropped)]
+    );
+    assert!(!node.pending().contains(dropped.hash()));
+    node.handle_message(other, Message::GetBlockTxHashes(vec![dropped.hash()]), NOW);
+    assert_eq!(
+        messages_to(&node.drain_actions(), other),
+        vec![Message::BlockTxHashes(BlockTxHashesReply {
+            blocks: vec![],
+            not_found: vec![dropped.hash()]
+        })]
+    );
+}
+
+#[test]
+fn a_block_announced_again_over_its_held_header_keeps_the_proof_of_work_that_was_checked() {
+    let mut config = funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]);
+    config.max_pending_blocks_per_peer = 1;
+    let mut node = node_with(config);
+    let (announcer, other) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let genesis = node.head().hash;
+    let tx = transaction(1, 0, 2, 2, 100);
+    announce(&mut node, announcer, &block_on(genesis, &[&tx], 1));
+    // Past its announcer's cap of pending blocks: the header is held, its proof checked.
+    let other_tx = transaction(2, 0, 2, 3, 100);
+    let block = block_on(genesis, &[&other_tx], 2);
+    announce(&mut node, announcer, &block);
+    assert!(!node.pending().contains(block.hash()));
+
+    // Another peer announces the block with a proof that proves nothing.
+    let mut forged = block.clone();
+    forged.aux_pow.bitcoin_header = [0; BITCOIN_HEADER_BYTES];
+    assert_ne!(forged.aux_pow, block.aux_pow);
+    announce(&mut node, other, &forged);
+
+    // The block is fetched, with the proof that was checked, which is the one stored.
+    assert_eq!(
+        node.pending().get(block.hash()).unwrap().aux_pow,
+        block.aux_pow
+    );
+    node.handle_message(other, txs_reply(&[&other_tx]), NOW);
+    assert_eq!(
+        node.storage().header(block.hash()).unwrap().status,
+        BlockStatus::Stored
+    );
+    assert_eq!(
+        node.storage().aux_pow(block.hash()),
+        Some(*block.aux_pow.clone())
+    );
+}
+
+#[test]
+fn the_lists_of_queued_headers_are_asked_for_no_more_once_the_head_has_more_work() {
+    let mut node = new_node();
+    let (peer, forker) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let genesis = node.head().hash;
+    let first = block_on(genesis, &[], 1);
+    announce(&mut node, peer, &first);
+    // A fork that ties the chain, then passes it: the list of its first block is asked for,
+    // and its second header waits behind that request.
+    let fork_first = block_on(genesis, &[], 11);
+    let fork_second = block_on(fork_first.hash(), &[], 12);
+    node.handle_message(forker, header_announce(&fork_first), NOW);
+    node.handle_message(forker, header_announce(&fork_second), NOW);
+    assert_eq!(
+        messages_to(&node.drain_actions(), forker),
+        vec![Message::GetBlockTxHashes(vec![fork_first.hash()])]
+    );
+    // The node's chain grows past the fork meanwhile.
+    announce_empty_fork(&mut node, peer, first.hash(), 2..=3);
+    node.drain_actions();
+
+    // The reply comes: the header that waited is of a chain with less work now.
+    node.handle_message(
+        forker,
+        tx_hashes_reply(std::slice::from_ref(&fork_first)),
+        NOW,
+    );
+    assert_eq!(messages_to(&node.drain_actions(), forker), vec![]);
+    assert!(node.peer(forker).unwrap().header_queue.is_empty());
+    assert_eq!(
+        node.chain().get(fork_second.hash()).unwrap().status,
+        BlockStatus::HeaderOnly
+    );
+}
+
+#[test]
+fn a_queue_of_two_chains_loses_only_the_headers_of_the_one_the_head_passed() {
+    let mut node = new_node();
+    let (peer, forker) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let genesis = node.head().hash;
+    let second = announce_empty_fork(&mut node, peer, genesis, 1..=2);
+    node.drain_actions();
+    // One peer's queue, behind a request for the next block of the node's chain: the block
+    // after it, then a fork from genesis that ties the chain.
+    let third = block_on(second, &[], 3);
+    let fourth = block_on(third.hash(), &[], 4);
+    let fork_first = block_on(genesis, &[], 11);
+    let fork_second = block_on(fork_first.hash(), &[], 12);
+    for block in [&third, &fourth, &fork_first, &fork_second] {
+        node.handle_message(forker, header_announce(block), NOW);
+    }
+    assert_eq!(
+        messages_to(&node.drain_actions(), forker),
+        vec![Message::GetBlockTxHashes(vec![third.hash()])]
+    );
+    assert_eq!(node.peer(forker).unwrap().header_queue.len(), 3);
+
+    // The third block is stored: the fork has less work now, and the chain's own next block
+    // is asked for.
+    node.handle_message(forker, tx_hashes_reply(std::slice::from_ref(&third)), NOW);
+    assert_eq!(node.head().hash, third.hash());
+    assert_eq!(
+        messages_to(&node.drain_actions(), forker),
+        vec![Message::GetBlockTxHashes(vec![fourth.hash()])]
+    );
+    assert!(node.peer(forker).unwrap().header_queue.is_empty());
+}
+
+#[test]
+fn a_list_asked_for_again_is_not_of_a_chain_the_head_passed_while_it_was_asked_for() {
+    let mut node = new_node();
+    let (peer, forker) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let genesis = node.head().hash;
+    let second = announce_empty_fork(&mut node, peer, genesis, 1..=2);
+    node.drain_actions();
+    // The lists of a fork that ties the chain are asked for, and the next two blocks of the
+    // node's chain wait behind that request.
+    let fork_first = block_on(genesis, &[], 11);
+    let fork_second = block_on(fork_first.hash(), &[], 12);
+    let third = block_on(second, &[], 3);
+    let fourth = block_on(third.hash(), &[], 4);
+    for block in [&fork_first, &fork_second, &third, &fourth] {
+        node.handle_message(forker, header_announce(block), NOW);
+    }
+    let fork = vec![fork_first.hash(), fork_second.hash()];
+    assert_eq!(
+        messages_to(&node.drain_actions(), forker),
+        vec![Message::GetBlockTxHashes(fork.clone())]
+    );
+    // The peer lacks the fork's lists once, and is asked again.
+    let lacks_the_fork = BlockTxHashesReply {
+        blocks: vec![],
+        not_found: fork.clone(),
+    };
+    node.handle_message(forker, Message::BlockTxHashes(lacks_the_fork), NOW);
+    let asked_again_at = NOW + node.config().request_timeout_secs;
+    node.tick(asked_again_at);
+    let all_queued = vec![fork[0], fork[1], third.hash(), fourth.hash()];
+    assert_eq!(
+        messages_to(&node.drain_actions(), forker),
+        vec![Message::GetBlockTxHashes(all_queued.clone())]
+    );
+    assert_eq!(node.peer(forker).unwrap().bad_points, 1);
+    // The node's chain passes the fork, from another peer, and the queue is looked through
+    // while the fork's lists are still asked for.
+    announce(&mut node, peer, &third);
+    assert_eq!(node.head().hash, third.hash());
+    node.tick(asked_again_at);
+    node.drain_actions();
+
+    // The peer lacks them again: they are not asked for again, the rest is, and the retry
+    // counted for the fork does not count against the rest.
+    let lacks_them_all = BlockTxHashesReply {
+        blocks: vec![],
+        not_found: all_queued,
+    };
+    node.handle_message(
+        forker,
+        Message::BlockTxHashes(lacks_them_all),
+        asked_again_at,
+    );
+    assert_eq!(
+        messages_to(&node.drain_actions(), forker),
+        vec![Message::GetBlockTxHashes(vec![third.hash(), fourth.hash()])]
+    );
+    assert_eq!(node.peer(forker).unwrap().bad_points, 1);
+}
+
+#[test]
+fn a_chain_queued_after_one_the_head_passed_does_not_wait_out_that_one_s_retry() {
+    let mut node = new_node();
+    let (peer, forker) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let genesis = node.head().hash;
+    let second = announce_empty_fork(&mut node, peer, genesis, 1..=2);
+    node.drain_actions();
+    // The lists of a fork that ties the chain are asked for and missing: a retry waits.
+    let fork_first = block_on(genesis, &[], 11);
+    let fork_second = block_on(fork_first.hash(), &[], 12);
+    for block in [&fork_first, &fork_second] {
+        node.handle_message(forker, header_announce(block), NOW);
+    }
+    let lacks_the_fork = BlockTxHashesReply {
+        blocks: vec![],
+        not_found: vec![fork_first.hash(), fork_second.hash()],
+    };
+    node.handle_message(forker, Message::BlockTxHashes(lacks_the_fork), NOW);
+    assert_eq!(node.peer(forker).unwrap().bad_points, 1);
+    node.drain_actions();
+
+    // The node's chain passes the fork. The peer then announces the header after the head:
+    // its list is asked for at once, with no retry counted.
+    let third = block_on(second, &[], 3);
+    announce(&mut node, peer, &third);
+    node.drain_actions();
+    let fourth = block_on(third.hash(), &[], 4);
+    node.handle_message(forker, header_announce(&fourth), NOW);
+    assert_eq!(
+        messages_to(&node.drain_actions(), forker),
+        vec![Message::GetBlockTxHashes(vec![fourth.hash()])]
+    );
+    assert_eq!(node.peer(forker).unwrap().bad_points, 1);
+}
+
+#[test]
+fn an_announced_header_of_a_fork_with_less_work_is_stored_and_relayed_once_without_a_list() {
+    let mut node = new_node();
+    let (first, second) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let genesis = node.head().hash;
+    let head = announce_empty_fork(&mut node, first, genesis, 1..=2);
+    let side = block_on(genesis, &[], 11);
+
+    node.handle_message(first, header_announce(&side), NOW);
+    assert_eq!(
+        node.drain_actions(),
+        vec![Action::Send {
+            peer: second,
+            message: header_announce(&side)
+        }]
+    );
+    assert_eq!(
+        node.storage().header(side.hash()).unwrap().status,
+        BlockStatus::HeaderOnly
+    );
+    assert_eq!(
+        node.storage().aux_pow(side.hash()),
+        Some(*side.aux_pow.clone())
+    );
+
+    // Announced again, by the other peer: known, relayed to nobody, and nothing is asked.
+    node.handle_message(second, header_announce(&side), NOW);
+    assert_eq!(node.drain_actions(), vec![]);
+    assert_eq!(node.head().hash, head);
+}
+
+#[test]
+fn an_announced_header_with_the_work_of_the_chain_has_its_list_asked_of_each_announcer() {
+    let mut node = new_node();
+    let peers = [1, 2, 3].map(|id| pool_peer(&mut node, id));
+    let [first, second, third] = peers;
+    let genesis = node.head().hash;
+    let head = announce_empty_fork(&mut node, first, genesis, 1..=1);
+    // A block with the work of the chain: a tie.
+    let tx = transaction(1, 0, 2, 2, 100);
+    let rival = block_on(genesis, &[&tx], 11);
+
+    node.handle_message(second, header_announce(&rival), NOW);
+    let actions = node.drain_actions();
+    assert_eq!(messages_to(&actions, first), vec![header_announce(&rival)]);
+    assert_eq!(messages_to(&actions, third), vec![header_announce(&rival)]);
+    let asks = vec![Message::GetBlockTxHashes(vec![rival.hash()])];
+    assert_eq!(messages_to(&actions, second), asks);
+
+    // Another peer that announces the header is one more source of the list.
+    node.handle_message(third, header_announce(&rival), NOW);
+    let actions = node.drain_actions();
+    assert_eq!(messages_to(&actions, third), asks);
+    assert_eq!(messages_to(&actions, first), vec![]);
+    assert_eq!(messages_to(&actions, second), vec![]);
+
+    node.handle_message(second, tx_hashes_reply(std::slice::from_ref(&rival)), NOW);
+    assert_eq!(
+        messages_to(&node.drain_actions(), second),
+        vec![listed_request(&[&tx])]
+    );
+    node.handle_message(second, txs_reply(&[&tx]), NOW);
+    node.drain_actions();
+    assert_eq!(
+        node.storage().header(rival.hash()).unwrap().status,
+        BlockStatus::Stored
+    );
+    assert_eq!(node.head().hash, head, "a tie stays");
+}
+
+#[test]
+fn an_announced_header_is_held_to_its_proof_of_work_with_and_without_its_parent() {
+    for parent in [None, Some(BlockHash::from([7; 32]))] {
+        let mut node = new_node();
+        let (peer, other) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+        let block = block_on(parent.unwrap_or(node.head().hash), &[], 1);
+        let forged = RelayedBlock {
+            aux_pow: block_on(BlockHash::from([8; 32]), &[], 2).aux_pow,
+            ..block
+        };
+        node.handle_message(peer, header_announce(&forged), NOW);
+        let actions = node.drain_actions();
+        assert_eq!(
+            disconnects(&actions),
+            vec![(peer, DisconnectReason::InvalidProofOfWork)]
+        );
+        assert_eq!(messages_to(&actions, other), vec![]);
+        assert!(!node.chain().contains(forged.hash()));
+    }
+}
+
+#[test]
+fn an_announced_header_with_an_unknown_parent_starts_a_header_request_up_to_it() {
+    let mut node = new_node();
+    let (peer, other) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let orphan = block_on(BlockHash::from([7; 32]), &[], 1);
+    node.handle_message(peer, header_announce(&orphan), NOW);
+    let actions = node.drain_actions();
+    // Never relayed before its parent is held.
+    assert_eq!(messages_to(&actions, other), vec![]);
+    assert_eq!(
+        messages_to(&actions, peer),
+        vec![Message::GetHeaders(GetHeaders {
+            locator: node.chain().locator(),
+            stop_hash: Some(orphan.hash()),
+        })]
+    );
+    assert!(!node.chain().contains(orphan.hash()));
+}
+
+#[test]
+fn a_block_announced_with_a_gap_under_it_is_relayed_as_a_header_once_the_gap_is_filled() {
+    let mut node = new_node();
+    let first = pool_peer(&mut node, 1);
+    let genesis = node.head().hash;
+    let head = announce_empty_fork(&mut node, first, genesis, 1..=3);
+    let source = pool_peer(&mut node, 2);
+    let side_a = block_on(genesis, &[], 11);
+    let side_b = block_on(side_a.hash(), &[], 12);
+
+    let actions = announce(&mut node, source, &side_b);
+    assert_eq!(messages_to(&actions, first), vec![]);
+    assert_eq!(
+        messages_to(&actions, source),
+        vec![Message::GetHeaders(GetHeaders {
+            locator: node.chain().locator(),
+            stop_hash: Some(side_b.hash())
+        })]
+    );
+    node.handle_message(
+        source,
+        Message::Headers(vec![
+            with_aux_pow(side_a.header),
+            with_aux_pow(side_b.header),
+        ]),
+        NOW,
+    );
+    let actions = node.drain_actions();
+    // The announced block alone: a peer that lacks the header under it asks for it.
+    assert_eq!(messages_to(&actions, first), vec![header_announce(&side_b)]);
+    // The fork has less work than the chain: nothing more is asked of its announcer.
+    assert_eq!(messages_to(&actions, source), vec![]);
+    assert_eq!(node.head().hash, head);
+}
+
+#[test]
+fn synced_headers_of_a_chain_with_less_work_are_stored_and_their_lists_are_not_asked_for() {
+    let mut node = new_node();
+    let first = pool_peer(&mut node, 1);
+    let genesis = node.head().hash;
+    let head = announce_empty_fork(&mut node, first, genesis, 1..=2);
+    let side = block_on(genesis, &[], 11);
+
+    // The peer claims the work of one block on genesis, less than the chain's: it is not
+    // asked for headers. It announces a block the node cannot link, and is.
+    connect_with_work(&mut node, 2, true, Work::from(2));
+    let source = PeerId(2);
+    let orphan = block_on(BlockHash::from([7; 32]), &[], 12);
+    assert_eq!(
+        messages_to(&announce(&mut node, source, &orphan), source),
+        vec![Message::GetHeaders(GetHeaders {
+            locator: node.chain().locator(),
+            stop_hash: Some(orphan.hash())
+        })]
+    );
+    node.handle_message(
+        source,
+        Message::Headers(vec![with_aux_pow(side.header)]),
+        NOW,
+    );
+    let actions = node.drain_actions();
+    assert_eq!(disconnects(&actions), vec![]);
+    assert_eq!(messages_to(&actions, source), vec![]);
+    assert_eq!(
+        messages_to(&actions, first),
+        vec![],
+        "a synced header is not relayed"
+    );
+    assert_eq!(
+        node.storage().header(side.hash()).unwrap().status,
+        BlockStatus::HeaderOnly
+    );
+    assert_eq!(node.head().hash, head);
+    assert!(node.is_synced());
+}
+
+#[test]
+fn the_headers_of_a_side_branch_are_served_to_a_request_that_names_its_end() {
+    let mut node = new_node();
+    let peer = pool_peer(&mut node, 1);
+    let genesis = node.head().hash;
+    let first = block_on(genesis, &[], 1);
+    let second = block_on(first.hash(), &[], 2);
+    let third = block_on(second.hash(), &[], 3);
+    let main = [first, second, third];
+    announce_fork(&mut node, peer, &main);
+    assert_eq!(node.head().hash, main[2].hash());
+    // A fork of two headers on the chain's first block, with less work than the chain.
+    let side_a = block_on(main[0].hash(), &[], 11);
+    let side_b = block_on(side_a.hash(), &[], 12);
+    announce(&mut node, peer, &side_a);
+    announce(&mut node, peer, &side_b);
+    node.drain_actions();
+    assert_eq!(
+        node.chain().get(side_b.hash()).unwrap().status,
+        BlockStatus::HeaderOnly
+    );
+
+    let mut served = |locator: Vec<BlockHash>, stop_hash: Option<BlockHash>| {
+        node.handle_message(
+            peer,
+            Message::GetHeaders(GetHeaders { locator, stop_hash }),
+            NOW,
+        );
+        let [Message::Headers(headers)] = &messages_to(&node.drain_actions(), peer)[..] else {
+            panic!("one page of headers");
+        };
+        headers
+            .iter()
+            .map(|header| header.header.hash())
+            .collect::<Vec<_>>()
+    };
+    let end = Some(side_b.hash());
+    // From below the branch: the chain up to it, then the branch.
+    assert_eq!(
+        served(vec![genesis], end),
+        vec![main[0].hash(), side_a.hash(), side_b.hash()]
+    );
+    // A chain block past the branch is no ancestor of its end: the next entry is.
+    assert_eq!(
+        served(vec![main[1].hash(), main[0].hash(), genesis], end),
+        vec![side_a.hash(), side_b.hash()]
+    );
+    // From a header of the branch itself, as the next page of a listing asks.
+    assert_eq!(
+        served(vec![side_a.hash(), genesis], end),
+        vec![side_b.hash()]
+    );
+    assert_eq!(served(vec![side_b.hash(), genesis], end), vec![]);
+    // A request that names no end, or one this node does not hold, gets the current chain.
+    for stop_hash in [None, Some(BlockHash::from([7; 32]))] {
+        assert_eq!(
+            served(vec![side_a.hash(), main[0].hash()], stop_hash),
+            vec![main[1].hash(), main[2].hash()]
+        );
+    }
+}
+
+#[test]
+fn a_side_branch_listing_is_cut_at_the_page_size() {
+    let mut config = funded(&[(1, FUNDS)]);
+    config.max_headers_per_reply = 2;
+    let mut node = node_with(config);
+    let peer = pool_peer(&mut node, 1);
+    let genesis = node.head().hash;
+    let first = block_on(genesis, &[], 1);
+    announce_fork(
+        &mut node,
+        peer,
+        &[first.clone(), block_on(first.hash(), &[], 2)],
+    );
+    let side = block_on(first.hash(), &[], 11);
+    // The same work as the chain: the block is fetched and stored, off the chain.
+    announce(&mut node, peer, &side);
+    assert!(!node.chain().is_on_main_chain(side.hash()));
+    // Its child's header is held too: three headers lead from genesis to it, one more than
+    // a page.
+    let side_child = block_on(side.hash(), &[], 12);
+    node.handle_message(peer, header_announce(&side_child), NOW);
+    assert!(node.chain().contains(side_child.hash()));
+    assert!(!node.chain().is_on_main_chain(side_child.hash()));
+    node.drain_actions();
+    node.handle_message(
+        peer,
+        Message::GetHeaders(GetHeaders {
+            locator: vec![genesis],
+            stop_hash: Some(side_child.hash()),
+        }),
+        NOW,
+    );
+    assert_eq!(
+        messages_to(&node.drain_actions(), peer),
+        vec![Message::Headers(vec![
+            with_aux_pow(first.header),
+            with_aux_pow(side.header)
+        ])]
+    );
+    // A locator with no ancestor of the end, not even genesis, is of another network.
+    node.handle_message(
+        peer,
+        Message::GetHeaders(GetHeaders {
+            locator: vec![BlockHash::from([7; 32])],
+            stop_hash: Some(side.hash()),
+        }),
+        NOW,
+    );
+    assert_eq!(
+        disconnects(&node.drain_actions()),
+        vec![(peer, DisconnectReason::UnknownLocator)]
+    );
+}
+
+#[test]
+fn a_listing_asked_up_to_a_block_is_not_held_to_the_work_the_peer_claimed() {
+    let mut node = new_node();
+    let genesis = node.head().hash;
+    // The peer claims the work of two blocks on genesis, and its listing ends at a header
+    // stamped too far ahead: the claim is not checked yet.
+    connect_with_work(&mut node, 1, true, Work::from(6));
+    let peer = PeerId(1);
+    let max_future = node.config().max_future_timestamp_secs;
+    let too_new = block_on(genesis, &[], max_future + 1);
+    node.handle_message(
+        peer,
+        Message::Headers(vec![with_aux_pow(too_new.header)]),
+        NOW,
+    );
+    assert_eq!(disconnects(&node.drain_actions()), vec![]);
+
+    let side = block_on(genesis, &[], 11);
+    let orphan = block_on(side.hash(), &[], 12);
+    assert_eq!(
+        messages_to(&announce(&mut node, peer, &orphan), peer),
+        vec![Message::GetHeaders(GetHeaders {
+            locator: vec![genesis],
+            stop_hash: Some(orphan.hash())
+        })]
+    );
+    // One block of work, where the peer claimed two: the block may be off the peer's chain.
+    node.handle_message(peer, Message::Headers(vec![with_aux_pow(side.header)]), NOW);
+    let actions = node.drain_actions();
+    assert_eq!(disconnects(&actions), vec![]);
+    assert_eq!(
+        messages_to(&actions, peer),
+        vec![Message::GetBlockTxHashes(vec![side.hash()])]
+    );
+    assert!(node.peer(peer).unwrap().headers_synced);
+}
+
+#[test]
+fn an_announced_block_with_an_unknown_parent_is_held_to_the_proof_of_work_it_claims() {
+    let mut node = new_node();
+    let peer = pool_peer(&mut node, 1);
+    let orphan = block_on(BlockHash::from([7; 32]), &[], 1);
+    let other = block_on(BlockHash::from([8; 32]), &[], 2);
+    let forged = RelayedBlock {
+        aux_pow: other.aux_pow,
+        ..orphan
+    };
+    let actions = announce(&mut node, peer, &forged);
+    assert_eq!(
+        disconnects(&actions),
+        vec![(peer, DisconnectReason::InvalidProofOfWork)]
+    );
+    assert_eq!(messages_to(&actions, peer), vec![]);
+}
+
+#[test]
+fn an_announced_block_with_an_unknown_parent_below_the_work_floor_starts_no_header_request() {
+    let block_work = CompactTarget::EASIEST.work();
+    for (min_orphan_work, asks) in [(block_work, true), (block_work.plus(Work::from(1)), false)] {
+        let mut config = funded(&[(1, FUNDS)]);
+        config.min_orphan_work = min_orphan_work;
+        let mut node = node_with(config);
+        let (peer, other) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+        let orphan = block_on(BlockHash::from([7; 32]), &[], 1);
+        let actions = announce(&mut node, peer, &orphan);
+        assert_eq!(disconnects(&actions), vec![]);
+        // Never relayed before its parent is held.
+        assert_eq!(messages_to(&actions, other), vec![]);
+        assert_eq!(
+            messages_to(&actions, peer),
+            if asks {
+                vec![Message::GetHeaders(GetHeaders {
+                    locator: node.chain().locator(),
+                    stop_hash: Some(orphan.hash()),
+                })]
+            } else {
+                vec![]
+            }
+        );
+        assert!(!node.chain().contains(orphan.hash()));
+    }
 }
 
 #[test]
@@ -6862,12 +7717,7 @@ fn a_transaction_held_with_a_reverted_block_enters_the_pool_when_it_is_announced
     // A heavier empty branch replaces both blocks. The first transaction returns to the pool.
     // The second is ahead of the account's nonce and is not placed; its data stays with the
     // reverted block.
-    let mut head = genesis;
-    for block_nonce in 11..=13 {
-        let block = block_on(head, &[], block_nonce);
-        announce(&mut node, peer, &block);
-        head = block.hash();
-    }
+    let head = announce_empty_fork(&mut node, peer, genesis, 11..=13);
     assert_eq!(node.head().hash, head);
     assert_eq!(
         node.pool().of_sender(address(1)),
@@ -7244,9 +8094,9 @@ fn headers_that_do_not_chain_disconnect_the_peer() {
 }
 
 #[test]
-fn the_header_backlog_of_a_peer_is_capped_and_resumes() {
+fn the_next_page_of_headers_waits_while_a_peers_backlog_is_at_its_cap() {
     let mut config = funded(&[(1, FUNDS)]);
-    config.max_headers_per_reply = 4;
+    config.max_headers_per_reply = 2;
     config.max_pending_headers_per_peer = 2;
     let mut node = node_with(config);
     let genesis = node.head().hash;
@@ -7259,12 +8109,13 @@ fn the_header_backlog_of_a_peer_is_capped_and_resumes() {
     }
     connect_with_work(&mut node, 1, true, Work::from(8));
     let source = PeerId(1);
-    let headers: Vec<HeaderWithAuxPow> = blocks
+    let headers: Vec<HeaderWithAuxPow> = blocks[..2]
         .iter()
         .map(|block| with_aux_pow(block.header))
         .collect();
     node.handle_message(source, Message::Headers(headers), NOW);
-    // Only two headers fit: their hash lists are asked for, the page is paused.
+    // A full page, whose headers are stored and fill the backlog: their hash lists are asked
+    // for, and the next page waits.
     assert_eq!(
         messages_to(&node.drain_actions(), source),
         vec![Message::GetBlockTxHashes(vec![
@@ -7273,7 +8124,7 @@ fn the_header_backlog_of_a_peer_is_capped_and_resumes() {
         ])]
     );
     assert!(node.peer(source).unwrap().headers_paused);
-    // Once they are stored, the header sync resumes from the last accepted header.
+    // Once their blocks are stored, the header sync resumes from the last header.
     node.handle_message(source, tx_hashes_reply(&blocks[..2]), NOW);
     assert_eq!(node.head().hash, blocks[1].hash());
     assert_eq!(
@@ -7294,7 +8145,7 @@ fn the_header_backlog_of_a_peer_is_capped_and_resumes() {
 }
 
 #[test]
-fn a_missing_hash_list_restarts_the_header_sync() {
+fn a_list_the_peer_lacks_is_asked_for_again_at_a_bad_point_each_until_the_peer_is_disconnected() {
     let mut node = new_node();
     let genesis = node.head().hash;
     let block = block_on(genesis, &[], 1);
@@ -7305,21 +8156,32 @@ fn a_missing_hash_list_restarts_the_header_sync() {
         Message::Headers(vec![with_aux_pow(block.header)]),
         NOW,
     );
-    node.drain_actions();
-    node.handle_message(
-        source,
-        Message::BlockTxHashes(BlockTxHashesReply {
-            blocks: vec![],
-            not_found: vec![block.hash()],
-        }),
-        NOW,
-    );
+    let asks = vec![Message::GetBlockTxHashes(vec![block.hash()])];
+    assert_eq!(messages_to(&node.drain_actions(), source), asks);
+    let not_found = Message::BlockTxHashes(BlockTxHashesReply {
+        blocks: vec![],
+        not_found: vec![block.hash()],
+    });
+    let timeout = node.config().request_timeout_secs;
+    let mut now = NOW;
+    for misses in 1..REFUSAL_SCORE {
+        // The peer may be fetching the list itself: it is asked again, and not before the
+        // wait ends.
+        node.handle_message(source, not_found.clone(), now);
+        assert_eq!(node.peer(source).unwrap().bad_points, misses);
+        node.tick(now + timeout - 1);
+        assert_eq!(messages_to(&node.drain_actions(), source), vec![]);
+        now += timeout;
+        node.tick(now);
+        let actions = node.drain_actions();
+        assert_eq!(disconnects(&actions), vec![]);
+        assert_eq!(messages_to(&actions, source), asks);
+    }
+    // One miss more: the peer does not have the lists of the headers it gave.
+    node.handle_message(source, not_found, now);
     assert_eq!(
-        messages_to(&node.drain_actions(), source),
-        vec![Message::GetHeaders(GetHeaders {
-            locator: vec![genesis],
-            stop_hash: None
-        })]
+        disconnects(&node.drain_actions()),
+        vec![(source, DisconnectReason::RepeatedMinorFaults)]
     );
 }
 
@@ -8275,7 +9137,6 @@ fn a_synced_header_with_a_bad_aux_pow_disconnects_its_peer_and_is_accepted_with_
             node.storage().aux_pow(good.hash()),
             Some((*good.aux_pow).clone())
         );
-        assert!(node.peer(honest).unwrap().queued_aux_pows.is_empty());
     }
 }
 
@@ -8430,7 +9291,7 @@ fn blocks_that_share_their_held_bytes_get_no_shelter_from_the_sweep() {
 }
 
 #[test]
-fn a_page_in_flight_when_queued_headers_lose_their_parent_is_dropped_and_the_peer_stays() {
+fn a_page_that_arrives_after_queued_headers_lost_their_parent_takes_the_sync_up_from_it() {
     // Ahead of its account's nonce, so only the block holds it; the other never arrives.
     let (ahead, never_arrives) = (transaction(1, 3, 2, 2, 5), transaction(2, 0, 2, 3, 5));
     let mut config = funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]);
@@ -8458,13 +9319,22 @@ fn a_page_in_flight_when_queued_headers_lose_their_parent_is_dropped_and_the_pee
     node.drain_actions();
     assert!(node.peer(source).unwrap().headers_in_flight);
 
-    // The cap forgets the announced parent; the hash lists then find no parent, and the sync
-    // ends. The page asked for before continues from the old position: it is dropped, and
-    // the peer stays.
+    // The cap forgets the announced parent, whose header stays; the hash lists then find no
+    // parent being fetched, and the queue is dropped. The page asked for before links to
+    // the headers held, and the lists are asked for again from the forgotten block up.
     node.handle_message(announcer, txs_reply(&[&ahead]), NOW);
     node.drain_actions();
     assert!(!node.pending().contains(parent.hash()));
-    node.handle_message(source, tx_hashes_reply(&[child, grandchild]), NOW);
+    assert_eq!(
+        node.storage().header(parent.hash()).unwrap().status,
+        BlockStatus::HeaderOnly
+    );
+    node.handle_message(
+        source,
+        tx_hashes_reply(&[child.clone(), grandchild.clone()]),
+        NOW,
+    );
+    assert!(node.peer(source).unwrap().header_queue.is_empty());
     node.handle_message(
         source,
         Message::Headers(vec![with_aux_pow(next.header)]),
@@ -8472,8 +9342,15 @@ fn a_page_in_flight_when_queued_headers_lose_their_parent_is_dropped_and_the_pee
     );
     let actions = node.drain_actions();
     assert_eq!(disconnects(&actions), vec![]);
-    assert!(!node.pending().contains(next.hash()));
-    assert!(!node.peer(source).unwrap().is_syncing());
+    assert_eq!(
+        messages_to(&actions, source),
+        vec![Message::GetBlockTxHashes(vec![
+            parent.hash(),
+            child.hash(),
+            grandchild.hash(),
+            next.hash()
+        ])]
+    );
 }
 
 #[test]
@@ -8545,51 +9422,15 @@ fn a_long_chain_of_pending_blocks_is_stored_when_its_first_block_completes() {
     assert!(node.pending().is_empty());
 }
 
-/// A difficulty rule that reads a header before the parent: the target is the easiest when it
-/// knows the parent's parent, and unknown otherwise.
-struct ReadsTheParentsParent(FixedTargetRules);
-
-impl ConsensusRules for ReadsTheParentsParent {
-    fn next_target(
-        &self,
-        parent: &StoredHeader,
-        ancestor: &dyn Fn(BlockHash) -> Option<StoredHeader>,
-    ) -> Option<CompactTarget> {
-        (parent.height == Height::GENESIS || ancestor(parent.header.parent_hash).is_some())
-            .then_some(CompactTarget::EASIEST)
-    }
-
-    fn block_reward(&self, header: &BlockHeader) -> Amount {
-        self.0.block_reward(header)
-    }
-}
-
-/// The headers of `blocks`, each with its AuxPoW.
-fn headers_with_aux_pow(blocks: &[RelayedBlock]) -> Vec<HeaderWithAuxPow> {
-    blocks
-        .iter()
-        .map(|block| with_aux_pow(block.header))
-        .collect()
-}
-
-/// A node under [`ReadsTheParentsParent`] whose header sync with a peer resumes from the last
-/// header the peer sent, after the pending blocks under it were forgotten (the test above).
-/// Returns the node, the peer, the blocks of the peer's chain, the number of them whose headers
-/// the node was sent, and the time the node forgot them at. The peer's next page hangs from
-/// the last header, which the node kept; the header before that one is forgotten, so the rule
-/// cannot say which target the page's first header must carry.
-fn node_resuming_a_sync_past_forgotten_headers() -> (
-    Node<MemoryStorage, ReadsTheParentsParent>,
-    PeerId,
-    Vec<RelayedBlock>,
-    usize,
-    u64,
-) {
+/// A node whose difficulty rule knows no target, asked for headers by a peer's `Handshake`
+/// that claims more work than its chain. Returns the node, the peer and a block on genesis.
+fn node_that_knows_no_target_syncing() -> (Node<MemoryStorage, KnowsNoTarget>, PeerId, RelayedBlock)
+{
     let config = funded(&[(1, FUNDS)]);
     let mut node = Node::new(
         config.clone(),
         MemoryStorage::new(),
-        ReadsTheParentsParent(rules()),
+        KnowsNoTarget(rules()),
         NOW,
     )
     .unwrap();
@@ -8610,58 +9451,20 @@ fn node_resuming_a_sync_past_forgotten_headers() -> (
         NOW,
     );
     node.drain_actions();
-
-    // The peer announces as many blocks as its header backlog may hold and withholds a
-    // transaction of the first, so all of them are pending. Its chain goes on beyond them.
-    let num_pending = config.max_pending_headers_per_peer;
-    let page_len = config.max_headers_per_reply;
-    let withheld = transaction(1, 0, 2, 2, 100);
-    let mut blocks = vec![block_on(genesis, &[&withheld], 1)];
-    for block_nonce in 2..=(u64::try_from(num_pending).unwrap() + 2) {
-        let parent_hash = blocks.last().expect("one block above").hash();
-        blocks.push(block_on(parent_hash, &[], block_nonce));
-    }
-    for block in &blocks[..num_pending] {
-        node.handle_message(peer, Message::BlockAnnounce(block.clone()), NOW);
-    }
-    assert_eq!(node.pending().len(), num_pending);
-    // A full page of headers the node holds as pending blocks pauses the header sync.
-    node.handle_message(
-        peer,
-        Message::Headers(headers_with_aux_pow(&blocks[..page_len])),
-        NOW,
-    );
-    assert!(node.peer(peer).unwrap().headers_paused);
-    assert_eq!(disconnects(&node.drain_actions()), vec![]);
-
-    // The pending blocks are forgotten, and the header sync resumes from the last header.
-    let forgotten_at = NOW + config.pending_forget_intervals * config.block_interval_secs + 1;
-    node.tick(forgotten_at);
-    let actions = node.drain_actions();
-    assert!(node.pending().is_empty());
-    assert_eq!(
-        messages_to(&actions, peer),
-        vec![Message::GetHeaders(GetHeaders {
-            locator: vec![blocks[page_len - 1].hash(), genesis],
-            stop_hash: None
-        })]
-    );
-
-    (node, peer, blocks, page_len, forgotten_at)
+    assert!(node.peer(peer).unwrap().headers_in_flight);
+    (node, peer, block_on(genesis, &[], 1))
 }
 
-/// The peer's honest next page of a sync resumed past forgotten headers: the difficulty rule
-/// cannot say which target it must carry, so the sync ends with no fault of the peer's. The
-/// node used to take the parent's target for the unknown one and disconnect the peer for
-/// `WrongTarget`.
+/// A page whose first header the difficulty rule cannot tell the target of, though its parent
+/// is held: the sync ends with no fault of the peer's. The node used to take the parent's
+/// target for the unknown one and disconnect the peer for `WrongTarget`.
 #[test]
-fn a_page_whose_target_needs_a_forgotten_header_ends_the_sync_without_a_fault() {
-    let (mut node, peer, blocks, page_len, forgotten_at) =
-        node_resuming_a_sync_past_forgotten_headers();
+fn a_page_whose_target_the_rule_cannot_tell_ends_the_sync_without_a_fault() {
+    let (mut node, peer, block) = node_that_knows_no_target_syncing();
     node.handle_message(
         peer,
-        Message::Headers(headers_with_aux_pow(&blocks[page_len..page_len + 2])),
-        forgotten_at,
+        Message::Headers(vec![with_aux_pow(block.header)]),
+        NOW,
     );
     let actions = node.drain_actions();
     assert_eq!(disconnects(&actions), vec![]);
@@ -8671,36 +9474,28 @@ fn a_page_whose_target_needs_a_forgotten_header_ends_the_sync_without_a_fault() 
     assert!(!state.is_syncing());
     assert_eq!(state.last_header, None);
     assert!(state.header_queue.is_empty());
+    assert!(!node.chain().contains(block.hash()));
 }
 
-/// A header whose target is unknown is still held to the checks that do not need the missing
-/// ancestor: the AuxPoW, against the target the header carries, alone. A peer does
-/// not get junk past them by sending it where the node cannot judge the target.
+/// A header whose target is unknown is still held to the check that does not need it: the
+/// AuxPoW, against the target the header carries. A peer does not get junk past it by sending
+/// it where the node cannot judge the target.
 #[test]
 fn a_header_whose_target_is_unknown_is_still_refused_for_its_aux_pow() {
-    let (_, _, blocks, page_len, _) = node_resuming_a_sync_past_forgotten_headers();
-    let honest = blocks[page_len].header;
-    let cases = [(
-        // The AuxPoW of another header.
-        HeaderWithAuxPow {
-            header: honest,
-            aux_pow: with_aux_pow(blocks[0].header).aux_pow,
-        },
-        DisconnectReason::InvalidProofOfWork,
-    )];
-    for (header_with_aux_pow, reason) in cases {
-        let (mut node, peer, _, _, forgotten_at) = node_resuming_a_sync_past_forgotten_headers();
-        node.handle_message(
-            peer,
-            Message::Headers(vec![header_with_aux_pow]),
-            forgotten_at,
-        );
-        assert_eq!(
-            disconnects(&node.drain_actions()),
-            vec![(peer, reason)],
-            "{reason:?}"
-        );
-    }
+    let (mut node, peer, block) = node_that_knows_no_target_syncing();
+    let other = block_on(block.hash(), &[], 2);
+    node.handle_message(
+        peer,
+        Message::Headers(vec![HeaderWithAuxPow {
+            header: block.header,
+            aux_pow: with_aux_pow(other.header).aux_pow,
+        }]),
+        NOW,
+    );
+    assert_eq!(
+        disconnects(&node.drain_actions()),
+        vec![(peer, DisconnectReason::InvalidProofOfWork)]
+    );
 }
 
 /// A difficulty rule that knows no target at all, as one that reads further back than genesis
@@ -11140,12 +11935,7 @@ fn test_a_transfers_entries_in_the_status_index_and_its_status_come_and_go_with_
     // A heavier branch from genesis takes the request off the chain too: no entry is left,
     // and no transfer waits.
     let genesis = node.storage().main_chain_at(Height(0)).expect("genesis");
-    let mut parent = genesis;
-    for offset in 1..=5 {
-        let branch_block = block_on(parent, &[], offset);
-        announce(&mut node, peer, &branch_block);
-        parent = branch_block.hash();
-    }
+    let parent = announce_empty_fork(&mut node, peer, genesis, 1..=5);
     assert_eq!(node.head().hash, parent);
     assert_eq!(status(&node), HashMap::new());
     assert_eq!(

@@ -24,6 +24,7 @@ use starknet_pq_pow::work::Work;
 
 const STATUS_STORED: u8 = 0;
 const STATUS_STATE_INVALID: u8 = 1;
+const STATUS_HEADER_ONLY: u8 = 2;
 /// The tag of the `accounts` table in a `block_undo` entry. Tags follow the order of
 /// `StateRowKey`'s variants, so that the order of the encoded entries is the key order.
 const STATE_TABLE_ACCOUNTS: u8 = 0;
@@ -56,6 +57,7 @@ pub fn decode_stored_header(reader: &mut Reader<'_>) -> Result<StoredHeader, Dec
         status: match reader.read_u8()? {
             STATUS_STORED => BlockStatus::Stored,
             STATUS_STATE_INVALID => BlockStatus::StateInvalid,
+            STATUS_HEADER_ONLY => BlockStatus::HeaderOnly,
             tag => {
                 return Err(DecodeError::UnknownTag {
                     type_name: "BlockStatus",
@@ -70,6 +72,7 @@ const fn encode_status(status: BlockStatus) -> u8 {
     match status {
         BlockStatus::Stored => STATUS_STORED,
         BlockStatus::StateInvalid => STATUS_STATE_INVALID,
+        BlockStatus::HeaderOnly => STATUS_HEADER_ONLY,
     }
 }
 

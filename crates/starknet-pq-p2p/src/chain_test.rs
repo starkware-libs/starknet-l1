@@ -93,6 +93,39 @@ fn fork_point_and_headers_after() {
 }
 
 #[test]
+fn a_side_branch_is_listed_by_a_walk_of_one_page_at_most() {
+    let mut index = chain_of(3);
+    let genesis_hash = index.genesis_hash();
+    let fork_parent = index.main_chain_at(Height(1)).unwrap();
+    let branch = extend(&mut index, fork_parent, 5, 100, 1, false);
+    let target = branch[4];
+    // A locator that meets the current chain: the branch is listed when a page holds it.
+    assert_eq!(
+        index.side_branch_after(&[genesis_hash], target, 5),
+        Some([vec![fork_parent], branch.clone()].concat()[..5].to_vec())
+    );
+    // The walk down stops after a page: the current chain is not met, and nothing is listed.
+    assert_eq!(
+        index.side_branch_after(&[genesis_hash], target, 4),
+        Some(vec![])
+    );
+    // A locator entry on the branch is met within the page: what is after it is listed.
+    assert_eq!(
+        index.side_branch_after(&[branch[1], genesis_hash], target, 4),
+        Some(branch[2..].to_vec())
+    );
+    assert_eq!(
+        index.side_branch_after(&[target, genesis_hash], target, 4),
+        Some(vec![])
+    );
+    // No locator entry is held.
+    assert_eq!(
+        index.side_branch_after(&[BlockHash::from([9; 32])], target, 5),
+        None
+    );
+}
+
+#[test]
 fn side_chain_blocks_are_known_but_not_on_main_chain() {
     let mut index = chain_of(5);
     let fork_parent = index.main_chain_at(Height(3)).unwrap();

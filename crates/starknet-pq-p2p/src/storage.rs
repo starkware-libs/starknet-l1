@@ -34,6 +34,10 @@ use starknet_pq_pow::work::Work;
 /// What is known about a stored block's validity (design §5.1, `headers.status`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BlockStatus {
+    /// Its header passed the checks of a header (target, proof of work, height, timestamp).
+    /// Its transaction list and transactions are not held: they are fetched only for the chain
+    /// the node builds on (design §3.5).
+    HeaderOnly,
     /// Passed stateless validation. Its state is checked only when it joins the current chain.
     Stored,
     /// Failed state validation, or descends from a block that did. Permanent.
@@ -256,6 +260,14 @@ pub enum WriteOp {
         /// The block's proof of work. Only genesis has none.
         aux_pow: Option<Box<AuxPow>>,
         transactions: Vec<BlockTx>,
+    },
+    /// Store a header and its proof of work without the block's transactions, with the status
+    /// `stored` has: [`BlockStatus::HeaderOnly`], or [`BlockStatus::StateInvalid`] under an
+    /// invalid parent. [`Self::PutBlock`] replaces the header once the transactions are held.
+    PutHeader {
+        block_hash: BlockHash,
+        stored: StoredHeader,
+        aux_pow: Box<AuxPow>,
     },
     /// `headers[block_hash].status = status` (design §5.3 E8).
     SetBlockStatus {
@@ -490,10 +502,11 @@ pub trait Storage: StateStorage {
 
     fn header(&self, block_hash: BlockHash) -> Option<StoredHeader>;
 
-    /// The AuxPoW a stored block was written with; `None` for genesis and for a block not stored.
+    /// The AuxPoW a block or a header was written with; `None` for genesis and for a block the
+    /// storage has no header of.
     fn aux_pow(&self, block_hash: BlockHash) -> Option<AuxPow>;
 
-    /// Every stored block, current chain and side chains, in no particular order.
+    /// Every stored block and header, current chain and side chains, in no particular order.
     fn headers(&self) -> Vec<(BlockHash, StoredHeader)>;
 
     /// The ordered transaction list of a stored block, each hash with the public keys of the
@@ -750,6 +763,14 @@ impl Storage for MemoryStorage {
                         self.aux_pows.insert(block_hash, *aux_pow);
                     }
                     self.block_txs.insert(block_hash, tx_list);
+                }
+                WriteOp::PutHeader {
+                    block_hash,
+                    stored,
+                    aux_pow,
+                } => {
+                    self.headers.insert(block_hash, stored);
+                    self.aux_pows.insert(block_hash, *aux_pow);
                 }
                 WriteOp::SetBlockStatus { block_hash, status } => {
                     if let Some(stored) = self.headers.get_mut(&block_hash) {

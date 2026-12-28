@@ -49,9 +49,6 @@ pub struct PendingBlock {
     /// node asked again (design §4.5 step 5). A peer's later announcement does not move it.
     pub txs_asked_at: u64,
     pub origin: BlockOrigin,
-    /// Whether it was forwarded to pool peers as the first block at its height (design §2.5
-    /// step 6).
-    pub forwarded: bool,
 }
 
 /// The pending blocks and the `waiting_on_*` maps of design §5.2.
