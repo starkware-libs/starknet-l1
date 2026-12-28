@@ -147,6 +147,13 @@ start on a file it cannot read: move the file away. `DIR/anchors`, the peers a n
 connected to for blocks alone when it stopped, is read and removed at the next start; nodes
 that dial only the peers they are given have no such peer and write none.
 
+A node given `--dns-seed HOST:PORT` (or `IP:PORT`, which stands for itself) asks the DNS for
+that name's addresses when its address book is empty, or when, 11 seconds after it started, it
+has fewer than 2 outbound peers at addresses of its book whose handshake it took; a node that
+starts with 1,000 addresses or more in its book waits 5 minutes, not 11 seconds. It
+records them as it records what peers tell it: so the addresses must be ones the internet
+routes. A seed is not dialed for being named; give a node `--peer` for that.
+
 ## Pruning by depth
 
 A node is pruned unless told otherwise: it deletes signatures, bodies and undo records once
@@ -486,6 +493,8 @@ mining RPC" above:
 | `peer connected` / `peer disconnected … peers=N` | a connection opened or closed, with the count after it; a feeler connection, which only tests an address, is neither logged nor counted |
 | `the chain's tip is stale: one more outbound connection is allowed` | the tip has been the same block for over 3 block intervals with no sync under way; the node may dial one more address of its address book, if it holds one |
 | `closing the outbound connection that least recently brought a block: one too many peer=…` | after a stale tip, the node has one outbound peer more than its slots and closes one of those its address book chose; no failure |
+| `asking a seed for addresses seed=…` / `a seed answered … num_addresses=N num_added=M` | the node asked a `--dns-seed` name, with an empty address book or fewer than 2 peers from it; of the `N` addresses the name has, at most 32 counted, `M` went into the book |
+| `seed not resolved …` / `seed not resolved in time` (warning) | a `--dns-seed` name has no address, or its lookup took over 30 s; it is not asked again until a restart |
 | `most peers this node dials run a newer version: update your node` (warning, once per run) | at a handshake, more than half of the connected peers this node dialed announced a newer protocol version than its own |
 | `configured peer unreachable … attempts=N` (warning) | a `--peer` address refuses connections; it is dialed again every 5 s |
 | `no peer: payments paused` (warning) / `connected: payments running` | the transaction simulator lost or regained its producers |

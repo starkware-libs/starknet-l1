@@ -45,6 +45,7 @@ fn config(data_dir: Option<PathBuf>, mining_rpc: MiningRpcConfig) -> DevnetConfi
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
         peers: vec![],
         peer_names: vec![],
+        seeds: vec![],
         params: ChainParams {
             chain_id: ChainId::from_static("DEV_46"),
             difficulty: 100_000,

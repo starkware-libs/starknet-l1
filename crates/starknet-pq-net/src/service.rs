@@ -57,6 +57,7 @@ use crate::inbound_eviction::{EvictionCandidate, select_to_evict};
 use crate::message_stats::{MessageKindStats, MessageStats, NUM_MESSAGE_KINDS};
 use crate::peer_manager::{OutboundSlot, PeerManager, PeerManagerConfig};
 use crate::proof_check_stats::{ProofCheckCounts, ProofCheckStats};
+use crate::seed_schedule::{MAX_ADDRESSES_PER_SEED, SeedSchedule, seeded_last_seen};
 use crate::stale_tip_watch::{ExtraOutboundCandidate, StaleTipWatch, least_useful_outbound};
 use crate::transport::{PeerLink, accept_peer, accept_stream, dial};
 use crate::unix_clock::now_secs;
@@ -131,6 +132,15 @@ pub struct ServiceConfig {
     /// How long an outbound connection is open before it can be the one closed as one too
     /// many.
     pub extra_outbound_min_age: Duration,
+    /// The node's seeds (design §1.1): `host:port` names it asks the DNS for the addresses
+    /// of, when its address book is empty or leads it to too few peers. Each address a name
+    /// has, at the name's port, is taken as one of a node.
+    pub seeds: Vec<String>,
+    /// How long a node whose address book holds an address waits for outbound peers before
+    /// it asks its seeds, and between two queries of them.
+    pub seed_wait: Duration,
+    /// `seed_wait` for a node whose book holds 1,000 addresses or more when it starts.
+    pub seed_wait_with_many_addresses: Duration,
 }
 
 impl ServiceConfig {
@@ -161,6 +171,10 @@ impl ServiceConfig {
             stale_tip_block_intervals: 3,
             extra_outbound_check_interval: Duration::from_secs(45),
             extra_outbound_min_age: Duration::from_secs(30),
+            seeds: Vec::new(),
+            // Bitcoin Core's: 11 seconds, and 5 minutes with 1,000 addresses.
+            seed_wait: Duration::from_secs(11),
+            seed_wait_with_many_addresses: Duration::from_secs(5 * 60),
         }
     }
 }
@@ -911,6 +925,60 @@ enum LinkEvent {
     },
 }
 
+/// The addresses in a node's book from which it gives its peers longer before it asks its
+/// seeds (`seed_wait_with_many_addresses`), as in Bitcoin Core.
+const MANY_BOOK_ADDRESSES: usize = 1_000;
+
+/// The addresses `address_book` holds, in both tables.
+fn num_book_addresses(address_book: &AddressBook) -> usize {
+    // A local count of addresses, far below the largest `usize`.
+    address_book
+        .num_new()
+        .saturating_add(address_book.num_tried())
+}
+
+/// How long a node that starts with `num_book_addresses` addresses in its book gives its
+/// peers before it asks its seeds.
+const fn seed_wait(config: &ServiceConfig, num_book_addresses: usize) -> Duration {
+    if num_book_addresses >= MANY_BOOK_ADDRESSES {
+        config.seed_wait_with_many_addresses
+    } else {
+        config.seed_wait
+    }
+}
+
+/// The addresses the DNS has for `seed`, a `host:port` name, at that port, the first
+/// [`MAX_ADDRESSES_PER_SEED`] of them, or the address an `ip:port` seed is. None if the name
+/// does not resolve or the lookup takes longer than `timeout`: the caller is answered
+/// either way, since it asks no further seed while it awaits one.
+async fn look_up_seed(seed: &str, timeout: Duration) -> Vec<SocketAddr> {
+    match tokio::time::timeout(timeout, tokio::net::lookup_host(seed)).await {
+        Ok(Ok(addresses)) => addresses.take(MAX_ADDRESSES_PER_SEED).collect(),
+        Ok(Err(error)) => {
+            warn!(target: "net::service", %seed, %error, "seed not resolved");
+            Vec::new()
+        }
+        Err(_) => {
+            warn!(target: "net::service", %seed, "seed not resolved in time");
+            Vec::new()
+        }
+    }
+}
+
+/// How long the lookup of a seed's name may take. The system's resolver has timeouts of its
+/// own, which this bounds.
+const SEED_LOOKUP_TIMEOUT: Duration = Duration::from_secs(30);
+/// Answers of seeds that wait for the service: no more are awaited at once than seeds
+/// asked at once.
+const SEED_ANSWER_QUEUE: usize = 4;
+
+/// What the DNS said of a seed.
+struct SeedAnswer {
+    seed: String,
+    /// The addresses of the seed's name; none if the lookup failed.
+    addresses: Vec<SocketAddr>,
+}
+
 /// An inbound connection whose preamble is awaited.
 struct AwaitedInbound {
     accepted_at: Instant,
@@ -1074,6 +1142,14 @@ where
     let next_extra_outbound_check_at = started
         .checked_add(config.extra_outbound_check_interval)
         .unwrap_or(started);
+    let seed_wait = seed_wait(&config, num_book_addresses(&address_book));
+    let seed_schedule = SeedSchedule::new(
+        config.seeds.clone(),
+        getrandom::u64().map_err(io::Error::other)?,
+        seed_wait,
+        started,
+    );
+    let (seed_answers_tx, seed_answers_rx) = mpsc::channel(SEED_ANSWER_QUEUE);
     let service = Service {
         node,
         config,
@@ -1102,6 +1178,9 @@ where
         awaited_inbound: HashMap::new(),
         stale_tip_watch,
         next_extra_outbound_check_at,
+        seed_schedule,
+        seed_answers_tx,
+        seed_answers_rx,
     };
     let handle = NodeHandle {
         admission_rules,
@@ -1163,6 +1242,10 @@ struct Service<S, R> {
     stale_tip_watch: StaleTipWatch,
     /// When the service next looks for an outbound connection to close as one too many.
     next_extra_outbound_check_at: Instant,
+    /// The seeds the node has yet to ask, and when.
+    seed_schedule: SeedSchedule,
+    seed_answers_tx: mpsc::Sender<SeedAnswer>,
+    seed_answers_rx: mpsc::Receiver<SeedAnswer>,
 }
 
 impl<S, R> Service<S, R>
@@ -1210,6 +1293,10 @@ where
                     self.node.delayed_tx_requests_due(batch, now_secs());
                     None
                 }
+                Some(answer) = self.seed_answers_rx.recv() => {
+                    self.handle_seed_answer(answer);
+                    None
+                }
                 Some(joined) = self.proof_checks.join_next() => {
                     self.on_proof_checked(joined);
                     None
@@ -1218,6 +1305,7 @@ where
                     let now = now_secs();
                     self.node.tick(now);
                     self.watch_for_stale_tip(Instant::now());
+                    self.ask_seeds();
                     self.refill_dials();
                     self.ping_peers();
                     self.announce_own_address();
@@ -1698,26 +1786,11 @@ where
     /// the extra slot is taken back until the tip is next found stale, which bounds the
     /// connections a node makes for it. No connection to a peer the caller named is closed.
     fn close_extra_outbound(&mut self) {
-        let full_relay: Vec<(PeerId, &ConnectedPeer)> = self
-            .peers
-            .iter()
-            .filter(|(_, connected)| {
-                connected.direction == Direction::Outbound
-                    && connected.is_marked_good
-                    && !connected.is_feeler
-                    && !self.manager.is_blocks_only(connected.addr)
-            })
-            .map(|(peer, connected)| (*peer, connected))
-            .collect();
-        if full_relay.len() <= self.config.peer_manager.max_outbound {
+        if self.full_relay_outbound_peers().count() <= self.config.peer_manager.max_outbound {
             return;
         }
-        let candidates: Vec<ExtraOutboundCandidate> = full_relay
-            .into_iter()
-            .filter(|(_, connected)| {
-                self.manager.is_from_book(connected.addr)
-                    && !self.manager.is_static_peer(connected.addr)
-            })
+        let candidates: Vec<ExtraOutboundCandidate> = self
+            .book_outbound_peers()
             .map(|(peer, connected)| ExtraOutboundCandidate {
                 peer,
                 last_novel_block: connected.last_novel_block,
@@ -1736,6 +1809,86 @@ where
         info!(target: "net::service", %peer, "closing the outbound connection that least recently brought a block: one too many");
         self.peer_gone(peer);
         self.manager.allow_extra_full_relay(false);
+    }
+
+    /// The peers the node dialed to carry everything and whose handshake it took: no feeler
+    /// and none for blocks alone.
+    fn full_relay_outbound_peers(&self) -> impl Iterator<Item = (PeerId, &ConnectedPeer)> {
+        self.peers
+            .iter()
+            .filter(|(_, connected)| {
+                connected.direction == Direction::Outbound
+                    && connected.is_marked_good
+                    && !connected.is_feeler
+                    && !self.manager.is_blocks_only(connected.addr)
+            })
+            .map(|(peer, connected)| (*peer, connected))
+    }
+
+    /// Those of [`Self::full_relay_outbound_peers`] at addresses the address book chose,
+    /// without any the caller named since.
+    fn book_outbound_peers(&self) -> impl Iterator<Item = (PeerId, &ConnectedPeer)> {
+        self.full_relay_outbound_peers().filter(|(_, connected)| {
+            self.manager.is_from_book(connected.addr)
+                && !self.manager.is_static_peer(connected.addr)
+        })
+    }
+
+    /// Asks the seeds that are due for addresses (design §1.1), each on a task of its own,
+    /// which looks the seed's name up and reports what it has. As in Bitcoin Core, a node
+    /// whose book is empty asks at once, and one whose book holds an address asks only if
+    /// that has brought it fewer than 2 outbound peers of the book when the wait is over.
+    fn ask_seeds(&mut self) {
+        let is_book_empty = num_book_addresses(&self.address_book) == 0;
+        let seeds = self.seed_schedule.next_seeds(
+            Instant::now(),
+            is_book_empty,
+            self.book_outbound_peers().count(),
+        );
+        for seed in seeds {
+            info!(target: "net::service", %seed, "asking a seed for addresses");
+            let seed_answers_tx = self.seed_answers_tx.clone();
+            tokio::spawn(async move {
+                let addresses = look_up_seed(&seed, SEED_LOOKUP_TIMEOUT).await;
+                // The service has stopped if it does not take the answer.
+                let _ = seed_answers_tx.send(SeedAnswer { seed, addresses }).await;
+            });
+        }
+    }
+
+    /// Puts the addresses a seed has, the first [`MAX_ADDRESSES_PER_SEED`] of them, in the
+    /// address book (design §1.1), each as last seen
+    /// some days ago, since the seed says nothing of when, and all as reported by the first
+    /// of them: the book then holds what one seed says to the buckets of one source, as it
+    /// holds a peer's reports. The policy's addresses alone are taken.
+    fn handle_seed_answer(&mut self, answer: SeedAnswer) {
+        self.seed_schedule.answered();
+        let SeedAnswer { seed, addresses } = answer;
+        let Some(source) = addresses.first().copied().map(PeerAddress::new) else {
+            return;
+        };
+        let now = now_secs();
+        let mut num_added: usize = 0;
+        for addr in addresses.iter().take(MAX_ADDRESSES_PER_SEED) {
+            let (age_random, book_random) = match (getrandom::u64(), getrandom::u64()) {
+                (Ok(age_random), Ok(book_random)) => (age_random, book_random),
+                (Err(error), _) | (_, Err(error)) => {
+                    error!(target: "net::service", %seed, %error, "no random numbers for a seed's address: not taken");
+                    continue;
+                }
+            };
+            let report = AddressReport {
+                address: PeerAddress::new(*addr),
+                last_seen: seeded_last_seen(now, age_random),
+                source,
+                time_penalty_secs: 0,
+            };
+            if self.address_book.add(report, now, book_random) {
+                // A count of at most `MAX_ADDRESSES_PER_SEED`.
+                num_added = num_added.saturating_add(1);
+            }
+        }
+        info!(target: "net::service", %seed, num_addresses = addresses.len(), num_added, "a seed answered");
     }
 
     /// Dials `address` into a free outbound slot of kind `slot` and returns whether it did.

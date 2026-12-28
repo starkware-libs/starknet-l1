@@ -654,6 +654,24 @@ Contents:
   block it did not have, a node compares the times they last sent a block it connected. Not built: Bitcoin
   Core's extra connection for blocks alone every 5 minutes, and its closing of an outbound peer whose chain
   stays behind the node's.
+- **Seeds.** A node may be given seeds (`--dns-seed`): `host:port` names, each of which the DNS answers with
+  addresses of nodes of the network, at the name's port, or `ip:port` addresses, which stand for themselves. They are what a node with an empty address book
+  starts from, whether or not it is given peers. The rules are those of Bitcoin Core's DNS seeds. A node whose book is
+  empty asks at once; one whose book holds an address first waits 11 seconds (5 minutes if the book held
+  1,000 addresses or more when it started) and asks only if it then has fewer than 2 outbound peers at addresses
+  of its book whose `Handshake` it took, a peer it was given or one for blocks alone not counted; with 2, it asks no seed again
+  until it restarts. It asks 3 seeds at a time, in the order given from one chosen at random, and the next 3
+  only once those have answered and, if the book then holds an address, the wait has passed again with fewer
+  than 2 such peers. Of one seed's answer it takes at most 32 addresses. Each goes in the book, if the address
+  policy takes it, as last seen 3 to 7 days ago (a seed says nothing of when, and an address a peer saw lately
+  is the better guess) and as reported by the first address of the answer, so that one seed fills no more
+  of the new table than one peer can (Bitcoin Core derives the source from the seed's name). The book's
+  addresses are then dialed as any others; a seed is not dialed for being named, and is trusted no further
+  than a peer that reports addresses. A lookup has 30 seconds; a seed that does not resolve is not asked again
+  until a restart, so a node whose seeds all fail while its book is empty stays without addresses until then. Not built: a seeder, the program that crawls a network and answers a seed's name with
+  nodes it found reachable, so the records of a seed are kept by its operator; Bitcoin Core's addresses
+  compiled into the binary (fixed seeds); and a connection to a seed node that only fetches addresses
+  (`-seednode`).
 - **Reference for the connection manager:** reth's peer manager (`reth-network`, `PeersConfig`: slot refill,
   backoff, bans, persisted peers, reputation). MIT/Apache, but tied to reth types, so we copy the design
   rather than depend on it.
@@ -720,7 +738,8 @@ Contents:
 | Session authentication | Planned, with TLS; neither is built yet. After the TLS handshake: hybrid signature (SLH-DSA + a classical signature) over the TLS session exporter. Open: what a peer's keys are checked against, since a node publishes no record |
 | Bans | The node's policy, not a protocol rule (4.8): a bad-point score per IP, halved every minute; never for relaying a block that turns out invalid |
 
-There is no DNS seeder of our own. The address book and the `GetAddr`/`Addr` messages are Bitcoin's design (1.1,
+There is no DNS seeder of our own: a node asks the seeds it is given (1.1), whose records their operators
+keep. The address book and the `GetAddr`/`Addr` messages are Bitcoin's design (1.1,
 1.5).
 
 Open:

@@ -45,6 +45,7 @@ fn config(peers: Vec<SocketAddr>, produce_blocks: bool, data_dir: &Path) -> Devn
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
         peers,
         peer_names: vec![],
+        seeds: vec![],
         params: ChainParams {
             chain_id: ChainId::from_static("DEV_53"),
             // 16 hashes a block, so the test finds a proof in one batch.

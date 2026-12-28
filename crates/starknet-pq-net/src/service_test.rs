@@ -1659,3 +1659,245 @@ async fn an_outbound_connection_that_is_one_too_many_is_kept_while_an_interval_s
     assert_eq!(peer_numbers(&service), [PeerId(1), PeerId(2)]);
     assert!(service.manager.allows_extra_full_relay());
 }
+
+/// The addresses `service` would tell a peer that asks, with their last-seen times: on a
+/// private network, all its book holds.
+fn book_addresses(service: &Service<MemoryStorage, FixedTargetRules>) -> Vec<SeenAddress> {
+    let mut addresses =
+        service
+            .address_book
+            .addresses_to_share(MAX_ADDRESSES_PER_MESSAGE, now_secs(), &mut || 0);
+    addresses.sort_unstable_by_key(|seen| seen.address.socket_addr());
+    addresses
+}
+
+/// What a seed has goes in the book as last seen 3 to 7 days ago, and is dialed like any
+/// address of the book.
+#[tokio::test]
+async fn the_addresses_of_a_seed_s_answer_go_in_the_book_as_seen_days_ago() {
+    let named = [
+        SocketAddr::from(([127, 0, 0, 1], 1)),
+        SocketAddr::from(([127, 0, 0, 2], 1)),
+    ];
+    let (mut service, _handle) = service_with(MemoryStorage::new(), |config| {
+        config.peer_manager.max_outbound = 0;
+        config.peer_manager.max_blocks_only = 0;
+    })
+    .await;
+    let before = now_secs();
+
+    service.handle_seed_answer(SeedAnswer {
+        seed: "seed.example:1".to_string(),
+        addresses: named.to_vec(),
+    });
+    let after = now_secs();
+    let in_book = book_addresses(&service);
+    assert_eq!(
+        in_book
+            .iter()
+            .map(|seen| seen.address.socket_addr())
+            .collect::<Vec<_>>(),
+        named
+    );
+    for seen in in_book {
+        assert!(
+            (before - 7 * 86_400 + 1..=after - 3 * 86_400).contains(&seen.last_seen),
+            "{seen:?} is not 3 to 7 days before {before}..={after}"
+        );
+    }
+}
+
+/// An address the policy refuses, here a loopback one on the internet, is not taken from a
+/// seed either; the control is the address the internet routes.
+#[tokio::test]
+async fn an_address_of_a_seed_that_the_policy_refuses_is_not_taken() {
+    let routed = SocketAddr::from(([8, 8, 8, 8], 1));
+    let (mut service, _handle) = service_with(MemoryStorage::new(), |config| {
+        config.address_policy = AddressPolicy::Internet;
+    })
+    .await;
+
+    service.handle_seed_answer(SeedAnswer {
+        seed: "seed.example:1".to_string(),
+        addresses: vec![SocketAddr::from(([127, 0, 0, 1], 1)), routed],
+    });
+    assert!(service.address_book.contains(PeerAddress::new(routed)));
+    assert_eq!(
+        service.address_book.num_new() + service.address_book.num_tried(),
+        1
+    );
+}
+
+/// A seed with no address, as one whose lookup failed, changes nothing, and counts as
+/// answered: the next seed is asked.
+#[tokio::test]
+async fn a_seed_without_addresses_adds_none_and_lets_the_next_seed_be_asked() {
+    let (mut service, _handle) = service_with(MemoryStorage::new(), |config| {
+        config.seeds = (1..=4).map(|port| format!("127.0.0.1:{port}")).collect();
+    })
+    .await;
+    service.ask_seeds();
+    let mut asked = Vec::new();
+    for _ in 0..3 {
+        let answer = next(&mut service.seed_answers_rx).await;
+        asked.push(answer.seed);
+        // No more seeds while one of the three has not answered.
+        service.ask_seeds();
+        service.handle_seed_answer(SeedAnswer {
+            seed: asked.last().unwrap().clone(),
+            addresses: Vec::new(),
+        });
+    }
+    assert_eq!(
+        service.address_book.num_new() + service.address_book.num_tried(),
+        0
+    );
+
+    service.ask_seeds();
+    asked.push(next(&mut service.seed_answers_rx).await.seed);
+    asked.sort_unstable();
+    assert_eq!(
+        asked,
+        ["127.0.0.1:1", "127.0.0.1:2", "127.0.0.1:3", "127.0.0.1:4"]
+    );
+}
+
+/// A node with an empty book asks its seed at once, and the lookup of an `ip:port` seed
+/// gives that address.
+#[tokio::test]
+async fn a_node_with_an_empty_book_asks_its_seed_at_once_and_gets_its_address() {
+    let (mut service, _handle) = service_with(MemoryStorage::new(), |config| {
+        config.seeds = vec!["127.0.0.1:7".to_string()];
+    })
+    .await;
+
+    service.ask_seeds();
+    let answer = next(&mut service.seed_answers_rx).await;
+    assert_eq!(answer.seed, "127.0.0.1:7");
+    assert_eq!(answer.addresses, [SocketAddr::from(([127, 0, 0, 1], 7))]);
+}
+
+/// A service with one seed and no wait, whose book holds an address, so that it asks the
+/// seed only with fewer than 2 outbound peers of its book.
+async fn service_with_a_seed_and_an_address() -> Service<MemoryStorage, FixedTargetRules> {
+    let (mut service, _handle) = service_with(MemoryStorage::new(), |config| {
+        config.seeds = vec!["127.0.0.1:7".to_string()];
+        config.seed_wait = Duration::ZERO;
+        config.peer_manager.max_blocks_only = 0;
+    })
+    .await;
+    report_to_book(&mut service, SocketAddr::from(([127, 0, 0, 9], 1)));
+    service
+}
+
+/// A node whose book holds an address gives it the wait before it asks a seed: the
+/// schedule is as it was. The control is the same service with no wait.
+#[tokio::test]
+async fn a_node_whose_book_holds_an_address_asks_no_seed_before_the_wait_is_over() {
+    let mut service = service_with_a_seed_and_an_address().await;
+    let waiting = SeedSchedule::new(
+        vec!["127.0.0.1:7".to_string()],
+        0,
+        Duration::from_secs(3_600),
+        Instant::now(),
+    );
+    service.seed_schedule = waiting.clone();
+
+    service.ask_seeds();
+    assert_eq!(service.seed_schedule, waiting);
+
+    service.seed_schedule = SeedSchedule::new(
+        vec!["127.0.0.1:7".to_string()],
+        0,
+        Duration::ZERO,
+        Instant::now(),
+    );
+    service.ask_seeds();
+    assert_eq!(next(&mut service.seed_answers_rx).await.seed, "127.0.0.1:7");
+}
+
+/// With 2 outbound peers at addresses of its book a node asks no seed, then or later: its
+/// schedule has none left, even for a node with an empty book.
+#[tokio::test]
+async fn a_node_with_two_peers_of_its_book_asks_no_seed() {
+    let mut service = service_with_a_seed_and_an_address().await;
+    connect_book_peer(
+        &mut service,
+        PeerId(1),
+        SocketAddr::from(([127, 0, 0, 1], 1)),
+    );
+    connect_book_peer(
+        &mut service,
+        PeerId(2),
+        SocketAddr::from(([127, 0, 0, 2], 1)),
+    );
+
+    service.ask_seeds();
+    assert_eq!(
+        service.seed_schedule.next_seeds(Instant::now(), true, 0),
+        Vec::<String>::new()
+    );
+}
+
+/// A peer the caller named is not one the book led to: with one such peer beside one of
+/// the book, the node asks its seed.
+#[tokio::test]
+async fn a_peer_the_node_was_given_does_not_count_toward_the_peers_that_spare_the_seeds() {
+    let named = SocketAddr::from(([127, 0, 0, 2], 1));
+    let mut service = service_with_a_seed_and_an_address().await;
+    connect_book_peer(
+        &mut service,
+        PeerId(1),
+        SocketAddr::from(([127, 0, 0, 1], 1)),
+    );
+    connect_book_peer(&mut service, PeerId(2), named);
+    service.manager.add_static_peer(named);
+
+    service.ask_seeds();
+    assert_eq!(next(&mut service.seed_answers_rx).await.seed, "127.0.0.1:7");
+}
+
+/// Of a seed's answer the first 32 addresses are looked at, however many it has: an
+/// address the policy takes, which is taken as the second of an answer in the test of the
+/// policy above, is not taken as the 33rd.
+#[tokio::test]
+async fn an_address_past_the_32nd_of_a_seed_s_answer_is_not_taken() {
+    let (mut service, _handle) = service_with(MemoryStorage::new(), |config| {
+        config.address_policy = AddressPolicy::Internet;
+    })
+    .await;
+    let mut addresses: Vec<SocketAddr> = (1..=32)
+        .map(|last| SocketAddr::from(([127, 0, 0, last], 1)))
+        .collect();
+    addresses.push(SocketAddr::from(([8, 8, 8, 8], 1)));
+
+    service.handle_seed_answer(SeedAnswer {
+        seed: "seed.example:1".to_string(),
+        addresses,
+    });
+    assert_eq!(
+        service.address_book.num_new() + service.address_book.num_tried(),
+        0
+    );
+}
+
+/// A seed that is no name the resolver takes, here one without a port, has no addresses:
+/// the lookup answers with none.
+#[tokio::test]
+async fn a_seed_that_does_not_resolve_has_no_addresses() {
+    assert_eq!(look_up_seed("no-port", Duration::from_secs(30)).await, []);
+}
+
+/// A node gives its peers the longer wait from 1,000 addresses on, and not with one fewer.
+#[test]
+fn a_node_with_many_addresses_gives_its_peers_the_longer_wait_before_its_seeds() {
+    let config = ServiceConfig::new(test_config::NETWORK, None);
+    assert_eq!(
+        seed_wait(&config, MANY_BOOK_ADDRESSES - 1),
+        Duration::from_secs(11)
+    );
+    assert_eq!(
+        seed_wait(&config, MANY_BOOK_ADDRESSES),
+        Duration::from_secs(300)
+    );
+}

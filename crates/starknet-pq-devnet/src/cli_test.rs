@@ -299,6 +299,7 @@ fn every_flag_applies() {
             listen: addr("127.0.0.1:9000"),
             peers: vec![addr("127.0.0.1:9001"), addr("[::1]:9002")],
             peer_names: vec![],
+            seeds: vec![],
             params: ChainParams {
                 chain_id: ChainId::from_static("DEV_42"),
                 genesis_timestamp: 1_800_000_000,
@@ -1511,4 +1512,49 @@ fn usage_names_every_retention_flag() {
         // Once in the synopsis and once in the list of flags.
         assert_eq!(USAGE.matches(flag).count(), 2, "{flag}");
     }
+}
+
+#[test]
+fn a_seed_is_a_name_or_an_address_kept_as_written() {
+    let Ok(Command::Run(config)) = parse(&[
+        "run",
+        "--dns-seed",
+        "seed.example:9000",
+        "--dns-seed",
+        "10.0.0.1:9000",
+    ]) else {
+        panic!("not a run command");
+    };
+    assert_eq!(config.seeds, vec!["seed.example:9000", "10.0.0.1:9000"]);
+    // A seed is no peer: the node does not dial it for being named.
+    assert_eq!(config.peers, vec![]);
+    assert_eq!(config.peer_names, Vec::<String>::new());
+}
+
+#[test]
+fn a_seed_that_is_neither_a_name_nor_an_address_with_a_port_is_refused() {
+    for not_a_seed in ["seed.example", "seed.example:0", "a b:9000", ":9000"] {
+        assert_eq!(
+            parse(&["run", "--dns-seed", not_a_seed]),
+            Err(CliError::NotAnAddress {
+                flag: "--dns-seed".to_string(),
+                value: not_a_seed.to_string(),
+            }),
+            "{not_a_seed}"
+        );
+    }
+    assert_eq!(
+        CliError::NotAnAddress {
+            flag: "--dns-seed".to_string(),
+            value: "x".to_string(),
+        }
+        .to_string(),
+        "`--dns-seed` needs an ip:port or host:port address, got `x`"
+    );
+    assert_eq!(
+        parse(&["run", "--dns-seed"]),
+        Err(CliError::MissingValue {
+            flag: "--dns-seed".to_string()
+        })
+    );
 }

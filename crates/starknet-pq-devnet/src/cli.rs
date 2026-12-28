@@ -55,6 +55,11 @@ macro_rules! listen_and_peer_flags {
   --peer ADDR           a peer to dial, as ip:port or as host:port (a name is resolved again
                         every few seconds, so a peer whose address changes is found again);
                         repeatable. A peer that is not up yet is dialed again until it is
+  --dns-seed ADDR       a seed, as host:port or as ip:port: a name whose addresses, at that
+                        port, are of nodes of the network. The node asks it for them when its
+                        address book is empty or leads it to fewer than 2 peers, and dials
+                        the addresses as it does those it hears of from peers, so it keeps only
+                        those the internet routes; repeatable
 "
     };
 }
@@ -177,7 +182,7 @@ Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
 /// The usage text of `spq-devnet`.
 pub const USAGE: &str = concat!(
     "\
-usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--data-dir DIR]
+usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--dns-seed ADDR]... [--data-dir DIR]
                       [--devnet] [--block-interval-secs N] [--difficulty N] [--fixed-difficulty]
                       [--min-price N] [--max-price N] [--chain-id ID] [--genesis-timestamp N]
                       [--metrics-listen ADDR] [--api-listen ADDR] [--api-idle-timeout-secs N]
@@ -330,7 +335,7 @@ impl fmt::Display for CliError {
                 "`{flag}` must be between {min} and {max}, got {value}"
             ),
             Self::NotAnAddress { flag, value } => {
-                let forms = if flag == "--peer" {
+                let forms = if flag == "--peer" || flag == "--dns-seed" {
                     "ip:port or host:port"
                 } else {
                     "ip:port"
@@ -397,6 +402,7 @@ pub fn default_config() -> DevnetConfig {
         listen: DEFAULT_LISTEN,
         peers: Vec::new(),
         peer_names: Vec::new(),
+        seeds: Vec::new(),
         params: TESTNET_PARAMS,
         network: NetworkChoice::Testnet,
         relay_txs: true,
@@ -536,6 +542,7 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
         let run_flag = match flag.as_str() {
             "--listen" => RunFlag::Listen,
             "--peer" => RunFlag::Peer,
+            "--dns-seed" => RunFlag::DnsSeed,
             "--data-dir" => RunFlag::DataDir,
             "--difficulty" => RunFlag::Difficulty,
             "--min-price" => RunFlag::MinPrice,
@@ -575,6 +582,15 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
                 Err(_) if is_host_and_port(value) => config.peer_names.push(value.clone()),
                 Err(error) => return Err(error),
             },
+            RunFlag::DnsSeed => {
+                if parse_addr(flag, value).is_err() && !is_host_and_port(value) {
+                    return Err(CliError::NotAnAddress {
+                        flag: flag.clone(),
+                        value: value.clone(),
+                    });
+                }
+                config.seeds.push(value.clone());
+            }
             RunFlag::DataDir => config.data_dir = Some(PathBuf::from(value)),
             RunFlag::MinPrice | RunFlag::MaxPrice => {
                 let price =
@@ -855,6 +871,7 @@ pub fn check_mining_password_placement(args: &[OsString]) -> Result<(), CliError
 enum RunFlag {
     Listen,
     Peer,
+    DnsSeed,
     DataDir,
     Difficulty,
     MinPrice,

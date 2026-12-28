@@ -21,6 +21,7 @@ fn config(produce_blocks: bool) -> DevnetConfig {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
         peers: vec![],
         peer_names: vec![],
+        seeds: vec![],
         params: ChainParams {
             chain_id: ChainId::from_static("DEV_51"),
             // A block in the miner's first batch of hashes, all but surely.

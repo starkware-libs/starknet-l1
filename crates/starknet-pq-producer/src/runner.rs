@@ -37,6 +37,10 @@ pub struct RunConfig {
     /// Peers to dial by `host:port` name. A name is resolved again every few seconds, so a peer
     /// whose address changes (a restarted pod) is found again.
     pub peer_names: Vec<String>,
+    /// The node's seeds (design §1.1): `host:port` names, or `ip:port` addresses, which the
+    /// node asks for the addresses of nodes when its address book is empty or leads it to
+    /// too few peers. Unlike a peer, a seed is not dialed for being named.
+    pub seeds: Vec<String>,
     /// The file the node keeps its address book in over a restart (design §1.5). `None`: the
     /// book starts empty and is stored nowhere.
     pub address_book_file: Option<PathBuf>,
@@ -250,6 +254,7 @@ where
         .address_book_file
         .clone_from(&run.address_book_file);
     service_config.anchors_file.clone_from(&run.anchors_file);
+    service_config.seeds.clone_from(&run.seeds);
     let (handle, service_task) = start(node, service_config).await?;
     for peer in &run.peers {
         handle.add_static_peer(*peer).await?;

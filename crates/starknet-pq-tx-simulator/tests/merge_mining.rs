@@ -56,6 +56,7 @@ fn config(peers: Vec<SocketAddr>, produce_blocks: bool) -> DevnetConfig {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
         peers,
         peer_names: vec![],
+        seeds: vec![],
         params: PARAMS,
         network: NetworkChoice::Devnet,
         relay_txs: produce_blocks,

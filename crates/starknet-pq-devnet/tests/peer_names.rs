@@ -20,6 +20,7 @@ fn config(produce_blocks: bool, peer_names: Vec<String>) -> DevnetConfig {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
         peers: vec![],
         peer_names,
+        seeds: vec![],
         params: ChainParams {
             chain_id: ChainId::from_static("DEV_47"),
             difficulty: 100_000,

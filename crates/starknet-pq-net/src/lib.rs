@@ -6,6 +6,7 @@
 //!   takes from it and forwards to it, and when it announces its own address to it.
 //! - `inbound_eviction`, private to the crate: which inbound connection a node closes to
 //!   take a new one when its inbound slots are full.
+//! - `seed_schedule`, private to the crate: when a node asks its seeds for addresses.
 //! - `stale_tip_watch`, private to the crate: when the tip of a node's chain is stale, and
 //!   which outbound connection a node with one too many closes.
 //! - [`framing`]: length-prefixed frames and the preamble that opens every connection.
@@ -39,6 +40,7 @@ pub mod message_stats;
 pub mod peer_manager;
 pub mod private_file;
 pub mod proof_check_stats;
+mod seed_schedule;
 pub mod service;
 mod stale_tip_watch;
 pub mod transport;

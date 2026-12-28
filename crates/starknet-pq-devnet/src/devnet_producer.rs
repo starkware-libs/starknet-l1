@@ -71,6 +71,9 @@ pub struct DevnetConfig {
     pub peers: Vec<SocketAddr>,
     /// Peers to dial by `host:port` name, resolved again every few seconds.
     pub peer_names: Vec<String>,
+    /// The node's seeds: `ip:port` addresses or `host:port` names it asks for addresses of
+    /// nodes when its address book leads it to too few peers (design §1.1).
+    pub seeds: Vec<String>,
     pub params: ChainParams,
     /// Which network the node joins: what its genesis funds, and whether its hash is checked.
     pub network: NetworkChoice,
@@ -417,6 +420,7 @@ async fn launch_node<S: Storage + Send + 'static>(
         listen: config.listen,
         peers: config.peers.clone(),
         peer_names: config.peer_names.clone(),
+        seeds: config.seeds.clone(),
         address_book_file: config
             .data_dir
             .as_ref()

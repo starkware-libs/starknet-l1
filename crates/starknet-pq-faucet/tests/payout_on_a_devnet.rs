@@ -50,6 +50,7 @@ fn producer_config() -> DevnetConfig {
         listen: localhost(),
         peers: vec![],
         peer_names: vec![],
+        seeds: vec![],
         params: PARAMS,
         network: NetworkChoice::Devnet,
         relay_txs: true,
