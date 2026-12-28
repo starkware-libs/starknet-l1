@@ -682,10 +682,47 @@ async fn service_due_to_feel(
 ) -> (Service<MemoryStorage, FixedTargetRules>, NodeHandle) {
     let (mut service, handle) = service_with(storage, |config| {
         config.peer_manager.max_outbound = 0;
+        config.peer_manager.max_blocks_only = 0;
     })
     .await;
     service.next_feeler_at = Instant::now();
     (service, handle)
+}
+
+/// With no free slot that carries everything, the book's address is dialed for blocks alone.
+#[tokio::test]
+async fn an_address_the_book_chooses_is_dialed_for_blocks_alone_when_only_such_a_slot_is_free() {
+    let dialed = SocketAddr::from(([127, 0, 0, 1], 1));
+    let (mut service, _handle) = service_with(MemoryStorage::new(), |config| {
+        config.peer_manager.max_outbound = 0;
+        config.peer_manager.max_blocks_only = 1;
+    })
+    .await;
+    report_to_book(&mut service, dialed);
+
+    service.refill_dials();
+    assert!(service.manager.is_blocks_only(dialed));
+}
+
+/// A free slot for blocks alone is filled from the book as one that carries everything is.
+/// The feeler is asked for alone, so that no dial into the slot stands in its way: the
+/// control is the same service without the slot.
+#[tokio::test]
+async fn no_feeler_is_opened_while_a_slot_for_blocks_alone_is_free() {
+    let addr = SocketAddr::from(([127, 0, 0, 1], 1));
+    for (max_blocks_only, opens_feeler) in [(1, false), (0, true)] {
+        let (mut service, _handle) = service_with(MemoryStorage::new(), |config| {
+            config.peer_manager.max_outbound = 0;
+            config.peer_manager.max_blocks_only = max_blocks_only;
+        })
+        .await;
+        service.next_feeler_at = Instant::now();
+        report_to_book(&mut service, addr);
+
+        service.dial_feeler(now_secs());
+        assert_eq!(service.manager.has_feeler(), opens_feeler);
+        assert_eq!(service.manager.outbound_and_dialing().count(), 0);
+    }
 }
 
 #[tokio::test]
@@ -719,6 +756,7 @@ async fn no_feeler_is_opened_while_an_outbound_slot_is_free() {
     for (max_outbound, opens_feeler) in [(1, false), (0, true)] {
         let (mut service, _handle) = service_with(MemoryStorage::new(), |config| {
             config.peer_manager.max_outbound = max_outbound;
+            config.peer_manager.max_blocks_only = 0;
         })
         .await;
         service.next_feeler_at = Instant::now();
@@ -757,6 +795,7 @@ async fn a_connected_occupant_of_a_tried_slot_is_recorded_as_answering_and_not_t
 async fn an_occupant_of_a_tried_slot_that_is_being_dialed_is_not_recorded_as_answering() {
     let (mut service, _handle) = service_with(MemoryStorage::new(), |config| {
         config.peer_manager.max_outbound = 1;
+        config.peer_manager.max_blocks_only = 0;
     })
     .await;
     let now = now_secs();
@@ -868,6 +907,8 @@ async fn an_address_the_book_chooses_is_dialed() {
         service.manager.outbound_and_dialing().collect::<Vec<_>>(),
         [addr]
     );
+    // Into a slot that carries everything, while one is free.
+    assert!(!service.manager.is_blocks_only(addr));
 }
 
 /// A failed dial counts against the address in the book, which then passes over it: the book
@@ -908,7 +949,11 @@ async fn an_address_in_the_group_of_an_address_being_dialed_is_not_dialed() {
             config.address_policy = AddressPolicy::Internet;
         })
         .await;
-        assert!(service.manager.start_book_dial(dialing));
+        assert!(
+            service
+                .manager
+                .start_book_dial(dialing, OutboundSlot::FullRelay)
+        );
         report_to_book(&mut service, reported);
 
         service.refill_dials();

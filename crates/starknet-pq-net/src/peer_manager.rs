@@ -43,8 +43,11 @@ impl BackoffDurations {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PeerManagerConfig {
-    /// Outbound connections to keep: the design's "~8".
+    /// Outbound connections to keep that carry everything: the design's "~8".
     pub max_outbound: usize,
+    /// Outbound connections to keep beside those, for blocks alone, to addresses the address
+    /// book chooses (Bitcoin Core's 2).
+    pub max_blocks_only: usize,
     /// Inbound connections accepted at once (design §1.2, open: the value).
     pub max_inbound: usize,
     /// Inbound connections accepted at once from one IP address. A loopback address is exempt,
@@ -66,6 +69,7 @@ impl Default for PeerManagerConfig {
     fn default() -> Self {
         Self {
             max_outbound: 8,
+            max_blocks_only: 2,
             max_inbound: 32,
             max_inbound_per_ip: 10,
             backoff: BackoffDurations::default(),
@@ -74,6 +78,16 @@ impl Default for PeerManagerConfig {
             static_retry_secs: 5,
         }
     }
+}
+
+/// What an outbound connection carries. One to a peer the node was given carries everything;
+/// one to an address of the address book is of either kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutboundSlot {
+    /// Blocks, transactions and addresses.
+    FullRelay,
+    /// Blocks alone.
+    BlocksOnly,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +119,10 @@ pub struct PeerManager {
     /// The address of the feeler connection being dialed or open ([`Self::start_feeler`]). It
     /// is in no other set of connections or dials, and holds no outbound slot.
     feeler: Option<SocketAddr>,
+    /// The addresses being dialed or connected for blocks alone ([`OutboundSlot::BlocksOnly`]).
+    /// They are among the dialing and the outbound, and hold none of the outbound slots that
+    /// carry everything.
+    blocks_only: BTreeSet<SocketAddr>,
 }
 
 impl PeerManager {
@@ -119,6 +137,7 @@ impl PeerManager {
             inbound: BTreeSet::new(),
             from_book: BTreeSet::new(),
             feeler: None,
+            blocks_only: BTreeSet::new(),
         }
     }
 
@@ -178,7 +197,8 @@ impl PeerManager {
 
     /// Names a static peer: dialed now, unless it is connected or being dialed, even if it was
     /// waiting out a backoff as a discovered address. The address of the feeler is dialed
-    /// when the feeler ends. One whose IP is banned is kept and
+    /// when the feeler ends. One the node dialed for blocks alone stays so for that
+    /// connection, and is dialed as a static peer, to carry everything, when it closes. One whose IP is banned is kept and
     /// dialed when the ban ends: [`Self::next_dials`] passes over it until then.
     pub fn add_static_peer(&mut self, addr: SocketAddr) {
         self.static_peers.insert(addr);
@@ -187,7 +207,8 @@ impl PeerManager {
         self.add_candidate(addr);
     }
 
-    /// Addresses to dial now to fill the outbound slots; each is marked dialing until
+    /// Addresses to dial now to fill the outbound slots that carry everything, which are the
+    /// only ones a candidate takes; each is marked dialing until
     /// [`Self::dial_succeeded`] or [`Self::dial_failed`].
     /// Each address comes with the failures recorded against it so far, which a failed dial
     /// passes back to [`Self::dial_failed`] to continue the backoff ladder.
@@ -199,7 +220,7 @@ impl PeerManager {
         now: u64,
     ) -> Vec<(SocketAddr, u32)> {
         let mut dials = Vec::new();
-        let free = self.num_free_outbound_slots();
+        let free = self.num_free_full_relay_slots();
         for (addr, candidate) in &self.candidates {
             if dials.len() >= free {
                 break;
@@ -215,22 +236,31 @@ impl PeerManager {
         dials
     }
 
-    /// Whether an outbound slot is free for an address the caller's address book chooses:
-    /// one that no connection and no dial holds and that no candidate waits for. A candidate
-    /// that waits to be dialed again, such as a static peer that was down, keeps its slot,
-    /// so the book's addresses never take the place of the peers the node was given.
-    pub fn has_free_outbound_slot(&self) -> bool {
-        self.num_free_outbound_slots() > self.candidates.len()
+    /// Whether an outbound slot of `kind` is free for an address the caller's address book
+    /// chooses. One that carries everything is free if no connection and no dial holds it
+    /// and no candidate waits for it: a candidate that waits to be dialed again, such as a
+    /// static peer that was down, keeps its slot, so the book's addresses never take the
+    /// place of the peers the node was given. One for blocks alone is free while there are
+    /// fewer connections and dials for blocks alone than such slots: no candidate takes one.
+    pub fn has_free_outbound_slot(&self, kind: OutboundSlot) -> bool {
+        match kind {
+            OutboundSlot::FullRelay => self.num_free_full_relay_slots() > self.candidates.len(),
+            OutboundSlot::BlocksOnly => self.blocks_only.len() < self.config.max_blocks_only,
+        }
     }
 
-    /// The outbound slots that no connection and no dial holds.
-    fn num_free_outbound_slots(&self) -> usize {
-        // A local count of sets of connections, far below the largest `usize`. More
-        // connections than slots, which a caller that lowers the slots could have, leave none
-        // free.
+    /// The outbound slots that carry everything and that no connection and no dial holds.
+    fn num_free_full_relay_slots(&self) -> usize {
+        // More connections than slots, which a caller that lowers the slots could have,
+        // leave none free.
         self.config
             .max_outbound
-            .saturating_sub(self.outbound.len().saturating_add(self.dialing.len()))
+            .saturating_sub(self.num_full_relay())
+    }
+
+    /// Whether `addr` is being dialed or connected for blocks alone.
+    pub fn is_blocks_only(&self, addr: SocketAddr) -> bool {
+        self.blocks_only.contains(&addr)
     }
 
     /// The addresses that hold an outbound slot: those connected to and those being dialed.
@@ -252,13 +282,13 @@ impl PeerManager {
             .chain(self.feeler)
     }
 
-    /// Takes an outbound slot for `addr`, an address the caller's address book chose, and
-    /// returns whether the caller is to dial it now: the address is marked dialing until
-    /// [`Self::dial_succeeded`] or [`Self::dial_failed`]. Refused, with nothing changed, if no
-    /// slot is free, or if the address is connected, being dialed, or a candidate, which is
-    /// dialed on its own schedule. The caller dials no banned address.
-    pub fn start_book_dial(&mut self, addr: SocketAddr) -> bool {
-        if !self.has_free_outbound_slot()
+    /// Takes an outbound slot of `kind` for `addr`, an address the caller's address book
+    /// chose, and returns whether the caller is to dial it now: the address is marked dialing
+    /// until [`Self::dial_succeeded`] or [`Self::dial_failed`]. Refused, with nothing changed,
+    /// if no slot of the kind is free, or if the address is connected, being dialed, or a
+    /// candidate, which is dialed on its own schedule. The caller dials no banned address.
+    pub fn start_book_dial(&mut self, addr: SocketAddr, kind: OutboundSlot) -> bool {
+        if !self.has_free_outbound_slot(kind)
             || self.is_in_use(addr)
             || self.candidates.contains_key(&addr)
         {
@@ -266,6 +296,9 @@ impl PeerManager {
         }
         self.dialing.insert(addr);
         self.from_book.insert(addr);
+        if kind == OutboundSlot::BlocksOnly {
+            self.blocks_only.insert(addr);
+        }
         true
     }
 
@@ -311,6 +344,7 @@ impl PeerManager {
             return;
         }
         self.dialing.remove(&addr);
+        self.blocks_only.remove(&addr);
         let was_from_book = self.from_book.remove(&addr);
         if self.taken_back.remove(&addr) {
             return;
@@ -356,6 +390,9 @@ impl PeerManager {
         if !was_outbound && !self.inbound.remove(&addr) {
             return;
         }
+        if was_outbound {
+            self.blocks_only.remove(&addr);
+        }
         let was_from_book = was_outbound && self.from_book.remove(&addr);
         let wait = if self.static_peers.contains(&addr) {
             self.config.static_retry_secs
@@ -371,6 +408,16 @@ impl PeerManager {
                 retry_at: now.saturating_add(wait),
             },
         );
+    }
+
+    /// How many connections and dials hold an outbound slot that carries everything.
+    fn num_full_relay(&self) -> usize {
+        // A local count of sets of connections, far below the largest `usize`.
+        self.outbound
+            .len()
+            .saturating_add(self.dialing.len())
+            .checked_sub(self.blocks_only.len())
+            .expect("every address for blocks alone is being dialed or connected")
     }
 
     /// Ends the feeler connection to `addr`. A static peer named meanwhile is dialed now.

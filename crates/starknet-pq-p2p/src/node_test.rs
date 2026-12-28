@@ -829,6 +829,57 @@ fn a_transaction_is_fetched_verified_pooled_and_announced_to_pool_peers() {
     assert!(node.drain_actions().is_empty());
 }
 
+/// A peer dialed for blocks alone is told the node wants no transaction announcements, where
+/// any other peer of the same node is told it wants them.
+#[test]
+fn the_handshake_to_a_blocks_only_peer_asks_for_no_transaction_announcements() {
+    let mut node = new_node();
+    assert!(node.config().relay_txs);
+    let (blocks_only, other) = (PeerId(1), PeerId(2));
+    node.blocks_only_peer_connected(blocks_only, peer_socket_addr(1), OUR_NONCE, NOW);
+    node.peer_connected(
+        other,
+        peer_socket_addr(2),
+        Direction::Outbound,
+        OUR_NONCE,
+        NOW,
+    );
+    let actions = node.drain_actions();
+
+    let relay_txs_told = |peer| match messages_to(&actions, peer).as_slice() {
+        [Message::Handshake(handshake)] => handshake.relay_txs,
+        messages => panic!("not one handshake: {messages:?}"),
+    };
+    assert!(!relay_txs_told(blocks_only));
+    assert!(relay_txs_told(other));
+}
+
+/// A blocks-only peer that keeps a pool is announced no transaction, and one it announces is
+/// not asked for, while another pool peer is announced it and is asked.
+#[test]
+fn no_transaction_is_announced_to_a_blocks_only_peer_or_fetched_from_it() {
+    let mut node = new_node();
+    let blocks_only = PeerId(1);
+    node.blocks_only_peer_connected(blocks_only, peer_socket_addr(1), OUR_NONCE, NOW);
+    node.handle_message(blocks_only, handshake(&node, true, Work::from(2)), NOW);
+    node.drain_actions();
+    let (first, second) = (pool_peer(&mut node, 2), pool_peer(&mut node, 3));
+
+    let tx = transaction(1, 0, 2, 2, 100);
+    let tx_hash = tx.tx_hash(TEST_NETWORK);
+    node.handle_message(blocks_only, Message::TxAnnounce(vec![tx_hash]), NOW);
+    assert!(node.drain_actions().is_empty());
+
+    // The announcer is asked, which `deliver` checks.
+    let actions = deliver(&mut node, first, &tx);
+    assert!(node.pool().contains(tx_hash));
+    assert_eq!(
+        messages_to(&actions, second),
+        vec![Message::TxAnnounce(vec![tx_hash])]
+    );
+    assert!(messages_to(&actions, blocks_only).is_empty());
+}
+
 /// A feeler only tests an address: before and after its handshake it is none of the peers
 /// the node counts, and no peer that keeps a pool.
 #[test]

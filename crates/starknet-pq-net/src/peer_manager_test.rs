@@ -38,7 +38,16 @@ fn addr(last: u8, port: u16) -> SocketAddr {
 fn manager(max_outbound: usize, max_inbound: usize) -> PeerManager {
     PeerManager::new(PeerManagerConfig {
         max_outbound,
+        max_blocks_only: 0,
         max_inbound,
+        ..PeerManagerConfig::default()
+    })
+}
+
+fn manager_with_blocks_only(max_outbound: usize, max_blocks_only: usize) -> PeerManager {
+    PeerManager::new(PeerManagerConfig {
+        max_outbound,
+        max_blocks_only,
         ..PeerManagerConfig::default()
     })
 }
@@ -307,12 +316,12 @@ fn disconnected_outbound_peer_is_redialed_after_the_reconnect_backoff() {
 #[test]
 fn book_dial_takes_a_free_outbound_slot_and_the_last_one_refuses_the_next() {
     let mut manager = manager(2, 0);
-    assert!(manager.has_free_outbound_slot());
-    assert!(manager.start_book_dial(addr(1, 1)));
-    assert!(manager.has_free_outbound_slot());
-    assert!(manager.start_book_dial(addr(2, 1)));
-    assert!(!manager.has_free_outbound_slot());
-    assert!(!manager.start_book_dial(addr(3, 1)));
+    assert!(manager.has_free_outbound_slot(OutboundSlot::FullRelay));
+    assert!(manager.start_book_dial(addr(1, 1), OutboundSlot::FullRelay));
+    assert!(manager.has_free_outbound_slot(OutboundSlot::FullRelay));
+    assert!(manager.start_book_dial(addr(2, 1), OutboundSlot::FullRelay));
+    assert!(!manager.has_free_outbound_slot(OutboundSlot::FullRelay));
+    assert!(!manager.start_book_dial(addr(3, 1), OutboundSlot::FullRelay));
     assert_eq!(
         manager.outbound_and_dialing().collect::<Vec<_>>(),
         vec![addr(1, 1), addr(2, 1)]
@@ -321,7 +330,7 @@ fn book_dial_takes_a_free_outbound_slot_and_the_last_one_refuses_the_next() {
     // A connection holds the slot its dial took.
     manager.dial_succeeded(addr(1, 1));
     assert_eq!(manager.num_outbound(), 1);
-    assert!(!manager.has_free_outbound_slot());
+    assert!(!manager.has_free_outbound_slot(OutboundSlot::FullRelay));
     assert_eq!(
         manager.outbound_and_dialing().collect::<Vec<_>>(),
         vec![addr(1, 1), addr(2, 1)]
@@ -331,36 +340,36 @@ fn book_dial_takes_a_free_outbound_slot_and_the_last_one_refuses_the_next() {
 #[test]
 fn book_dial_is_refused_for_an_address_that_is_dialed_connected_or_a_candidate() {
     let mut manager = manager(8, 8);
-    assert!(manager.start_book_dial(addr(1, 1)));
-    assert!(!manager.start_book_dial(addr(1, 1)));
+    assert!(manager.start_book_dial(addr(1, 1), OutboundSlot::FullRelay));
+    assert!(!manager.start_book_dial(addr(1, 1), OutboundSlot::FullRelay));
 
-    assert!(manager.start_book_dial(addr(2, 1)));
+    assert!(manager.start_book_dial(addr(2, 1), OutboundSlot::FullRelay));
     manager.dial_succeeded(addr(2, 1));
-    assert!(!manager.start_book_dial(addr(2, 1)));
+    assert!(!manager.start_book_dial(addr(2, 1), OutboundSlot::FullRelay));
 
     assert!(manager.accept_inbound(addr(3, 1)));
-    assert!(!manager.start_book_dial(addr(3, 1)));
+    assert!(!manager.start_book_dial(addr(3, 1), OutboundSlot::FullRelay));
 
     manager.add_static_peer(addr(4, 1));
-    assert!(!manager.start_book_dial(addr(4, 1)));
+    assert!(!manager.start_book_dial(addr(4, 1), OutboundSlot::FullRelay));
 }
 
 #[test]
 fn failed_book_dial_frees_its_slot_and_makes_no_candidate() {
     let mut manager = manager(1, 0);
-    assert!(manager.start_book_dial(addr(1, 1)));
+    assert!(manager.start_book_dial(addr(1, 1), OutboundSlot::FullRelay));
     manager.dial_failed(addr(1, 1), 0, 1);
     assert_eq!(manager.num_candidates(), 0);
     assert_eq!(manager.next_dials(not_banned, 10_000), vec![]);
-    assert!(manager.has_free_outbound_slot());
+    assert!(manager.has_free_outbound_slot(OutboundSlot::FullRelay));
     // The book may choose the address again.
-    assert!(manager.start_book_dial(addr(1, 1)));
+    assert!(manager.start_book_dial(addr(1, 1), OutboundSlot::FullRelay));
 }
 
 #[test]
 fn closed_connection_to_a_book_address_makes_no_candidate() {
     let mut manager = manager(1, 0);
-    assert!(manager.start_book_dial(addr(1, 1)));
+    assert!(manager.start_book_dial(addr(1, 1), OutboundSlot::FullRelay));
     manager.dial_succeeded(addr(1, 1));
     manager.disconnected(addr(1, 1), 0);
     assert_eq!(manager.num_outbound(), 0);
@@ -374,7 +383,7 @@ fn closed_connection_to_a_book_address_makes_no_candidate() {
 #[test]
 fn address_the_book_chose_once_is_a_candidate_like_any_other_afterwards() {
     let mut manager = manager(1, 0);
-    assert!(manager.start_book_dial(addr(1, 1)));
+    assert!(manager.start_book_dial(addr(1, 1), OutboundSlot::FullRelay));
     manager.dial_failed(addr(1, 1), 0, 1);
 
     manager.add_candidate(addr(1, 1));
@@ -388,7 +397,7 @@ fn address_the_book_chose_once_is_a_candidate_like_any_other_afterwards() {
 #[test]
 fn book_address_named_static_while_dialed_is_dialed_again_when_the_dial_fails() {
     let mut manager = manager(1, 0);
-    assert!(manager.start_book_dial(addr(1, 1)));
+    assert!(manager.start_book_dial(addr(1, 1), OutboundSlot::FullRelay));
     manager.add_static_peer(addr(1, 1));
     manager.dial_failed(addr(1, 1), 0, 1);
     assert_eq!(dial_addrs(&mut manager, 4), vec![]);
@@ -398,8 +407,8 @@ fn book_address_named_static_while_dialed_is_dialed_again_when_the_dial_fails() 
 #[test]
 fn feeler_holds_no_outbound_slot_and_is_the_only_one_until_it_ends() {
     let mut manager = manager(1, 0);
-    assert!(manager.start_book_dial(addr(1, 1)));
-    assert!(!manager.has_free_outbound_slot());
+    assert!(manager.start_book_dial(addr(1, 1), OutboundSlot::FullRelay));
+    assert!(!manager.has_free_outbound_slot(OutboundSlot::FullRelay));
 
     assert!(manager.start_feeler(addr(2, 1)));
     assert!(manager.is_feeler(addr(2, 1)));
@@ -430,10 +439,10 @@ fn failed_feeler_dial_ends_the_feeler_and_makes_no_candidate() {
 #[test]
 fn feeler_is_refused_for_an_address_that_is_dialed_connected_or_a_candidate() {
     let mut manager = manager(8, 8);
-    assert!(manager.start_book_dial(addr(1, 1)));
+    assert!(manager.start_book_dial(addr(1, 1), OutboundSlot::FullRelay));
     assert!(!manager.start_feeler(addr(1, 1)));
 
-    assert!(manager.start_book_dial(addr(2, 1)));
+    assert!(manager.start_book_dial(addr(2, 1), OutboundSlot::FullRelay));
     manager.dial_succeeded(addr(2, 1));
     assert!(!manager.start_feeler(addr(2, 1)));
 
@@ -449,7 +458,7 @@ fn feeler_is_refused_for_an_address_that_is_dialed_connected_or_a_candidate() {
 fn feeler_address_is_not_dialed_accepted_or_made_a_candidate_meanwhile() {
     let mut manager = manager(8, 8);
     assert!(manager.start_feeler(addr(1, 1)));
-    assert!(!manager.start_book_dial(addr(1, 1)));
+    assert!(!manager.start_book_dial(addr(1, 1), OutboundSlot::FullRelay));
     assert!(!manager.accept_inbound(addr(1, 1)));
     manager.add_candidate(addr(1, 1));
     assert_eq!(manager.num_candidates(), 0);
@@ -474,6 +483,48 @@ fn feeler_address_named_static_meanwhile_is_dialed_when_the_feeler_ends() {
     }
 }
 
+#[test]
+fn blocks_only_slots_are_counted_apart_from_those_that_carry_everything() {
+    let mut manager = manager_with_blocks_only(1, 1);
+    assert!(manager.start_book_dial(addr(1, 1), OutboundSlot::BlocksOnly));
+    assert!(manager.is_blocks_only(addr(1, 1)));
+    assert!(!manager.has_free_outbound_slot(OutboundSlot::BlocksOnly));
+    assert!(!manager.start_book_dial(addr(2, 1), OutboundSlot::BlocksOnly));
+
+    // The slot that carries everything is still free, for a candidate or the book.
+    assert!(manager.has_free_outbound_slot(OutboundSlot::FullRelay));
+    manager.add_candidate(addr(3, 1));
+    assert_eq!(dial_addrs(&mut manager, 0), vec![addr(3, 1)]);
+    assert!(!manager.is_blocks_only(addr(3, 1)));
+    assert!(!manager.has_free_outbound_slot(OutboundSlot::FullRelay));
+    assert!(!manager.start_book_dial(addr(4, 1), OutboundSlot::FullRelay));
+
+    // And a candidate takes no slot for blocks alone.
+    manager.dial_succeeded(addr(1, 1));
+    manager.disconnected(addr(1, 1), 0);
+    assert!(manager.has_free_outbound_slot(OutboundSlot::BlocksOnly));
+    manager.add_candidate(addr(5, 1));
+    assert_eq!(dial_addrs(&mut manager, 0), vec![]);
+    assert!(manager.has_free_outbound_slot(OutboundSlot::BlocksOnly));
+}
+
+#[test]
+fn blocks_only_slot_is_freed_by_a_failed_dial_and_by_a_closed_connection() {
+    let mut manager = manager_with_blocks_only(0, 1);
+    assert!(manager.start_book_dial(addr(1, 1), OutboundSlot::BlocksOnly));
+    manager.dial_failed(addr(1, 1), 0, 1);
+    assert!(!manager.is_blocks_only(addr(1, 1)));
+    assert_eq!(manager.num_candidates(), 0);
+
+    assert!(manager.start_book_dial(addr(2, 1), OutboundSlot::BlocksOnly));
+    manager.dial_succeeded(addr(2, 1));
+    assert_eq!(manager.num_outbound(), 1);
+    manager.disconnected(addr(2, 1), 0);
+    assert!(!manager.is_blocks_only(addr(2, 1)));
+    assert_eq!(manager.num_candidates(), 0);
+    assert!(manager.has_free_outbound_slot(OutboundSlot::BlocksOnly));
+}
+
 /// A static peer that was down waits to be dialed again as a candidate, which holds no slot:
 /// the book's addresses leave it one, so that it is dialed when its wait is over.
 #[test]
@@ -484,17 +535,17 @@ fn book_dial_leaves_a_slot_for_each_candidate_that_waits_to_be_dialed() {
     manager.dial_failed(addr(1, 1), 0, 1);
     assert_eq!(manager.num_candidates(), 1);
 
-    assert!(manager.has_free_outbound_slot());
-    assert!(manager.start_book_dial(addr(2, 1)));
-    assert!(!manager.has_free_outbound_slot());
-    assert!(!manager.start_book_dial(addr(3, 1)));
+    assert!(manager.has_free_outbound_slot(OutboundSlot::FullRelay));
+    assert!(manager.start_book_dial(addr(2, 1), OutboundSlot::FullRelay));
+    assert!(!manager.has_free_outbound_slot(OutboundSlot::FullRelay));
+    assert!(!manager.start_book_dial(addr(3, 1), OutboundSlot::FullRelay));
     assert_eq!(dial_addrs(&mut manager, 5), vec![addr(1, 1)]);
 }
 
 #[test]
 fn connected_book_address_named_static_is_dialed_again_when_the_connection_closes() {
     let mut manager = manager(1, 0);
-    assert!(manager.start_book_dial(addr(1, 1)));
+    assert!(manager.start_book_dial(addr(1, 1), OutboundSlot::FullRelay));
     manager.dial_succeeded(addr(1, 1));
     manager.add_static_peer(addr(1, 1));
     manager.disconnected(addr(1, 1), 100);
@@ -505,11 +556,41 @@ fn connected_book_address_named_static_is_dialed_again_when_the_connection_close
 #[test]
 fn book_address_named_static_and_removed_while_dialed_is_forgotten_when_the_dial_fails() {
     let mut manager = manager(1, 0);
-    assert!(manager.start_book_dial(addr(1, 1)));
+    assert!(manager.start_book_dial(addr(1, 1), OutboundSlot::FullRelay));
     manager.add_static_peer(addr(1, 1));
     manager.remove_static_peer(addr(1, 1));
     manager.dial_failed(addr(1, 1), 0, 1);
     assert_eq!(manager.num_candidates(), 0);
     assert_eq!(manager.next_dials(not_banned, 10_000), vec![]);
-    assert!(manager.has_free_outbound_slot());
+    assert!(manager.has_free_outbound_slot(OutboundSlot::FullRelay));
+}
+
+#[test]
+fn connection_for_blocks_alone_leaves_the_slots_that_carry_everything_free() {
+    let mut manager = manager_with_blocks_only(1, 1);
+    assert!(manager.start_book_dial(addr(1, 1), OutboundSlot::BlocksOnly));
+    manager.dial_succeeded(addr(1, 1));
+    assert_eq!(manager.num_outbound(), 1);
+    assert!(manager.has_free_outbound_slot(OutboundSlot::FullRelay));
+    assert!(manager.start_book_dial(addr(2, 1), OutboundSlot::FullRelay));
+    assert!(!manager.has_free_outbound_slot(OutboundSlot::FullRelay));
+}
+
+/// An address dialed for blocks alone that the operator then names keeps its connection as
+/// it is, and is dialed as a static peer, into a slot that carries everything, when it closes.
+#[test]
+fn blocks_only_address_named_static_carries_everything_from_its_next_connection() {
+    let mut manager = manager_with_blocks_only(1, 1);
+    assert!(manager.start_book_dial(addr(1, 1), OutboundSlot::BlocksOnly));
+    manager.dial_succeeded(addr(1, 1));
+    manager.add_static_peer(addr(1, 1));
+    assert!(manager.is_blocks_only(addr(1, 1)));
+    assert_eq!(dial_addrs(&mut manager, 0), vec![]);
+
+    manager.disconnected(addr(1, 1), 100);
+    assert!(!manager.is_blocks_only(addr(1, 1)));
+    assert_eq!(dial_addrs(&mut manager, 105), vec![addr(1, 1)]);
+    assert!(!manager.is_blocks_only(addr(1, 1)));
+    assert!(manager.has_free_outbound_slot(OutboundSlot::BlocksOnly));
+    assert!(!manager.has_free_outbound_slot(OutboundSlot::FullRelay));
 }

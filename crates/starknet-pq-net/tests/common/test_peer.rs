@@ -56,10 +56,20 @@ pub(super) async fn dialing_peer(node: &NodeHandle) -> (OwnedReadHalf, OwnedWrit
 /// Reads the node's handshake and answers it with one of the same head, which tells the node
 /// that the peer sees it at `node_address`.
 pub(super) async fn exchange_handshakes(
+    from_node: OwnedReadHalf,
+    to_node: OwnedWriteHalf,
+    node_address: SocketAddr,
+) -> (OwnedReadHalf, OwnedWriteHalf) {
+    let (_, from_node, to_node) = answer_handshake(from_node, to_node, node_address).await;
+    (from_node, to_node)
+}
+
+/// [`exchange_handshakes`], which also returns the node's handshake.
+pub(super) async fn answer_handshake(
     mut from_node: OwnedReadHalf,
     mut to_node: OwnedWriteHalf,
     node_address: SocketAddr,
-) -> (OwnedReadHalf, OwnedWriteHalf) {
+) -> (Handshake, OwnedReadHalf, OwnedWriteHalf) {
     let Message::Handshake(node_handshake) = next_message(&mut from_node).await else {
         panic!("the node's first message is not its handshake");
     };
@@ -73,7 +83,7 @@ pub(super) async fn exchange_handshakes(
         observed_address: PeerAddress::new(node_address),
     });
     write_message(&mut to_node, &handshake).await.unwrap();
-    (from_node, to_node)
+    (node_handshake, from_node, to_node)
 }
 
 /// The next message the node sends, within [`WAIT`].

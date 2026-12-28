@@ -11,6 +11,24 @@ fn dialed_peer_is_asked_once_and_never_answered() {
 }
 
 #[test]
+fn exchange_without_addresses_asks_answers_takes_and_forwards_nothing() {
+    let connected_at = Instant::now();
+    let mut exchange = AddressExchange::without_addresses(connected_at);
+    assert!(!exchange.take_question());
+    assert!(!exchange.take_answer());
+    // Also once an allowance would have grown, and after the peer told an address.
+    let later = connected_at + Duration::from_secs(3_600);
+    assert_eq!(exchange.take_addresses(3, later), 0);
+    let told = SeenAddress {
+        address: PeerAddress::new(SocketAddr::from(([10, 0, 0, 1], 9000))),
+        last_seen: 0,
+    };
+    assert!(!exchange.note_addresses_told(&[told]));
+    assert!(!exchange.is_forwarded_to());
+    assert!(!exchange.is_announcement_due(later));
+}
+
+#[test]
 fn peer_that_dialed_is_answered_once_and_never_asked() {
     let mut exchange = AddressExchange::new(Direction::Inbound, Instant::now());
     assert!(exchange.take_answer());

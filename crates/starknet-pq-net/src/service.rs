@@ -51,7 +51,7 @@ use crate::address_exchange::{
 };
 use crate::framing::{FrameError, encode_frame, read_message};
 use crate::message_stats::{MessageKindStats, MessageStats, NUM_MESSAGE_KINDS};
-use crate::peer_manager::{PeerManager, PeerManagerConfig};
+use crate::peer_manager::{OutboundSlot, PeerManager, PeerManagerConfig};
 use crate::proof_check_stats::{ProofCheckCounts, ProofCheckStats};
 use crate::transport::{PeerLink, accept_peer, accept_stream, dial};
 use crate::unix_clock::now_secs;
@@ -1394,14 +1394,18 @@ where
 
     /// Dials one address the address book chooses, if an outbound slot is free that no peer
     /// the node was given holds or waits for (design §1.1): at most one each time the dials
-    /// are refilled. As in Bitcoin Core, no address is dialed in the network group of a peer
-    /// the node dialed or is dialing, so that one network cannot hold every outbound slot,
-    /// none that a connection was tried to in the last 10 minutes, and none of a peer the
-    /// node is connected to or dialing.
+    /// are refilled, into a slot that carries everything if one is free, and else into one
+    /// for blocks alone. As in Bitcoin Core, no address is dialed in the network group of a
+    /// peer the node dialed or is dialing, so that one network cannot hold every outbound
+    /// slot, none that a connection was tried to in the last 10 minutes, and none of a peer
+    /// the node is connected to or dialing.
     fn dial_from_book(&mut self, now: u64) {
-        if !self.manager.has_free_outbound_slot() {
+        let Some(slot) = [OutboundSlot::FullRelay, OutboundSlot::BlocksOnly]
+            .into_iter()
+            .find(|slot| self.manager.has_free_outbound_slot(*slot))
+        else {
             return;
-        }
+        };
         let policy = self.config.address_policy;
         let outbound_groups: Vec<NetGroup> = self
             .manager
@@ -1429,8 +1433,8 @@ where
             if self.node.is_banned(addr.ip(), now) {
                 continue;
             }
-            if self.manager.start_book_dial(addr) {
-                debug!(target: "net::service", %addr, "dialing an address of the book");
+            if self.manager.start_book_dial(addr, slot) {
+                debug!(target: "net::service", %addr, ?slot, "dialing an address of the book");
                 self.spawn_dial(addr, 0);
                 return;
             }
@@ -1439,15 +1443,18 @@ where
 
     /// Opens a feeler connection when one is due (design §1.1): a connection to an address of
     /// the book that only tests it, and which the node closes once the peer's handshake is
-    /// taken. As in Bitcoin Core, a node makes one only while it has no free outbound slot,
-    /// since a free slot is filled from the book, and has one at a time. The address is the
+    /// taken. As in Bitcoin Core, a node makes one only while it has no free outbound slot of
+    /// either kind, since a free slot is filled from the book, and has one at a time. The address is the
     /// occupant of a tried slot that another address waits for, if any waits, and otherwise
     /// one of the new table. The network group of an outbound peer does not rule an address
     /// out, as it holds no slot.
     fn dial_feeler(&mut self, now: u64) {
         let instant_now = Instant::now();
         if instant_now < self.next_feeler_at
-            || self.manager.has_free_outbound_slot()
+            || self.manager.has_free_outbound_slot(OutboundSlot::FullRelay)
+            || self
+                .manager
+                .has_free_outbound_slot(OutboundSlot::BlocksOnly)
             || self.manager.has_feeler()
         {
             return;
@@ -1634,6 +1641,14 @@ where
         let peer = PeerId(self.next_peer_id);
         self.next_peer_id += 1;
         let is_feeler = link.direction == Direction::Outbound && self.manager.is_feeler(link.addr);
+        let is_blocks_only =
+            link.direction == Direction::Outbound && self.manager.is_blocks_only(link.addr);
+        let connected_at = Instant::now();
+        let address_exchange = if is_blocks_only {
+            AddressExchange::without_addresses(connected_at)
+        } else {
+            AddressExchange::new(link.direction, connected_at)
+        };
         let (reader, writer) = link.stream.into_split();
         let (send_queue_tx, send_queue_rx) = mpsc::channel(SEND_QUEUE);
         let send_load = Arc::new(SendLoad::default());
@@ -1677,7 +1692,7 @@ where
                 tasks,
                 ping_in_flight: None,
                 last_ping: Instant::now(),
-                address_exchange: AddressExchange::new(link.direction, Instant::now()),
+                address_exchange,
                 observed_own_address: None,
             },
         );
@@ -1690,17 +1705,16 @@ where
                 direction: link.direction,
             });
         }
+        let now = now_secs();
         if is_feeler {
             self.node
-                .feeler_connected(peer, link.addr, connection_nonce, now_secs());
+                .feeler_connected(peer, link.addr, connection_nonce, now);
+        } else if is_blocks_only {
+            self.node
+                .blocks_only_peer_connected(peer, link.addr, connection_nonce, now);
         } else {
-            self.node.peer_connected(
-                peer,
-                link.addr,
-                link.direction,
-                connection_nonce,
-                now_secs(),
-            );
+            self.node
+                .peer_connected(peer, link.addr, link.direction, connection_nonce, now);
         }
     }
 

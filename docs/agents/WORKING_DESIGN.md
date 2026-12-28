@@ -604,9 +604,21 @@ Contents:
   that failed, or a dialed peer that left before its handshake, is a failed attempt. An address the book
   chose is not retried on the connection manager's ladder and not dialed again when its connection closes:
   the book chooses again.
-- **Feeler connections.** As in Bitcoin Core, a node with no free outbound slot opens a feeler connection
-  about every 2 minutes (the waits are drawn as those between forwarded `Addr`s, 1.5), one at a time: a
-  connection that tests an address and holds no outbound slot. The address is the occupant of a tried slot
+- **Blocks-only connections.** Beside its 8 outbound slots, which carry blocks, transactions and addresses, a
+  node has 2 for blocks alone, as Bitcoin Core does, so that these connections are hard to find by watching
+  what a node gossips. Only the address book fills them, by the rules above, once no slot that carries
+  everything is free; no given peer waits for one of them, so one that waits keeps none from the book. On
+  such a connection the node's `Handshake` has `relay_txs` not set, the node sends the
+  peer no `TxAnnounce` and drops those the peer sends, sends it blocks as to a peer without a pool (2.1), asks
+  it for no addresses, takes none it tells, answers no `GetAddr` of it, and forwards and announces none to it
+  (1.5). Unlike Bitcoin Core, a node does not disconnect such a peer for sending a transaction announcement,
+  and it still answers what the peer asks for, transactions of its pool included, which Bitcoin Core does
+  not send such a peer. A given peer never takes such a slot. An address dialed for blocks alone that the
+  node's caller then names as a peer keeps its connection as it is, and is dialed as a given peer, to carry
+  everything, when that connection closes.
+- **Feeler connections.** As in Bitcoin Core, a node with no free outbound slot of either kind opens a feeler
+  connection about every 2 minutes (the waits are drawn as those between forwarded `Addr`s, 1.5), one at a
+  time: a connection that tests an address and holds no outbound slot. The address is the occupant of a tried slot
   that another address waits for ("Test before evict"), if any waits, and otherwise one the book chooses from
   its new table; the same addresses are passed over as when dialing from the book, except that the network
   group of an outbound peer rules none out. An occupant the node has a connection with (not one it is still
@@ -815,7 +827,8 @@ the node disconnects the peer.
 - **Messages.** `GetAddr` is its tag alone. `Addr` is a list of at most 1,000 addresses, each with the time it
   was last seen (1.1, "Addresses to share"); a longer list does not decode, which is scored as any message
   that does not (4.8).
-- **Asking.** A node sends one `GetAddr` to each peer it dials, once the peer's handshake is done. It asks no
+- **Asking.** A node sends one `GetAddr` to each peer it dials, but for blocks alone (1.1), once the peer's
+  handshake is done. It asks no
   peer that dialed it: such a peer may be there to fill the node's book.
 - **Answering.** A node answers the first `GetAddr` of a peer that dialed it with one `Addr` of the addresses to
   share, at most 1,000, which may be none. It answers no later `GetAddr` on that connection, so that a peer
@@ -825,7 +838,8 @@ the node disconnects the peer.
 - **Recording.** Every address of an `Addr` the node takes is reported to the book with the peer as its source
   and aged by 2 hours, so that a relayed address never looks fresher than one heard of directly; the peer's own
   address, the one the connection is with, is not aged. The node takes
-  as many addresses of a message, the first ones, as the peer's allowance: 1 when the peer connects, 1,000 more
+  as many addresses of a message, the first ones, as the peer's allowance (none from a peer it dialed for
+  blocks alone, 1.1): 1 when the peer connects, 1,000 more
   when the node sends it `GetAddr`, and 1 more every 10 seconds while it is under 1,000. The rest are dropped
   and cost the peer nothing.
 - **Forwarding.** An address a node takes is news, which it forwards, if it was last seen less than 10 minutes
@@ -833,7 +847,8 @@ the node disconnects the peer.
   node's `GetAddr`: after its question a node takes every `Addr` of the peer for the answer up to and including
   the first of fewer than 1,000 addresses. News goes to the peers the book chooses (1.1, "Peers to forward
   to") among the other peers whose handshake is done and that are forwarded addresses: every peer the node
-  dialed, and a peer that dialed it once that peer has sent a `GetAddr` or an `Addr`. An address is forwarded
+  dialed, but for blocks alone (1.1), and a peer that dialed it once that peer has sent a `GetAddr` or an
+  `Addr`. An address is forwarded
   with the time it was told with, and never to a peer that knows it: one that told the node the address, in
   an `Addr` the node took it from or not, or
   that the node told it in an answer or an earlier `Addr`, among the last 5,000 such addresses of that peer.
@@ -889,6 +904,7 @@ validation, execution) is section 4.
     - Not set (a **non-pool peer**): wallets, explorers, observers. We send it no transaction announcements.
     - Blocks and headers go to both alike, right after the cheap checks of the header and the list (4.5
       step 6).
+    - A node that keeps a pool still leaves it not set on a connection it opened for blocks alone (1.1).
     - Whether a node *produces blocks* doesn't matter to its peers, so it isn't in the handshake.
   - `head`: hash of the peer's best block.
   - `work`: the peer's **total accumulated proof of work** up to its head, i.e. the sum over its chain of the expected

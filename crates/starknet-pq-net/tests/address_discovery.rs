@@ -1,5 +1,5 @@
 //! Discovery over localhost (design §1.1, §1.5): a node dials a node it heard of from a peer,
-//! and tests an address it heard of with a feeler connection.
+//! dials one for blocks alone, and tests an address it heard of with a feeler connection.
 
 #![expect(
     clippy::unwrap_used,
@@ -11,6 +11,7 @@ mod test_config;
 #[path = "common/test_peer.rs"]
 mod test_peer;
 
+use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use starknet_pq_discovery::{AddressPolicy, PeerAddress, SeenAddress};
@@ -19,10 +20,14 @@ use starknet_pq_net::service::NodeHandle;
 use starknet_pq_net::transport::accept_peer;
 use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::message::Message;
+use starknet_pq_p2p::units::PingNonce;
 use tokio::net::TcpListener;
 
 use crate::test_config::NETWORK;
-use crate::test_peer::{NOT_WITHIN_A_TEST, WAIT, dialing_peer, exchange_handshakes, spawn_node};
+use crate::test_peer::{
+    NOT_WITHIN_A_TEST, WAIT, answer_handshake, dialing_peer, exchange_handshakes, next_message,
+    spawn_node,
+};
 
 /// Two nodes that each know only a hub find each other through it. The hub has no outbound
 /// slot and the listener one, which its connection to the hub holds, so neither dials an
@@ -79,6 +84,7 @@ async fn node_tests_an_address_it_heard_of_and_closes_the_connection() {
         config.ping_interval = NOT_WITHIN_A_TEST;
         config.address_policy = AddressPolicy::PrivateNetwork;
         config.peer_manager.max_outbound = 0;
+        config.peer_manager.max_blocks_only = 0;
         config.feeler_interval = Duration::ZERO;
     })
     .await;
@@ -123,14 +129,74 @@ async fn node_tests_an_address_it_heard_of_and_closes_the_connection() {
     );
 }
 
-/// A node of a private network with `max_outbound` outbound slots, which forwards and
-/// announces addresses at once and sends no ping within a test.
+/// A node whose only free outbound slot is one for blocks alone dials an address it hears of
+/// into it: its handshake asks for no transaction announcements, it asks the peer for no
+/// addresses, and it takes none the peer tells, so a peer that asks the node for addresses
+/// afterwards is told the one the node dialed and not the one that peer told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn node_dials_an_address_for_blocks_alone_and_exchanges_no_addresses_with_it() {
+    let node = spawn_node(|config| {
+        config.ping_interval = NOT_WITHIN_A_TEST;
+        config.address_policy = AddressPolicy::PrivateNetwork;
+        config.peer_manager.max_outbound = 0;
+        config.peer_manager.max_blocks_only = 1;
+    })
+    .await;
+    let node_address = node.local_addr().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let heard_of = PeerAddress::new(listener.local_addr().unwrap());
+    let now = now_secs();
+    let (_from_node_to_teller, mut teller_to_node) = dialing_peer(&node).await;
+    let told = Message::Addr(vec![SeenAddress {
+        address: heard_of,
+        last_seen: now,
+    }]);
+    write_message(&mut teller_to_node, &told).await.unwrap();
+
+    let (stream, addr) = tokio::time::timeout(WAIT, listener.accept())
+        .await
+        .expect("the node did not dial the address it heard of in time")
+        .unwrap();
+    let link = accept_peer(stream, addr, NETWORK, WAIT).await.unwrap();
+    let (from_node, to_node) = link.stream.into_split();
+    let (node_handshake, mut from_node, mut to_node) =
+        answer_handshake(from_node, to_node, node_address).await;
+    assert!(
+        !node_handshake.relay_txs,
+        "the node asked a peer it dialed for blocks alone for transaction announcements"
+    );
+    // The node's next message is the answer to a `Ping`: it sent no `GetAddr` before it.
+    let tells_unasked = Message::Addr(vec![SeenAddress {
+        address: PeerAddress::new(SocketAddr::from(([127, 0, 0, 1], 1))),
+        last_seen: now,
+    }]);
+    write_message(&mut to_node, &tells_unasked).await.unwrap();
+    let nonce = PingNonce(0x5eed);
+    write_message(&mut to_node, &Message::Ping(nonce))
+        .await
+        .unwrap();
+    assert_eq!(next_message(&mut from_node).await, Message::Pong(nonce));
+
+    let (mut from_node_to_asker, mut asker_to_node) = dialing_peer(&node).await;
+    write_message(&mut asker_to_node, &Message::GetAddr)
+        .await
+        .unwrap();
+    let Message::Addr(shared) = next_message(&mut from_node_to_asker).await else {
+        panic!("the node's answer to a `GetAddr` is not an `Addr`");
+    };
+    let shared_addresses: Vec<PeerAddress> = shared.iter().map(|seen| seen.address).collect();
+    assert_eq!(shared_addresses, [heard_of]);
+}
+
+/// A node of a private network with `max_outbound` outbound slots and none for blocks alone,
+/// which forwards and announces addresses at once and sends no ping within a test.
 async fn spawn_private_node(max_outbound: usize) -> NodeHandle {
     spawn_node(|config| {
         config.ping_interval = NOT_WITHIN_A_TEST;
         config.address_policy = AddressPolicy::PrivateNetwork;
         config.address_forward_interval = Duration::from_millis(20);
         config.peer_manager.max_outbound = max_outbound;
+        config.peer_manager.max_blocks_only = 0;
     })
     .await
 }

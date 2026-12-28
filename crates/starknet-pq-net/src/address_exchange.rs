@@ -29,6 +29,8 @@ pub(crate) const MAX_KNOWN_ADDRESSES: usize = 5_000;
 #[derive(Debug)]
 pub(crate) struct AddressExchange {
     direction: Direction,
+    /// Whether the connection carries no addresses ([`Self::without_addresses`]).
+    carries_no_addresses: bool,
     /// Whether the node sent the peer its `GetAddr`.
     is_asked: bool,
     /// Whether the peer sent a `GetAddr` that the node answered.
@@ -60,6 +62,7 @@ impl AddressExchange {
     pub(crate) fn new(direction: Direction, now: Instant) -> Self {
         Self {
             direction,
+            carries_no_addresses: false,
             is_asked: false,
             is_answered: false,
             address_allowance: 1,
@@ -74,11 +77,24 @@ impl AddressExchange {
         }
     }
 
+    /// The exchange with a peer the node dialed at `now` for blocks alone (design §1.1), which
+    /// carries no addresses: the node asks the peer for none, takes none it tells, answers no
+    /// `GetAddr` of it, and forwards and announces none to it. So no address passes on the
+    /// connection, which is then hard to find by watching address gossip.
+    pub(crate) fn without_addresses(now: Instant) -> Self {
+        Self {
+            carries_no_addresses: true,
+            address_allowance: 0,
+            is_forwarded_to: false,
+            ..Self::new(Direction::Outbound, now)
+        }
+    }
+
     /// Whether to send the peer a `GetAddr` now, which is so once, of a peer the node dialed:
     /// one that dialed the node may be there to fill its book. The peer's answer is allowed
-    /// for: a message of the most addresses.
+    /// for: a message of the most addresses. A connection for blocks alone asks nothing.
     pub(crate) fn take_question(&mut self) -> bool {
-        if self.direction == Direction::Inbound || self.is_asked {
+        if self.carries_no_addresses || self.direction == Direction::Inbound || self.is_asked {
             return false;
         }
         self.is_asked = true;
@@ -96,6 +112,9 @@ impl AddressExchange {
     /// answer a connection keeps a peer from reading the book through many. A peer that asks
     /// is forwarded addresses from then on.
     pub(crate) fn take_answer(&mut self) -> bool {
+        if self.carries_no_addresses {
+            return false;
+        }
         self.is_forwarded_to = true;
         if self.direction == Direction::Outbound || self.is_answered {
             return false;
@@ -109,6 +128,9 @@ impl AddressExchange {
     /// address every [`ADDRESS_ALLOWANCE_INTERVAL`] while it is under
     /// [`MAX_ADDRESS_ALLOWANCE`].
     pub(crate) fn take_addresses(&mut self, num_addresses: usize, now: Instant) -> usize {
+        if self.carries_no_addresses {
+            return 0;
+        }
         let intervals = now
             .saturating_duration_since(self.allowance_counted_to)
             .as_secs()
@@ -146,7 +168,11 @@ impl AddressExchange {
     /// [`MAX_NEWS_ADDRESSES_PER_MESSAGE`] that is no answer to the node's `GetAddr`. The
     /// first `Addr` of fewer than the most addresses after the question ends the wait for the
     /// answer, as in Bitcoin Core, where a full one may be followed by more of the answer.
+    /// On a connection for blocks alone nothing is noted and none is news.
     pub(crate) fn note_addresses_told(&mut self, addresses: &[SeenAddress]) -> bool {
+        if self.carries_no_addresses {
+            return false;
+        }
         self.is_forwarded_to = true;
         for seen in addresses {
             self.known_addresses.insert(seen.address);

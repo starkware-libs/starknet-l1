@@ -7,7 +7,7 @@ use std::mem::take;
 
 use crate::hash::{BlockHash, TxHash};
 use crate::message::{BodiesReply, MAX_TX_HASHES_PER_REQUEST, Message, TxsReply};
-use crate::peer::{Direction, InFlightRequest};
+use crate::peer::{ConnectionKind, Direction, InFlightRequest};
 use crate::pending::BlockOrigin;
 use crate::rules::ConsensusRules;
 use crate::storage::{Storage, WriteOp};
@@ -94,7 +94,16 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// Offers held copies of announced transactions to the pool and requests missing copies.
     /// Delays inbound requests so another announcer can supply the transaction first.
+    /// The announcements of a peer the node dialed for blocks alone are dropped: the node told
+    /// it that it wants none.
     pub(super) fn on_tx_announce(&mut self, peer: PeerId, tx_hashes: &[TxHash], now: u64) {
+        if self
+            .peers
+            .get(&peer)
+            .is_some_and(|state| state.kind == ConnectionKind::BlocksOnly)
+        {
+            return;
+        }
         if self.is_new(peer, now) {
             // Keep a new peer's announcements separate so they cannot delay other peers (§2.2).
             self.hold_tx_announce(peer, tx_hashes);

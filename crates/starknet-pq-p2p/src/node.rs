@@ -33,7 +33,7 @@ use crate::hash::{Address, AuthorizationDigest, BlockHash, Digest, TxHash};
 use crate::message::{
     Channel, Handshake, MAX_TX_HASHES_PER_ANNOUNCE, MAX_TX_HASHES_PER_REQUEST, Message,
 };
-use crate::peer::{Direction, InFlightRequests, Peer, PeerCounts, ReplyKind};
+use crate::peer::{ConnectionKind, Direction, InFlightRequests, Peer, PeerCounts, ReplyKind};
 use crate::peer_score::{
     DISCONNECT_POINTS, INVALID_DATA_POINTS, MINOR_FAULT_POINTS, PeerScores, REFUSAL_SCORE, halved,
 };
@@ -1024,10 +1024,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// The connected peers. A feeler connection, which only tests an address, is none.
     pub fn num_peers(&self) -> usize {
-        self.peers.values().filter(|peer| !peer.is_feeler).count()
+        self.peers
+            .values()
+            .filter(|peer| peer.kind != ConnectionKind::Feeler)
+            .count()
     }
 
-    /// Whether a connected peer has requested transaction relay in its handshake.
+    /// Whether a connected peer has requested transaction relay in its handshake on a
+    /// connection that is not for blocks alone.
     pub fn has_pool_peer(&self) -> bool {
         self.peers.values().any(Peer::is_pool_peer)
     }
@@ -1098,7 +1102,22 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         connection_nonce: ConnectionNonce,
         now: u64,
     ) {
-        self.connect_peer(peer, address, direction, false, connection_nonce, now);
+        let kind = ConnectionKind::FullRelay;
+        self.connect_peer(peer, address, direction, kind, connection_nonce, now);
+    }
+
+    /// [`Self::peer_connected`] for a peer the caller dialed for blocks alone (design §1.1):
+    /// the `Handshake` says the node wants no transaction announcements, and the node sends
+    /// the peer none and takes none from it.
+    pub fn blocks_only_peer_connected(
+        &mut self,
+        peer: PeerId,
+        address: SocketAddr,
+        connection_nonce: ConnectionNonce,
+        now: u64,
+    ) {
+        let (direction, kind) = (Direction::Outbound, ConnectionKind::BlocksOnly);
+        self.connect_peer(peer, address, direction, kind, connection_nonce, now);
     }
 
     /// [`Self::peer_connected`] for a feeler connection (design §1.1): one the caller dialed
@@ -1111,14 +1130,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         connection_nonce: ConnectionNonce,
         now: u64,
     ) {
-        self.connect_peer(
-            peer,
-            address,
-            Direction::Outbound,
-            true,
-            connection_nonce,
-            now,
-        );
+        let (direction, kind) = (Direction::Outbound, ConnectionKind::Feeler);
+        self.connect_peer(peer, address, direction, kind, connection_nonce, now);
     }
 
     fn connect_peer(
@@ -1126,7 +1139,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         peer: PeerId,
         address: SocketAddr,
         direction: Direction,
-        is_feeler: bool,
+        kind: ConnectionKind,
         connection_nonce: ConnectionNonce,
         now: u64,
     ) {
@@ -1146,7 +1159,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             self.config.handshake_deadline(now),
             self.config.known_inventory_size,
         );
-        state.is_feeler = is_feeler;
+        state.kind = kind;
         self.peers.insert(peer, state);
         let head = self.chain.head();
         self.send(
@@ -1154,7 +1167,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             Message::Handshake(Handshake {
                 version: self.config.protocol_version,
                 chain_id: self.config.chain_id,
-                relay_txs: self.config.relay_txs,
+                relay_txs: self.config.relay_txs && kind != ConnectionKind::BlocksOnly,
                 head: head.hash,
                 work: head.total_work,
                 nonce: connection_nonce,
@@ -1396,7 +1409,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         state.claimed_head = Some(handshake.head);
         state.claimed_work = handshake.work;
         // The handshake is all a feeler connection is for: the caller closes it now.
-        if state.is_feeler {
+        if state.kind == ConnectionKind::Feeler {
             return;
         }
         self.warn_if_outdated();
