@@ -59,7 +59,7 @@ pub struct SimulatorConfig {
     /// The seed of the fabricated payments.
     pub seed: u64,
     /// The file that holds the source account's private key, from which the simulator then
-    /// derives all its others; `None` for keys anyone can derive.
+    /// derives all its others; `None` for keys anyone can derive, which only a devnet takes.
     pub source_key_file: Option<PathBuf>,
 }
 

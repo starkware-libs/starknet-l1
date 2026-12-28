@@ -37,7 +37,10 @@ fn run_without_flags_is_a_node_that_produces_blocks() {
     assert_eq!(config.params.difficulty, 36_000_000);
     assert_eq!(config.params.fee_params, TESTNET_PARAMS.fee_params);
     assert_eq!(config.params.chain_id, ChainId::TESTNET);
-    assert_eq!(config.params.genesis_timestamp, 1_762_000_000);
+    assert_eq!(
+        config.params.genesis_timestamp,
+        TESTNET_PARAMS.genesis_timestamp
+    );
     assert_eq!(config.params.block_interval_secs, 20);
     // The difficulty is adjusted unless the command line says otherwise.
     assert_eq!(config.params.difficulty_half_life_blocks, Some(60));

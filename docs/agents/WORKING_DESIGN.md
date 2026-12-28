@@ -326,8 +326,8 @@ through them (`Executor::apply_block`, item 34):
       Each simulator funds its own worker accounts using transfers. Anyone can derive the keys of
       its accounts, unless it is given the source's private key in a file (`--source-key-file`): it
       then derives the seeds of all its other keys from that key's seed
-      (`SeedSource` in `starknet-pq-devnet-accounts`). For now anyone can derive the source's key
-      too, on a devnet and on the testnet, so those accounts are no safer yet. Worker
+      (`SeedSource` in `starknet-pq-devnet-accounts`). Anyone can derive a devnet's source key too.
+      The testnet's was made in secret, and its simulator does not start without the file. Worker
       indices start at zero in each instance. By default, even accounts keep the
       initial policy and odd accounts install a policy with account 0 as guardian for transfers.
       The first transfer and change rows wait ten minutes at indices 1 modulo 4
@@ -2714,14 +2714,15 @@ starting target.
 A devnet also binds the difficulty adjustment to its data directory.
 
 **The testnet preset.** A node of `starknet-pq-devnet`, or of a process built on it, joins the testnet unless it
-is given `--devnet`. The testnet's rules are fixed (`testnet_preset::TESTNET_PARAMS`), and without `--devnet` the
-command line takes no flag that sets one: the chain ID, genesis timestamp, starting difficulty, price bounds,
-block interval or difficulty adjustment. Its genesis accounts, the demo faucet and the simulator source, are
-literals in the node, which derives no key to fund them. Before it opens storage it refuses to start unless its
-parameters are the testnet's and its settings give the pinned genesis hash, which covers neither the block
-interval nor the difficulty adjustment. Anyone can still derive the keys of the two accounts. A node given
-`--devnet` starts from `chain_params::DEVNET_PARAMS`, which those flags change, and derives its funded accounts
-from its parameters. Both presets use the same [gas limits and bid bounds](GAS_PRICING.md).
+is given `--devnet`. The testnet's rules are fixed (`testnet_preset::TESTNET_PARAMS`), and without `--devnet`
+the command line takes no flag that sets one: the chain ID, genesis timestamp, starting difficulty, price
+bounds, block interval or difficulty adjustment. Its genesis accounts, the faucet, the simulator source and the
+bridge's treasury with 1 billion STRK each, are literals in the node, which derives no key to fund them. Before
+it opens storage it refuses to start unless its parameters are the testnet's and its settings give the pinned
+genesis hash, which covers neither the block interval nor the difficulty adjustment. The keys of those accounts
+were made in secret, so `spq_getNetwork` answers a null `funded_accounts`. A node given `--devnet` starts from
+`chain_params::DEVNET_PARAMS`, which those flags change, and derives its funded accounts from its parameters.
+Both presets use the same [gas limits and bid bounds](GAS_PRICING.md).
 Testnet uses `SNL1_TESTNET`. Devnets default to `SNL1_DEVNET` and can select another ID with
 `--chain-id`. Both `SNL1_TESTNET` and `SNL1_MAINNET` are reserved. Each chain ID has 1–32 uppercase
 ASCII letters, digits or underscores. Its binary encoding pads the name on the right with zeros

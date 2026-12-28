@@ -50,8 +50,8 @@ fresh ones. Keep the proof format consistent. The P2P port is 9000.
 
 **Simulators.** Give every cluster a distinct, stable `producer.number`. The
 simulator combines it with its StatefulSet ordinal to derive its own accounts.
-Genesis funds only the shared simulator source and the demo faucet. Start with
-fresh data when switching to this genesis.
+A devnet's genesis funds only the shared simulator source and the demo faucet, the testnet's the
+bridge's treasury too. Start with fresh data when switching to this genesis.
 
 Change `simulator.accounts`, `simulator.targetTps` or `simulator.signingWorkers`
 to adjust a running simulator. The default is 2 TPS across the whole network.
@@ -67,15 +67,16 @@ to pause. `simulator.schemeProbabilities` sets the percentage of accounts that s
 each scheme and restarts the simulator when it changes. Left empty, the accounts take the
 four schemes in turn. See [simulator settings](../../../docs/DEVNET.md#configure-a-simulator).
 
-**The simulator's keys.** Anyone can derive them, unless `simulator.sourceKeySecret` names a
-secret that holds the private key of the genesis account that funds the simulator
-([derive it with `spq-keygen devnet`](../../../docs/DEVNET.md#genesis-account-keys)). The chart makes an
+**The simulator's keys.** `simulator.sourceKeySecret` names a secret that holds the private key of
+the genesis account that funds the simulator. The testnet's simulator does not start without it.
+On a devnet (`network.devnet: true`) it may be left empty, or hold the key that
+[`spq-keygen devnet`](../../../docs/DEVNET.md#genesis-account-keys) derives: anyone can derive the
+simulator's keys either way. The chart makes an
 `ExternalSecret`, for which the cluster must run the External Secrets Operator with a
 `ClusterSecretStore` named `externalSecrets.store`, and mounts the key in the simulator's pod
 alone, at `/keys`. The simulator derives all its other keys from it, so its accounts are others
 than without it, and does not start with the key of another account. It reads the key only when it
-starts: naming another secret restarts it, a new version of the same secret does not. For now anyone can derive that account's own key too, on a devnet and on the testnet, so
-the simulator's accounts are no safer with it
+starts: naming another secret restarts it, a new version of the same secret does not
 ([more](../../../docs/DEVNET.md#configure-a-simulator)).
 
 Leave `prover.enabled: false` in all clusters but one so only one prover handles

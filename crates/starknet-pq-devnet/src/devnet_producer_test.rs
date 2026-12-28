@@ -22,6 +22,13 @@ async fn a_testnet_node_starts_from_the_preset_genesis() {
     let producer = launch(&testnet_config()).await.unwrap();
     assert_eq!(producer.status().await.unwrap().head, TESTNET_GENESIS_HASH);
     assert_eq!(*producer.genesis_accounts, TESTNET_GENESIS_ACCOUNTS);
+    // A count would have a wallet offer the demo accounts, which this genesis does not fund.
+    let info = api_network_info(
+        producer.network,
+        &TESTNET_PARAMS,
+        &producer.genesis_accounts,
+    );
+    assert_eq!(info.funded_accounts, None);
     producer.shutdown().await;
 }
 

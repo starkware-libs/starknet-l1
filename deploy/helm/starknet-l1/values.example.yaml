@@ -10,9 +10,9 @@ images:
   prover: {repository: REGISTRY/spq-prover, tag: TAG}
   # faucet: {repository: REGISTRY/spq-devnet-tools, tag: TAG}
 
-# With a key of the simulator's own or the faucet (below), the store that holds their keys.
-# externalSecrets:
-#   store: example-secret-store
+# The store that holds the keys of the simulator and the faucet (below).
+externalSecrets:
+  store: example-store
 
 network:
   producers: 3
@@ -36,7 +36,8 @@ simulator:
   enabled: true
   accounts: 166
   targetTps: 2
-  # sourceKeySecret: example-simulator-source-key
+  # Required unless network.devnet is true.
+  sourceKeySecret: example-key
 
 api:
   globalStaticIPName: example-api-address

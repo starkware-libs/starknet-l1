@@ -329,16 +329,14 @@ jobs:
       - run: helm template spq "$CHART" -f "$CHART/values.example.yaml" > "$RUNNER_TEMP/rendered.yaml"
       - run: >-
           helm template spq "$CHART" -f "$CHART/values.example.yaml"
-          --set externalSecrets.store=example-store --set simulator.sourceKeySecret=example-key
-          > "$RUNNER_TEMP/source-key.yaml"
+          --set network.devnet=true --set simulator.sourceKeySecret=
+          > "$RUNNER_TEMP/devnet.yaml"
       - name: Render with a faucet
         run: |
           set -euo pipefail
           cat >"$RUNNER_TEMP/faucet-values.yaml" <<'VALUES'
           images:
             faucet: {repository: REGISTRY/spq-devnet-tools, tag: TAG}
-          externalSecrets:
-            store: example-store
           faucet:
             enabled: true
             namespace: example-faucet
@@ -354,7 +352,7 @@ jobs:
       - run: >-
           kubeconform -strict -summary
           -skip BackendConfig,FrontendConfig,PodMonitoring,ExternalSecret
-          "$RUNNER_TEMP/rendered.yaml" "$RUNNER_TEMP/source-key.yaml" "$RUNNER_TEMP/with-faucet.yaml"
+          "$RUNNER_TEMP/rendered.yaml" "$RUNNER_TEMP/devnet.yaml" "$RUNNER_TEMP/with-faucet.yaml"
       # The example values join the testnet, so the ConfigMap names no CHAIN_ID; one that is
       # set for a devnet is passed as it is, 0 included, and one set without network.devnet
       # fails the render.
@@ -413,35 +411,42 @@ jobs:
             exit 1
           fi
           grep -F 'api.tls.hosts is required with api.tls.clusterIssuer' <<<"$refusal"
-      # Without one the simulator's keys are public, and the cluster needs no secret store.
-      - name: The simulator is given a source key only when one is named
+      # Without one, on a devnet, the simulator's keys are public, and the cluster needs no secret
+      # store. The testnet's simulator does not start without one.
+      - name: The simulator is given the source key that is named, and needs one on the testnet
         run: |
           set -euo pipefail
-          if grep -E 'ExternalSecret|SOURCE_KEY_FILE|source-key' "$RUNNER_TEMP/rendered.yaml"; then
-            echo "the example values name no source key, but the simulator is given one" >&2
+          if grep -E 'ExternalSecret|SOURCE_KEY_FILE|source-key' "$RUNNER_TEMP/devnet.yaml"; then
+            echo "the devnet's values name no source key, but the simulator is given one" >&2
             exit 1
           fi
-          grep -xF 'kind: ExternalSecret' "$RUNNER_TEMP/source-key.yaml"
-          grep -xF '    name: "example-store"' "$RUNNER_TEMP/source-key.yaml"
-          grep -xF '        key: "example-key"' "$RUNNER_TEMP/source-key.yaml"
+          if refusal=$(helm template spq "$CHART" -f "$CHART/values.example.yaml" \
+            --set simulator.sourceKeySecret= 2>&1 >/dev/null); then
+            echo "the chart renders a testnet simulator without its key" >&2
+            exit 1
+          fi
+          grep -F 'simulator.sourceKeySecret is required unless network.devnet is true' <<<"$refusal"
+          grep -xF 'kind: ExternalSecret' "$RUNNER_TEMP/rendered.yaml"
+          grep -xF '    name: "example-store"' "$RUNNER_TEMP/rendered.yaml"
+          grep -xF '        key: "example-key"' "$RUNNER_TEMP/rendered.yaml"
           # The Secret's data key is the mounted file's name.
-          grep -xF '    - secretKey: source-key' "$RUNNER_TEMP/source-key.yaml"
-          grep -xF '              mountPath: /keys' "$RUNNER_TEMP/source-key.yaml"
-          grep -xF -A1 '            - name: SOURCE_KEY_FILE' "$RUNNER_TEMP/source-key.yaml" |
+          grep -xF '    - secretKey: source-key' "$RUNNER_TEMP/rendered.yaml"
+          grep -xF '              mountPath: /keys' "$RUNNER_TEMP/rendered.yaml"
+          grep -xF -A1 '            - name: SOURCE_KEY_FILE' "$RUNNER_TEMP/rendered.yaml" |
             grep -xF '              value: /keys/source-key'
-          grep -xF '            defaultMode: 0440' "$RUNNER_TEMP/source-key.yaml"
+          grep -xF '            defaultMode: 0440' "$RUNNER_TEMP/rendered.yaml"
           # The ExternalSecret and the volume name one Secret, and another key another one.
-          secret=$(grep -oE -m1 'spq-simulator-source-key-[0-9a-f]{8}$' "$RUNNER_TEMP/source-key.yaml")
-          [ "$(grep -cE "^ +(name|secretName): $secret\$" "$RUNNER_TEMP/source-key.yaml")" = 2 ]
+          secret=$(grep -oE -m1 'spq-simulator-source-key-[0-9a-f]{8}$' "$RUNNER_TEMP/rendered.yaml")
+          [ "$(grep -cE "^ +(name|secretName): $secret\$" "$RUNNER_TEMP/rendered.yaml")" = 2 ]
           helm template spq "$CHART" -f "$CHART/values.example.yaml" \
-            --set externalSecrets.store=example-store --set simulator.sourceKeySecret=other-key \
+            --set simulator.sourceKeySecret=other-key \
             >"$RUNNER_TEMP/other-key.yaml"
           if grep -F "$secret" "$RUNNER_TEMP/other-key.yaml"; then
             echo "another source key keeps the Secret's name, so the simulator does not restart" >&2
             exit 1
           fi
           if helm template spq "$CHART" -f "$CHART/values.example.yaml" \
-            --set simulator.sourceKeySecret=example-key \
+            --set externalSecrets.store= \
             >/dev/null 2>"$RUNNER_TEMP/no-store.txt"; then
             echo "a source key rendered without a secret store" >&2
             exit 1
@@ -455,8 +460,9 @@ jobs:
             echo "the example values enable no faucet, but the chart renders one" >&2
             exit 1
           fi
+          # Without the simulator, which needs the secret store too.
           render() {
-            helm template spq "$CHART" -f "$CHART/values.example.yaml" \
+            helm template spq "$CHART" -f "$CHART/values.example.yaml" --set simulator.enabled=false \
               -f "$RUNNER_TEMP/faucet-values.yaml" --show-only templates/faucet.yaml "$@"
           }
           faucet="$RUNNER_TEMP/faucet.yaml"

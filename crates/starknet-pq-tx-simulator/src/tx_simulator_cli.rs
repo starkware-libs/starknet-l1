@@ -43,9 +43,9 @@ usage: spq-tx-simulator [--listen ADDR] [--peer ADDR]... [--txs-per-block N]
 
 `spq-tx-simulator` runs the transaction simulator of a Starknet L1 development network: a node
 that follows the chain, keeps no pool of other people's transactions, and sends fabricated
-payments. It funds its own workers from a shared genesis source. Anyone can derive all of its
-keys, unless it is given the source's key with --source-key-file; for now anyone can derive that
-one too. Give each instance a stable, unique --simulator-id on the network.
+payments. It funds its own workers from a shared genesis source. On the testnet it needs the
+source's key (--source-key-file); on a devnet anyone can derive that key, and without the flag
+all of the simulator's. Give each instance a stable, unique --simulator-id on the network.
 
 ",
     starknet_pq_devnet::network_rule!(),
@@ -74,7 +74,7 @@ one too. Give each instance a stable, unique --simulator-id on the network.
                         the private key of the genesis account that funds the simulator, as
                         spq-keygen writes it. The simulator derives all its other keys from it,
                         so its accounts are others than without the flag. Read once, at startup.
-                        A key of another account is refused
+                        A key of another account is refused. Required on the testnet
 ",
     starknet_pq_devnet::node_flags!(),
     starknet_pq_devnet::run_and_proof_flags!(),

@@ -59,8 +59,8 @@
 #   SIMULATOR_SETTINGS (tx-simulator) path of the live load file
 #   SOURCE_KEY_FILE   (tx-simulator) path of the file that holds the private key of the genesis
 #                     account that funds the simulator, from which it derives all its other
-#                     keys (default: none, and anyone can derive its keys; for now that
-#                     account's own key is public too, see docs/DEVNET.md)
+#                     keys (required on the testnet; default on a devnet: none, and anyone
+#                     can derive its keys, see docs/DEVNET.md)
 #   API_PORT          (producer) the port that serves the JSON-RPC API, POST /v0 and
 #                     /v0/submit, and GET /health (default 9545)
 #   PROOFS            (every role but miner) the proof format: standard or none (a node that

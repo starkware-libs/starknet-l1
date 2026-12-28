@@ -123,6 +123,7 @@ pub struct DevnetConfig {
 /// A launched devnet node: the real producer's node with the devnet's parameters.
 pub struct DevnetProducer {
     pub producer: RunningProducer,
+    network: NetworkChoice,
     /// The accounts the network's genesis funds, each with its balance then.
     genesis_accounts: Arc<[(Address, Amount)]>,
     /// The database, for a process that keeps its chain on disk.
@@ -201,7 +202,7 @@ impl DevnetProducer {
         starknet_pq_api::api_server::serve(
             listener,
             self.handle().clone(),
-            api_network_info(params, &self.genesis_accounts),
+            api_network_info(self.network, params, &self.genesis_accounts),
             params.upgrades,
             limits,
         )
@@ -357,6 +358,7 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
     };
     Ok(DevnetProducer {
         producer,
+        network,
         genesis_accounts,
         storage_path: config
             .data_dir
@@ -494,9 +496,11 @@ pub const NODE_COMMIT: Option<&str> = option_env!("SPQ_NODE_COMMIT");
 
 const TX_VERSIONS: &[u8] = &[TransactionVersion::V1.number()];
 
-/// The fixed part of what the API's `spq_getNetwork` answers for the devnet `params` describe,
-/// whose genesis funds `genesis_accounts`.
+/// The fixed part of what the API's `spq_getNetwork` answers for the `network` that `params`
+/// describe, whose genesis funds `genesis_accounts`. Only a devnet counts them: anyone can derive
+/// the keys of its accounts.
 pub fn api_network_info(
+    network: NetworkChoice,
     params: &ChainParams,
     genesis_accounts: &[(Address, Amount)],
 ) -> NetworkInfo {
@@ -507,10 +511,13 @@ pub fn api_network_info(
         tx_versions: TX_VERSIONS,
         block_interval_seconds: DecimalU64(params.block_interval_secs),
         max_future_timestamp_seconds: DecimalU64(MAX_FUTURE_TIMESTAMP_SECS),
-        funded_accounts: Some(DecimalU64(
-            u64::try_from(genesis_accounts.len())
-                .expect("the number of genesis accounts fits in u64"),
-        )),
+        funded_accounts: match network {
+            NetworkChoice::Testnet => None,
+            NetworkChoice::Devnet => Some(DecimalU64(
+                u64::try_from(genesis_accounts.len())
+                    .expect("the number of genesis accounts fits in u64"),
+            )),
+        },
         // An empty value is a build that was given no commit.
         node_commit: NODE_COMMIT.filter(|commit| !commit.is_empty()),
         fee_params: params.fee_params,

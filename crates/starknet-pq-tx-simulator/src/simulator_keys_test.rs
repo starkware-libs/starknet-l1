@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::fs;
 
 use starknet_pq_devnet::chain_params::DEVNET_PARAMS;
-use starknet_pq_devnet::testnet_preset::TESTNET_PARAMS;
+use starknet_pq_devnet::testnet_preset::{TESTNET_GENESIS_ACCOUNTS, TESTNET_PARAMS};
 use starknet_pq_devnet_accounts::{funded_account, funded_seed};
 use starknet_pq_ledger_core::{ChainId, PolicyRef, SignatureScheme, to_prefixed_hex};
 use tempfile::tempdir;
@@ -111,48 +111,80 @@ fn without_a_key_file_the_keys_are_the_public_ones() {
 }
 
 #[test]
+fn the_testnet_s_simulator_needs_a_key_file() {
+    let Err(error) = SimulatorKeys::load(None, NetworkChoice::Testnet, &TESTNET_PARAMS) else {
+        panic!("the testnet's simulator started on public keys");
+    };
+    assert!(
+        matches!(error, SourceKeyError::RequiredOnTestnet),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "the testnet's simulator needs the private key of its genesis account: give its file with \
+         --source-key-file"
+    );
+}
+
+/// Checks that `load` refuses `key`, naming its address and `source_address`, and shows no seed.
+fn assert_not_the_source(
+    key: &AccountKeyFile,
+    network: NetworkChoice,
+    params: &ChainParams,
+    source_address: Address,
+) {
+    let key_address = key.signing_key().address();
+    let Err(error) = load(key, network, params) else {
+        panic!("the simulator took the key of {key_address}");
+    };
+    assert!(
+        matches!(error, SourceKeyError::NotTheSource { address, source_address: expected }
+            if address == key_address && expected == source_address),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "the source key file holds the key of {key_address}, but this network's genesis funds \
+             the simulator at {source_address}"
+        )
+    );
+    let seed_hex = to_prefixed_hex(key.seed());
+    assert!(!format!("{error:?}").contains(&seed_hex[2..]));
+}
+
+#[test]
 fn a_source_key_of_another_account_is_refused() {
-    // A devnet whose genesis is not the testnet's.
-    let devnet = ChainParams {
+    // A devnet whose genesis is not the default one's.
+    let params = ChainParams {
         chain_id: ChainId::from_static("DEV_46"),
         ..DEVNET_PARAMS
     };
-    for (network, params) in [
-        (NetworkChoice::Devnet, devnet),
-        (NetworkChoice::Testnet, TESTNET_PARAMS),
-    ] {
-        let own_key = funded_key(&params, 1);
-        let own_address = own_key.signing_key().address();
-        assert_eq!(
-            network.genesis_accounts(&params)[SIMULATOR_SOURCE].0,
-            own_address
-        );
-        let keys = load(&own_key, network, &params).unwrap();
-        assert_eq!(keys.source.address(), own_address);
+    let network = NetworkChoice::Devnet;
+    let own_key = funded_key(&params, 1);
+    let own_address = own_key.signing_key().address();
+    assert_eq!(
+        network.genesis_accounts(&params)[SIMULATOR_SOURCE].0,
+        own_address
+    );
+    let keys = load(&own_key, network, &params).unwrap();
+    assert_eq!(keys.source.address(), own_address);
 
-        let faucet_key = funded_key(&params, 0);
-        let random_key = AccountKeyFile::random(SignatureScheme::SlhBlake2s128f).unwrap();
-        for key in [faucet_key, random_key] {
-            let key_address = key.signing_key().address();
-            let Err(error) = load(&key, network, &params) else {
-                panic!("the simulator took the key of {key_address}");
-            };
-            assert!(
-                matches!(error, SourceKeyError::NotTheSource { address, source_address }
-                    if address == key_address && source_address == own_address),
-                "{error:?}"
-            );
-            assert_eq!(
-                error.to_string(),
-                format!(
-                    "the source key file holds the key of {key_address}, but this network's \
-                     genesis funds the simulator at {own_address}"
-                )
-            );
-            let seed_hex = to_prefixed_hex(key.seed());
-            assert!(!format!("{error:?}").contains(&seed_hex[2..]));
-        }
+    let random_key = AccountKeyFile::random(SignatureScheme::SlhBlake2s128f).unwrap();
+    for key in [funded_key(&params, 0), random_key] {
+        assert_not_the_source(&key, network, &params, own_address);
     }
+}
+
+#[test]
+fn the_testnet_refuses_the_source_key_anyone_can_derive() {
+    let (source_address, _) = TESTNET_GENESIS_ACCOUNTS[SIMULATOR_SOURCE];
+    assert_not_the_source(
+        &funded_key(&TESTNET_PARAMS, 1),
+        NetworkChoice::Testnet,
+        &TESTNET_PARAMS,
+        source_address,
+    );
 }
 
 #[test]

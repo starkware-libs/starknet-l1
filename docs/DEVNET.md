@@ -19,10 +19,11 @@ letters, digits or underscores so signatures are specific to that chain. `SNL1_M
 `SNL1_TESTNET` are reserved.
 `scripts/devnet.sh` passes `--devnet` and accepts the ID through `CHAIN_ID`.
 
-Genesis funds the demo faucet (account 0) and simulator source (account 1) with 10 billion
-STRK each. The [transaction simulator](#simulator-workload) (`spq-tx-simulator`) funds its
-workers from that source, signs their payments and tracks their balances and nonces. It
-produces no blocks.
+A devnet's genesis funds the demo faucet (account 0) and simulator source (account 1) with 10
+billion STRK each. The testnet's funds a faucet, a simulator source and the bridge's treasury with 1
+billion each, whose keys were made in secret. The [transaction simulator](#simulator-workload)
+(`spq-tx-simulator`) funds its workers from that source, signs their payments and tracks their
+balances and nonces. It produces no blocks.
 
 The script also starts a late joiner and writes logs in `devnet-logs/`.
 Set `DATA_DIR=<dir>` to retain node state between runs. The node checks the
@@ -287,14 +288,14 @@ shared genesis source pays 16 distributors per instance 1,000,000 STRK each. Eac
 funds up to 16 missing workers per batch with 1,000 STRK per worker. Workers start at nonce zero. They never
 spend from the demo faucet.
 
-Anyone can derive the keys of the source, the distributors and the workers from public values.
-With `--source-key-file FILE` the simulator reads the source's private key from a file, as
-[`spq-keygen devnet`](#genesis-account-keys) writes it, and derives all its other keys from that key's
-seed, so only a holder of the key can derive them. Its distributors and workers are then other
-accounts than without the flag. It reads the file once, at startup, and refuses to start with the
-key of any account but the one the genesis funds for it, naming the two addresses. For now anyone
-can derive the source's key too, on a devnet and on the testnet, so the accounts are no safer until
-a genesis funds the address of a key that was made in secret.
+On a devnet anyone can derive the keys of the source, the distributors and the workers from public
+values. With `--source-key-file FILE`, which the testnet's simulator requires, it reads the source's
+private key from a file, as [`spq-keygen`](#genesis-account-keys) writes it, and derives all its
+other keys from that key's seed, so only a holder of the key can derive them. Its distributors and
+workers are then other accounts than without the flag. It reads the file once, at startup, and
+refuses to start with the key of any account but the one the genesis funds for it, naming the two
+addresses. On a devnet anyone can derive the source's key too, so the flag makes its accounts no
+safer there.
 
 The default is 256 workers. Set `--tx-simulator-accounts` or `TX_SIMULATOR_ACCOUNTS`
 for a fixed count. For live control pass `--simulator-settings FILE` or set
@@ -358,10 +359,13 @@ the address of the stored key, which must be the same.
 
 ## Genesis account keys
 
+The testnet's genesis accounts have keys [made in secret](#making-an-account-key), which no command
+derives. The rest of this section is about a devnet's.
+
 Anyone can derive these keys. Use them only for testing. For the simulator source or the
 genesis faucet, pipe the output of
 `spq-keygen devnet --chain-id ID --scheme NAME --scheme-index I` into the secret store.
-Use the chain's actual ID, including `SNL1_TESTNET` for the current testnet.
+Use the chain's actual ID.
 
 The funded accounts take the schemes in turn, in the order `SLH-DSA-SHA2-128s`,
 `SLH-BLAKE2s-128s`, `SLH-BLAKE2s-128f` and `SLH-DSA-SHA2-128f`. The index counts accounts within

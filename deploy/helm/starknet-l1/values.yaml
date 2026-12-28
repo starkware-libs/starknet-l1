@@ -141,9 +141,8 @@ simulator:
   splitAccounts: true
   # The name, in externalSecrets.store, of the secret that holds the private key of the genesis
   # account that funds the simulator, one line as spq-keygen writes it. The simulator derives all
-  # its other keys from it, and reads it only when it starts. Empty: anyone can derive its keys.
-  # For now anyone can derive that account's own key too, so the keys are public either way
-  # (docs/DEVNET.md).
+  # its other keys from it, and reads it only when it starts. Required on the testnet. Empty, on a
+  # devnet: anyone can derive its keys (docs/DEVNET.md).
   sourceKeySecret: ""
   storage:
     size: 20Gi

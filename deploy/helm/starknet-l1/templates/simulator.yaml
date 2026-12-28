@@ -6,6 +6,9 @@
 {{- if or (not (regexMatch "^[1-9][0-9]?$" (toString $count))) (gt (int $count) 60) -}}
 {{- fail "simulator.count must be a whole number from 1 to 60" -}}
 {{- end -}}
+{{- if not (or .Values.network.devnet .Values.simulator.sourceKeySecret) -}}
+{{- fail "simulator.sourceKeySecret is required unless network.devnet is true: the testnet's simulator does not start without its key" -}}
+{{- end -}}
 {{- $load := dict "active_accounts" .Values.simulator.accounts "target_tps" .Values.simulator.targetTps "simulator_count" (int $count) "signing_workers" .Values.simulator.signingWorkers -}}
 {{- with .Values.simulator.schemeProbabilities }}{{ $_ := set $load "scheme_probabilities" . }}{{ end -}}
 {{- $sourceKey := dict "root" . "name" "simulator-source-key" "file" "source-key" "key" .Values.simulator.sourceKeySecret "neededBy" "simulator.sourceKeySecret" -}}

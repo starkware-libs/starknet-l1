@@ -21,11 +21,13 @@ pub(crate) struct SimulatorKeys {
 
 impl SimulatorKeys {
     /// The key in the file at `source_key_file`, whose seed is then the secret of
-    /// [`Self::seeds`]; without a file, the keys anyone can derive from `params`.
+    /// [`Self::seeds`]; without a file, on a devnet, the keys anyone can derive
+    /// from `params`.
     ///
     /// # Errors
     ///
-    /// The file does not hold a key, or holds one of another account than the one the genesis of
+    /// No file on the testnet, whose genesis funds no key anyone can derive; or the file does not
+    /// hold a key, or holds one of another account than the one the genesis of
     /// `network` funds for the simulator.
     pub(crate) fn load(
         source_key_file: Option<&Path>,
@@ -33,10 +35,13 @@ impl SimulatorKeys {
         params: &ChainParams,
     ) -> Result<Self, SourceKeyError> {
         let Some(source_key_file) = source_key_file else {
-            return Ok(Self {
-                source: FundedAccounts::new(params).shared_key(SIMULATOR_SOURCE),
-                seeds: Arc::new(SeedSource::Public),
-            });
+            return match network {
+                NetworkChoice::Testnet => Err(SourceKeyError::RequiredOnTestnet),
+                NetworkChoice::Devnet => Ok(Self {
+                    source: FundedAccounts::new(params).shared_key(SIMULATOR_SOURCE),
+                    seeds: Arc::new(SeedSource::Public),
+                }),
+            };
         };
         let key_file = AccountKeyFile::read(source_key_file).map_err(SourceKeyError::KeyFile)?;
         let source = key_file.signing_key();
@@ -60,6 +65,8 @@ impl SimulatorKeys {
 /// text.
 #[derive(Debug)]
 pub(crate) enum SourceKeyError {
+    /// The testnet's simulator was given no key file.
+    RequiredOnTestnet,
     /// The file does not hold a key.
     KeyFile(KeyFileError),
     /// The key is not the one of the account the genesis funds for the simulator.
@@ -74,6 +81,10 @@ pub(crate) enum SourceKeyError {
 impl fmt::Display for SourceKeyError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::RequiredOnTestnet => formatter.write_str(
+                "the testnet's simulator needs the private key of its genesis account: give its file \
+                 with --source-key-file",
+            ),
             Self::KeyFile(error) => write!(formatter, "the simulator's source key: {error}"),
             Self::NotTheSource {
                 address,
@@ -91,7 +102,7 @@ impl std::error::Error for SourceKeyError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::KeyFile(error) => Some(error),
-            Self::NotTheSource { .. } => None,
+            Self::RequiredOnTestnet | Self::NotTheSource { .. } => None,
         }
     }
 }

@@ -127,7 +127,7 @@ async fn a_zero_idle_timeout_is_refused_before_serving() {
     let result = serve(
         TcpListener::bind("127.0.0.1:0").await.unwrap(),
         node.handle().clone(),
-        api_network_info(&DEVNET_PARAMS, &[]),
+        api_network_info(NetworkChoice::Devnet, &DEVNET_PARAMS, &[]),
         DEVNET_PARAMS.upgrades,
         ApiLimits {
             idle_timeout: Duration::ZERO,
@@ -174,7 +174,7 @@ async fn an_unfinished_upload_is_answered_408_at_the_limit_and_other_calls_are_s
     let api = serve(
         listener,
         node.handle().clone(),
-        api_network_info(&DEVNET_PARAMS, &[]),
+        api_network_info(NetworkChoice::Devnet, &DEVNET_PARAMS, &[]),
         DEVNET_PARAMS.upgrades,
         limits,
     )
@@ -243,7 +243,7 @@ async fn an_idle_health_connection_counts_until_closed_then_frees_its_slot() {
     let api = serve(
         TcpListener::bind("127.0.0.1:0").await.unwrap(),
         node.handle().clone(),
-        api_network_info(&DEVNET_PARAMS, &[]),
+        api_network_info(NetworkChoice::Devnet, &DEVNET_PARAMS, &[]),
         DEVNET_PARAMS.upgrades,
         limits,
     )
