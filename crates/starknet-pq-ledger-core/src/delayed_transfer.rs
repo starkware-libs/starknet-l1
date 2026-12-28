@@ -103,8 +103,8 @@ impl std::error::Error for DelayedTransferError {}
 
 /// A queued transfer and the information needed to release it.
 ///
-/// Encoded as its fields in declaration order: 97 bytes, then the transfers in the encoding the
-/// transaction carries them in. A transfer to one recipient is 146 bytes.
+/// Encoded as its fields in declaration order: 93 bytes, then the transfers in the encoding the
+/// transaction carries them in. A transfer to one recipient is 142 bytes.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct DelayedTransfer {
     tx_hash: TxHash,

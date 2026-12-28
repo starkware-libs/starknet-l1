@@ -159,9 +159,10 @@ impl ChainHead {
 /// the key of one table with a value of another (design §4.2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StateRow {
-    /// The account's balance, nonce and waiting fees. An all-zero record has no row.
+    /// The account's balance, nonce, waiting fees and cancel count. An all-zero record has no
+    /// row.
     Account(Address, AccountRecord),
-    /// Full policy, cancellation count and pending change. Initial accounts have no row.
+    /// Full policy and pending change. Initial accounts have no row.
     AccountPolicyState(Address, Option<AccountPolicyState>),
     /// `delayed_transfers[key] = delayed_transfer`: a transfer that waits in the queue of
     /// delayed transfers, under its release time and its sequence number
@@ -454,8 +455,8 @@ pub trait StateStorage {
     /// The account's record after the head; the empty record for an address with no row.
     fn account(&self, address: Address) -> AccountRecord;
 
-    /// The stored policy with its scheme-tagged public keys, the cancellation count and
-    /// any pending policy change. An account without a row uses the initial policy.
+    /// The stored policy with its scheme-tagged public keys and any pending policy change.
+    /// An account without a row uses the initial policy.
     fn account_policy_state(&self, address: Address) -> Option<AccountPolicyState>;
 
     /// A watcher that has never raised an alert reads as the empty state.

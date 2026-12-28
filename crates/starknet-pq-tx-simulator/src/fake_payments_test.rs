@@ -276,7 +276,7 @@ fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_reco
     let record = |nonce: u64| AccountRecord {
         balance: WORKER_BALANCE,
         nonce: Nonce(nonce),
-        waiting_fees: Amount(0),
+        ..AccountRecord::default()
     };
     let in_force = |policy| PolicyStateAtHead {
         active: Some(policy),
@@ -347,7 +347,7 @@ fn test_a_worker_can_pay_the_overdraft_fee_at_the_default_price() {
     let balance = AccountRecord {
         balance: WORKER_BALANCE,
         nonce: Nonce(5),
-        waiting_fees: Amount(0),
+        ..AccountRecord::default()
     };
     wallet.observe_account(0, balance.clone(), 1_000, |_| true);
     wallet.observe_account(3, balance, 1_000, |_| true);

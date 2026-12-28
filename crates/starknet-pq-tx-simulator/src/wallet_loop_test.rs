@@ -147,7 +147,7 @@ async fn test_a_different_hash_at_the_same_nonce_does_not_hold_the_sender() {
         record: AccountRecord {
             balance: Amount(50),
             nonce: Nonce(2),
-            waiting_fees: Amount(0),
+            ..AccountRecord::default()
         },
         displaced: Some(hash),
         account_head: END_BLOCK,
@@ -526,7 +526,7 @@ fn record(nonce: u64) -> AccountRecord {
     AccountRecord {
         balance: Amount(10_000_000),
         nonce: Nonce(nonce),
-        waiting_fees: Amount(0),
+        ..AccountRecord::default()
     }
 }
 

@@ -18,7 +18,6 @@ fn test_transfer_uses_the_longer_delay_at_the_last_valid_block_timestamp() {
         prepare(&payment, Some(&sender), MAX_BLOCK_TIMESTAMP, &watcher),
         Ok(PreparedAction::Queue {
             release_time: MAX_BLOCK_TIMESTAMP + 21_600,
-            cancel_count: CancelCount(1),
         })
     );
     let timestamp = MAX_BLOCK_TIMESTAMP + 1;
@@ -43,13 +42,7 @@ fn test_only_an_immediate_payment_needs_the_principal_at_inclusion() {
     let mut watcher = idle;
     watcher.transition(Delay::TwoHours, 100).unwrap();
     let queued = prepare(&payment, Some(&sender), 101, &watcher).unwrap();
-    assert_eq!(
-        queued,
-        PreparedAction::Queue {
-            release_time: 7301,
-            cancel_count: CancelCount(1)
-        }
-    );
+    assert_eq!(queued, PreparedAction::Queue { release_time: 7301 });
     assert_eq!(
         balance_after(Amount(5), queued.amount_due_now(), Amount(5)),
         Ok(Amount(0))
@@ -66,13 +59,7 @@ fn test_an_increase_extends_a_due_entry_from_its_request_time_and_a_change_cance
     let mut watcher = WatcherState::default();
     let payment = transfer(&[3, 4]);
     let queued = prepare(&payment, Some(&sender), 101, &watcher).unwrap();
-    assert_eq!(
-        queued,
-        PreparedAction::Queue {
-            release_time: 701,
-            cancel_count: CancelCount(1)
-        }
-    );
+    assert_eq!(queued, PreparedAction::Queue { release_time: 701 });
     let Action::Transfer { transfers, .. } = &payment.action else {
         unreachable!()
     };
@@ -89,20 +76,39 @@ fn test_an_increase_extends_a_due_entry_from_its_request_time_and_a_change_cance
     watcher.transition(Delay::TwoHours, 700).unwrap();
     let alert = watcher.current();
     assert_eq!(
-        release_decision(&entry, &sender, 701, GasAmount(19_999), |_| panic!(
-            "no budget"
-        )),
+        release_decision(
+            &entry,
+            CancelCount(1),
+            &sender,
+            701,
+            GasAmount(19_999),
+            |_| panic!("no budget")
+        ),
         None
     );
     assert_eq!(
-        release_decision(&entry, &sender, 701, GasAmount(20_000), |_| alert),
+        release_decision(
+            &entry,
+            CancelCount(1),
+            &sender,
+            701,
+            GasAmount(20_000),
+            |_| alert
+        ),
         Some((
             ReleaseDecision::Reschedule { release_time: 7301 },
             GasAmount(6_000)
         ))
     );
     assert_eq!(
-        release_decision(&entry, &sender, 7301, GasAmount(20_000), |_| alert),
+        release_decision(
+            &entry,
+            CancelCount(1),
+            &sender,
+            7301,
+            GasAmount(20_000),
+            |_| alert
+        ),
         Some((ReleaseDecision::AttemptPayment, GasAmount(0)))
     );
 
@@ -116,15 +122,25 @@ fn test_an_increase_extends_a_due_entry_from_its_request_time_and_a_change_cance
         unreachable!()
     };
     assert_eq!(
-        release_decision(&entry, &next, 7301, GasAmount(15_999), |_| panic!(
-            "no budget"
-        )),
+        release_decision(
+            &entry,
+            CancelCount(2),
+            &next,
+            7301,
+            GasAmount(15_999),
+            |_| panic!("no budget")
+        ),
         None
     );
     assert_eq!(
-        release_decision(&entry, &next, 7301, GasAmount(16_000), |_| panic!(
-            "cancellation wins"
-        )),
+        release_decision(
+            &entry,
+            CancelCount(2),
+            &next,
+            7301,
+            GasAmount(16_000),
+            |_| panic!("cancellation wins")
+        ),
         Some((ReleaseDecision::Canceled, GasAmount(0)))
     );
     assert_eq!(
@@ -159,8 +175,7 @@ fn test_release_after_activation_only_checks_the_new_watchers() {
     assert_eq!(
         queued_transfer,
         PreparedAction::Queue {
-            release_time: 7_820,
-            cancel_count: CancelCount(2)
+            release_time: 7_820
         }
     );
     let entry = DelayedTransfer::new(
@@ -175,10 +190,17 @@ fn test_release_after_activation_only_checks_the_new_watchers() {
     .unwrap();
     let mut reads = Vec::new();
     assert_eq!(
-        release_decision(&entry, &sender, 7_820, GasAmount(14_000), |id| {
-            reads.push(id);
-            None
-        }),
+        release_decision(
+            &entry,
+            CancelCount(2),
+            &sender,
+            7_820,
+            GasAmount(14_000),
+            |id| {
+                reads.push(id);
+                None
+            }
+        ),
         Some((ReleaseDecision::AttemptPayment, GasAmount(0)))
     );
     assert_eq!(reads, [new_address]);

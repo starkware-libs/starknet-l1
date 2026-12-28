@@ -334,9 +334,9 @@ impl World {
     }
 
     /// The fees of the queued transfers of `address` that no policy change canceled: what its
-    /// record's `waiting_fees` must be. The account has a policy row.
+    /// record's `waiting_fees` must be.
     pub(crate) fn fees_of_live_rows(&self, address: Address) -> Amount {
-        let cancel_count = self.policy_state(address).unwrap().cancel_count();
+        let cancel_count = self.record(address).cancel_count;
         Amount(
             self.queue()
                 .iter()
@@ -474,7 +474,7 @@ pub(crate) fn record(balance: u128, nonce: u64) -> AccountRecord {
     AccountRecord {
         balance: Amount(balance),
         nonce: Nonce(nonce),
-        waiting_fees: Amount(0),
+        ..AccountRecord::default()
     }
 }
 

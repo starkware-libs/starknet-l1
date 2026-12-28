@@ -1,7 +1,7 @@
 use crate::{
-    AccountPolicy, AccountPolicyState, Address, BoundedVec, CancelCount, DEFAULT_DELAYED_FEE_CAP,
-    DecodeError, Delay, Encode, LogicalKey, PolicyChangeError, PublicKey, SignatureScheme, Triplet,
-    TripletIndex, WatcherState, decode_exact,
+    AccountPolicy, AccountPolicyState, Address, BoundedVec, DEFAULT_DELAYED_FEE_CAP, DecodeError,
+    Delay, Encode, LogicalKey, PublicKey, SignatureScheme, Triplet, TripletIndex, WatcherState,
+    decode_exact,
 };
 
 #[test]
@@ -14,7 +14,6 @@ fn test_initial_policy_activates_immediately_and_delayed_replacement_folds_on_ne
             .unwrap()
     };
     let first_row = request(None, first.clone(), 100);
-    assert_eq!(first_row.cancel_count(), CancelCount(1));
     assert_eq!(first_row.in_force(100, |_| unreachable!()).active, &first);
     let pending_row = request(Some(&first_row), second.clone(), 100);
     let bytes = pending_row.encode();
@@ -23,7 +22,6 @@ fn test_initial_policy_activates_immediately_and_delayed_replacement_folds_on_ne
     expected.extend([1, 0, 1, 0, 1, 0, 1, 3]); // Immediate transfer, two-hour change.
     expected.extend([0; 4]); // No guardian, watchers or role thresholds.
     expected.extend(DEFAULT_DELAYED_FEE_CAP.0.to_le_bytes());
-    expected.extend(2_u64.to_le_bytes());
     expected.push(1); // Pending proposal follows.
     expected.extend(second.encode());
     expected.push(0); // First change triplet.
@@ -40,7 +38,6 @@ fn test_initial_policy_activates_immediately_and_delayed_replacement_folds_on_ne
     assert_eq!(due.pending, None);
     assert_eq!(restored.encode(), bytes);
     let next = request(Some(&restored), first, 7300);
-    assert_eq!(next.cancel_count(), CancelCount(3));
     let after = next.in_force(7300, |_| unreachable!());
     assert_eq!(after.active, &second);
     assert_eq!(after.pending.unwrap().1, 7900);
@@ -116,15 +113,6 @@ fn test_decoding_checks_the_stored_triplet_and_the_effective_delay() {
             remaining: 0
         })
     );
-    let mut first_pending = pending_row.clone();
-    first_pending.cancel_count = CancelCount(1);
-    assert_eq!(
-        decode_exact::<AccountPolicyState>(&first_pending.encode()),
-        Err(DecodeError::Invalid {
-            type_name: "AccountPolicyState",
-            reason: "the first change is immediate and every change increments the cancellation count",
-        })
-    );
     for delay in [Delay::Zero, Delay::TenMinutes, Delay::SixHours] {
         *bytes.last_mut().unwrap() = delay.encode()[0];
         assert_eq!(
@@ -149,18 +137,10 @@ fn test_decoding_checks_the_stored_triplet_and_the_effective_delay() {
 
 #[test]
 fn test_rejects_invalid_policy_row_counts_tags_and_trailing_bytes() {
-    let mut row = AccountPolicyState {
+    let row = AccountPolicyState {
         stored: policy(Delay::Zero, vec![]),
-        cancel_count: CancelCount(0),
         pending: None,
     };
-    assert_eq!(
-        decode_exact::<AccountPolicyState>(&row.encode()),
-        Err(DecodeError::Invalid {
-            type_name: "AccountPolicyState",
-            reason: "the first change is immediate and every change increments the cancellation count",
-        })
-    );
     assert_eq!(
         decode_exact::<AccountPolicyState>(&[13]),
         Err(DecodeError::LengthOverCap {
@@ -169,7 +149,6 @@ fn test_rejects_invalid_policy_row_counts_tags_and_trailing_bytes() {
             cap: 12,
         })
     );
-    row.cancel_count = CancelCount(1);
     let mut bytes = row.encode();
     *bytes.last_mut().unwrap() = 2;
     assert_eq!(
@@ -188,33 +167,7 @@ fn test_rejects_invalid_policy_row_counts_tags_and_trailing_bytes() {
 }
 
 #[test]
-fn test_cancel_count_reaches_its_maximum_then_refuses_another_change() {
-    let row = AccountPolicyState {
-        stored: policy(Delay::Zero, vec![]),
-        cancel_count: CancelCount(u64::MAX - 1),
-        pending: None,
-    };
-    let request = |row: &AccountPolicyState| {
-        AccountPolicyState::request(
-            Some(row),
-            policy(Delay::Zero, vec![]),
-            TripletIndex::new(0).unwrap(),
-            100,
-            |_| unreachable!(),
-        )
-    };
-    let last_row = request(&row).unwrap();
-    assert_eq!(last_row.cancel_count(), CancelCount(u64::MAX));
-    let before = last_row.encode();
-    assert_eq!(
-        request(&last_row),
-        Err(PolicyChangeError::CancelCountOverflow)
-    );
-    assert_eq!(last_row.encode(), before);
-}
-
-#[test]
-fn test_immediate_replacement_discards_a_pending_change_and_advances_the_count() {
+fn test_immediate_replacement_discards_a_pending_change() {
     let owner = policy_with_changes(&[Delay::TwoHours, Delay::Zero], vec![]);
     let request = |row: Option<&AccountPolicyState>, proposal, index| {
         AccountPolicyState::request(
@@ -234,7 +187,6 @@ fn test_immediate_replacement_discards_a_pending_change_and_advances_the_count()
     );
     let replacement = policy(Delay::OneWeek, vec![]);
     let row = request(Some(&waiting), replacement.clone(), 1);
-    assert_eq!(row.cancel_count(), CancelCount(3));
     assert_eq!(row.pending, None);
     assert_eq!(row.in_force(100, |_| unreachable!()).active, &replacement);
 }

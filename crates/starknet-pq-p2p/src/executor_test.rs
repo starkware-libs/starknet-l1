@@ -145,7 +145,7 @@ fn record(balance: u128, nonce: u64) -> AccountRecord {
     AccountRecord {
         balance: Amount(balance),
         nonce: Nonce(nonce),
-        waiting_fees: Amount(0),
+        ..AccountRecord::default()
     }
 }
 

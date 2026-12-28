@@ -9,8 +9,8 @@ use starknet_pq_ledger_core::encoding::{
     Decode, DecodeError, Encode, Reader, decode_list, encode_len, encode_list,
 };
 use starknet_pq_ledger_core::{
-    AccountPolicyState, AccountRecord, Amount, DELAYED_TRANSFER_KEY_BYTES, DelayedTransfer,
-    DelayedTransferKey, MAX_LOGICAL_KEYS, Nonce, WatcherState, decode_exact,
+    AccountPolicyState, AccountRecord, Amount, CancelCount, DELAYED_TRANSFER_KEY_BYTES,
+    DelayedTransfer, DelayedTransferKey, MAX_LOGICAL_KEYS, Nonce, WatcherState, decode_exact,
 };
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::finality::{FinalityState, PendingPin};
@@ -324,17 +324,19 @@ pub fn decode_block_releases(
     decode_list(reader, "block releases", usize::MAX)
 }
 
-/// Each account stores its balance, nonce and waiting fees in 40 bytes. Alerts use the watcher
-/// table.
+/// Each account stores its balance, nonce, waiting fees and cancel count in 44 bytes. Alerts
+/// use the watcher table.
 pub fn encode_account(record: &AccountRecord) -> Vec<u8> {
     let AccountRecord {
         balance,
         nonce,
         waiting_fees,
+        cancel_count,
     } = record;
     let mut out = balance.encode();
     nonce.encode_to(&mut out);
     waiting_fees.encode_to(&mut out);
+    cancel_count.encode_to(&mut out);
     out
 }
 
@@ -343,6 +345,7 @@ pub fn decode_account(reader: &mut Reader<'_>) -> Result<AccountRecord, DecodeEr
         balance: Amount::decode_from(reader)?,
         nonce: Nonce::decode_from(reader)?,
         waiting_fees: Amount::decode_from(reader)?,
+        cancel_count: CancelCount::decode_from(reader)?,
     })
 }
 

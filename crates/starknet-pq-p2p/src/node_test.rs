@@ -980,7 +980,7 @@ fn test_pooled_signatures_do_not_overwrite_a_proven_body_with_other_signers() {
             AccountRecord {
                 balance: Amount(FUNDS),
                 nonce: Nonce(1),
-                waiting_fees: Amount(0),
+                ..AccountRecord::default()
             },
         )),
         WriteOp::PutStateRow(StateRow::AccountPolicyState(
@@ -1145,14 +1145,6 @@ fn test_account_policy_state_resolves_pending_changes_and_watcher_holds_at_the_h
     ]);
     let pending = node.account_policy_state(address(1), false);
     assert_eq!(pending.pending.unwrap().1, now + 600);
-    assert_eq!(
-        node.storage
-            .account_policy_state(address(1))
-            .unwrap()
-            .cancel_count()
-            .0,
-        2
-    );
     let due = node.account_policy_state(address(2), true);
     assert_eq!(
         due.watcher_alert_levels,

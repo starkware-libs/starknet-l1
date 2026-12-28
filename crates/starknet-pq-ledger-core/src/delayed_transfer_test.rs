@@ -105,14 +105,14 @@ fn test_a_delayed_transfer_encodes_as_its_fields_then_the_transfers() {
     let mut expected = vec![3; 32];
     expected.extend_from_slice(&[1; 32]);
     expected.extend_from_slice(&1_700_000_000_u64.to_le_bytes());
-    expected.extend_from_slice(&4_u64.to_le_bytes());
+    expected.extend_from_slice(&4_u32.to_le_bytes());
     expected.extend_from_slice(&0x0506_u128.to_le_bytes());
     expected.push(1);
     expected.extend_from_slice(&transfers.encode());
     let bytes = delayed.encode();
     assert_eq!(bytes, expected);
     // The size the design gives for a transfer to one recipient (2.1).
-    assert_eq!(bytes.len(), 146);
+    assert_eq!(bytes.len(), 142);
     assert_eq!(decode_exact::<DelayedTransfer>(&bytes), Ok(delayed));
 }
 
@@ -176,8 +176,8 @@ fn test_as_many_records_as_transfers_are_accepted_and_one_more_is_refused() {
         // The same in bytes: the count follows the two digests, the time, the
         // cancel count and the fee.
         let mut bytes = delayed.encode();
-        assert_eq!(bytes[96], at_the_bound);
-        bytes[96] = at_the_bound + 1;
+        assert_eq!(bytes[92], at_the_bound);
+        bytes[92] = at_the_bound + 1;
         assert_eq!(
             decode_exact::<DelayedTransfer>(&bytes),
             Err(DecodeError::Invalid {
@@ -238,7 +238,7 @@ fn arbitrary_delayed_transfer() -> impl Strategy<Value = DelayedTransfer> {
         any::<[u8; DIGEST_BYTES]>(),
         any::<u8>(),
         0..=MAX_BLOCK_TIMESTAMP,
-        any::<u64>(),
+        any::<u32>(),
         any::<u128>(),
         proptest::collection::vec((any::<u8>(), 1_u128..), 0..=MAX_RECIPIENTS),
         any::<proptest::sample::Index>(),

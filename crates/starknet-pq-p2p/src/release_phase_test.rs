@@ -659,7 +659,7 @@ fn arbitrary_seeded_row() -> impl Strategy<Value = SeededRow> {
     (
         0usize..3,
         0u64..6,
-        0u64..2,
+        0u32..2,
         1u128..100,
         proptest::collection::vec(1u128..600, 0..=16),
         any::<proptest::sample::Index>(),
@@ -718,6 +718,7 @@ proptest! {
                 .sum();
             rows.push(StateRow::Account(sender.address, AccountRecord {
                 waiting_fees: Amount(waiting_fees),
+                cancel_count: CancelCount(1),
                 ..record(balances[index], 1)
             }));
             rows.push(StateRow::AccountPolicyState(

@@ -252,7 +252,7 @@ async function changePolicy(what, network, key, proposedPolicy, policy) {
     policy, balance: sender.balance,
   });
   check(!preview.waits && preview.totalAmount === "0", "unexpected payment in policy preview");
-  check(!("cancel_count" in after.policy_state), "the account view exposed the cancellation counter");
+  check(!("cancel_count" in after), "the account view exposed the cancellation counter");
   console.log(`ok  ${what}: nonce ${request.nonce}, gas ${preview.gas}, block ${status.inclusion.height}`);
   return { after, block };
 }

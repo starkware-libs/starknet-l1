@@ -199,11 +199,9 @@ fn change_delay(active: PolicyRef<'_>, index: TripletIndex) -> Result<Delay, Pol
         })
 }
 
-/// Why scheduling a change or incrementing its cancellation count failed.
+/// Why scheduling a change failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PolicyChangeError {
-    /// The cancellation counter cannot be incremented.
-    CancelCountOverflow,
     /// Outside the block timestamp range or earlier than the pending request.
     InvalidTimestamp { requested_at: u64 },
     /// The supplied delay cannot be imposed by a watcher.
@@ -219,7 +217,6 @@ pub enum PolicyChangeError {
 impl fmt::Display for PolicyChangeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::CancelCountOverflow => formatter.write_str("policy cancellation count overflow"),
             Self::InvalidTimestamp { requested_at } => {
                 write!(formatter, "invalid change timestamp {requested_at}")
             }

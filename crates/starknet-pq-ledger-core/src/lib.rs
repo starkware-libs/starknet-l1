@@ -42,12 +42,12 @@ pub use starknet_pq_primitives::{
     impl_digest_newtype, lower_hex_digit_value, push_lower_hex, to_prefixed_hex,
 };
 
-pub use account::AccountRecord;
+pub use account::{AccountRecord, CancelCount};
 pub use account_policy::{
     AccountPolicy, DEFAULT_DELAYED_FEE_CAP, MAX_GUARDIAN_SIGNATURES, MAX_WATCHERS, PolicyError,
     PolicyRef,
 };
-pub use account_policy_state::{AccountPolicyState, CancelCount, PolicyInForce};
+pub use account_policy_state::{AccountPolicyState, PolicyInForce};
 pub use authorization::{
     Authorization, MAX_AUTHORIZATION_BYTES, PublicKey, SchemeLengthError, SchemeMismatch,
     Signature, SignatureScheme, SigningKey,

@@ -1,6 +1,6 @@
 use proptest::prelude::*;
 use starknet_pq_ledger_core::{
-    Amount, Delay, Digest, GasAmount, PublicKey, RoleLists, SignatureScheme,
+    Amount, CancelCount, Delay, Digest, GasAmount, PublicKey, RoleLists, SignatureScheme,
 };
 use starknet_pq_p2p::finality::{FinalityState, PendingPin};
 use starknet_pq_p2p::hash::{Address, TxHash};
@@ -213,9 +213,10 @@ fn a_chain_head_and_a_transaction_hash_list_round_trip() {
 }
 
 #[test]
-fn test_account_row_is_the_balance_nonce_and_waiting_fees_in_40_bytes() {
+fn test_account_row_is_the_balance_nonce_waiting_fees_and_cancel_count_in_44_bytes() {
     let value = AccountRecord {
         waiting_fees: Amount(0x0405),
+        cancel_count: CancelCount(0x0607),
         ..account(0x0102, 3)
     };
     let bytes = encode_account(&value);
@@ -224,10 +225,12 @@ fn test_account_row_is_the_balance_nonce_and_waiting_fees_in_40_bytes() {
         [
             0x0102u128.to_le_bytes().as_slice(),
             3u64.to_le_bytes().as_slice(),
-            0x0405u128.to_le_bytes().as_slice()
+            0x0405u128.to_le_bytes().as_slice(),
+            0x0607u32.to_le_bytes().as_slice()
         ]
         .concat()
     );
+    assert_eq!(bytes.len(), 44);
     assert_eq!(decode_account(&mut Reader::new(&bytes)), Ok(value));
     for len in 0..bytes.len() {
         assert!(matches!(
@@ -241,7 +244,7 @@ fn account(balance: u128, nonce: u64) -> AccountRecord {
     AccountRecord {
         balance: Amount(balance),
         nonce: Nonce(nonce),
-        waiting_fees: Amount(0),
+        ..AccountRecord::default()
     }
 }
 
@@ -383,15 +386,16 @@ fn a_block_undo_is_a_count_then_per_entry_a_table_tag_a_key_and_the_earlier_valu
     };
     let mut expected = vec![2, 0, 0, 0];
     // The first entry: the `accounts` table, the address, the mark of a row that existed,
-    // and the row with its length: a balance of 16 bytes, a nonce of 8 and
-    // waiting fees of 16.
+    // and the row with its length: a balance of 16 bytes, a nonce of 8, waiting fees of 16
+    // and a cancel count of 4.
     expected.push(0);
     expected.extend_from_slice(&[0xa1; 32]);
     expected.push(1);
-    expected.extend_from_slice(&[40, 0, 0, 0]);
+    expected.extend_from_slice(&[44, 0, 0, 0]);
     expected.extend_from_slice(&0x0102_u128.to_le_bytes());
     expected.extend_from_slice(&3_u64.to_le_bytes());
     expected.extend_from_slice(&0_u128.to_le_bytes());
+    expected.extend_from_slice(&0_u32.to_le_bytes());
     // The second: the same table, the address, and the mark of an absent row with no value.
     expected.push(0);
     expected.extend_from_slice(&[0xa2; 32]);
@@ -581,11 +585,14 @@ fn each_block_undo_error_says_what_is_wrong() {
 
 /// An account record that is not the empty one.
 fn generated_record() -> impl proptest::strategy::Strategy<Value = AccountRecord> {
-    (any::<u128>(), any::<u64>(), any::<u128>())
-        .prop_map(|(balance, nonce, waiting_fees)| AccountRecord {
-            waiting_fees: Amount(waiting_fees),
-            ..account(balance, nonce)
-        })
+    (any::<u128>(), any::<u64>(), any::<u128>(), any::<u32>())
+        .prop_map(
+            |(balance, nonce, waiting_fees, cancel_count)| AccountRecord {
+                waiting_fees: Amount(waiting_fees),
+                cancel_count: CancelCount(cancel_count),
+                ..account(balance, nonce)
+            },
+        )
         .prop_filter("the empty record is the absent row", |record| {
             *record != AccountRecord::default()
         })
@@ -695,7 +702,7 @@ fn a_block_undo_holds_rows_of_the_account_policy_states_table_under_its_own_tag(
             StateRow::AccountPolicyState(Address(Digest([0xd2; 32])), None),
         ],
     };
-    // A complete stored policy, its cancellation count and the pending proposal.
+    // A complete stored policy and the pending proposal.
     let expected = block_undo_bytes(&[
         present_entry_of(ACCOUNT_POLICY_STATES, 0xd1, &policy_state.encode()),
         absent_entry_of(ACCOUNT_POLICY_STATES, 0xd2),
@@ -727,16 +734,16 @@ fn a_block_undo_entry_whose_account_policy_state_is_malformed_is_refused() {
     );
     let mut reader = Reader::new(&row);
     starknet_pq_ledger_core::AccountPolicy::decode_from(&mut reader).unwrap();
-    let count_start = row.len() - reader.remaining_len();
+    let pending_start = row.len() - reader.remaining_len();
     assert_eq!(
-        entry_error(&row[..count_start]),
+        entry_error(&row[..pending_start]),
         Err(BlockUndoDecodeError::Encoding(DecodeError::UnexpectedEnd {
-            needed: 8,
+            needed: 1,
             remaining: 0
         }))
     );
     let mut unknown_pending = row;
-    unknown_pending[count_start + 8] = 2;
+    unknown_pending[pending_start] = 2;
     assert_eq!(
         entry_error(&unknown_pending),
         Err(BlockUndoDecodeError::Encoding(DecodeError::UnknownTag {
@@ -824,7 +831,7 @@ fn test_a_block_undo_holds_rows_of_the_queue_and_its_counter_under_their_own_tag
     expected.extend_from_slice(&[0, 0, 0, 0, 0, 0, 1, 2]);
     expected.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 3]);
     expected.push(1);
-    expected.extend_from_slice(&[146, 0, 0, 0]);
+    expected.extend_from_slice(&[142, 0, 0, 0]);
     expected.extend_from_slice(&queued.encode());
     // The second: the same table, the key, and the mark of an absent row with no value.
     expected.push(2);
@@ -901,7 +908,7 @@ fn test_a_block_undo_entry_whose_queue_row_or_counter_is_malformed_is_refused() 
     let row = queued_transfer(1).encode();
     // The number of records paid for follows the request, the sender, the time, the cancel count
     // and the fee: with one transfer, two records are one too many.
-    let num_records_at = 32 + 32 + 8 + 8 + 16;
+    let num_records_at = 32 + 32 + 8 + 4 + 16;
     let mut more_records_than_transfers = row.clone();
     assert_eq!(more_records_than_transfers[num_records_at], 1);
     more_records_than_transfers[num_records_at] = 2;

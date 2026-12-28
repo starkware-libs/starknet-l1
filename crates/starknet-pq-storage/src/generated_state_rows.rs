@@ -100,7 +100,7 @@ pub(crate) fn queued_transfer(sender_byte: u8) -> DelayedTransfer {
         TxHash::from([sender_byte; 32]),
         Address(Digest([sender_byte; 32])),
         1_000,
-        CancelCount(u64::from(sender_byte)),
+        CancelCount(u32::from(sender_byte)),
         Amount(700),
         1,
         Transfers::new(vec![Transfer {
@@ -133,7 +133,7 @@ pub(crate) fn generated_queued_transfer() -> impl Strategy<Value = DelayedTransf
         any::<[u8; 32]>(),
         any::<[u8; 32]>(),
         0..=MAX_BLOCK_TIMESTAMP,
-        any::<u64>(),
+        any::<u32>(),
         any::<u128>(),
         proptest::collection::vec((any::<[u8; 32]>(), 1_u128..), 0..=MAX_RECIPIENTS),
         any::<proptest::sample::Index>(),

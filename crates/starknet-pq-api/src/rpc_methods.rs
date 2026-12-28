@@ -363,10 +363,8 @@ fn rule_error(action: PolicyAction, failure: TxFailure) -> ApiError {
             lowering_allowed_at,
         },
         TxFailure::Overflow
-        | TxFailure::Preparation(
-            PreparationError::AmountOverflow
-            | PreparationError::ChangePolicy(PolicyChangeError::CancelCountOverflow),
-        ) => ApiError::ArithmeticOverflow,
+        | TxFailure::CancelCountOverflow
+        | TxFailure::Preparation(PreparationError::AmountOverflow) => ApiError::ArithmeticOverflow,
         TxFailure::Balance => ApiError::InsufficientFunds,
         TxFailure::DelayedFeeCapExceeded => ApiError::DelayedFeeCapExceeded,
         TxFailure::Preparation(_)

@@ -12,9 +12,10 @@ use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
 use starknet_pq_discovery::PeerAddress;
 use starknet_pq_ledger_core::transaction::{Transfer, Transfers};
 use starknet_pq_ledger_core::{
-    AccountPolicy, Action, Amount, Authorization, BLOCK_GAS_LIMIT, BoundedVec, ChainId, Delay,
-    DelayParams, Digest, FeeParams, GasAmount, GasPrice, LogicalKey, Nonce, PublicKey, RoleLists,
-    Signature, SignatureScheme, TokenId, TransactionVersion, Triplet, TripletIndex,
+    AccountPolicy, Action, Amount, Authorization, BLOCK_GAS_LIMIT, BoundedVec, CancelCount,
+    ChainId, Delay, DelayParams, Digest, FeeParams, GasAmount, GasPrice, LogicalKey, Nonce,
+    PublicKey, RoleLists, Signature, SignatureScheme, TokenId, TransactionVersion, Triplet,
+    TripletIndex,
 };
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::chain::{ChainIndex, ChainRecoveryError};
@@ -177,7 +178,7 @@ fn account(balance: u128, nonce: u64) -> AccountRecord {
     AccountRecord {
         balance: Amount(balance),
         nonce: Nonce(nonce),
-        waiting_fees: Amount(0),
+        ..AccountRecord::default()
     }
 }
 
@@ -1280,9 +1281,10 @@ const NUM_GENERATED_BLOCKS: u8 = 3;
 fn generated_record() -> impl proptest::strategy::Strategy<Value = AccountRecord> {
     prop_oneof![
         1 => Just(AccountRecord::default()),
-        3 => (any::<u128>(), any::<u64>(), any::<u128>()).prop_map(
-            |(balance, nonce, waiting_fees)| AccountRecord {
+        3 => (any::<u128>(), any::<u64>(), any::<u128>(), any::<u32>()).prop_map(
+            |(balance, nonce, waiting_fees, cancel_count)| AccountRecord {
                 waiting_fees: Amount(waiting_fees),
+                cancel_count: CancelCount(cancel_count),
                 ..account(balance, nonce)
             }
         ),

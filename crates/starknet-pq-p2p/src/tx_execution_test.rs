@@ -1,17 +1,17 @@
 use crate::config::test_support::MAX_PRICE;
 use crate::executor::StateFailure;
 use crate::release_outcome::{ReleaseEffect, ReleaseListEntry};
-use crate::storage::StateStorage;
+use crate::storage::{AccountRecord, StateRow, StateStorage};
 use crate::test_world::{
     DAY, FUNDS, HOUR, PRODUCER, REWARD, START, TestAccount, Tx, World, action, alert, capped,
-    change, fee, fresh, guarded, key, params_with, plain, tower, transfer, transfers,
+    change, fee, fresh, guarded, key, params_with, plain, record, tower, transfer, transfers,
     trivial_change,
 };
 use crate::tx_execution::{Signers, TxFailure};
 use proptest::prelude::*;
 use starknet_pq_ledger_core::{
-    AccountPolicy, Action, AlertTransitionError, Amount, BoundedVec, Delay, GasAmount, GasPrice,
-    LogicalKey, MAX_BLOCK_TIMESTAMP, Metadata, PolicyChangeError, PreparationError,
+    AccountPolicy, Action, AlertTransitionError, Amount, BoundedVec, CancelCount, Delay, GasAmount,
+    GasPrice, LogicalKey, MAX_BLOCK_TIMESTAMP, Metadata, PolicyChangeError, PreparationError,
     SignaturePosition, SignerError, TokenId, Triplet, TripletIndex, TxBodyError,
 };
 
@@ -68,10 +68,7 @@ fn test_initial_account_uses_its_address_until_a_complete_change() {
     );
     payment.body.nonce = starknet_pq_ledger_core::Nonce(2);
     assert_eq!(world.failure(START, &payment), wrong_key);
-    assert_eq!(
-        world.policy_state(sender.address).unwrap().cancel_count().0,
-        2
-    );
+    assert_eq!(world.record(sender.address).cancel_count, CancelCount(2));
 }
 
 #[test]
@@ -447,6 +444,28 @@ fn test_a_policy_change_frees_the_fee_cap_at_its_request_and_blocks_transfers_un
     assert_eq!(
         world.record(alice.address).waiting_fees,
         Amount(payment_fee)
+    );
+}
+
+#[test]
+fn test_the_cancel_count_reaches_its_maximum_then_refuses_another_change() {
+    let mut world = World::new();
+    let sender = plain(1);
+    world.seed(vec![StateRow::Account(
+        sender.address,
+        AccountRecord {
+            cancel_count: CancelCount(u32::MAX - 1),
+            ..record(FUNDS, 0)
+        },
+    )]);
+    world.apply(START, &[trivial_change(&sender, 0)]).unwrap();
+    assert_eq!(
+        world.record(sender.address).cancel_count,
+        CancelCount(u32::MAX)
+    );
+    assert_eq!(
+        world.failure(START, &trivial_change(&sender, 1)),
+        TxFailure::CancelCountOverflow
     );
 }
 

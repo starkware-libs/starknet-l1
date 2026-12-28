@@ -22,8 +22,6 @@ pub enum PreparedAction {
     Queue {
         /// Earliest release timestamp in Unix seconds.
         release_time: u64,
-        /// The sender's accepted change count at inclusion. A later change cancels this request.
-        cancel_count: CancelCount,
     },
     /// Store the full policy row, including any pending proposal.
     ChangePolicy(Box<AccountPolicyState>),
@@ -135,7 +133,6 @@ pub fn prepare_action<'a, 'w>(
             } else {
                 PreparedAction::Queue {
                     release_time: due(timestamp, wait.seconds()),
-                    cancel_count: current.map_or(CancelCount(0), AccountPolicyState::cancel_count),
                 }
             }
         }
@@ -182,28 +179,31 @@ pub const MAX_RELEASE_GAS: GasAmount = GasAmount(
         + MAX_RECIPIENTS as u64 * FINAL_RECIPIENT.0,
 );
 
-/// Decide a due `request` and return the remaining release gas (account design §4.2).
+/// Decide a due `request` of a sender whose account record holds `sender_cancel_count` and
+/// whose policy row is `sender_policy`, and return the remaining release gas (account design
+/// §4.2).
 /// Call only once the queue deadline arrives. The queue enforces the signed delay
 /// and any prior extensions.
 /// Return `None` before reading alerts if `budget` cannot cover a final outcome.
 /// A reschedule leaves the recipient allowance available to the next request.
 pub fn release_decision(
     request: &DelayedTransfer,
-    sender: &AccountPolicyState,
+    sender_cancel_count: CancelCount,
+    sender_policy: &AccountPolicyState,
     timestamp: u64,
     budget: GasAmount,
     current_alert: impl FnMut(Address) -> Option<WatcherAlert>,
 ) -> Option<(ReleaseDecision, GasAmount)> {
     let budget_after_examination = budget.checked_sub(EXAMINATION)?;
     let recipients_gas = times(FINAL_RECIPIENT, request.transfers().len());
-    if request.cancel_count() != sender.cancel_count() {
+    if request.cancel_count() != sender_cancel_count {
         let budget_left = budget_after_examination.checked_sub(recipients_gas)?;
         return Some((ReleaseDecision::Canceled, budget_left));
     }
     // Transfers cannot enter the queue during a pending change. If the cancellation
     // counts match, the latest proposal was already active at inclusion. Its predecessor's
     // watcher histories cannot affect this transfer.
-    let policy = sender.latest_policy();
+    let policy = sender_policy.latest_policy();
     let budget_after_watchers =
         budget_after_examination.checked_sub(times(WATCHER_READ, policy.watchers().len()))?;
     let budget_after_payment = budget_after_watchers.checked_sub(recipients_gas)?;

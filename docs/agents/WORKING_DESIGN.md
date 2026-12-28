@@ -150,8 +150,9 @@ The [account design](ACCOUNT_TX_DESIGN.md) details the rules implemented in
     the separate block commitment to the public keys.
 For the state of the account design (sections 4.2 and 5.1; the node storage layout design):
 
-29. **Account state.** An account record contains the balance, the nonce and the waiting fees: the sum of
-    the fees that the account's queued transfers paid, without those a policy change canceled.
+29. **Account state.** An account record contains the balance, the nonce, the waiting fees (the sum of
+    the fees that the account's queued transfers paid, without those a policy change canceled) and the
+    cancel count, which each policy change of the account raises by one.
     The `watcher_history` table stores the optional active alert and bounded
     raise history of each watcher. The `account_policy_states` table holds policy
     state (item 31). Two state tables hold the
@@ -192,9 +193,9 @@ through them (`Executor::apply_block`, item 34):
       [cap](ACCOUNT_TX_DESIGN.md#64-fees). (A departure. The implementation design
       limits only the price of each transaction. A stolen key whose transfers all wait
       could then burn the whole balance in fees before the owner can act.)
-    - **Policy changes.** Each accepted proposal increments the cancellation
+    - **Policy changes.** Each accepted proposal increments the account's cancel
       count, invalidating all earlier queued payments, and sets the waiting fees to
-      zero. A shorter base delay
+      zero. A proposal is refused once the count is at its maximum, 2^32 − 1. A shorter base delay
       replaces a pending change immediately. An equal one requires at least
       300 seconds since the pending request. Reject a longer one. Replacement
       starts a fresh wait (item 31).
@@ -243,7 +244,7 @@ through them (`Executor::apply_block`, item 34):
 
 31. **One stored policy and one pending change per account.** The
     [policy state](ACCOUNT_TX_DESIGN.md#policy-storage) stores the full policy,
-    including scheme-tagged public keys, a cancellation count and an optional
+    including scheme-tagged public keys, and an optional
     pending change. The first proposal installs immediately. Subsequent
     requests carry a full replacement. When a change waits, store its selected
     index, proposal, request timestamp and initial effective delay.
@@ -1684,8 +1685,8 @@ are marked *policy*.
 | Verdicts on authorizations | The pool and `held_for_pending` hold verified signed copies. Each `txs` entry holds verified signatures or a proven mark (8.7). Separate caches hold valid and invalid results for exact signed copies. |
 | Stored blocks (all forks; stateless validation passed) and their total work | tables `headers`, `block_txs`, `tx_blocks` |
 | Current chain and head | tables `main_chain`, `chain_meta` |
-| Account balances, nonces and waiting fees at the head | `accounts` (5.1) and executor cache (4.2) |
-| Stored policies, cancellation counts and optional pending changes | `account_policy_states` (5.1) |
+| Account balances, nonces, waiting fees and cancel counts at the head | `accounts` (5.1) and executor cache (4.2) |
+| Stored policies and optional pending changes | `account_policy_states` (5.1) |
 | Current alerts and retained raises by watcher | `watcher_history` (5.1) |
 | The queue of delayed transfers and its next sequence number (read and written by the executor's rules for transactions) | tables `delayed_transfers` and `delayed_meta` (5.1), read from the storage and not cached (4.2) |
 | Undo records of the current chain's blocks | table `block_undo` (5.1) |
@@ -1763,9 +1764,9 @@ A block is valid when every rule below holds. The rules split by what they read:
 
 The executor is a component of the node, not a separate role. It owns the account state:
 
-- Table `accounts` (5.1) maps an address to its balance, nonce and waiting fees after the current
-  head. A missing address reads as zero for all three.
-- Table `account_policy_states` (5.1) holds the full policy, cancel count and optional
+- Table `accounts` (5.1) maps an address to its balance, nonce, waiting fees and cancel count after the
+  current head. A missing address reads as zero for all four.
+- Table `account_policy_states` (5.1) holds the full policy and optional
   pending change (item 31). Resolve the active policy at the transaction's
   block position. A missing row selects the initial policy (item 28).
 - Tables `delayed_transfers` and `delayed_meta` (5.1): the **queue of delayed transfers**, one row per
@@ -2408,9 +2409,9 @@ populated database is opened.
 | `tx_blocks` | `tx_hash ‖ block_hash ‖ position` → empty | Reverse index of `block_txs` with the zero-based `u32` position on each fork. | E3 |
 | `main_chain` | `height` → `block_hash` | The current chain. | E4, E5 |
 | `chain_meta` | key → value | `head` (hash, height, total work). `finality`: what the finality windows decided (4.10); absent on a node that has run none. `chain_proof`: the node's chain proof (8.4). `prune_floors`: how far the pruning pass got (5.6), two heights as little-endian `u64`s, the undo records' then the lists'; no row reads as height 1 for both. `prune_leftover`: what the pass has still to delete of the last block whose list it took (5.6): the block's hash, the position of the first entry left (a little-endian `u32`), then a `u32` count and each entry left, its hash with its keys as in `block_txs`; no row when nothing is left. | E4, E5; `finality` when a window pins, ends or halts (4.10); the chain proof when the proven chain changes (8.4 to 8.6); whichever of the floors and the leftover changed, with each pruning batch (5.6) |
-| `accounts` | address → (balance, nonce, waiting fees) | A 16-byte balance, an eight-byte nonce and 16 bytes of waiting fees (item 29). A missing row reads as zero for all three. | E4, E5 |
-| `account_policy_states` | address → `AccountPolicyState` | Full policy, cancellation count and optional pending change. Missing selects the initial policy (item 31). | E4, E5 |
-| `delayed_transfers` | `(release time, sequence number)` → `(tx hash, sender, requested at, cancel count, fee, records paid for, List[transfer])` | The queue of delayed transfers (4.2), written when a transfer comes to wait and read, deleted and rewritten by the release phase of a block (item 30), both when the node connects a block (`Executor::apply_block`). The key is 16 bytes, the release time then the sequence number, each a big-endian `u64`, so the order of the table is the order of the queue: by release time, then by the order the transfers were queued in. The row: the hash of the transaction that requested the transfer, its sender, the timestamp of the block that included the request and the sender's cancel count at the request as `u64`s, the fee the request paid in 16 bytes, the number of recipient records it paid to create in one byte, then the transfers as a transaction carries them (146 bytes for one recipient). More records paid for than transfers does not decode. Read in key order: the first row at or after a key. State after `chain_meta.head`, changed only together with the head. | E4, E5 |
+| `accounts` | address → (balance, nonce, waiting fees, cancel count) | A 16-byte balance, an eight-byte nonce, 16 bytes of waiting fees and a four-byte cancel count (item 29). A missing row reads as zero for all four. | E4, E5 |
+| `account_policy_states` | address → `AccountPolicyState` | Full policy and optional pending change. Missing selects the initial policy (item 31). | E4, E5 |
+| `delayed_transfers` | `(release time, sequence number)` → `(tx hash, sender, requested at, cancel count, fee, records paid for, List[transfer])` | The queue of delayed transfers (4.2), written when a transfer comes to wait and read, deleted and rewritten by the release phase of a block (item 30), both when the node connects a block (`Executor::apply_block`). The key is 16 bytes, the release time then the sequence number, each a big-endian `u64`, so the order of the table is the order of the queue: by release time, then by the order the transfers were queued in. The row: the hash of the transaction that requested the transfer, its sender, the timestamp of the block that included the request as a `u64`, the sender's cancel count at the request as a `u32`, the fee the request paid in 16 bytes, the number of recipient records it paid to create in one byte, then the transfers as a transaction carries them (142 bytes for one recipient). More records paid for than transfers does not decode. Read in key order: the first row at or after a key. State after `chain_meta.head`, changed only together with the head. | E4, E5 |
 | `delayed_meta` | `"next_sequence_number"` → big-endian `u64` | The sequence number the next queued transfer takes (4.2), the one row of the table. No row = 0, where the counter starts. State after `chain_meta.head`, changed only together with the head. | E4, E5 |
 | `watcher_history` | watcher address → `WatcherState` | Current alert and up to 175 retained raises. Clearing keeps recent raises. See [watcher history](ACCOUNT_TX_DESIGN.md#watcher-history). | E4, E5 |
 | `block_undo` | `block_hash` → `List[(state table, key, value before the block or absent)]`, in key order, one entry per row | The undo record of each block of the current chain (4.2): the state rows the block wrote, each as it was before the block. The state tables are `accounts`, `account_policy_states`, `delayed_transfers`, `delayed_meta` and `watcher_history`, so a key is an address, the 16 bytes of a queued transfer's key, or nothing for the one row of `delayed_meta`. On disk: a `u32` count, then per entry the table's tag byte (0 for `accounts`, 1 for `account_policy_states`, 2 for `delayed_transfers`, 3 for `delayed_meta`, 4 for `watcher_history`), the key, and a byte that is 0 for a row that was absent or 1 followed by the length-prefixed row, which for `delayed_meta` is the counter as 8 little-endian bytes. An unknown tag, entries out of key order, a repeated entry and an entry marked as a row that existed whose value is the one an absent row reads as (an empty account, a zero counter or an empty watcher row) do not decode. Written when the block is connected, deleted when it is disconnected or when the node's retention no longer keeps it (5.6); a side-chain block has none. | E4, E5, the pruning pass (5.6) |

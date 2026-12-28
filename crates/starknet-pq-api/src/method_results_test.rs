@@ -7,9 +7,9 @@ use proptest::prelude::*;
 use serde_json::{Value, json};
 use starknet_pq_ledger_core::domain_tags::{BLOCK_HASH_TAG, TX_HASH_TAG};
 use starknet_pq_ledger_core::{
-    AccountPolicy, BoundedVec, ChainId, Delay, DelayParams, FeeParams, GasAmount, GasPrice,
-    LogicalKey, MAX_TXS_PER_BLOCK, METADATA_BYTES, Metadata, PublicKey, RoleLists, SignatureScheme,
-    TokenId, TransactionVersion, Triplet, TripletIndex,
+    AccountPolicy, BoundedVec, CancelCount, ChainId, Delay, DelayParams, FeeParams, GasAmount,
+    GasPrice, LogicalKey, MAX_TXS_PER_BLOCK, METADATA_BYTES, Metadata, PublicKey, RoleLists,
+    SignatureScheme, TokenId, TransactionVersion, Triplet, TripletIndex,
 };
 use starknet_pq_ledger_core::{Decode, decode_exact};
 use starknet_pq_ledger_core::{LedgerHash, LedgerHasher};
@@ -67,6 +67,7 @@ fn amounts_and_prices_are_decimal_strings_up_to_the_largest() {
             balance: Amount(u128::MAX),
             nonce: Nonce(u64::MAX),
             waiting_fees: Amount(u128::MAX),
+            cancel_count: CancelCount(u32::MAX),
         },
         policy_state: PolicyStateAtHead::default(),
     };

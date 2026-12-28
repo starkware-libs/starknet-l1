@@ -17,7 +17,7 @@ pub(crate) const TX_BLOCKS: &str = "tx_blocks";
 pub(crate) const MAIN_CHAIN: &str = "main_chain";
 /// Address → account record. An empty record has no row.
 pub(crate) const ACCOUNTS: &str = "accounts";
-/// Address → stored policy with tagged public keys, cancellation count and any pending change.
+/// Address → stored policy with tagged public keys and any pending change.
 /// Accounts using the initial rules have no row.
 pub(crate) const ACCOUNT_POLICY_STATES: &str = "account_policy_states";
 /// Watcher address → current level with its bounded history of strict increases.

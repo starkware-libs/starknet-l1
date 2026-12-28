@@ -45,6 +45,7 @@ pub enum TxFailure {
     PriceBelowMinimum,
     Balance,
     DelayedFeeCapExceeded,
+    CancelCountOverflow,
     Overflow,
 }
 
@@ -273,10 +274,7 @@ fn execute_action(
             pay(state, transfers)?;
             None
         }
-        PreparedAction::Queue {
-            release_time,
-            cancel_count,
-        } => {
+        PreparedAction::Queue { release_time } => {
             let Action::Transfer { transfers, .. } = &body.action else {
                 unreachable!("only a transfer can enter the queue")
             };
@@ -292,7 +290,7 @@ fn execute_action(
                 body.tx_hash(params.chain_id),
                 body.sender,
                 now,
-                cancel_count,
+                sender.cancel_count,
                 fee,
                 u8::try_from(num_new_recipients).expect("bounded recipient count"),
                 transfers.clone(),
@@ -304,6 +302,12 @@ fn execute_action(
             Some(release_time)
         }
         PreparedAction::ChangePolicy(policy) => {
+            // Every accepted change cancels the transfers that wait: their rows carry the
+            // count as it was, and their fees stop counting toward the cap.
+            sender.cancel_count = sender
+                .cancel_count
+                .checked_next()
+                .ok_or(TxFailure::CancelCountOverflow)?;
             sender.waiting_fees = Amount(0);
             state.set_account_policy_state(body.sender, Some(*policy));
             None

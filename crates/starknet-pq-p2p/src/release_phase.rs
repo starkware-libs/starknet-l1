@@ -54,11 +54,15 @@ pub(crate) fn run_release_phase(
         let policy_state = state
             .account_policy_state(sender_address)
             .ok_or(BrokenInvariant::DelayedTransferSenderHasNoPolicy { tx_hash })?;
-        let Some((decision, budget_left)) =
-            release_decision(&delayed_transfer, &policy_state, now, budget, |id| {
-                state.watcher(id).current()
-            })
-        else {
+        let mut sender = state.account(sender_address);
+        let Some((decision, budget_left)) = release_decision(
+            &delayed_transfer,
+            sender.cancel_count,
+            &policy_state,
+            now,
+            budget,
+            |id| state.watcher(id).current(),
+        ) else {
             break;
         };
         budget = budget_left;
@@ -79,7 +83,6 @@ pub(crate) fn run_release_phase(
             }
             ReleaseDecision::AttemptPayment => {
                 let total = delayed_total_of(delayed_transfer.transfers())?;
-                let mut sender = state.account(sender_address);
                 // A cancel already set the sum to zero, and a reschedule leaves the fee in it.
                 sender.waiting_fees = sender
                     .waiting_fees

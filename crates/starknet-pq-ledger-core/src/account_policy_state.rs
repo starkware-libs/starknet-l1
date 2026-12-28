@@ -6,52 +6,25 @@ use crate::{
     decode_option_with, encode_option,
 };
 
-/// Number of accepted policy changes since the initial account. A delayed
-/// transfer records this count to detect a later cancellation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct CancelCount(pub u64);
-
-impl CancelCount {
-    fn next(self) -> Result<Self, PolicyChangeError> {
-        self.0
-            .checked_add(1)
-            .map(Self)
-            .ok_or(PolicyChangeError::CancelCountOverflow)
-    }
-}
-
-impl Encode for CancelCount {
-    fn encode_to(&self, out: &mut Vec<u8>) {
-        self.0.encode_to(out);
-    }
-}
-
-impl Decode for CancelCount {
-    fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        reader.read_u64().map(Self)
-    }
-}
-
 /// An initial account has no row, even after transfers. Its first change takes
 /// effect immediately. Only subsequent requests can leave a pending proposal.
-/// Encode the full stored policy, the little-endian u64 cancellation count,
-/// then one byte (0 for none, 1 followed by the pending change otherwise).
+/// Encode the full stored policy, then one byte (0 for none, 1 followed by the pending
+/// change otherwise).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountPolicyState {
     stored: AccountPolicy,
-    cancel_count: CancelCount,
     pending: Option<Box<PendingPolicyChange>>,
 }
 
 impl AccountPolicyState {
     /// Build the new row for an authorized and network-checked proposal. Resolve
-    /// the previous change first. Every accepted request cancels earlier transfers.
+    /// the previous change first.
     /// `requested_at` is the inclusion block's timestamp in Unix seconds.
     /// The watcher lookup uses the same block position for history and current level.
     ///
     /// # Errors
     ///
-    /// Rejects an invalid schedule, a disallowed replacement or a cancellation count overflow.
+    /// Rejects an invalid schedule or a disallowed replacement.
     pub fn request<'a>(
         current: Option<&Self>,
         proposal: AccountPolicy,
@@ -74,11 +47,9 @@ impl AccountPolicyState {
             requested_at,
             watcher_delay,
         )?;
-        let cancel_count = current.map_or(CancelCount(0), Self::cancel_count).next()?;
         if request.initial_effective_delay() == Delay::Zero {
             return Ok(Self {
                 stored: request.into_proposal(),
-                cancel_count,
                 pending: None,
             });
         }
@@ -88,7 +59,6 @@ impl AccountPolicyState {
             .clone();
         Ok(Self {
             stored,
-            cancel_count,
             pending: Some(Box::new(request)),
         })
     }
@@ -129,11 +99,6 @@ impl AccountPolicyState {
         )
     }
 
-    /// Number of accepted policy changes, including pending ones.
-    pub const fn cancel_count(&self) -> CancelCount {
-        self.cancel_count
-    }
-
     /// Resolve the active policy and any remaining wait at this block position.
     /// `timestamp` is the block timestamp in Unix seconds.
     /// Only raises by watchers of the authorizing policy can extend a pending request.
@@ -157,7 +122,6 @@ impl AccountPolicyState {
 impl Encode for AccountPolicyState {
     fn encode_to(&self, out: &mut Vec<u8>) {
         self.stored.encode_to(out);
-        self.cancel_count.encode_to(out);
         encode_option(self.pending.as_deref(), out);
     }
 }
@@ -165,19 +129,11 @@ impl Encode for AccountPolicyState {
 impl Decode for AccountPolicyState {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let stored = AccountPolicy::decode_from(reader)?;
-        let cancel_count = CancelCount::decode_from(reader)?;
         let pending = decode_option_with(reader, "AccountPolicyState.pending", |reader| {
             PendingPolicyChange::decode_for(reader, PolicyRef::Stored(&stored))
         })?;
-        if cancel_count == CancelCount(0) || (cancel_count == CancelCount(1) && pending.is_some()) {
-            return Err(DecodeError::Invalid {
-                type_name: "AccountPolicyState",
-                reason: "the first change is immediate and every change increments the cancellation count",
-            });
-        }
         Ok(Self {
             stored,
-            cancel_count,
             pending: pending.map(Box::new),
         })
     }

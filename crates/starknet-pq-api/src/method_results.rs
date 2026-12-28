@@ -144,10 +144,13 @@ pub struct AccountResult {
 
 impl AccountResult {
     pub fn new(address: Address, account: &AccountAtHead) -> Self {
+        // The cancel count is the state's own bookkeeping: a transfer's status tells a caller
+        // that it was canceled.
         let AccountRecord {
             balance,
             nonce,
             waiting_fees,
+            cancel_count: _,
         } = account.record;
         Self {
             head: account.head.into(),

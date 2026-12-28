@@ -244,11 +244,15 @@ leaves the pending proposal intact.
 
 ### Policy storage
 
-The library's `AccountPolicyState` encodes a full policy, a little-endian u64
-cancellation count and an optional pending change. Until the first
-policy request, no row is needed, regardless of the nonce.
-The first change is immediate and sets the count to one. Each later
-accepted request increments it, even for an identical policy.
+The library's `AccountPolicyState` encodes a full policy and an optional
+pending change. Until the first policy request, no row is needed, regardless
+of the nonce. The first change is immediate.
+
+The account's record holds its cancellation count beside the balance, the nonce
+and the waiting fees, as a little-endian `u32`. Each accepted request increments
+it, even for an identical policy. A request is refused once the count is at its
+maximum, 2^32 − 1: the count never returns to a value that a transfer still in
+the queue was requested under.
 
 A pending change stores a full proposal, the signed change row index,
 the request timestamp in Unix seconds and the initial effective delay.
@@ -311,18 +315,18 @@ when both are safe, 2 when only 4 is unsafe, and 4 when both are unsafe.
 
 | Table | Key | Row |
 |---|---|---|
-| `delayed_transfers` | release time (`u64`, big-endian) ‖ sequence number (`u64`, big-endian): 16 bytes | the transaction's hash (32), the sender (32), the time of the request (8), the sender's **cancel count** at the request (8), the fee the request paid (16), the number of records the request paid to create (1 byte: a transfer has at most `MAX_RECIPIENTS`, 16), and the transfers as the transaction carries them |
+| `delayed_transfers` | release time (`u64`, big-endian) ‖ sequence number (`u64`, big-endian): 16 bytes | the transaction's hash (32), the sender (32), the time of the request (8), the sender's **cancel count** at the request (4), the fee the request paid (16), the number of records the request paid to create (1 byte: a transfer has at most `MAX_RECIPIENTS`, 16), and the transfers as the transaction carries them |
 | `delayed_meta` | one row | the next sequence number (`u64`) |
 
-A one-recipient transfer is 16 bytes of key and 146 of row. The sender's record in `accounts` holds
-`waiting_fees`, the sum of the fees of its rows that are not dead.
+A one-recipient transfer is 16 bytes of key and 142 of row. The sender's record in `accounts` holds
+`waiting_fees`, the sum of the fees of its rows that are not dead, and its cancel count.
 
 - **Order.** By release time in exact seconds, then by sequence number. The sequence number is a counter of the
   state that starts at 0; a transfer takes its next value each time it is put in the queue, at its request
   and at each reschedule. Transfers that share a release time leave in the order they got it.
 - **A transfer enters by its key and leaves at the head.** Nothing reads or removes a row in the middle.
   There is no index from a transaction's hash or from an account to its rows.
-- **Cancelling writes nothing to the queue.** An account's policy row holds a cancel count, a `u64` that
+- **Cancelling writes nothing to the queue.** An account's record holds a cancel count, a `u32` that
   grows by one each time the account starts a policy change (3.5). A queue row carries the count it was
   requested under. A block that reads a row whose count is not the account's deletes it; the row is **dead**
   from the cancel until then.
@@ -410,7 +414,8 @@ and adds 2,000. The process has 2 CPUs and 2 GB of memory, and the disk is limit
   slowest 136 ms. The other 599 took 20 ms, the slowest 47 ms.
 
 **Disk.** 2 million one-recipient transfers took 116 bytes each, compressed, against the 162 of the key and
-the row together. Each further recipient adds 48 bytes to the row, up to 882 for sixteen. A deleted row takes
+the row together then. The row has lost four bytes since, to 158 with its key. Each further recipient adds
+48 bytes to the row, up to 878 for sixteen. A deleted row takes
 space until its file is merged.
 
 **A row per account beside the queue**, for reserved funds or a cancel by hash, would be read and written with
@@ -507,8 +512,8 @@ A block's execution starts with it, before the block's first transaction, on the
 `now` the block's timestamp and `budget` starting at `block_release_gas_limit` (4.2):
 
 1. Read the first row of the queue. If there is none, or its release time is above `now`, the phase ends.
-2. Read the sender's stored policy. An initial account always pays immediately,
-   so a missing row fails the block with `BrokenInvariant::DelayedTransferSenderHasNoPolicy`.
+2. Read the sender's stored policy and its record. An initial account always pays immediately,
+   so a missing policy row fails the block with `BrokenInvariant::DelayedTransferSenderHasNoPolicy`.
 3. Check that the budget covers a final outcome (4.2). If it falls short,
    stop without reading alerts or changing the row. If the cancellation counts
    differ, remove the row and record **dropped, canceled**. Continue at step 1.
@@ -774,6 +779,8 @@ guardian's own policy can change which keys the guardian must supply.
   refused.
 - A repeated policy raises the cancellation count and blocks new transfers for
   its wait. A queued transfer it cancels is dropped at its next examination.
+  On a state seeded with the count one below its maximum, a change is accepted
+  and the next one is refused and writes nothing.
 - Check the boundaries in 3.4 and 3.8.
 - A broken invariant, on a state seeded to break it: a queue row whose sender has no policy row, and one
   whose fee is above its sender's waiting fees, give the typed error and write nothing.

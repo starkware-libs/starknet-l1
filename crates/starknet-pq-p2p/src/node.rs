@@ -17,8 +17,8 @@ use std::time::Instant;
 
 use starknet_pq_discovery::PeerAddress;
 use starknet_pq_ledger_core::{
-    AccountPolicy, Delay, MAX_BLOCK_TIMESTAMP, PendingPolicyChange, PolicyRef, PreparationError,
-    SignerError, WatcherState,
+    AccountPolicy, CancelCount, Delay, MAX_BLOCK_TIMESTAMP, PendingPolicyChange, PolicyRef,
+    PreparationError, SignerError, WatcherState,
 };
 use tracing::{error, warn};
 
@@ -803,6 +803,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                             balance: *balance,
                             nonce: Nonce(0),
                             waiting_fees: Amount(0),
+                            cancel_count: CancelCount(0),
                         },
                     ))
                 }));

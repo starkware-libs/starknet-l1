@@ -12,7 +12,6 @@
     reason = "a helper of a flow test fails the test by panicking"
 )]
 
-use starknet_pq_ledger_core::Amount;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
@@ -209,7 +208,7 @@ async fn a_follower_switches_to_a_heavier_chain_mined_apart_and_reverts_its_stat
     let genesis_record = AccountRecord {
         balance: FUNDED_BALANCE,
         nonce: Nonce(0),
-        waiting_fees: Amount(0),
+        ..AccountRecord::default()
     };
     assert!(
         funded_accounts(&follower, &devnet_accounts)
