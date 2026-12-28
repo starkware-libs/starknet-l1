@@ -477,17 +477,67 @@ fn handshake_with_a_number_sent_on_an_outbound_connection_is_a_self_connection()
         handshake_with_nonce(&node, ConnectionNonce(7)),
         NOW,
     );
+    // Both ends of the connection end: the one the number came back on and the one it was
+    // sent on.
     assert_eq!(
         disconnects(&node.drain_actions()),
-        vec![(PeerId(2), DisconnectReason::SelfConnection)]
+        vec![
+            (PeerId(2), DisconnectReason::SelfConnection),
+            (PeerId(1), DisconnectReason::SelfConnection)
+        ]
     );
     // The address is the node's own: no points.
+    assert_eq!(node.score(ip(1), NOW), 0);
     assert_eq!(node.score(ip(2), NOW), 0);
     assert_eq!(
         node.peer_counts(),
         PeerCounts {
             num_inbound: 0,
-            num_outbound: 1
+            num_outbound: 0
+        }
+    );
+}
+
+/// The handshakes of the two ends of a connection of the node to itself cross: the one the
+/// inbound end sent can reach the outbound end first. The outbound end then is no peer whose
+/// handshake the node took, which the address book would count as an address that answered.
+#[test]
+fn handshake_on_an_outbound_connection_with_a_number_sent_on_an_inbound_one_is_a_self_connection() {
+    let mut node = new_node();
+    node.peer_connected(
+        PeerId(1),
+        peer_socket_addr(1),
+        Direction::Outbound,
+        ConnectionNonce(7),
+        NOW,
+    );
+    node.peer_connected(
+        PeerId(2),
+        peer_socket_addr(2),
+        Direction::Inbound,
+        ConnectionNonce(8),
+        NOW,
+    );
+    node.drain_actions();
+    node.handle_message(
+        PeerId(1),
+        handshake_with_nonce(&node, ConnectionNonce(8)),
+        NOW,
+    );
+    assert_eq!(
+        disconnects(&node.drain_actions()),
+        vec![
+            (PeerId(1), DisconnectReason::SelfConnection),
+            (PeerId(2), DisconnectReason::SelfConnection)
+        ]
+    );
+    assert_eq!(node.score(ip(1), NOW), 0);
+    assert_eq!(node.score(ip(2), NOW), 0);
+    assert_eq!(
+        node.peer_counts(),
+        PeerCounts {
+            num_inbound: 0,
+            num_outbound: 0
         }
     );
 }

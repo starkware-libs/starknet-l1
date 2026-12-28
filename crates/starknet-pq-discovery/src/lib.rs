@@ -15,7 +15,7 @@
 //! - [`seen_address`]: an address with the time it was last seen, as nodes tell each other.
 //!
 //! The messages of address gossip are `starknet-pq-p2p`'s, and `starknet-pq-net` exchanges
-//! them. Not here yet: connection slots, so nothing dials an address of the book.
+//! them and dials the addresses the book chooses.
 
 pub mod address_book;
 pub mod address_policy;

@@ -208,6 +208,16 @@ impl AddressBook {
         self.entries.contains_key(&address)
     }
 
+    /// Whether the book holds `address` and a connection to it was tried in the 10 minutes
+    /// before `now`, whether or not it answered. [`Self::select`] takes such an address 100
+    /// times less often but, in a book of few addresses, still takes it: as Bitcoin Core
+    /// does in its first tries, a caller that fills a slot passes over it.
+    pub fn was_tried_recently(&self, address: PeerAddress, now: u64) -> bool {
+        self.entries
+            .get(&address)
+            .is_some_and(|entry| entry.was_tried_recently(now))
+    }
+
     /// Records `report`, received at `now`. Returns whether the address took a slot of the new
     /// table: its first, or one more.
     ///
@@ -826,14 +836,18 @@ impl Entry {
         self.num_attempts = 0;
     }
 
+    /// Whether a connection to the address was tried in the [`RECENT_ATTEMPT_SECS`] before
+    /// `now`.
+    fn was_tried_recently(&self, now: u64) -> bool {
+        self.last_try
+            .is_some_and(|last_try| secs_since(last_try, now) < RECENT_ATTEMPT_SECS)
+    }
+
     /// The chance that a selection that meets the address takes it, in units of 2^-30
     /// (Bitcoin Core's `GetChance`).
     fn selection_chance(&self, now: u64) -> u128 {
         let mut chance = CHANCE_ONE;
-        if self
-            .last_try
-            .is_some_and(|last_try| secs_since(last_try, now) < RECENT_ATTEMPT_SECS)
-        {
+        if self.was_tried_recently(now) {
             chance /= 100;
         }
         for _ in 0..self.num_attempts.min(MAX_ATTEMPTS_THAT_LOWER_CHANCE) {

@@ -37,6 +37,20 @@ impl AddressPolicy {
         }
     }
 
+    /// Whether a connection to `connected_address`, in either direction, stands for one to
+    /// `address`, so that a node does not dial `address` while it has that connection. On the
+    /// internet it does if the two are of one host, as in Bitcoin Core: a peer that dialed
+    /// the node is connected from another port than the one it listens at, and a second
+    /// connection to its host is most likely a second one to the same node. On a private
+    /// network several nodes may share a host, as on one machine, so only the same address
+    /// does.
+    pub fn is_same_peer(self, address: PeerAddress, connected_address: PeerAddress) -> bool {
+        match self {
+            Self::Internet => address.is_same_host(connected_address),
+            Self::PrivateNetwork => address == connected_address,
+        }
+    }
+
     /// The group of `address`.
     pub fn group(self, address: PeerAddress) -> NetGroup {
         match self {

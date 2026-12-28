@@ -1824,3 +1824,21 @@ fn random_numbers(mut state: u64) -> impl FnMut() -> u64 {
         mixed ^ (mixed >> 31)
     }
 }
+
+#[test]
+fn address_was_tried_recently_for_ten_minutes_after_an_attempt_or_an_answer() {
+    let mut book = book();
+    let (failed, answered, unknown) = (in_group(1, 0, 1), in_group(2, 0, 1), in_group(3, 0, 1));
+    assert!(add_from(&mut book, failed, source(1)));
+    assert!(add_from(&mut book, answered, source(1)));
+    assert!(!book.was_tried_recently(failed, NOW));
+
+    book.mark_attempt(failed, AttemptOutcome::Failed, NOW);
+    assert_eq!(book.mark_good(answered, NOW), GoodOutcome::MovedToTried);
+    for address in [failed, answered] {
+        assert!(book.was_tried_recently(address, NOW));
+        assert!(book.was_tried_recently(address, NOW + 10 * 60 - 1));
+        assert!(!book.was_tried_recently(address, NOW + 10 * 60));
+    }
+    assert!(!book.was_tried_recently(unknown, NOW));
+}

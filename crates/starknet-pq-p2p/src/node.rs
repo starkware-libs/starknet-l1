@@ -1314,12 +1314,26 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             self.disconnect(peer, DisconnectReason::DuplicateHandshake, now);
             return;
         }
-        // Only the node knows the numbers it sent, so one that comes back on another
-        // connection came from the node itself. The connection it opened ends with this one.
-        if self.peers.values().any(|state| {
-            state.direction == Direction::Outbound && state.connection_nonce == handshake.nonce
-        }) {
+        // Only the node knows the numbers it sent, so one that comes back came from the node
+        // itself: `peer` and the connection the number was sent on are the two ends of a
+        // connection the node opened to its own address. Both end here, whichever end's
+        // handshake arrives first, so that neither counts as a peer that answered.
+        // A number sent to one peer that dialed the node and come back from another that
+        // dialed it is neither: the first peer's node passed it on.
+        let is_outbound = self.peers[&peer].direction == Direction::Outbound;
+        let sent_on = self
+            .peers
+            .iter()
+            .find(|(_, state)| {
+                state.connection_nonce == handshake.nonce
+                    && (is_outbound || state.direction == Direction::Outbound)
+            })
+            .map(|(other_end, _)| *other_end);
+        if let Some(other_end) = sent_on {
             self.disconnect(peer, DisconnectReason::SelfConnection, now);
+            if other_end != peer {
+                self.disconnect(other_end, DisconnectReason::SelfConnection, now);
+            }
             return;
         }
         if handshake.chain_id != self.config.chain_id {

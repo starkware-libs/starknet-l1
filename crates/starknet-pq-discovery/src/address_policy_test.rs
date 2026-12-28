@@ -96,6 +96,30 @@ fn internet_shares_23_percent_of_a_book_and_a_private_network_all_of_it() {
     assert_eq!(AddressPolicy::PrivateNetwork.max_shared_percent(), 100);
 }
 
+#[test]
+fn internet_takes_two_addresses_of_one_host_for_one_peer() {
+    let policy = AddressPolicy::Internet;
+    assert!(policy.is_same_peer(address("8.8.8.8:9000"), address("8.8.8.8:9000")));
+    assert!(policy.is_same_peer(address("8.8.8.8:9000"), address("8.8.8.8:50123")));
+    assert!(!policy.is_same_peer(address("8.8.8.8:9000"), address("8.8.8.9:9000")));
+    assert!(policy.is_same_peer(
+        address("[2001:4860:4860::8888]:9000"),
+        address("[2001:4860:4860::8888]:50123")
+    ));
+    assert!(!policy.is_same_peer(
+        address("[2001:4860:4860::8888]:9000"),
+        address("[2001:4860:4860::8844]:9000")
+    ));
+}
+
+#[test]
+fn private_network_takes_only_the_same_address_for_one_peer() {
+    let policy = AddressPolicy::PrivateNetwork;
+    assert!(policy.is_same_peer(address("127.0.0.1:9000"), address("127.0.0.1:9000")));
+    assert!(!policy.is_same_peer(address("127.0.0.1:9000"), address("127.0.0.1:9001")));
+    assert!(!policy.is_same_peer(address("10.0.0.1:9000"), address("10.0.0.2:9000")));
+}
+
 fn address(text: &str) -> PeerAddress {
     PeerAddress::new(text.parse().unwrap())
 }

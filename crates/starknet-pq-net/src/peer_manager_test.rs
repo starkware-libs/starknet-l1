@@ -303,3 +303,134 @@ fn disconnected_outbound_peer_is_redialed_after_the_reconnect_backoff() {
     assert_eq!(dial_addrs(&mut manager, 1_059), vec![]);
     assert_eq!(dial_addrs(&mut manager, 1_060), vec![addr(1, 1)]);
 }
+
+#[test]
+fn book_dial_takes_a_free_outbound_slot_and_the_last_one_refuses_the_next() {
+    let mut manager = manager(2, 0);
+    assert!(manager.has_free_outbound_slot());
+    assert!(manager.start_book_dial(addr(1, 1)));
+    assert!(manager.has_free_outbound_slot());
+    assert!(manager.start_book_dial(addr(2, 1)));
+    assert!(!manager.has_free_outbound_slot());
+    assert!(!manager.start_book_dial(addr(3, 1)));
+    assert_eq!(
+        manager.outbound_and_dialing().collect::<Vec<_>>(),
+        vec![addr(1, 1), addr(2, 1)]
+    );
+
+    // A connection holds the slot its dial took.
+    manager.dial_succeeded(addr(1, 1));
+    assert_eq!(manager.num_outbound(), 1);
+    assert!(!manager.has_free_outbound_slot());
+    assert_eq!(
+        manager.outbound_and_dialing().collect::<Vec<_>>(),
+        vec![addr(1, 1), addr(2, 1)]
+    );
+}
+
+#[test]
+fn book_dial_is_refused_for_an_address_that_is_dialed_connected_or_a_candidate() {
+    let mut manager = manager(8, 8);
+    assert!(manager.start_book_dial(addr(1, 1)));
+    assert!(!manager.start_book_dial(addr(1, 1)));
+
+    assert!(manager.start_book_dial(addr(2, 1)));
+    manager.dial_succeeded(addr(2, 1));
+    assert!(!manager.start_book_dial(addr(2, 1)));
+
+    assert!(manager.accept_inbound(addr(3, 1)));
+    assert!(!manager.start_book_dial(addr(3, 1)));
+
+    manager.add_static_peer(addr(4, 1));
+    assert!(!manager.start_book_dial(addr(4, 1)));
+}
+
+#[test]
+fn failed_book_dial_frees_its_slot_and_makes_no_candidate() {
+    let mut manager = manager(1, 0);
+    assert!(manager.start_book_dial(addr(1, 1)));
+    manager.dial_failed(addr(1, 1), 0, 1);
+    assert_eq!(manager.num_candidates(), 0);
+    assert_eq!(manager.next_dials(not_banned, 10_000), vec![]);
+    assert!(manager.has_free_outbound_slot());
+    // The book may choose the address again.
+    assert!(manager.start_book_dial(addr(1, 1)));
+}
+
+#[test]
+fn closed_connection_to_a_book_address_makes_no_candidate() {
+    let mut manager = manager(1, 0);
+    assert!(manager.start_book_dial(addr(1, 1)));
+    manager.dial_succeeded(addr(1, 1));
+    manager.disconnected(addr(1, 1), 0);
+    assert_eq!(manager.num_outbound(), 0);
+    assert_eq!(manager.num_candidates(), 0);
+    assert_eq!(manager.next_dials(not_banned, 10_000), vec![]);
+}
+
+/// The control: a discovered address that was not the book's is dialed again after the
+/// reconnect backoff, and an address the book chose once is treated as any other when it is
+/// later offered as a candidate.
+#[test]
+fn address_the_book_chose_once_is_a_candidate_like_any_other_afterwards() {
+    let mut manager = manager(1, 0);
+    assert!(manager.start_book_dial(addr(1, 1)));
+    manager.dial_failed(addr(1, 1), 0, 1);
+
+    manager.add_candidate(addr(1, 1));
+    assert_eq!(dial_addrs(&mut manager, 0), vec![addr(1, 1)]);
+    manager.dial_succeeded(addr(1, 1));
+    manager.disconnected(addr(1, 1), 100);
+    assert_eq!(dial_addrs(&mut manager, 159), vec![]);
+    assert_eq!(dial_addrs(&mut manager, 160), vec![addr(1, 1)]);
+}
+
+#[test]
+fn book_address_named_static_while_dialed_is_dialed_again_when_the_dial_fails() {
+    let mut manager = manager(1, 0);
+    assert!(manager.start_book_dial(addr(1, 1)));
+    manager.add_static_peer(addr(1, 1));
+    manager.dial_failed(addr(1, 1), 0, 1);
+    assert_eq!(dial_addrs(&mut manager, 4), vec![]);
+    assert_eq!(dial_addrs(&mut manager, 5), vec![addr(1, 1)]);
+}
+
+/// A static peer that was down waits to be dialed again as a candidate, which holds no slot:
+/// the book's addresses leave it one, so that it is dialed when its wait is over.
+#[test]
+fn book_dial_leaves_a_slot_for_each_candidate_that_waits_to_be_dialed() {
+    let mut manager = manager(2, 0);
+    manager.add_static_peer(addr(1, 1));
+    assert_eq!(dial_addrs(&mut manager, 0), vec![addr(1, 1)]);
+    manager.dial_failed(addr(1, 1), 0, 1);
+    assert_eq!(manager.num_candidates(), 1);
+
+    assert!(manager.has_free_outbound_slot());
+    assert!(manager.start_book_dial(addr(2, 1)));
+    assert!(!manager.has_free_outbound_slot());
+    assert!(!manager.start_book_dial(addr(3, 1)));
+    assert_eq!(dial_addrs(&mut manager, 5), vec![addr(1, 1)]);
+}
+
+#[test]
+fn connected_book_address_named_static_is_dialed_again_when_the_connection_closes() {
+    let mut manager = manager(1, 0);
+    assert!(manager.start_book_dial(addr(1, 1)));
+    manager.dial_succeeded(addr(1, 1));
+    manager.add_static_peer(addr(1, 1));
+    manager.disconnected(addr(1, 1), 100);
+    assert_eq!(dial_addrs(&mut manager, 104), vec![]);
+    assert_eq!(dial_addrs(&mut manager, 105), vec![addr(1, 1)]);
+}
+
+#[test]
+fn book_address_named_static_and_removed_while_dialed_is_forgotten_when_the_dial_fails() {
+    let mut manager = manager(1, 0);
+    assert!(manager.start_book_dial(addr(1, 1)));
+    manager.add_static_peer(addr(1, 1));
+    manager.remove_static_peer(addr(1, 1));
+    manager.dial_failed(addr(1, 1), 0, 1);
+    assert_eq!(manager.num_candidates(), 0);
+    assert_eq!(manager.next_dials(not_banned, 10_000), vec![]);
+    assert!(manager.has_free_outbound_slot());
+}

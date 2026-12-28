@@ -623,6 +623,8 @@ async fn a_failed_write_is_reported_after_the_control_messages_already_read() {
 async fn a_peer_is_stalled_when_its_send_queue_is_full_not_when_its_writer_has_ended() {
     let connected = |send_queue| ConnectedPeer {
         addr: SocketAddr::from(([127, 0, 0, 1], 1)),
+        direction: Direction::Inbound,
+        is_marked_good: false,
         send_queue,
         send_load: Arc::new(SendLoad::default()),
         tasks: Vec::new(),
@@ -650,14 +652,138 @@ async fn a_peer_is_stalled_when_its_send_queue_is_full_not_when_its_writer_has_e
 async fn service_on(
     storage: MemoryStorage,
 ) -> (Service<MemoryStorage, FixedTargetRules>, NodeHandle) {
+    service_with(storage, |_| {}).await
+}
+
+/// The service of a node started on `storage` with the configuration `configure` changes,
+/// with no task running it.
+async fn service_with(
+    storage: MemoryStorage,
+    configure: impl FnOnce(&mut ServiceConfig),
+) -> (Service<MemoryStorage, FixedTargetRules>, NodeHandle) {
     let rules = FixedTargetRules {
         target: CompactTarget::EASIEST,
         reward: Amount(1),
     };
     let config = test_config::default_node_config();
     let node = Node::new(config, storage, rules, now_secs()).unwrap();
-    let config = ServiceConfig::new(test_config::NETWORK, None);
+    let mut config = ServiceConfig::new(test_config::NETWORK, None);
+    // A private network's book takes the loopback addresses these tests use.
+    config.address_policy = AddressPolicy::PrivateNetwork;
+    configure(&mut config);
     build(node, config).await.unwrap()
+}
+
+/// Puts `addr` in the book of `service` as an address a peer reported just now.
+fn report_to_book(service: &mut Service<MemoryStorage, FixedTargetRules>, addr: SocketAddr) {
+    let now = now_secs();
+    let report = AddressReport {
+        address: PeerAddress::new(addr),
+        last_seen: now,
+        source: PeerAddress::new(SocketAddr::from(([127, 0, 0, 9], 9))),
+        time_penalty_secs: 0,
+    };
+    assert!(service.address_book.add(report, now, 0));
+}
+
+#[tokio::test]
+async fn an_address_the_book_chooses_is_dialed() {
+    let addr = SocketAddr::from(([127, 0, 0, 1], 1));
+    let (mut service, _handle) = service_on(MemoryStorage::new()).await;
+    report_to_book(&mut service, addr);
+
+    service.refill_dials();
+    assert_eq!(
+        service.manager.outbound_and_dialing().collect::<Vec<_>>(),
+        [addr]
+    );
+}
+
+/// A failed dial counts against the address in the book, which then passes over it: the book
+/// would choose its one address again at once.
+#[tokio::test]
+async fn an_address_whose_dial_failed_is_not_dialed_again_at_once() {
+    let addr = SocketAddr::from(([127, 0, 0, 1], 1));
+    let (mut service, _handle) = service_on(MemoryStorage::new()).await;
+    report_to_book(&mut service, addr);
+    service.refill_dials();
+    assert!(
+        !service
+            .address_book
+            .was_tried_recently(PeerAddress::new(addr), now_secs())
+    );
+
+    service.handle_link_event(LinkEvent::DialFailed { addr, failures: 1 });
+    assert!(
+        service
+            .address_book
+            .was_tried_recently(PeerAddress::new(addr), now_secs())
+    );
+    assert_eq!(service.manager.outbound_and_dialing().count(), 0);
+    service.refill_dials();
+    assert_eq!(service.manager.outbound_and_dialing().count(), 0);
+}
+
+/// On the internet no address is dialed in the network group, here the /16, of an address
+/// the node is dialing. The control is an address of another group. Each service's book
+/// holds one address, so that the book's choice is no matter of chance.
+#[tokio::test]
+async fn an_address_in_the_group_of_an_address_being_dialed_is_not_dialed() {
+    let dialing = SocketAddr::from(([8, 8, 1, 1], 1));
+    let same_group = SocketAddr::from(([8, 8, 2, 2], 1));
+    let other_group = SocketAddr::from(([9, 9, 1, 1], 1));
+    for (reported, is_dialed) in [(same_group, false), (other_group, true)] {
+        let (mut service, _handle) = service_with(MemoryStorage::new(), |config| {
+            config.address_policy = AddressPolicy::Internet;
+        })
+        .await;
+        assert!(service.manager.start_book_dial(dialing));
+        report_to_book(&mut service, reported);
+
+        service.refill_dials();
+        let mut expected = vec![dialing];
+        if is_dialed {
+            expected.push(reported);
+        }
+        assert_eq!(
+            service.manager.outbound_and_dialing().collect::<Vec<_>>(),
+            expected
+        );
+    }
+}
+
+/// On the internet a connection with an address's host stands for one to the address. The
+/// connection manager holds an accepted connection before its preamble is read, when the
+/// service has no peer for it yet.
+#[tokio::test]
+async fn an_address_of_a_host_the_node_accepted_a_connection_from_is_not_dialed() {
+    let listening = SocketAddr::from(([8, 8, 8, 8], 1));
+    let dialed_from = SocketAddr::from(([8, 8, 8, 8], 50_000));
+    let (mut service, _handle) = service_with(MemoryStorage::new(), |config| {
+        config.address_policy = AddressPolicy::Internet;
+    })
+    .await;
+    report_to_book(&mut service, listening);
+    assert!(service.manager.accept_inbound(dialed_from));
+
+    service.refill_dials();
+    assert_eq!(service.manager.outbound_and_dialing().count(), 0);
+}
+
+#[tokio::test]
+async fn an_address_of_a_banned_ip_that_the_book_chooses_is_not_dialed() {
+    let addr = SocketAddr::from(([127, 0, 0, 1], 1));
+    let mut storage = MemoryStorage::new();
+    storage.write(vec![WriteOp::PutScore {
+        ip: addr.ip(),
+        score: INVALID_DATA_POINTS,
+    }]);
+    let (mut service, _handle) = service_on(storage).await;
+    assert!(service.node.is_banned(addr.ip(), now_secs()));
+    report_to_book(&mut service, addr);
+
+    service.refill_dials();
+    assert_eq!(service.manager.outbound_and_dialing().count(), 0);
 }
 
 #[tokio::test]
@@ -686,6 +812,8 @@ async fn a_ban_made_while_dispatching_is_known_before_the_next_dials() {
     let (send_queue, _queued) = mpsc::channel(1);
     let connected = ConnectedPeer {
         addr,
+        direction: Direction::Inbound,
+        is_marked_good: false,
         send_queue,
         send_load: Arc::new(SendLoad::default()),
         tasks: Vec::new(),

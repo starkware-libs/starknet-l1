@@ -42,6 +42,11 @@ impl PeerAddress {
         SocketAddr::new(ip, port)
     }
 
+    /// Whether the two addresses are of one host: the same IP, at whatever ports.
+    pub(crate) fn is_same_host(self, other: Self) -> bool {
+        self.ip == other.ip
+    }
+
     /// This address at the port of `listening_address`: where a node that listens at
     /// `listening_address` is reached, if a peer it dialed sees it at this address. Such a
     /// peer sees the port the node dialed from, at which nothing listens. `None` if the two

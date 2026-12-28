@@ -97,6 +97,10 @@ pub struct PeerManager {
     dialing: BTreeSet<SocketAddr>,
     outbound: BTreeSet<SocketAddr>,
     inbound: BTreeSet<SocketAddr>,
+    /// The addresses being dialed or connected that the caller's address book chose
+    /// ([`Self::start_book_dial`]). The book says when to try one again, so a failed dial or
+    /// a closed connection makes none a candidate.
+    from_book: BTreeSet<SocketAddr>,
 }
 
 impl PeerManager {
@@ -109,6 +113,7 @@ impl PeerManager {
             dialing: BTreeSet::new(),
             outbound: BTreeSet::new(),
             inbound: BTreeSet::new(),
+            from_book: BTreeSet::new(),
         }
     }
 
@@ -185,10 +190,7 @@ impl PeerManager {
         now: u64,
     ) -> Vec<(SocketAddr, u32)> {
         let mut dials = Vec::new();
-        let free = self
-            .config
-            .max_outbound
-            .saturating_sub(self.outbound.len() + self.dialing.len());
+        let free = self.num_free_outbound_slots();
         for (addr, candidate) in &self.candidates {
             if dials.len() >= free {
                 break;
@@ -204,6 +206,54 @@ impl PeerManager {
         dials
     }
 
+    /// Whether an outbound slot is free for an address the caller's address book chooses:
+    /// one that no connection and no dial holds and that no candidate waits for. A candidate
+    /// that waits to be dialed again, such as a static peer that was down, keeps its slot,
+    /// so the book's addresses never take the place of the peers the node was given.
+    pub fn has_free_outbound_slot(&self) -> bool {
+        self.num_free_outbound_slots() > self.candidates.len()
+    }
+
+    /// The outbound slots that no connection and no dial holds.
+    fn num_free_outbound_slots(&self) -> usize {
+        // A local count of sets of connections, far below the largest `usize`. More
+        // connections than slots, which a caller that lowers the slots could have, leave none
+        // free.
+        self.config
+            .max_outbound
+            .saturating_sub(self.outbound.len().saturating_add(self.dialing.len()))
+    }
+
+    /// The addresses that hold an outbound slot: those connected to and those being dialed.
+    pub fn outbound_and_dialing(&self) -> impl Iterator<Item = SocketAddr> + '_ {
+        self.outbound.iter().chain(&self.dialing).copied()
+    }
+
+    /// Every address the node is connected with, in either direction and from the moment a
+    /// connection is accepted, or is dialing.
+    pub fn connected_and_dialing(&self) -> impl Iterator<Item = SocketAddr> + '_ {
+        self.outbound_and_dialing()
+            .chain(self.inbound.iter().copied())
+    }
+
+    /// Takes an outbound slot for `addr`, an address the caller's address book chose, and
+    /// returns whether the caller is to dial it now: the address is marked dialing until
+    /// [`Self::dial_succeeded`] or [`Self::dial_failed`]. Refused, with nothing changed, if no
+    /// slot is free, or if the address is connected, being dialed, or a candidate, which is
+    /// dialed on its own schedule. The caller dials no banned address.
+    pub fn start_book_dial(&mut self, addr: SocketAddr) -> bool {
+        if !self.has_free_outbound_slot()
+            || self.is_connected(addr)
+            || self.dialing.contains(&addr)
+            || self.candidates.contains_key(&addr)
+        {
+            return false;
+        }
+        self.dialing.insert(addr);
+        self.from_book.insert(addr);
+        true
+    }
+
     /// A dial completed: the address holds an outbound slot.
     pub fn dial_succeeded(&mut self, addr: SocketAddr) {
         self.dialing.remove(&addr);
@@ -212,15 +262,17 @@ impl PeerManager {
 
     /// A dial failed: back off, or forget the address after too many failures. `failures`
     /// counts this one. A static peer is dialed again after the static interval, whatever the
-    /// count.
+    /// count. An address the address book chose is forgotten at its first failure, unless it
+    /// has become a static peer.
     pub fn dial_failed(&mut self, addr: SocketAddr, now: u64, failures: u32) {
         self.dialing.remove(&addr);
+        let was_from_book = self.from_book.remove(&addr);
         if self.taken_back.remove(&addr) {
             return;
         }
         let wait = if self.static_peers.contains(&addr) {
             self.config.static_retry_secs
-        } else if failures >= self.config.max_dial_failures {
+        } else if was_from_book || failures >= self.config.max_dial_failures {
             return;
         } else {
             self.config.backoff.for_failures(failures)
@@ -252,15 +304,17 @@ impl PeerManager {
         true
     }
 
-    /// Retry configured addresses in either direction and discovered outbound peers only.
+    /// Retry configured addresses in either direction and discovered outbound peers only,
+    /// without those the address book chose.
     pub fn disconnected(&mut self, addr: SocketAddr, now: u64) {
         let was_outbound = self.outbound.remove(&addr);
         if !was_outbound && !self.inbound.remove(&addr) {
             return;
         }
+        let was_from_book = was_outbound && self.from_book.remove(&addr);
         let wait = if self.static_peers.contains(&addr) {
             self.config.static_retry_secs
-        } else if was_outbound && !self.taken_back.remove(&addr) {
+        } else if was_outbound && !self.taken_back.remove(&addr) && !was_from_book {
             self.config.reconnect_backoff_secs
         } else {
             return;

@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_discovery::{
-    AddressBook, AddressPolicy, AddressReport, BookKey, PeerAddress, SeenAddress,
+    AddressBook, AddressPolicy, AddressReport, AttemptOutcome, BookKey, NetGroup, PeerAddress,
+    SeenAddress, SelectFrom,
 };
 use starknet_pq_ledger_core::SignatureScheme;
 use starknet_pq_p2p::block::BlockHeader;
@@ -338,6 +339,10 @@ impl fmt::Display for ServiceStopped {
 }
 
 impl std::error::Error for ServiceStopped {}
+
+/// The most addresses the service takes from its address book in one tick to find one to
+/// dial. A local bound on the work of a tick: Bitcoin Core tries 100 in a pass.
+const MAX_BOOK_SELECTIONS_PER_TICK: usize = 10;
 
 /// A warning for an unreachable static peer is repeated every this many failed dials.
 const STATIC_PEER_WARN_EVERY: u32 = 12;
@@ -878,6 +883,10 @@ enum LinkEvent {
 
 struct ConnectedPeer {
     addr: SocketAddr,
+    direction: Direction,
+    /// Whether the address book was told that the connection to the peer worked, which it is
+    /// when the node takes the handshake of a peer it dialed.
+    is_marked_good: bool,
     send_queue: mpsc::Sender<Outgoing>,
     send_load: Arc<SendLoad>,
     tasks: Vec<JoinHandle<()>>,
@@ -1110,6 +1119,15 @@ where
             && let Some(connected) = self.peers.get_mut(&peer)
         {
             connected.observed_own_address = Some(address);
+            // A peer the node dialed answered at the address the node dialed. One that dialed
+            // the node shows nothing of the address it listens at.
+            if connected.direction == Direction::Outbound {
+                connected.is_marked_good = true;
+                let outcome = self
+                    .address_book
+                    .mark_good(PeerAddress::new(connected.addr), now_secs());
+                debug!(target: "net::service", %peer, ?outcome, "a dialed peer answered");
+            }
         }
         let elapsed = started.elapsed();
         self.message_stats.record_handling(kind, elapsed);
@@ -1339,23 +1357,95 @@ where
             .manager
             .next_dials(|ip| self.node.is_banned(ip, now), now);
         for (addr, failures) in dials {
-            let chain_id = self.config.chain_id;
-            let timeout = self.config.dial_timeout;
-            let links_tx = self.links_tx.clone();
-            tokio::spawn(async move {
-                let event = match dial(addr, chain_id, timeout).await {
-                    Ok(link) => LinkEvent::Ready(link),
-                    Err(error) => {
-                        debug!(target: "net::service", %addr, %error, "dial failed");
-                        LinkEvent::DialFailed {
-                            addr,
-                            failures: failures + 1,
-                        }
-                    }
-                };
-                let _ = links_tx.send(event).await;
-            });
+            self.spawn_dial(addr, failures);
         }
+        self.dial_from_book(now);
+    }
+
+    /// Dials one address the address book chooses, if an outbound slot is free that no peer
+    /// the node was given holds or waits for (design §1.1): at most one each time the dials
+    /// are refilled. The book first settles the addresses that wait for a slot of its tried
+    /// table. As in Bitcoin Core, no address is dialed in the network group of a peer the
+    /// node dialed or is dialing, so that one network cannot hold every outbound slot, none
+    /// that a connection was tried to in the last 10 minutes, and none of a peer the node
+    /// is connected to or dialing.
+    fn dial_from_book(&mut self, now: u64) {
+        if !self.manager.has_free_outbound_slot() {
+            return;
+        }
+        self.address_book.resolve_collisions(now);
+        let policy = self.config.address_policy;
+        let outbound_groups: Vec<NetGroup> = self
+            .manager
+            .outbound_and_dialing()
+            .map(|addr| policy.group(PeerAddress::new(addr)))
+            .collect();
+        for _ in 0..MAX_BOOK_SELECTIONS_PER_TICK {
+            // A selection is used only if every number of it came from the system: a zero
+            // stands for one that did not, and the address chosen with it is not dialed.
+            let mut random_error = None;
+            let selected = self
+                .address_book
+                .select(SelectFrom::EitherTable, now, &mut || {
+                    getrandom::u64().unwrap_or_else(|error| {
+                        random_error = Some(error);
+                        0
+                    })
+                });
+            if let Some(error) = random_error {
+                error!(target: "net::service", %error, "no random numbers to choose an address to dial with: none dialed");
+                return;
+            }
+            let Some(address) = selected else {
+                return;
+            };
+            if outbound_groups.contains(&policy.group(address))
+                || self.address_book.was_tried_recently(address, now)
+                || self.is_connected_to_peer_of(address)
+            {
+                continue;
+            }
+            let addr = address.socket_addr();
+            if self.node.is_banned(addr.ip(), now) {
+                continue;
+            }
+            if self.manager.start_book_dial(addr) {
+                debug!(target: "net::service", %addr, "dialing an address of the book");
+                self.spawn_dial(addr, 0);
+                return;
+            }
+        }
+    }
+
+    /// Whether a connection the node has or is dialing stands for one to `address` under the
+    /// network's address policy, whichever side opened it. A connection the node accepted
+    /// counts before its preamble is read.
+    fn is_connected_to_peer_of(&self, address: PeerAddress) -> bool {
+        let policy = self.config.address_policy;
+        self.manager
+            .connected_and_dialing()
+            .any(|connected_addr| policy.is_same_peer(address, PeerAddress::new(connected_addr)))
+    }
+
+    /// Dials `addr` on a task of its own, which reports the connection or the failure.
+    /// `failures` is how many dials of the address failed before this one.
+    fn spawn_dial(&self, addr: SocketAddr, failures: u32) {
+        let chain_id = self.config.chain_id;
+        let timeout = self.config.dial_timeout;
+        let links_tx = self.links_tx.clone();
+        tokio::spawn(async move {
+            let event = match dial(addr, chain_id, timeout).await {
+                Ok(link) => LinkEvent::Ready(link),
+                Err(error) => {
+                    debug!(target: "net::service", %addr, %error, "dial failed");
+                    LinkEvent::DialFailed {
+                        addr,
+                        failures: failures + 1,
+                    }
+                }
+            };
+            let _ = links_tx.send(event).await;
+        });
     }
 
     /// A connection was accepted. Whether it may stay (its IP is not banned, and the caps on
@@ -1399,6 +1489,8 @@ where
                 {
                     warn!(target: "net::service", %addr, attempts = failures, "configured peer unreachable");
                 }
+                self.address_book
+                    .mark_attempt(PeerAddress::new(addr), AttemptOutcome::Failed, now);
                 self.manager.dial_failed(addr, now, failures)
             }
             LinkEvent::InboundFailed { addr } => self.manager.disconnected(addr, now),
@@ -1454,6 +1546,8 @@ where
             peer,
             ConnectedPeer {
                 addr: link.addr,
+                direction: link.direction,
+                is_marked_good: false,
                 send_queue: send_queue_tx,
                 send_load,
                 tasks,
@@ -1757,7 +1851,7 @@ where
         let listen_address = self.listen_address?;
         let connected = self.peers.get(&peer)?;
         let observed_own_address = connected.observed_own_address?;
-        let own_address = match self.node.peer(peer)?.direction {
+        let own_address = match connected.direction {
             Direction::Inbound => observed_own_address,
             Direction::Outbound => observed_own_address.at_port_of(listen_address)?,
         };
@@ -1823,7 +1917,17 @@ where
         let Some(connected) = self.peers.remove(&peer) else {
             return false;
         };
-        self.manager.disconnected(connected.addr, now_secs());
+        let now = now_secs();
+        self.manager.disconnected(connected.addr, now);
+        // A peer the node dialed that left before its handshake did not answer as a node of
+        // this network does: the attempt failed.
+        if connected.direction == Direction::Outbound && !connected.is_marked_good {
+            self.address_book.mark_attempt(
+                PeerAddress::new(connected.addr),
+                AttemptOutcome::Failed,
+                now,
+            );
+        }
         let addr = connected.addr;
         connected.close();
         let _ = self.events.send(NodeEvent::PeerDisconnected { peer, addr });

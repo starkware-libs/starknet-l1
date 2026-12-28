@@ -46,7 +46,7 @@ for transfers. Account 5 also supports guardian recovery.
 | Area | Built | Not yet |
 |---|---|---|
 | Consensus | Proof-of-work chain with difficulty adjustment. Blocks are mined with a Bitcoin-format header and coinbase, verified as AuxPoW. | Real mining pools (the miner uses a simulated Bitcoin job). A limit on how deep a reorg can go (an open question). |
-| Networking | Transaction and block relay, header sync, transaction pool. One TCP connection per peer. | Peer discovery (peers are given by address). Session authentication. |
+| Networking | Transaction and block relay, header sync, transaction pool. One TCP connection per peer. Peer discovery after Bitcoin's on the internet: nodes exchange addresses and dial those their address book chooses (a devnet's nodes are given their peers). | Seed nodes and the rules for inbound connections. Session authentication. |
 | Transactions and fees | First-price bids per gas. The reward address receives the subsidy and all fees. | Price and capacity calibration. |
 | Signatures | Four hash-based schemes: SLH-DSA-SHA2 and SLH-BLAKE2s, each at the 128s and 128f parameters (SLH-BLAKE2s is our FIPS 205 implementation, checked against the official SHAKE vectors for both parameter sets, then instantiated with BLAKE2s, which has no official vectors and is not a NIST parameter set). A network accepts all four, and an account's keys may be of any of them. | Final choice of scheme. |
 | Accounts | Configurable owner and guardian thresholds, delayed transfers, policy replacement, guardian recovery, persistent watcher alerts and cancellation on the node. | Proof coverage for larger signer lists and more schemes. |
@@ -107,7 +107,7 @@ for wallet, explorer and mining calls.
 | `crates/starknet-pq-pow` | Proof of work: the merge-mined AuxPoW and its check, targets and work, a simulated mining job. |
 | `crates/starknet-pq-authorization-proof` | Authorization proof values and the verifier trait, shared by the protocol, the prover and the verifier. |
 | `crates/starknet-pq-proof-verifier` | Verifier for authorization proofs. |
-| `crates/starknet-pq-discovery` | Peer addresses, their network groups and the address book, for peer discovery. Nothing uses it yet. |
+| `crates/starknet-pq-discovery` | Peer addresses, their network groups and the address book, for peer discovery. |
 | `crates/starknet-pq-devnet` | The `spq-devnet` binary, a node, and the `spq-miner` binary, a miner. |
 | `crates/starknet-pq-tx-simulator` | The `spq-tx-simulator` binary, the transaction simulator, which the node does not link. |
 | `crates/starknet-pq-devnet-accounts` | The accounts a devnet funds at genesis, shared with the demo wallet's signer. |

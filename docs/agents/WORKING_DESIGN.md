@@ -577,11 +577,34 @@ Contents:
 
 ## 1. Discovery
 
-### 1.1 A node dials the addresses it is given
+### 1.1 A node dials the addresses it is given and those it hears of
 
 - A node dials the addresses or names its operator gives it (`--peer`), and accepts the peers that dial it, up to
   the inbound caps (1.4). It records the addresses its peers tell it and tells them to peers that ask (1.5), and
-  dials none of them yet.
+  dials them to fill the outbound slots its given peers leave free.
+- **Dialing from the address book.** Each time it refills its dials (once a tick, and when its caller names a
+  peer), after the dials of the peers it was given, a service with a free outbound slot has its book settle
+  the addresses that wait for a tried slot ("Test before evict") and choose an address ("Selection", from
+  either table), and dials it. A slot is free for the book only if no connection or dial holds it and no
+  given peer waits for it: a given peer that was down waits to be dialed again without holding a slot, and
+  the book's addresses leave it one. The service passes over an address, and asks the book for another, up to
+  10 each time, if the address is in the network group of a peer it dialed or is dialing (as in Bitcoin
+  Core, so that one network cannot hold every outbound slot), if a connection to it was tried in the last 10
+  minutes (as Bitcoin Core does in its first 30 tries of 100; the book would choose it again, less often, and
+  in a book of few addresses at every tick), or if a connection the node has or is dialing stands for one to
+  it: on the internet any connection with the address's host, in either direction, as in Bitcoin Core, and on a
+  private network only one with that same address, since several nodes may share a host. What a peer says of
+  the node's address rules no address out: a peer can name any address, which would keep the node from dialing
+  it. A node that dials its own address ends the connection at the handshake (2.1), which counts as a failed
+  attempt. On a
+  private network two nodes on one host that hear of each other may each dial the other, and hold two
+  connections; nothing tells a node that a peer that dialed it listens at an address it hears of. A banned
+  address is not dialed. The book learns how each dial ended: a peer the node dialed whose `Handshake` the
+  node took is a connection that worked ("Address book"), for a given peer too if the book holds it; a dial
+  that failed, or a dialed peer that left before its handshake, is a failed attempt. An address the book
+  chose is not retried on the connection manager's ladder and not dialed again when its connection closes:
+  the book chooses again. No feeler connections yet: the occupant of a tried slot is tested only when the
+  book happens to choose it.
 - **Reference for the connection manager:** reth's peer manager (`reth-network`, `PeersConfig`: slot refill,
   backoff, bans, persisted peers, reputation). MIT/Apache, but tied to reth types, so we copy the design
   rather than depend on it.
@@ -590,8 +613,9 @@ Contents:
   else in a node needs. A post-quantum signature cannot take its place: a record holds 300 bytes, and an SLH-DSA
   signature is 7,856 B at the 128s parameters.)
 - **The address book** (`starknet-pq-discovery`), after Bitcoin Core 28.0's address manager. A node uses its
-  addresses, its policies, adding a reported address, the addresses to share and the peers to forward to
-  (1.5); the rest no node uses yet.
+  addresses, its policies, adding a reported address, the addresses to share, the peers to forward to (1.5),
+  choosing an address to dial and recording how a dial ended; choosing the occupant of a tried slot to test
+  no node uses yet.
     - *Address.* An IP address and a TCP port, encoded as a tag (1: IPv4, 2: IPv6), the IP's bytes and the port.
       An IPv4-mapped IPv6 address is the IPv4 address and has no encoding of its own. One module knows what an
       address is made of, so another format replaces it there.
@@ -599,7 +623,8 @@ Contents:
       `2001:470::/32`, and one group for every address the internet does not route.
     - *Address policy.* A network on the internet takes the addresses the internet routes and groups them by
       range. A private network (a devnet on one machine or in one cluster) takes every address that can be
-      dialed, each a group of its own.
+      dialed, each a group of its own. A connection stands for one to an address, which is then not dialed,
+      if on the internet the two are of one host and on a private network they are the same address.
     - *Address book.* A new table (1,024 buckets) of addresses heard of and a tried table (256 buckets) of
       addresses connected to, of 64 slots a bucket. A hash keyed with a secret of the node places an address:
       one source group reaches 64 new buckets and one group 8 tried buckets. An address heard from several
@@ -823,8 +848,9 @@ the node disconnects the peer.
   but those its peers tell it, it announces itself while it still syncs, and it does not forget what a
   peer knows when it has no address to announce to it.
 - **Policy.** A service keeps the addresses the internet routes unless its caller sets the private network's
-  policy (1.1). The devnet's runner does not set it yet, so a devnet's nodes, whose addresses the internet
-  does not route, record no address and tell none.
+  policy (1.1). The devnet's runner does not set it, so the nodes of a devnet whose addresses the internet
+  does not route (one machine, one cluster) record no address, tell none and dial none but those they are
+  given: discovery is off there. Nodes at addresses the internet routes exchange them and dial them.
 - **Not stored.** The book starts empty, with a new key, every time a node starts.
 
 ---
@@ -937,8 +963,11 @@ number the node draws for that connection. Its `observed_address` is the peer's 
 other end of the connection, encoded as an address is (1.1). The node checks nothing of the one it receives: the
 transport keeps it to announce the node's own address to that peer (1.5).
 
-1. The `nonce` is one we sent on a connection we opened → disconnect: we dialed ourselves (as Bitcoin does). The
-   connection we opened ends with it.
+1. The `nonce` is one we sent on a connection we opened, or the handshake came on a connection we opened and
+   the `nonce` is one we sent on any connection → disconnect both connections: we dialed ourselves, and they
+   are that connection's two ends. Bitcoin Core's inbound end disconnects before it sends its own `version`;
+   ours has sent its `Handshake` by then, so the outbound end checks too, and whichever handshake arrives
+   first ends both. The outbound end is then never a peer whose handshake was taken.
 2. Wrong `chain_id` → disconnect.
 3. A `version` below the `min_version` of the next block's upgrade → disconnect, no points (item 38).
 4. Otherwise remember the peer's `relay_txs` and `version`, and log the warning of item 38 if it is due.
@@ -2106,7 +2135,7 @@ The events that add no points:
 | Block with an unknown parent | Ignore, and `GetHeaders` | section 3 |
 | Timestamp more than `F` ahead of the local clock | Ignore, never penalize | 6.3 |
 | A body not asked for, in a `Bodies` that was | Ignore | 8.7 |
-| A `Handshake` with a `nonce` the node sent on a connection it opened | Disconnect, no points: the address is the node's own | 2.1 |
+| A `Handshake` with a `nonce` the node sent on a connection it opened, or one on such a connection with a `nonce` the node sent on any | Disconnect both connections, no points: the address is the node's own | 2.1 |
 | A `Handshake` with a `version` older than the next block's upgrade needs | Disconnect, no points: they would refuse every node of an address where one is outdated | 2.1 |
 
 ### 4.9 Open questions from this section
