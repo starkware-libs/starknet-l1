@@ -421,6 +421,10 @@ async fn launch_node<S: Storage + Send + 'static>(
             .data_dir
             .as_ref()
             .map(|data_dir| data_dir.join(ADDRESS_BOOK_FILE_NAME)),
+        anchors_file: config
+            .data_dir
+            .as_ref()
+            .map(|data_dir| data_dir.join(ANCHORS_FILE_NAME)),
     };
     let verifier = config
         .proof_format
@@ -500,6 +504,8 @@ pub const NODE_COMMIT: Option<&str> = option_env!("SPQ_NODE_COMMIT");
 
 /// The file of a node's address book in its data directory.
 const ADDRESS_BOOK_FILE_NAME: &str = "address_book";
+/// The file of a node's anchors in its data directory.
+const ANCHORS_FILE_NAME: &str = "anchors";
 
 const TX_VERSIONS: &[u8] = &[TransactionVersion::V1.number()];
 

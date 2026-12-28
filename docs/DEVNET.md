@@ -143,7 +143,9 @@ Beside the chain, a node keeps its address book in `DIR/address_book`: it writes
 internet routes, so on a devnet whose nodes have none (one machine, a cluster's private
 network) the nodes dial only the peers they are given and the file holds little but the book's
 key. Nodes on public addresses record what their peers tell them and dial it. A node does not
-start on a file it cannot read: move the file away.
+start on a file it cannot read: move the file away. `DIR/anchors`, the peers a node was
+connected to for blocks alone when it stopped, is read and removed at the next start; nodes
+that dial only the peers they are given have no such peer and write none.
 
 ## Pruning by depth
 

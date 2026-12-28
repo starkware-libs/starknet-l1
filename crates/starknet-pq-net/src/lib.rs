@@ -1,7 +1,7 @@
 //! Starknet L1 networking: the peer protocol of `starknet-pq-p2p` on real sockets.
 //!
-//! - `address_book_file`, private to the crate: the file a node keeps its address book in
-//!   over a restart, written through [`private_file`].
+//! - `address_book_file` and `anchors_file`, private to the crate: the files a node keeps
+//!   its address book and its anchors in over a restart, written through [`private_file`].
 //! - `address_exchange`, private to the crate: what a node asks one peer about addresses,
 //!   takes from it and forwards to it, and when it announces its own address to it.
 //! - [`framing`]: length-prefixed frames and the preamble that opens every connection.
@@ -28,6 +28,7 @@
 
 mod address_book_file;
 mod address_exchange;
+mod anchors_file;
 pub mod framing;
 pub mod message_stats;
 pub mod peer_manager;

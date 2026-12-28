@@ -40,6 +40,9 @@ pub struct RunConfig {
     /// The file the node keeps its address book in over a restart (design §1.5). `None`: the
     /// book starts empty and is stored nowhere.
     pub address_book_file: Option<PathBuf>,
+    /// The file the node keeps its anchors in over a restart (design §1.5). `None`: it keeps
+    /// none.
+    pub anchors_file: Option<PathBuf>,
 }
 
 /// How often a peer's name is resolved again.
@@ -246,6 +249,7 @@ where
     service_config
         .address_book_file
         .clone_from(&run.address_book_file);
+    service_config.anchors_file.clone_from(&run.anchors_file);
     let (handle, service_task) = start(node, service_config).await?;
     for peer in &run.peers {
         handle.add_static_peer(*peer).await?;

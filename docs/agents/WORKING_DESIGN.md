@@ -606,9 +606,11 @@ Contents:
   the book chooses again.
 - **Blocks-only connections.** Beside its 8 outbound slots, which carry blocks, transactions and addresses, a
   node has 2 for blocks alone, as Bitcoin Core does, so that these connections are hard to find by watching
-  what a node gossips. Only the address book fills them, by the rules above, once no slot that carries
-  everything is free; no given peer waits for one of them, so one that waits keeps none from the book. On
-  such a connection the node's `Handshake` has `relay_txs` not set, the node sends the
+  what a node gossips. A node first dials its anchors into them, the peers it had for blocks alone when it
+  last stopped (1.5), whether or not a slot that carries everything is free; after those, only the address
+  book fills them, by the rules above, once no slot that carries everything is free; no given peer waits for
+  one of them, so one that waits keeps none from the book. On such a connection the node's `Handshake` has
+  `relay_txs` not set, the node sends the
   peer no `TxAnnounce` and drops those the peer sends, sends it blocks as to a peer without a pool (2.1), asks
   it for no addresses, takes none it tells, answers no `GetAddr` of it, and forwards and announces none to it
   (1.5). Unlike Bitcoin Core, a node does not disconnect such a peer for sending a transaction announcement,
@@ -898,6 +900,17 @@ the node disconnects the peer.
   book under that one (an address the policy refuses, two tried addresses in one slot). Without a file, the
   book starts empty with a new key every time a node starts. A node killed without its service being
   stopped loses what it heard since the last write.
+- **Anchors.** A node given a file for them (a devnet node with a data directory: `anchors` in it) writes
+  to it, when its service is stopped, the addresses of the peers it dialed for blocks alone and whose
+  handshake it took, at most 2, as a `u32` count and the addresses; one its caller has since named as a
+  peer is left out, since the node dials that one to carry everything. When it starts it reads the file and
+  removes it, as Bitcoin Core does `anchors.dat`, so a node that cannot stay up on its anchors does not dial
+  them at every start; with no such peer when it stops, it writes no file. It then dials an anchor into each
+  free slot for blocks alone before any address of its book, under the rules of a dial from the book (1.1),
+  but whenever the anchor was last tried: a node that starts again soon after it connected still dials it.
+  A book filled with an attacker's addresses while the node was down so does not decide all its first
+  connections. An anchor is dropped once dialed or refused. A node does not start on a file it cannot
+  decode.
 
 ---
 

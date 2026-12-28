@@ -51,6 +51,7 @@ use crate::address_book_file;
 use crate::address_exchange::{
     AddressExchange, RELAYED_ADDRESS_PENALTY_SECS, forward_delay, is_fresh_to_forward,
 };
+use crate::anchors_file::{self, MAX_ANCHORS};
 use crate::framing::{FrameError, encode_frame, read_message};
 use crate::message_stats::{MessageKindStats, MessageStats, NUM_MESSAGE_KINDS};
 use crate::peer_manager::{OutboundSlot, PeerManager, PeerManagerConfig};
@@ -113,6 +114,10 @@ pub struct ServiceConfig {
     pub address_book_file: Option<PathBuf>,
     /// The time between two writes of `address_book_file`.
     pub address_book_save_interval: Duration,
+    /// The file the node keeps its anchors in over a restart (design §1.5): the peers it is
+    /// connected to for blocks alone when it stops, which it dials first when it starts
+    /// again. `None`: the node keeps none.
+    pub anchors_file: Option<PathBuf>,
 }
 
 impl ServiceConfig {
@@ -136,6 +141,7 @@ impl ServiceConfig {
             address_book_file: None,
             // Bitcoin Core's.
             address_book_save_interval: Duration::from_secs(15 * 60),
+            anchors_file: None,
         }
     }
 }
@@ -995,6 +1001,13 @@ where
             AddressBook::new(BookKey::new(*book_key_bytes), config.address_policy)
         }
     };
+    let anchors = match &config.anchors_file {
+        Some(path) => anchors_file::take(path)?,
+        None => Vec::new(),
+    };
+    if !anchors.is_empty() {
+        info!(target: "net::service", num_anchors = anchors.len(), "loaded the anchors");
+    }
     // Local timers: a time that cannot be represented is now.
     let started = Instant::now();
     let next_book_save_at = started
@@ -1030,6 +1043,7 @@ where
         next_feeler_at,
         next_book_save_at,
         book_save: None,
+        anchors,
     };
     let handle = NodeHandle {
         admission_rules,
@@ -1081,6 +1095,9 @@ struct Service<S, R> {
     next_book_save_at: Instant,
     /// The task that writes the address book to its file, if one was started: one at a time.
     book_save: Option<JoinHandle<()>>,
+    /// The anchors the node has yet to dial: the peers it was connected to for blocks alone
+    /// when it last stopped (design §1.5).
+    anchors: Vec<PeerAddress>,
 }
 
 impl<S, R> Service<S, R>
@@ -1146,6 +1163,7 @@ where
             self.dispatch_actions();
             drop(being_handled);
         }
+        self.save_anchors();
         for (_, peer) in self.peers.drain() {
             peer.close();
         }
@@ -1179,6 +1197,34 @@ where
                 error!(target: "net::service", path = %path.display(), %error, "the address book was not stored");
             }
         }));
+    }
+
+    /// Writes the node's anchors to their file as the service stops (design §1.5): the peers
+    /// it dialed for blocks alone and whose handshake it took, but for one its caller has
+    /// since named as a peer, which the node dials to carry everything. With none, it writes
+    /// no file: the one of the last start was removed when it was read.
+    fn save_anchors(&self) {
+        let Some(path) = &self.config.anchors_file else {
+            return;
+        };
+        let anchors: Vec<PeerAddress> = self
+            .peers
+            .values()
+            .filter(|peer| {
+                peer.is_marked_good
+                    && self.manager.is_blocks_only(peer.addr)
+                    && !self.manager.is_static_peer(peer.addr)
+            })
+            .map(|peer| PeerAddress::new(peer.addr))
+            .take(MAX_ANCHORS)
+            .collect();
+        if anchors.is_empty() {
+            return;
+        }
+        // The service does nothing else any more, so the write may block it.
+        if let Err(error) = anchors_file::store(path, &anchors) {
+            error!(target: "net::service", path = %path.display(), %error, "the anchors were not stored");
+        }
     }
 
     /// Writes the address book to its file as the service stops, after a write under way: a
@@ -1478,23 +1524,46 @@ where
     /// Dials one address the address book chooses, if an outbound slot is free that no peer
     /// the node was given holds or waits for (design §1.1): at most one each time the dials
     /// are refilled, into a slot that carries everything if one is free, and else into one
-    /// for blocks alone. As in Bitcoin Core, no address is dialed in the network group of a
-    /// peer the node dialed or is dialing, so that one network cannot hold every outbound
-    /// slot, none that a connection was tried to in the last 10 minutes, and none of a peer
-    /// the node is connected to or dialing.
+    /// for blocks alone. While the node has anchors left (design §1.5), it dials one of them
+    /// into a free slot for blocks alone instead. As in Bitcoin Core, no address is dialed
+    /// in the network group of a peer the node dialed or is dialing, so that one network
+    /// cannot hold every outbound slot, none of the book that a connection was tried to in
+    /// the last 10 minutes, and none of a peer the node is connected to or dialing.
     fn dial_from_book(&mut self, now: u64) {
-        let Some(slot) = [OutboundSlot::FullRelay, OutboundSlot::BlocksOnly]
+        // An anchor waits for a free slot for blocks alone, so with no slot free there is
+        // nothing to do, and no group to look up.
+        if [OutboundSlot::FullRelay, OutboundSlot::BlocksOnly]
             .into_iter()
-            .find(|slot| self.manager.has_free_outbound_slot(*slot))
-        else {
+            .all(|slot| !self.manager.has_free_outbound_slot(slot))
+        {
             return;
-        };
+        }
         let policy = self.config.address_policy;
         let outbound_groups: Vec<NetGroup> = self
             .manager
             .outbound_and_dialing()
             .map(|addr| policy.group(PeerAddress::new(addr)))
             .collect();
+        // The anchors come before any address of the book, as in Bitcoin Core: a book that
+        // was filled with an attacker's addresses does not decide every first connection.
+        while self
+            .manager
+            .has_free_outbound_slot(OutboundSlot::BlocksOnly)
+            && let Some(anchor) = self.anchors.pop()
+        {
+            if policy.accepts(anchor)
+                && self.dial_into_slot(anchor, OutboundSlot::BlocksOnly, &outbound_groups, now)
+            {
+                return;
+            }
+            debug!(target: "net::service", addr = %anchor.socket_addr(), "an anchor is not dialed: the policy refuses it, or it is banned, connected to or in the network group of an outbound peer");
+        }
+        let Some(slot) = [OutboundSlot::FullRelay, OutboundSlot::BlocksOnly]
+            .into_iter()
+            .find(|slot| self.manager.has_free_outbound_slot(*slot))
+        else {
+            return;
+        };
         for _ in 0..MAX_BOOK_SELECTIONS_PER_TICK {
             let selected = match self.select_from_book(SelectFrom::EitherTable, now) {
                 Ok(selected) => selected,
@@ -1506,22 +1575,39 @@ where
             let Some(address) = selected else {
                 return;
             };
-            if outbound_groups.contains(&policy.group(address))
-                || self.address_book.was_tried_recently(address, now)
-                || self.is_connected_to_peer_of(address)
-            {
+            // An anchor is dialed whenever it was last tried: a node that starts again soon
+            // after it connected to one still dials it.
+            if self.address_book.was_tried_recently(address, now) {
                 continue;
             }
-            let addr = address.socket_addr();
-            if self.node.is_banned(addr.ip(), now) {
-                continue;
-            }
-            if self.manager.start_book_dial(addr, slot) {
-                debug!(target: "net::service", %addr, ?slot, "dialing an address of the book");
-                self.spawn_dial(addr, 0);
+            if self.dial_into_slot(address, slot, &outbound_groups, now) {
                 return;
             }
         }
+    }
+
+    /// Dials `address` into a free outbound slot of kind `slot` and returns whether it did.
+    /// It does not if the address is in one of `outbound_groups`, the network groups of the
+    /// peers the node dialed or is dialing, is of a peer the node is connected to or dialing,
+    /// or is banned.
+    fn dial_into_slot(
+        &mut self,
+        address: PeerAddress,
+        slot: OutboundSlot,
+        outbound_groups: &[NetGroup],
+        now: u64,
+    ) -> bool {
+        let addr = address.socket_addr();
+        if outbound_groups.contains(&self.config.address_policy.group(address))
+            || self.is_connected_to_peer_of(address)
+            || self.node.is_banned(addr.ip(), now)
+            || !self.manager.start_book_dial(addr, slot)
+        {
+            return false;
+        }
+        debug!(target: "net::service", %addr, ?slot, "dialing an address of the book or an anchor");
+        self.spawn_dial(addr, 0);
+        true
     }
 
     /// Opens a feeler connection when one is due (design §1.1): a connection to an address of
