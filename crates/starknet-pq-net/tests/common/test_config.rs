@@ -1,6 +1,5 @@
 use starknet_pq_ledger_core::{BLOCK_GAS_LIMIT, DelayParams, FeeParams, GasPrice};
 use starknet_pq_p2p::config::{GenesisParams, NodeConfig};
-use starknet_pq_p2p::pool::PoolLimits;
 use starknet_pq_p2p::pruning::PruneBatchTxs;
 use starknet_pq_p2p::retention::Retention;
 use starknet_pq_p2p::units::{ChainId, ProtocolVersion};
@@ -34,10 +33,7 @@ pub(super) fn default_node_config() -> NodeConfig {
         block_interval_secs: 10,
         max_future_timestamp_secs: 60,
         pending_forget_intervals: 6,
-        pool_limits: PoolLimits {
-            max_txs: 100,
-            max_bytes: 1 << 24,
-        },
+        max_pool_bytes: 1 << 24,
         pool_tx_ttl_secs: 3_600,
         replace_bump_percent: 10,
         account_cache_size: 1_024,

@@ -19,7 +19,6 @@ use starknet_pq_p2p::config::{GenesisParams, NodeConfig, ProducerConfig};
 use starknet_pq_p2p::finality::FinalityParams;
 use starknet_pq_p2p::hash::{Address, DomainTag};
 use starknet_pq_p2p::issuance_schedule::IssuanceSchedule;
-use starknet_pq_p2p::pool::PoolLimits;
 use starknet_pq_p2p::pruning::PruneBatchTxs;
 use starknet_pq_p2p::retention::Retention;
 use starknet_pq_p2p::units::{ChainId, ProtocolVersion};
@@ -92,16 +91,10 @@ pub const RECOVERY_KEY_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-RECOVERY-KEY
 /// The 256 MiB held for pending blocks fits four such blocks. A larger sync can
 /// lose its deepest pending blocks first (design §4.5 step 8).
 const HELD_MAX_BYTES: usize = 1 << 28;
-/// The most the pool holds: 10,000 transactions, and 128 MiB of them.
-pub(crate) const POOL_LIMITS: PoolLimits = PoolLimits {
-    max_txs: 10_000,
-    max_bytes: 1 << 27,
-};
-/// A transaction stays in the pool for an hour at least.
-const POOL_TX_TTL_SECS: u64 = 3_600;
-/// And for this many block intervals at least, so that a network of long intervals does not
-/// drop a transaction before a block is likely to take it.
-const POOL_TX_TTL_INTERVALS: u64 = 60;
+/// The 256 MiB of transactions the pool holds by default fit four such blocks too.
+pub(crate) const POOL_MAX_BYTES: usize = 1 << 28;
+/// How long a transaction stays in the pool by default.
+pub(crate) const POOL_TX_TTL_SECS: u64 = 3_600;
 /// A transaction that ranks with the sender's pooled one (the same action, and for a
 /// transfer or a policy change the same delay) replaces it only if its price is higher
 /// by at least this many percent. One that outranks it needs no bump.
@@ -155,11 +148,10 @@ pub struct ChainParams {
     pub delay_params: DelayParams,
     /// Transaction slots, excluding releases.
     pub max_txs_per_block: usize,
-    /// The block interval, in seconds, at least 1. The timeouts are multiples of it: how long a
-    /// transaction waits aside, when a pending block is forgotten, when the transaction simulator
-    /// announces again. With a difficulty adjustment the network holds it; without one the
-    /// difficulty and the hash rate decide the real interval, and this should be set to what they
-    /// give.
+    /// The block interval, in seconds, at least 1. The timeouts are multiples of it: when a
+    /// pending block is forgotten, when the transaction simulator announces again. With a
+    /// difficulty adjustment the network holds it; without one the difficulty and the hash rate
+    /// decide the real interval, and this should be set to what they give.
     pub block_interval_secs: u64,
     /// The half-life of the difficulty adjustment, in block intervals, at least 1: a chain this
     /// many blocks behind its schedule since genesis has half its starting difficulty, and one
@@ -281,10 +273,8 @@ impl ChainParams {
             block_interval_secs: self.block_interval_secs,
             max_future_timestamp_secs: MAX_FUTURE_TIMESTAMP_SECS,
             pending_forget_intervals: 6,
-            pool_limits: POOL_LIMITS,
-            pool_tx_ttl_secs: POOL_TX_TTL_INTERVALS
-                .saturating_mul(self.block_interval_secs)
-                .max(POOL_TX_TTL_SECS),
+            max_pool_bytes: POOL_MAX_BYTES,
+            pool_tx_ttl_secs: POOL_TX_TTL_SECS,
             replace_bump_percent: REPLACE_BUMP_PERCENT,
             account_cache_size: ACCOUNT_CACHE_SIZE,
             request_timeout_secs: 5,

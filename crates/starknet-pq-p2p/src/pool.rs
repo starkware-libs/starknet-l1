@@ -2,7 +2,7 @@
 //! most one per sender, which are the only candidates for the block the node builds.
 //!
 //! The node validates transactions against the head (design §4.4). The pool keeps the signed
-//! copies in memory, enforces its size limits and orders them by price.
+//! copies in memory, limits their total size and orders them by price.
 
 use core::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
@@ -33,20 +33,13 @@ pub(crate) struct CheckedBid {
     pub bid: Option<ReplacementBid>,
 }
 
-/// The pool's size limits (design §5.5: values provisional).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PoolLimits {
-    pub max_txs: usize,
-    pub max_bytes: usize,
-}
-
 /// Price, then first seen and hash: at one price the newest is the lowest.
 type PriceKey = (GasPrice, Reverse<(u64, TxHash)>);
 
 /// The pool and its indexes (design §5.2: `pool`, `by_sender`, `by_price`).
 #[derive(Debug)]
 pub struct TxPool {
-    limits: PoolLimits,
+    max_bytes: usize,
     entries: HashMap<TxHash, PoolEntry>,
     by_sender: HashMap<Address, TxHash>,
     /// The reverse of the order a block takes them in ([`Self::in_block_order`]): the first is
@@ -57,9 +50,10 @@ pub struct TxPool {
 }
 
 impl TxPool {
-    pub fn new(limits: PoolLimits) -> Self {
+    /// An empty pool, which holds at most `max_bytes` of transactions, as encoded.
+    pub fn new(max_bytes: usize) -> Self {
         Self {
-            limits,
+            max_bytes,
             entries: HashMap::new(),
             by_sender: HashMap::new(),
             by_price: BTreeSet::new(),
@@ -136,18 +130,17 @@ impl TxPool {
             .checked_sub(self.entries[&incumbent].size_bytes)
             .expect("pool bytes include the sender's entry")
             .checked_add(size_bytes)
-            .is_some_and(|total| total <= self.limits.max_bytes)
+            .is_some_and(|total| total <= self.max_bytes)
     }
 
     /// Hashes to evict, lowest bid first, for a transaction with encoded length `size_bytes`
     /// in bytes and signed `price` per gas (design §4.4 step 5). Empty if it already fits.
-    /// Returns `None` if it exceeds the pool limits on its own. When eviction is needed,
+    /// Returns `None` if it exceeds the pool's limit on its own. When eviction is needed,
     /// also returns `None` if `price` is below the last evicted price or making room would
     /// evict an equal or higher bid.
     pub fn room_for(&self, size_bytes: usize, price: GasPrice) -> Option<Vec<TxHash>> {
-        let mut count = self.entries.len().saturating_add(1);
         let mut bytes = self.bytes.saturating_add(size_bytes);
-        if count <= self.limits.max_txs && bytes <= self.limits.max_bytes {
+        if bytes <= self.max_bytes {
             return Some(Vec::new());
         }
         if self
@@ -158,17 +151,16 @@ impl TxPool {
         }
         let mut evict = Vec::new();
         for (lowest_price, Reverse((_, tx_hash))) in &self.by_price {
-            if count <= self.limits.max_txs && bytes <= self.limits.max_bytes {
+            if bytes <= self.max_bytes {
                 break;
             }
             if *lowest_price >= price {
                 return None;
             }
-            count -= 1;
             bytes = bytes.saturating_sub(self.entries[tx_hash].size_bytes);
             evict.push(*tx_hash);
         }
-        (count <= self.limits.max_txs && bytes <= self.limits.max_bytes).then_some(evict)
+        (bytes <= self.max_bytes).then_some(evict)
     }
 
     /// Adds a transaction.
@@ -206,10 +198,10 @@ impl TxPool {
         Some(entry)
     }
 
-    /// Forgets `last_evicted_price` once the pool is below its limits again (design
+    /// Forgets `last_evicted_price` once the pool is below its limit again (design
     /// §5.3 E6).
     pub fn clear_eviction_price_if_room(&mut self) {
-        if self.entries.len() < self.limits.max_txs && self.bytes < self.limits.max_bytes {
+        if self.bytes < self.max_bytes {
             self.last_evicted = None;
         }
     }

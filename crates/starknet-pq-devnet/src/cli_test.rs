@@ -290,6 +290,10 @@ fn every_flag_applies() {
         "--verbose",
         "--archive",
         "--keep-signatures",
+        "--max-pool-mib",
+        "64",
+        "--pool-tx-ttl-secs",
+        "600",
         "--inbound-tx-wait-secs",
         "9",
     ]);
@@ -332,6 +336,8 @@ fn every_flag_applies() {
             verbose: true,
             proof_format: Some(ProofFormat::Standard),
             replace_proven_signatures: false,
+            max_pool_bytes: 67_108_864,
+            pool_tx_ttl_secs: 600,
             inbound_tx_wait_secs: 9,
             discovery: Default::default(),
             log_connections: false,
@@ -1025,6 +1031,42 @@ fn only_a_run_node_listens_on_the_network_s_port_by_default() {
         listen(&["non-producer", "--listen", "127.0.0.1:9101"]),
         addr("127.0.0.1:9101")
     );
+}
+
+#[test]
+fn the_pool_s_size_and_time_limit_are_settable() {
+    let limits_of = |args: &[&str]| {
+        let config = config_of(args);
+        (config.max_pool_bytes, config.pool_tx_ttl_secs)
+    };
+    assert_eq!(limits_of(&["run"]), (256 << 20, 3_600));
+    assert!(USAGE.contains("(default 256)") && USAGE.contains("(default 3600)"));
+    assert_eq!(
+        limits_of(&["run", "--max-pool-mib", "1", "--pool-tx-ttl-secs", "1"]),
+        (1 << 20, 1)
+    );
+    let most_mib = usize::MAX >> 20;
+    assert_eq!(
+        limits_of(&["run", "--max-pool-mib", &most_mib.to_string()]),
+        (most_mib << 20, 3_600)
+    );
+    let past_most_mib = (most_mib + 1).to_string();
+    let most_mib = u64::try_from(most_mib).unwrap();
+    for (flag, value, max) in [
+        ("--max-pool-mib", "0", most_mib),
+        ("--max-pool-mib", &past_most_mib, most_mib),
+        ("--pool-tx-ttl-secs", "0", u64::MAX),
+    ] {
+        assert_eq!(
+            parse(&["run", flag, value]),
+            Err(CliError::OutOfRange {
+                flag: flag.to_string(),
+                min: 1,
+                max,
+                value: value.to_string(),
+            })
+        );
+    }
 }
 
 #[test]

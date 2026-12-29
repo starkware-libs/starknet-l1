@@ -79,6 +79,8 @@ fn config(peers: Vec<SocketAddr>, produce_blocks: bool) -> DevnetConfig {
         run_for: None,
         data_dir: None,
         metrics_listen: None,
+        max_pool_bytes: 1 << 28,
+        pool_tx_ttl_secs: 3_600,
         inbound_tx_wait_secs: 1,
         discovery: Default::default(),
         log_connections: false,

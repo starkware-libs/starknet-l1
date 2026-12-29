@@ -26,7 +26,6 @@ use starknet_pq_p2p::finality::{FinalityState, PendingPin};
 use starknet_pq_p2p::message::{Handshake, Message, TxsReply};
 use starknet_pq_p2p::node::{Action as NodeAction, Node};
 use starknet_pq_p2p::peer::Direction;
-use starknet_pq_p2p::pool::PoolLimits;
 use starknet_pq_p2p::proven_range::ProvenRange;
 use starknet_pq_p2p::pruning::{PruneBatchTxs, prune_plan};
 use starknet_pq_p2p::release_outcome::{
@@ -933,10 +932,7 @@ fn node<S: Storage>(storage: S) -> Node<S, FixedTargetRules> {
         block_interval_secs: 10,
         max_future_timestamp_secs: 60,
         pending_forget_intervals: 3,
-        pool_limits: PoolLimits {
-            max_txs: 8,
-            max_bytes: 1 << 20,
-        },
+        max_pool_bytes: 1 << 20,
         pool_tx_ttl_secs: 3_600,
         replace_bump_percent: 10,
         account_cache_size: 16,

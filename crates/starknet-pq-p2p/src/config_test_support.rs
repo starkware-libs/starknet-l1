@@ -41,10 +41,7 @@ pub(crate) fn config() -> NodeConfig {
         block_interval_secs: 10,
         max_future_timestamp_secs: 60,
         pending_forget_intervals: 3,
-        pool_limits: PoolLimits {
-            max_txs: 8,
-            max_bytes: 1 << 20,
-        },
+        max_pool_bytes: 1 << 20,
         pool_tx_ttl_secs: 3_600,
         replace_bump_percent: 10,
         account_cache_size: 1_024,

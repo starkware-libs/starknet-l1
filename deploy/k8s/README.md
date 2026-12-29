@@ -325,9 +325,9 @@ its stable ID. Keep each pair unique on the network.
   due since `GENESIS_TIMESTAMP`, and every block's difficulty is the starting one, halved for each
   60 intervals the chain is behind and doubled for each 60 it is ahead (ASERT). So the
   interval does not depend on the machines' hash rate, and a miner that joins or leaves is absorbed
-  within an hour or two. The pool's and the transaction simulator's timeouts are multiples of it: a
-  transaction waits aside for 3 intervals, a pending block is forgotten after 6, the simulator
-  announces a payment again after 6. Changing it makes another chain ("Start over").
+  within an hour or two. The node's and the transaction simulator's timeouts are multiples of it: a
+  pending block is forgotten after 6 intervals, the simulator announces a payment again after 6.
+  Changing it makes another chain ("Start over").
 
 What to expect:
 
@@ -343,9 +343,9 @@ What to expect:
   second, until the chain is back on schedule.
 - A sender has one pending nonce at a time. Allow enough active accounts for
   several intervals of traffic so a slow block leaves room for new submissions.
-- The pool keeps a transaction for an hour, or for 60 block intervals where that is longer.
-  The block-interval histogram's buckets end at 10 minutes and the dashboard turns "Last
-  block age" red at 5: both suit intervals of 20 seconds to two minutes, not of an hour.
+- The pool keeps a transaction for an hour, the block-interval histogram's buckets end at 10
+  minutes and the dashboard turns "Last block age" red at 5: these suit intervals of 20 seconds
+  to two minutes, not of an hour.
 - Set `signing_workers` in `load.json` to sign orders for different senders
   concurrently. The default is one. Allow roughly one CPU per busy signer in
   the pod's resource request. Changing that request can restart the pod.
@@ -406,7 +406,7 @@ overview:
   time up and, for a producer, its miner's hashes per second.
 
 Under it is an open group, an estimate of what the network costs, and eleven groups of panels that
-start collapsed: chain and mining, transactions, the mempool against its limits, the API's calls
+start collapsed: chain and mining, transactions, the mempool against its limit, the API's calls
 and senders, block gas and fees, the chain by signature type, what the signature scheme costs,
 peer-to-peer traffic, peer discovery, the miners and the producers' mining port, and the pods'
 resources. A panel
@@ -445,8 +445,9 @@ the guide name the namespace `starknet-pq`, and the event annotations' filters n
 API returns it (`gcloud monitoring dashboards describe`, without `name` and `etag`): the API
 drops a zero `xPos` or `yPos` and adds an empty `style` to text tiles.
 
-The limits of the pools and of block gas are written in the dashboard as numbers, so that they
-show as lines and gauges; a test of `starknet-pq-devnet` holds them to the code's.
+The default limit of the pools and the limit of block gas are written in the dashboard as
+numbers, so that they show as lines and gauges; a test of `starknet-pq-devnet` holds them to the
+code's.
 
 Two of the numbers change colour at values that suit the shipped `config.yaml`, so change
 them with it:
@@ -539,7 +540,7 @@ Queries a dashboard starts from, with `pod` as the label that tells the processe
 | Blocks per minute | `max(delta(spq_chain_height[5m])) / 5` |
 | Gas per block, mean | `delta(spq_chain_gas[10m]) / (delta(spq_chain_height[10m]) > 0)` |
 | Fees per block, mean, in STRK | `sum by (pod) (increase(spq_chain_signature_type_fees_total[10m])) / (sum by (pod) (increase(spq_chain_blocks_connected_total[10m])) > 0) / 1e18` |
-| How full are the pools? | `max(spq_pool_bytes / spq_pool_limit_bytes and on (pod) spq_info{role="node"})`, and the same of `spq_pool_txs` |
+| How full are the pools? | `max(spq_pool_bytes / spq_pool_limit_bytes and on (pod) spq_info{role="node"})` |
 | Transactions per block, mean | `(increase(spq_chain_txs_connected_total[10m]) - increase(spq_chain_txs_disconnected_total[10m])) / ((increase(spq_chain_blocks_connected_total[10m]) - increase(spq_chain_blocks_disconnected_total[10m])) > 0)` |
 | Payments per block the transaction simulator asks for | `max(spq_block_interval_target_seconds) / max(spq_tx_simulator_payment_interval_seconds)` |
 | Gas per block the transaction simulator asks for | `max(spq_block_interval_target_seconds) / max(spq_tx_simulator_payment_interval_seconds) * max(spq_tx_simulator_payment_gas)` |

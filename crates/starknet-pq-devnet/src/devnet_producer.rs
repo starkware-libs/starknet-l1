@@ -40,7 +40,7 @@ use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
 use crate::chain_params::{
-    ChainParams, MAX_FUTURE_TIMESTAMP_SECS, POOL_LIMITS, PROTOCOL_VERSION, network_params,
+    ChainParams, MAX_FUTURE_TIMESTAMP_SECS, PROTOCOL_VERSION, network_params,
 };
 use crate::difficulty_adjustment::DifficultyAdjustment;
 use crate::metrics_endpoint::{
@@ -85,8 +85,8 @@ pub struct DevnetConfig {
     /// stores the block of a proof of work handed in for one. Every `spq-devnet run` node
     /// does; the transaction simulator's and the prover's do not.
     pub produce_blocks: bool,
-    /// Where the node keeps its chain, state and pool across runs; `None` keeps them in
-    /// memory, so every run starts from genesis.
+    /// Where the node keeps its chain and state across runs; `None` keeps them in memory, so
+    /// every run starts from genesis.
     pub data_dir: Option<PathBuf>,
     /// Where [`run`] answers `GET /metrics` in the Prometheus text format; `None` for no
     /// metrics endpoint.
@@ -115,6 +115,14 @@ pub struct DevnetConfig {
     /// What a development network changes of the node's peer discovery. The testnet's nodes
     /// change nothing.
     pub discovery: DiscoveryOverrides,
+    /// The node's [`NodeConfig::max_pool_bytes`].
+    ///
+    /// [`NodeConfig::max_pool_bytes`]: starknet_pq_p2p::config::NodeConfig::max_pool_bytes
+    pub max_pool_bytes: usize,
+    /// The node's [`NodeConfig::pool_tx_ttl_secs`].
+    ///
+    /// [`NodeConfig::pool_tx_ttl_secs`]: starknet_pq_p2p::config::NodeConfig::pool_tx_ttl_secs
+    pub pool_tx_ttl_secs: u64,
     /// The node's [`NodeConfig::inbound_tx_wait_secs`].
     ///
     /// [`NodeConfig::inbound_tx_wait_secs`]: starknet_pq_p2p::config::NodeConfig::inbound_tx_wait_secs
@@ -343,6 +351,8 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
             .params
             .node_config(genesis_accounts.to_vec(), config.relay_txs, producer);
     node_config.replace_proven_signatures = config.replace_proven_signatures;
+    node_config.max_pool_bytes = config.max_pool_bytes;
+    node_config.pool_tx_ttl_secs = config.pool_tx_ttl_secs;
     node_config.inbound_tx_wait_secs = config.inbound_tx_wait_secs;
     node_config.retention = config.retention;
     node_config.prune_batch_txs = config.prune_batch_txs;
@@ -809,7 +819,7 @@ fn process_info(config: &DevnetConfig) -> ProcessInfo {
         difficulty: config.params.difficulty,
         block_interval_secs: config.params.block_interval_secs,
         block_gas_limit: config.params.block_gas_limit,
-        pool_limits: POOL_LIMITS,
+        max_pool_bytes: config.max_pool_bytes,
         start_time_secs: now_secs(),
     }
 }

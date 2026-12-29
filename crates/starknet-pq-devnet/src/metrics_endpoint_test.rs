@@ -18,7 +18,7 @@ use starknet_pq_producer::chain_watch::BLOCK_INTERVAL_BOUNDS_MS;
 use starknet_pq_producer::runner::Status;
 
 use super::*;
-use crate::chain_params::POOL_LIMITS;
+use crate::chain_params::POOL_MAX_BYTES;
 
 fn head() -> BlockHash {
     let mut bytes = [0xff; 32];
@@ -33,10 +33,7 @@ fn info(role: Role) -> ProcessInfo {
         difficulty: 75_000_000,
         block_interval_secs: 180,
         block_gas_limit: GasAmount(450_000_000),
-        pool_limits: PoolLimits {
-            max_txs: 10_000,
-            max_bytes: 134_217_728,
-        },
+        max_pool_bytes: 134_217_728,
         start_time_secs: 1_794_750_000,
     }
 }
@@ -432,7 +429,6 @@ fn a_node_exposes_every_figure_under_its_own_name() {
         "spq_addresses_sent_total 645",
         "spq_self_announcements_total 646",
         "spq_pool_txs 4",
-        "spq_pool_limit_txs 10000",
         "spq_pool_bytes 40",
         "spq_pool_limit_bytes 134217728",
         "spq_pending_held_bytes 41",
@@ -659,9 +655,9 @@ fn every_metric_has_a_help_and_a_type_line_before_its_samples() {
         assert!(index > first_sample, "{name} has no sample");
         num_metrics += 1;
     }
-    // 33 of every process, 10 new with the chain's and the messages', 4 of the proofs and
+    // 32 of every process, 10 new with the chain's and the messages', 4 of the proofs and
     // the interval syncs, 5 of the pruning, 2 of the loop's timings and 11 of peer discovery.
-    assert_eq!(num_metrics, 33 + 10 + 4 + 5 + 2 + 11);
+    assert_eq!(num_metrics, 32 + 10 + 4 + 5 + 2 + 11);
 }
 
 #[test]
@@ -976,8 +972,7 @@ fn the_dashboards_query_only_metrics_a_process_exposes() {
 
 #[test]
 fn the_dashboards_draw_the_limits_the_nodes_have() {
-    let max_txs = u64::try_from(POOL_LIMITS.max_txs).unwrap();
-    let max_bytes = u64::try_from(POOL_LIMITS.max_bytes).unwrap();
+    let pool_max_bytes = u64::try_from(POOL_MAX_BYTES).unwrap();
     for file in DASHBOARDS {
         let dashboard: Value = serde_json::from_str(&read_dashboard(file))
             .unwrap_or_else(|error| panic!("{file}: {error}"));
@@ -986,14 +981,9 @@ fn the_dashboards_draw_the_limits_the_nodes_have() {
             .unwrap_or_else(|| panic!("{file} has no tiles"));
         for (title, pointer, limit) in [
             (
-                "Mempool waiting txs per node, against the limit",
-                "/xyChart/thresholds/0/value",
-                max_txs,
-            ),
-            (
                 "Mempool bytes per node, against the limit",
                 "/xyChart/thresholds/0/value",
-                max_bytes,
+                pool_max_bytes,
             ),
             (
                 "Gas per block, against the limit",
@@ -1001,14 +991,9 @@ fn the_dashboards_draw_the_limits_the_nodes_have() {
                 BLOCK_GAS_LIMIT.0,
             ),
             (
-                "Mempool waiting txs, fullest node",
-                "/scorecard/gaugeView/upperBound",
-                max_txs,
-            ),
-            (
                 "Mempool bytes, fullest node",
                 "/scorecard/gaugeView/upperBound",
-                max_bytes,
+                pool_max_bytes,
             ),
             (
                 "Gas per block, 10-minute mean",
@@ -1017,14 +1002,9 @@ fn the_dashboards_draw_the_limits_the_nodes_have() {
             ),
             // Yellow from 80%, as the guide says.
             (
-                "Mempool waiting txs, fullest node",
-                "/scorecard/thresholds/0/value",
-                max_txs * 8 / 10,
-            ),
-            (
                 "Mempool bytes, fullest node",
                 "/scorecard/thresholds/0/value",
-                max_bytes * 8 / 10,
+                pool_max_bytes * 8 / 10,
             ),
         ] {
             let tile = tiles

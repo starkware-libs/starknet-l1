@@ -1,16 +1,23 @@
 use std::net::{Ipv4Addr, SocketAddr};
+use std::time::Instant;
 
 use serde_json::{Value, json};
 use starknet_pq_discovery::AddressPolicy;
 use starknet_pq_json_rpc_client::json_rpc_client::{LEAST_MAX_RESPONSE_BYTES, exchange};
 use starknet_pq_json_rpc_client::json_rpc_endpoint::JsonRpcEndpoint;
+use starknet_pq_ledger_core::{
+    Action, Metadata, Nonce, RoleLists, TokenId, TransactionVersion, Transfer, Transfers,
+    TripletIndex, TxBody,
+};
 use starknet_pq_net::connection_summary::ConnectionKind;
 use starknet_pq_net::discovery_stats::DialKind;
+use starknet_pq_p2p::node::{Refusal, SubmitOutcome};
 use starknet_pq_p2p::storage::WriteOp;
+use starknet_pq_p2p::transaction::{Transaction, size_bytes};
 use tempfile::TempDir;
 
 use super::*;
-use crate::chain_params::DEVNET_PARAMS;
+use crate::chain_params::{DEVNET_PARAMS, FundedAccounts, reward_address};
 use crate::cli::default_config;
 use crate::testnet_preset::{TESTNET_GENESIS_ACCOUNTS, TESTNET_GENESIS_HASH};
 
@@ -308,4 +315,63 @@ async fn a_node_launched_with_the_private_policy_records_its_peer_s_address() {
     }
     dialer.shutdown().await;
     listener.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_pool_keeps_to_the_size_and_the_time_limit_of_the_config() {
+    let accounts = FundedAccounts::derive(&DEVNET_PARAMS, 1, None);
+    let payment = |metadata| {
+        let body = TxBody {
+            version: TransactionVersion::V1,
+            sender: accounts.address(0),
+            nonce: Nonce(0),
+            price: DEVNET_PARAMS.fee_params.min_price(),
+            action: Action::Transfer {
+                triplet_index: TripletIndex::new(0).unwrap(),
+                token_id: TokenId::Strk,
+                transfers: Transfers::new(vec![Transfer {
+                    recipient: reward_address(1),
+                    amount: Amount(1),
+                }])
+                .unwrap(),
+            },
+            metadata,
+        };
+        let owner = accounts
+            .key(0)
+            .authorize_tx(&body.tx_hash(DEVNET_PARAMS.chain_id));
+        Transaction {
+            body,
+            authorization: RoleLists::from_single_signers(Some(owner), None),
+        }
+    };
+    let (smaller, larger) = (payment(None), payment(Some(Metadata([7; 32]))));
+    let producer = launch(&DevnetConfig {
+        params: DEVNET_PARAMS,
+        network: NetworkChoice::Devnet,
+        max_pool_bytes: size_bytes(&smaller),
+        pool_tx_ttl_secs: 1,
+        ..testnet_config()
+    })
+    .await
+    .unwrap();
+    let handle = producer.handle();
+    assert_eq!(
+        handle.submit_transaction(larger).await.unwrap(),
+        SubmitOutcome::Refused(Refusal::PoolFull)
+    );
+    assert_eq!(
+        handle.submit_transaction(smaller).await.unwrap(),
+        SubmitOutcome::Pool
+    );
+    // No miner takes it into a block, so only its age empties the pool.
+    let submitted = Instant::now();
+    while handle.pool_size().await.unwrap() != 0 {
+        assert!(
+            submitted.elapsed() < Duration::from_secs(30),
+            "the payment stayed in the pool"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    producer.shutdown().await;
 }

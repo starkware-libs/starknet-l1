@@ -2526,7 +2526,7 @@ those keys. The body is needed as long as any stored block lists the hash.
 
 | Map | Key → value | Rebuilt from | Bound |
 |---|---|---|---|
-| `pool` | `tx_hash` → `PoolEntry` (below) | Starts empty | pool limits (bytes, count, per sender: *policy*) |
+| `pool` | `tx_hash` → `PoolEntry` (below) | Starts empty | `max_pool_bytes` of encoded transactions (*policy*, 256 MiB by default), one transaction per sender |
 | `by_sender` | sender → its pool transaction (one) | `pool` | same as `pool` |
 | `by_price` | Hashes, lowest price first, then newest `first_seen`, then highest hash: eviction takes them in this order (E7), a block in the reverse (6.2) | `pool` | same as `pool` |
 | `last_evicted_price` | Bid of the last transaction evicted for lack of room | none, empty on restart | — |
@@ -2557,7 +2557,7 @@ digest also matches, so another signed copy of the same body gets a separate che
 
 **`last_evicted_price`.** While the pool is full, a new sender must match or exceed the
 last evicted price and strictly outbid every entry displaced (E7). Clear the price once
-the pool falls below its limits or the node restarts.
+the pool falls below its limit or the node restarts.
 
 `PoolEntry`:
 
@@ -2666,7 +2666,7 @@ newest first).
    returning transaction wins the replacement comparison. Reuse the verified
    signatures without another announcement.
 2. Clear `touched` and `returning`.
-3. **Age.** Drop pool transactions older than `pool_tx_ttl` by `first_seen`.
+3. **Age.** Drop pool transactions older than `pool_tx_ttl` by `first_seen` (*policy*, an hour by default).
    Other producers can still include them until the nonce expires (5.4).
 4. Pool below its limit again → clear `last_evicted_price` (*policy*).
 5. Producing: rebuild the `template` on the new head (6.5).
@@ -2757,7 +2757,6 @@ assumes a reverted block's entry is signed. E6 skips proven entries (8.7).
 
 ### 5.5 Open questions
 
-- Pool limits: total bytes and count; `pool_tx_ttl`.
 - Side-chain retention: how long to keep side-chain blocks and the transactions only they include.
 - Sizes of the `valid_signatures`, `invalid_signatures` and `known_inventory` caches; the request timeout.
 - A local hash of `accounts` in the logs, per block, so that two operators can compare states when debugging. Not
@@ -2993,7 +2992,7 @@ Each signature costs at least 56,240 gas including its key and signature
 bytes. At most 8,001 signatures fit, below the prover's 16,384 per range.
 Including verification, each scheme costs at least seven gas per byte of
 key, tag and signature. The body and counts cost 16 gas per byte, so a block
-carries less than 64.3 MB of signed transactions, within the 128 MiB pool.
+carries less than 64.3 MB of signed transactions, within the pool's default 256 MiB.
 Relay sends transaction lists and fetches transactions in batches of 32,
 so the whole block need not fit in one 40 MiB frame.
 
@@ -3035,7 +3034,6 @@ block timestamps is only as long as those timestamps are honest.
   so a network's block interval must be well above one.
 - Clocks are not synchronized by the protocol: a node uses its system clock, which its operator keeps right (NTP).
   A producer whose clock runs more than `F` ahead has its blocks ignored until their time comes.
-- Not checked: a block candidate a producer gives a miner is held to the validity rule and not to `F`.
 - *Implemented on the devnet:* the difficulty adjustment is ASERT, anchored at the genesis block. A block's
   target depends on its parent's height `h` and timestamp `t_h` alone:
   `target = start_target · 2^((t_h − t₀ − h·T) / τ)`, with `t₀` the genesis timestamp, `T` the network's block

@@ -60,6 +60,8 @@ fn config(peers: Vec<SocketAddr>, produce_blocks: bool) -> DevnetConfig {
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
+        max_pool_bytes: 1 << 28,
+        pool_tx_ttl_secs: 3_600,
         inbound_tx_wait_secs: 1,
         discovery: Default::default(),
         log_connections: false,

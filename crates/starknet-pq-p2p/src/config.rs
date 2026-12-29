@@ -16,7 +16,6 @@ use crate::finality::FinalityParams;
 use crate::hash::{Address, BlockHash, Digest};
 use crate::merkle::tx_list_root;
 use crate::message::MAX_HEADERS_PER_MESSAGE;
-use crate::pool::PoolLimits;
 use crate::pruning::{PruneBatchTxs, min_prune_batch_txs};
 use crate::release_outcome::release_commitment;
 use crate::retention::Retention;
@@ -104,7 +103,9 @@ pub struct NodeConfig {
     pub max_future_timestamp_secs: u64,
     /// `N` of design §4.5 step 8: a pending block is forgotten after this many intervals.
     pub pending_forget_intervals: u64,
-    pub pool_limits: PoolLimits,
+    /// The most bytes of transactions the pool holds, as encoded with their authorizations
+    /// (design §5.2).
+    pub max_pool_bytes: usize,
     /// A pool transaction is dropped this long after it entered the pool (`pool_tx_ttl`,
     /// design §5.3 E6). Housekeeping, not expiry.
     pub pool_tx_ttl_secs: u64,
@@ -272,8 +273,7 @@ impl NodeConfig {
                 "max_pending_blocks_per_peer",
             ),
             (self.max_held_bytes == 0, "max_held_bytes"),
-            (self.pool_limits.max_txs == 0, "pool_limits.max_txs"),
-            (self.pool_limits.max_bytes == 0, "pool_limits.max_bytes"),
+            (self.max_pool_bytes == 0, "max_pool_bytes"),
             (self.pool_tx_ttl_secs == 0, "pool_tx_ttl_secs"),
         ] {
             if is_zero {

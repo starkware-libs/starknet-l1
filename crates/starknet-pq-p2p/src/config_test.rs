@@ -277,7 +277,7 @@ fn test_genesis_hash_ignores_what_a_node_picks_for_itself() {
     let mut own = base.clone();
     own.relay_txs = !base.relay_txs;
     own.max_headers_per_reply += 1;
-    own.pool_limits.max_txs += 1;
+    own.max_pool_bytes += 1;
     own.block_interval_secs += 1;
     own.max_future_timestamp_secs += 1;
     own.replace_proven_signatures = !base.replace_proven_signatures;

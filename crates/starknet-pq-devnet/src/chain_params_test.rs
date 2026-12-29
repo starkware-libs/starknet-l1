@@ -429,24 +429,6 @@ fn the_rules_are_the_network_s_target_adjustment_and_reward() {
 }
 
 #[test]
-fn a_transaction_stays_in_the_pool_an_hour_or_sixty_intervals() {
-    let accounts = FundedAccounts::derive(&params(CHAIN_ID, 10), 8, None);
-    let pool_ttl = |block_interval_secs: u64| {
-        ChainParams {
-            block_interval_secs,
-            ..params(CHAIN_ID, 10)
-        }
-        .node_config(accounts.genesis_accounts(), true, None)
-        .pool_tx_ttl_secs
-    };
-    assert_eq!(pool_ttl(10), 3_600);
-    assert_eq!(pool_ttl(60), 3_600);
-    assert_eq!(pool_ttl(61), 3_660);
-    assert_eq!(pool_ttl(600), 36_000);
-    assert_eq!(pool_ttl(86_400), 5_184_000);
-}
-
-#[test]
 fn test_funded_accounts_require_explicit_watcher_opt_in() {
     let accounts = FundedAccounts::derive(&params(CHAIN_ID, 10), 8, None);
     for index in 0..accounts.len() {

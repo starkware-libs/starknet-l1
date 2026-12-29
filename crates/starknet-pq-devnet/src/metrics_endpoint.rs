@@ -24,7 +24,6 @@ use starknet_pq_p2p::duration_counts::DurationCounts;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::message::Message;
 use starknet_pq_p2p::node::NodeMetrics;
-use starknet_pq_p2p::pool::PoolLimits;
 use starknet_pq_p2p::refusal_counts::RefusalReason;
 use starknet_pq_p2p::signature_type::{SignatureType, SignatureTypeTotals, TypeTotals};
 use starknet_pq_p2p::units::ChainId;
@@ -90,8 +89,8 @@ pub struct ProcessInfo {
     pub block_interval_secs: u64,
     /// The most gas the transactions of a block use. Delayed releases have a budget of their own.
     pub block_gas_limit: GasAmount,
-    /// The most the node's pool holds.
-    pub pool_limits: PoolLimits,
+    /// The most bytes of transactions the node's pool holds.
+    pub max_pool_bytes: usize,
     /// When the process started, in seconds since the Unix epoch.
     pub start_time_secs: u64,
 }
@@ -695,11 +694,6 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
         status.pool_size,
     );
     out.gauge(
-        "spq_pool_limit_txs",
-        "The most transactions the pool holds.",
-        info.pool_limits.max_txs,
-    );
-    out.gauge(
         "spq_pool_bytes",
         "Bytes of the transactions in the pool, as encoded.",
         node.pool_bytes,
@@ -707,7 +701,7 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
     out.gauge(
         "spq_pool_limit_bytes",
         "The most bytes of transactions the pool holds.",
-        info.pool_limits.max_bytes,
+        info.max_pool_bytes,
     );
     out.gauge(
         "spq_pending_held_bytes",

@@ -18,13 +18,9 @@ fn entry(sender: u8, price: u128, size_bytes: usize, first_seen: u64) -> PoolEnt
     }
 }
 
-fn pool(max_txs: usize, max_bytes: usize) -> TxPool {
-    TxPool::new(PoolLimits { max_txs, max_bytes })
-}
-
 #[test]
 fn insert_and_remove_keep_the_indexes() {
-    let mut pool = pool(8, 1_000);
+    let mut pool = TxPool::new(1_000);
     assert!(pool.is_empty());
     pool.insert(tx_hash(1), entry(1, 5, 100, 0));
     pool.insert(tx_hash(2), entry(2, 7, 100, 0));
@@ -50,7 +46,7 @@ fn insert_and_remove_keep_the_indexes() {
 
 #[test]
 fn the_pool_bytes_are_the_sum_of_what_it_holds() {
-    let mut pool = pool(8, 1_000);
+    let mut pool = TxPool::new(1_000);
     assert_eq!(pool.bytes(), 0);
     pool.insert(tx_hash(1), entry(1, 5, 100, 0));
     pool.insert(tx_hash(2), entry(2, 7, 30, 0));
@@ -67,14 +63,14 @@ fn the_pool_bytes_are_the_sum_of_what_it_holds() {
 #[test]
 #[should_panic(expected = "one transaction per sender")]
 fn a_second_transaction_of_a_sender_is_refused() {
-    let mut pool = pool(8, 1_000);
+    let mut pool = TxPool::new(1_000);
     pool.insert(tx_hash(1), entry(1, 5, 100, 0));
     pool.insert(tx_hash(2), entry(1, 9, 100, 0));
 }
 
 #[test]
 fn replacement_checks_the_byte_limit_without_eviction() {
-    let mut pool = pool(2, 300);
+    let mut pool = TxPool::new(300);
     pool.insert(tx_hash(1), entry(1, 1, 100, 0));
     pool.insert(tx_hash(2), entry(2, 2, 100, 0));
     assert!(pool.fits_replacement(tx_hash(1), 200));
@@ -84,7 +80,7 @@ fn replacement_checks_the_byte_limit_without_eviction() {
 
 #[test]
 fn room_is_made_by_evicting_strictly_lower_prices_only() {
-    let mut pool = pool(2, 1_000);
+    let mut pool = TxPool::new(200);
     pool.insert(tx_hash(1), entry(1, 5, 100, 0));
     assert_eq!(pool.room_for(100, GasPrice(1)), Some(vec![]));
     pool.insert(tx_hash(2), entry(2, 7, 100, 0));
@@ -110,7 +106,7 @@ fn room_is_made_by_evicting_strictly_lower_prices_only() {
 
 #[test]
 fn senders_are_listed() {
-    let mut pool = pool(8, 1_000);
+    let mut pool = TxPool::new(1_000);
     pool.insert(tx_hash(1), entry(1, 5, 100, 0));
     pool.insert(tx_hash(2), entry(2, 5, 100, 0));
     let mut senders: Vec<Address> = pool.senders().collect();
@@ -122,7 +118,7 @@ fn senders_are_listed() {
 
 #[test]
 fn a_block_takes_by_price_then_age_then_hash_and_eviction_starts_at_the_other_end() {
-    let mut pool = pool(8, 500);
+    let mut pool = TxPool::new(500);
     pool.insert(tx_hash(1), entry(1, 5, 100, 10));
     pool.insert(tx_hash(2), entry(2, 9, 100, 10));
     pool.insert(tx_hash(3), entry(3, 9, 100, 5));
@@ -138,7 +134,7 @@ fn a_block_takes_by_price_then_age_then_hash_and_eviction_starts_at_the_other_en
 
 #[test]
 fn room_by_bytes_may_take_several_evictions() {
-    let mut pool = pool(8, 300);
+    let mut pool = TxPool::new(300);
     pool.insert(tx_hash(1), entry(1, 1, 100, 0));
     pool.insert(tx_hash(2), entry(2, 2, 100, 0));
     pool.insert(tx_hash(3), entry(3, 9, 100, 0));
@@ -154,7 +150,7 @@ fn room_by_bytes_may_take_several_evictions() {
 
 #[test]
 fn first_seen_before_excludes_the_cutoff() {
-    let mut pool = pool(8, 1_000);
+    let mut pool = TxPool::new(1_000);
     pool.insert(tx_hash(1), entry(1, 5, 100, 10));
     pool.insert(tx_hash(2), entry(2, 5, 100, 20));
     assert_eq!(pool.first_seen_before(20), vec![tx_hash(1)]);

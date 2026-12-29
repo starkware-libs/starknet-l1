@@ -18,7 +18,8 @@ use starknet_pq_producer::runner::DiscoveryOverrides;
 use starknet_pq_proof_verifier::ProofFormat;
 
 use crate::chain_params::{
-    DEVNET_PARAMS, INBOUND_TX_WAIT_SECS, MAX_BLOCK_INTERVAL_SECS, MIN_DIFFICULTY,
+    DEVNET_PARAMS, INBOUND_TX_WAIT_SECS, MAX_BLOCK_INTERVAL_SECS, MIN_DIFFICULTY, POOL_MAX_BYTES,
+    POOL_TX_TTL_SECS,
 };
 use crate::devnet_producer::{ApiListen, DevnetConfig};
 use crate::mining_rpc_config::{MiningFlags, MiningFlagsError, MiningPassword};
@@ -28,6 +29,8 @@ pub const DEFAULT_STATUS_SECS: u64 = 5;
 pub const MAX_STATUS_SECS: u64 = 3_600;
 const MAX_API_IDLE_TIMEOUT_SECS: u64 = 3_600;
 
+/// The bytes of a MiB, the unit of `--max-pool-mib`.
+const MIB_BYTES: usize = 1 << 20;
 /// The longest wait `--inbound-tx-wait-secs` takes.
 const MAX_INBOUND_TX_WAIT_SECS: u64 = 3_600;
 /// The value of `--keep-signature-blocks`, `--keep-undo-blocks` and `--keep-body-blocks` for
@@ -88,9 +91,9 @@ macro_rules! listen_and_peer_flags {
 #[macro_export]
 macro_rules! node_flags {
     () => {
-        "  --data-dir DIR        keep the chain, the state and the pool in DIR and continue from them
-                        on the next run; without it they are in memory and every run starts
-                        from genesis. One directory per process
+        "  --data-dir DIR        keep the chain and the state in DIR and continue from them on the
+                        next run; without it they are in memory and every run starts from
+                        genesis. One directory per process
   --devnet              join a development network, whose rules --chain-id, --genesis-timestamp,
                         --block-interval-secs, --min-price, --max-price, --difficulty and
                         --fixed-difficulty set; without one of them a rule keeps its default.
@@ -125,6 +128,11 @@ macro_rules! node_flags {
                         between two feeler connections (default 120), which a node opens only
                         while its outbound slots are all taken: shorter ones let a test see in
                         minutes what takes a day
+  --max-pool-mib N      the size of the pool, the transactions that wait for a block, in MiB,
+                        1 or more (default 256). Once it is full, the lowest bids make room
+                        for higher ones
+  --pool-tx-ttl-secs N  seconds a transaction waits in the pool before the node drops it, 1 or
+                        more (default 3600); it can be submitted again
   --inbound-tx-wait-secs N
                         seconds a new inbound peer waits before the node asks it for the
                         transactions it announces, 0 to 3600 (default 20); 0 for no wait
@@ -223,7 +231,7 @@ usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--dns-seed ADDR]... [--d
                       [--address-policy NAME] [--address-forward-secs N]
                       [--self-announcement-secs N] [--feeler-secs N]
                       [--metrics-listen ADDR] [--api-listen ADDR] [--api-idle-timeout-secs N]
-                      [--status-secs N]
+                      [--max-pool-mib N] [--pool-tx-ttl-secs N] [--status-secs N]
                       [--mining-listen ADDR] [--mining-user USER --mining-password PW]
                       [--mining-auth ENTRY]... [--mining-cookie-file PATH] [--mining-no-auth]
                       [--mining-target-name NAME]
@@ -470,6 +478,8 @@ pub fn default_config() -> DevnetConfig {
         // A pruned node deletes the bodies a verifier reads, so it has none.
         proof_format: None,
         replace_proven_signatures: false,
+        max_pool_bytes: POOL_MAX_BYTES,
+        pool_tx_ttl_secs: POOL_TX_TTL_SECS,
         inbound_tx_wait_secs: INBOUND_TX_WAIT_SECS,
         discovery: DiscoveryOverrides::default(),
         log_connections: false,
@@ -622,6 +632,8 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
             "--mining-auth" if producer => RunFlag::MiningAuth,
             "--mining-cookie-file" if producer => RunFlag::MiningCookieFile,
             "--mining-target-name" if producer => RunFlag::MiningTargetName,
+            "--max-pool-mib" => RunFlag::MaxPoolMib,
+            "--pool-tx-ttl-secs" => RunFlag::PoolTxTtlSecs,
             "--inbound-tx-wait-secs" => RunFlag::InboundTxWaitSecs,
             "--address-policy" => RunFlag::AddressPolicy,
             "--address-forward-secs" => RunFlag::AddressForwardSecs,
@@ -704,6 +716,15 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
             RunFlag::MiningAuth => mining_flags.salted_hashes.push(value.clone()),
             RunFlag::MiningCookieFile => mining_flags.cookie_file = Some(PathBuf::from(value)),
             RunFlag::MiningTargetName => mining_flags.target_name = Some(value.clone()),
+            RunFlag::MaxPoolMib => {
+                config.max_pool_bytes =
+                    parse_usize_in_range(flag, value, 1, usize::MAX / MIB_BYTES)?
+                        .checked_mul(MIB_BYTES)
+                        .expect("within the flag's bound");
+            }
+            RunFlag::PoolTxTtlSecs => {
+                config.pool_tx_ttl_secs = parse_in_range(flag, value, 1, u64::MAX)?;
+            }
             RunFlag::InboundTxWaitSecs => {
                 config.inbound_tx_wait_secs =
                     parse_in_range(flag, value, 0, MAX_INBOUND_TX_WAIT_SECS)?;
@@ -975,6 +996,8 @@ enum RunFlag {
     MiningAuth,
     MiningCookieFile,
     MiningTargetName,
+    MaxPoolMib,
+    PoolTxTtlSecs,
     InboundTxWaitSecs,
     AddressPolicy,
     AddressForwardSecs,

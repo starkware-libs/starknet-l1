@@ -2009,7 +2009,8 @@ fn a_block_that_lists_a_refused_transaction_is_fetched_and_applied() {
 #[test]
 fn test_admission_replacement_and_eviction_never_write_to_storage() {
     let mut config = funded(&[(1, FUNDS), (2, FUNDS)]);
-    config.pool_limits.max_txs = 1;
+    // Room for one.
+    config.max_pool_bytes = size_bytes(&transaction(1, 0, 2, 2, 100));
     let mut node = Node::new(config, CountingStorage::default(), rules(), NOW).unwrap();
     for tx in [
         transaction(1, 0, 2, 2, 100),
@@ -2239,11 +2240,11 @@ fn a_transaction_held_only_for_a_pending_block_does_not_compete_on_head_change()
 
 #[test]
 fn a_full_pool_admits_only_a_price_above_its_lowest() {
+    let (low, mid) = (transaction(1, 0, 5, 9, 1), transaction(2, 0, 7, 9, 1));
     let mut config = funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS), (4, FUNDS)]);
-    config.pool_limits.max_txs = 2;
+    config.max_pool_bytes = size_bytes(&low) + size_bytes(&mid);
     let mut node = node_with(config);
     let peer = pool_peer(&mut node, 1);
-    let (low, mid) = (transaction(1, 0, 5, 9, 1), transaction(2, 0, 7, 9, 1));
     deliver(&mut node, peer, &low);
     deliver(&mut node, peer, &mid);
     // Not above the lowest: refused, and nothing is evicted.
@@ -2320,14 +2321,13 @@ fn requests_fall_back_on_not_found_timeout_and_disconnect() {
     );
 }
 
-/// A node where accounts 1 to `count` hold [`FUNDS`] each, whose blocks and pool have room for
-/// a transaction from each of them.
+/// A node where accounts 1 to `count` hold [`FUNDS`] each, whose blocks have room for a
+/// transaction from each of them.
 fn node_with_senders(count: u8) -> TestNode {
     let accounts: Vec<(u8, u128)> = (1..=count).map(|seed| (seed, FUNDS)).collect();
     let mut config = funded(&accounts);
     config.block_gas_limit = GasAmount(u64::from(count) * one_transfer_gas_creating().0);
     config.max_txs_per_block = usize::from(count);
-    config.pool_limits.max_txs = usize::from(count);
     node_with(config)
 }
 
@@ -5331,7 +5331,7 @@ fn test_replacement_byte_limit_counts_only_the_new_copy_and_other_senders() {
     let hash = original.tx_hash(TEST_NETWORK);
     for limit in [exact - 1, exact] {
         let mut config = funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]);
-        config.pool_limits.max_bytes = limit;
+        config.max_pool_bytes = limit;
         let mut node = node_with(config);
         for tx in [&other, &original] {
             assert_eq!(
@@ -5365,7 +5365,7 @@ fn test_resubmission_keeps_the_original_copy_when_the_new_authorization_does_not
     let hash = original.tx_hash(TEST_NETWORK);
     let mut config = funded(&[(1, FUNDS), (2, FUNDS)]);
     let other = transaction(2, 0, 1, 1, 100);
-    config.pool_limits.max_bytes = size_bytes(&original) + size_bytes(&other);
+    config.max_pool_bytes = size_bytes(&original) + size_bytes(&other);
     let mut node = node_with(config);
     assert_eq!(
         node.submit_transaction(other.clone(), NOW),
@@ -10713,7 +10713,7 @@ fn forgetting_a_block_over_the_held_cap_cannot_evict_a_pool_transaction() {
     let ahead = transaction(1, 1, 20, 2, 5);
     let first_nonce = transaction(1, 0, 2, 2, 5);
     let mut config = funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]);
-    config.pool_limits.max_txs = 1;
+    config.max_pool_bytes = size_bytes(&pooled);
     config.max_held_bytes = size_bytes(&ahead) - 1;
     let mut node = node_with(config);
     let genesis = node.head().hash;
@@ -13773,7 +13773,8 @@ fn a_submitted_payment_that_a_failed_switch_returns_to_the_pool_is_announced_at_
 #[test]
 fn a_submitted_payment_that_leaves_the_pool_no_longer_waits_for_the_next_head() {
     let mut config = funded(&[(1, FUNDS), (2, FUNDS)]);
-    config.pool_limits.max_txs = 1;
+    // Room for one.
+    config.max_pool_bytes = size_bytes(&transaction(1, 0, 2, 2, 100));
     let mut node = node_with(config);
     // The second replaces the first, and the third evicts the second.
     for payment in [

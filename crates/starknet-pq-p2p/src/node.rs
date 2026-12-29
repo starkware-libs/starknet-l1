@@ -832,7 +832,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let genesis = (chain.genesis_hash(), Height::GENESIS);
         let mut node = Self {
             executor: Executor::new(config.account_cache_size),
-            pool: TxPool::new(config.pool_limits),
+            pool: TxPool::new(config.max_pool_bytes),
             valid_signatures: RecentSet::new(config.invalid_cache_size),
             invalid_signatures: RecentSet::new(config.invalid_cache_size),
             config,
