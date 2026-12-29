@@ -128,7 +128,7 @@ impl ChainProver {
         {
             self.abandon(work);
         }
-        if !self.holds_chain_proof_at(work, end).await? {
+        if !self.obtain_chain_proof_or_rewind(work, end).await? {
             return Ok(Pace::Poll);
         }
         while let Some(first) = work.closed.front_mut() {
@@ -303,7 +303,7 @@ impl ChainProver {
     /// that proof once its proven chain reaches the proof's end: the prover waits for it.
     /// With no such proof to wait for, the prover has the node take the proven chain back to
     /// the end of the chain proof it holds, or to genesis, and the next step goes on from there.
-    async fn holds_chain_proof_at(
+    async fn obtain_chain_proof_or_rewind(
         &self,
         work: &mut Work,
         end: (BlockHash, Height),
@@ -318,8 +318,8 @@ impl ChainProver {
         self.resume_from_end_proof(work, end, end_proof).await
     }
 
-    /// What [`Self::holds_chain_proof_at`] does with `end_proof`, the node's answer about the
-    /// chain proof at `end`, once the prover's window has none there.
+    /// What [`Self::obtain_chain_proof_or_rewind`] does with `end_proof`, the node's answer about
+    /// the chain proof at `end`, once the prover's window has none there.
     async fn resume_from_end_proof(
         &self,
         work: &mut Work,
@@ -750,7 +750,7 @@ struct Work {
     /// every range so far is abandoning the jobs below it.
     next_job: u64,
     /// The chain proofs the prover holds to fold onto: the latest ends where the node's
-    /// proven chain does once [`ChainProver::holds_chain_proof_at`] said so, and those
+    /// proven chain does once [`ChainProver::obtain_chain_proof_or_rewind`] said so, and those
     /// before it are what a reorg can take the proven chain back to.
     chain_proofs: ChainProofWindow,
     /// The block at which the prover last reported that it cannot go on, so that it reports

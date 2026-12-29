@@ -120,7 +120,7 @@ fn test_a_row_is_released_by_the_first_block_stamped_at_its_release_time() {
     );
     let fields = world
         .executor
-        .block_fields(
+        .build_block(
             &world.storage,
             &world.params,
             GasAmount(u64::MAX),
@@ -693,7 +693,7 @@ fn test_a_queue_row_whose_sender_has_no_config_row_fails_the_block() {
         Err(failure)
     );
     assert_eq!(
-        world.executor.block_fields(
+        world.executor.build_block(
             &world.storage,
             &world.params,
             GasAmount(u64::MAX),
@@ -745,7 +745,7 @@ fn test_a_transfer_whose_queue_key_is_in_use_builds_no_block() {
         sequence_number: 0,
     };
     assert_eq!(
-        world.executor.block_fields(
+        world.executor.build_block(
             &world.storage,
             &world.params,
             GasAmount(u64::MAX),

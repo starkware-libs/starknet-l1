@@ -64,20 +64,26 @@ impl PayoutDesk {
         self.payer.next_step(head, &mut self.queue)
     }
 
-    /// [`Payer::submitted`].
-    pub(crate) fn submitted(&mut self, tx_hash: TxHash, answer: SubmitAnswer, head: BlockHash) {
-        self.payer.submitted(tx_hash, answer, head, &mut self.queue);
+    /// [`Payer::record_submit_answer`].
+    pub(crate) fn record_submit_answer(
+        &mut self,
+        tx_hash: TxHash,
+        answer: SubmitAnswer,
+        head: BlockHash,
+    ) {
+        self.payer
+            .record_submit_answer(tx_hash, answer, head, &mut self.queue);
     }
 
-    /// [`Payer::inclusion_checked`].
-    pub(crate) fn inclusion_checked(
+    /// [`Payer::record_inclusion_answer`].
+    pub(crate) fn record_inclusion_answer(
         &mut self,
         tx_hash: TxHash,
         depth: Option<u64>,
         head: BlockHash,
     ) {
         self.payer
-            .inclusion_checked(tx_hash, depth, head, &mut self.queue);
+            .record_inclusion_answer(tx_hash, depth, head, &mut self.queue);
     }
 }
 

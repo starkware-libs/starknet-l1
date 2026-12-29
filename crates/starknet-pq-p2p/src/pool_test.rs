@@ -82,12 +82,15 @@ fn replacement_checks_the_byte_limit_without_eviction() {
 fn room_is_made_by_evicting_strictly_lower_prices_only() {
     let mut pool = TxPool::new(200);
     pool.insert(tx_hash(1), entry(1, 5, 100, 0));
-    assert_eq!(pool.room_for(100, GasPrice(1)), Some(vec![]));
+    assert_eq!(pool.select_to_evict(100, GasPrice(1)), Some(vec![]));
     pool.insert(tx_hash(2), entry(2, 7, 100, 0));
     // Only a higher price can evict the lowest bid when the pool is full.
-    assert_eq!(pool.room_for(100, GasPrice(6)), Some(vec![tx_hash(1)]));
-    assert_eq!(pool.room_for(100, GasPrice(5)), None);
-    assert_eq!(pool.room_for(100, GasPrice(4)), None);
+    assert_eq!(
+        pool.select_to_evict(100, GasPrice(6)),
+        Some(vec![tx_hash(1)])
+    );
+    assert_eq!(pool.select_to_evict(100, GasPrice(5)), None);
+    assert_eq!(pool.select_to_evict(100, GasPrice(4)), None);
     assert_eq!(
         pool.evict(tx_hash(1)).unwrap().transaction.body.price,
         GasPrice(5)
@@ -95,7 +98,7 @@ fn room_is_made_by_evicting_strictly_lower_prices_only() {
     assert_eq!(pool.last_evicted_price(), Some(GasPrice(5)));
     pool.insert(tx_hash(3), entry(3, 6, 100, 0));
     // The bid is below the last evicted price.
-    assert_eq!(pool.room_for(100, GasPrice(4)), None);
+    assert_eq!(pool.select_to_evict(100, GasPrice(4)), None);
     // The pool clears the eviction price only when it has room again.
     pool.clear_eviction_price_if_room();
     assert_eq!(pool.last_evicted_price(), Some(GasPrice(5)));
@@ -127,7 +130,7 @@ fn a_block_takes_by_price_then_age_then_hash_and_eviction_starts_at_the_other_en
     let in_block_order: Vec<TxHash> = pool.in_block_order().map(|(tx_hash, _)| tx_hash).collect();
     assert_eq!(in_block_order, [3, 2, 1, 5, 4].map(tx_hash));
     assert_eq!(
-        pool.room_for(300, GasPrice(6)),
+        pool.select_to_evict(300, GasPrice(6)),
         Some([4, 5, 1].map(tx_hash).to_vec())
     );
 }
@@ -139,13 +142,13 @@ fn room_by_bytes_may_take_several_evictions() {
     pool.insert(tx_hash(2), entry(2, 2, 100, 0));
     pool.insert(tx_hash(3), entry(3, 9, 100, 0));
     assert_eq!(
-        pool.room_for(200, GasPrice(5)),
+        pool.select_to_evict(200, GasPrice(5)),
         Some(vec![tx_hash(1), tx_hash(2)])
     );
     // Too large to fit without evicting a transaction that pays more.
-    assert_eq!(pool.room_for(300, GasPrice(5)), None);
+    assert_eq!(pool.select_to_evict(300, GasPrice(5)), None);
     // Larger than the pool itself.
-    assert_eq!(pool.room_for(301, GasPrice(100)), None);
+    assert_eq!(pool.select_to_evict(301, GasPrice(100)), None);
 }
 
 #[test]

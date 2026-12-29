@@ -689,7 +689,7 @@ pub(crate) fn node_on_blocks_with_a_guarded_account() -> (TestNode, Vec<BlockHas
     // signed by two.
     let block_txs = [&txs[1], &txs[2]];
     let fields = Executor::new(0)
-        .block_fields(
+        .build_block(
             &node.storage,
             &node.next_block_params(),
             node.config().block_gas_limit,
@@ -1628,7 +1628,7 @@ pub(in crate::node) fn actions_with_proofs_checked<S: Storage>(
                     output,
                 } => {
                     let verifies = HashingVerifier.verifies(&proof, &output);
-                    assert_eq!(node.proof_verified(check, verifies, NOW), None);
+                    assert_eq!(node.on_proof_verdict(check, verifies, NOW), None);
                 }
                 other => actions.push(other),
             }
@@ -2126,7 +2126,7 @@ fn a_peer_s_listing_is_written_once_its_proof_is_verified_and_nothing_is_asked_m
     assert_eq!(asked_on_tick(&mut node, NOW + 1_000), vec![]);
     assert_eq!(replied_unchecked(&mut node, FIRST_PEER, reply), vec![]);
 
-    assert_eq!(node.proof_verified(check, true, NOW + 1_000), None);
+    assert_eq!(node.on_proof_verdict(check, true, NOW + 1_000), None);
     assert_eq!(node.proven_head().end, hashes[3]);
     assert_eq!(
         node.storage.chain_proof().map(|proof| proof.output),
@@ -2148,7 +2148,7 @@ fn the_verdict_of_a_listing_whose_peer_left_writes_it_if_it_verifies_and_disconn
         let (mut node, hashes, _, check) = node_awaiting_the_verdict_of_a_peer_s_listing();
         node.peer_disconnected(FIRST_PEER, NOW);
         assert_eq!(node.drain_actions(), vec![]);
-        assert_eq!(node.proof_verified(check, verifies, NOW), None);
+        assert_eq!(node.on_proof_verdict(check, verifies, NOW), None);
         // Nobody to disconnect, and nobody to ask for the next ranges.
         assert_eq!(node.drain_actions(), vec![], "verifies: {verifies}");
         let proven_end = if verifies { hashes[3] } else { hashes[0] };
@@ -2162,7 +2162,7 @@ fn a_listing_the_chain_moved_under_while_its_proof_was_verified_is_not_written_a
     let (mut node, hashes, _, check) = node_awaiting_the_verdict_of_a_peer_s_listing();
     reorg_to_a_branch_on(&mut node, hashes[2], &[], 5);
     node.drain_actions();
-    assert_eq!(node.proof_verified(check, true, NOW), None);
+    assert_eq!(node.on_proof_verdict(check, true, NOW), None);
     assert_eq!(node.drain_actions(), vec![]);
     assert_eq!(node.proven_head().end, hashes[0]);
     assert_eq!(stored_range(&node, &hashes, 0), None);
@@ -2172,7 +2172,7 @@ fn a_listing_the_chain_moved_under_while_its_proof_was_verified_is_not_written_a
     // chain as it was before.
     let (mut node, hashes, digests, check) = node_awaiting_the_verdict_of_a_peer_s_listing();
     extend_by_one_range(&mut node, &hashes, 0, 1, digests[0]);
-    assert_eq!(node.proof_verified(check, true, NOW), None);
+    assert_eq!(node.on_proof_verdict(check, true, NOW), None);
     assert_eq!(node.drain_actions(), vec![]);
     assert_eq!(node.proven_head().end, hashes[1]);
     assert_eq!(
@@ -2203,15 +2203,15 @@ fn a_caller_s_listing_gets_its_result_with_the_verdict() {
         .collect();
     assert_eq!(proof_checks(&node.drain_actions()), checks);
     assert_eq!(
-        node.proof_verified(checks[0], false, NOW),
+        node.on_proof_verdict(checks[0], false, NOW),
         Some(Err(ExtendProvenChainError::ProofRejected))
     );
     assert_eq!(node.proven_head().end, hashes[0]);
-    assert_eq!(node.proof_verified(checks[1], true, NOW), Some(Ok(())));
+    assert_eq!(node.on_proof_verdict(checks[1], true, NOW), Some(Ok(())));
     assert_eq!(node.proven_head().end, hashes[1]);
     // The third was folded onto the proven chain as it was before the second was written.
     assert_eq!(
-        node.proof_verified(checks[2], true, NOW),
+        node.on_proof_verdict(checks[2], true, NOW),
         Some(Err(ExtendProvenChainError::NotAtProvenEnd {
             proven_end: hashes[1]
         }))
@@ -2223,7 +2223,7 @@ fn a_caller_s_listing_gets_its_result_with_the_verdict() {
     let check = node.begin_extend_proven_chain(hashes[1], &over_3).unwrap();
     reorg_to_a_branch_on(&mut node, hashes[2], &[], 5);
     assert_eq!(
-        node.proof_verified(check, true, NOW),
+        node.on_proof_verdict(check, true, NOW),
         Some(Err(ExtendProvenChainError::RangeNotOnChain { index: 0 }))
     );
     assert_eq!(node.proven_head().end, hashes[1]);
@@ -2235,8 +2235,8 @@ fn a_caller_s_listing_gets_its_result_with_the_verdict() {
 #[should_panic(expected = "a verdict names a check the node asked for and was not told of yet")]
 fn a_verdict_the_node_does_not_wait_for_is_a_broken_invariant() {
     let (mut node, _, _, check) = node_awaiting_the_verdict_of_a_peer_s_listing();
-    assert_eq!(node.proof_verified(check, true, NOW), None);
-    node.proof_verified(check, true, NOW);
+    assert_eq!(node.on_proof_verdict(check, true, NOW), None);
+    node.on_proof_verdict(check, true, NOW);
 }
 
 // A proof that ends past the proven chain.
@@ -2803,7 +2803,7 @@ fn a_proof_ahead_verified_once_the_proven_chain_moved_or_its_peer_left_is_not_ke
     // While the verdict is out the node asks nobody.
     assert_eq!(asked_on_tick(&mut node, NOW + 1_000), vec![]);
     extend_by_one_range(&mut node, &hashes, 0, 1, at_1);
-    assert_eq!(node.proof_verified(check, true, NOW), None);
+    assert_eq!(node.on_proof_verdict(check, true, NOW), None);
     assert_eq!(node.drain_actions(), vec![]);
     // The peer's next ranges without a proof wait for its digests, as with no proof ahead.
     assert_eq!(
@@ -2823,7 +2823,7 @@ fn a_proof_ahead_verified_once_the_proven_chain_moved_or_its_peer_left_is_not_ke
         let (mut node, _, _, check) = node_awaiting_the_verdict_of_a_proof_ahead();
         node.peer_disconnected(FIRST_PEER, NOW);
         node.drain_actions();
-        assert_eq!(node.proof_verified(check, verifies, NOW), None);
+        assert_eq!(node.on_proof_verdict(check, verifies, NOW), None);
         assert_eq!(node.drain_actions(), vec![], "verifies: {verifies}");
         assert_eq!(
             node.proven_end_proof(),

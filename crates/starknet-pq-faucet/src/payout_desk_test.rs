@@ -136,12 +136,12 @@ fn an_included_payout_is_forgotten_a_day_after_its_request() {
         panic!("a queued payout is submitted");
     };
     let tx_hash = transaction.tx_hash(ChainId::DEVNET);
-    desk.submitted(tx_hash, SubmitAnswer::Accepted, head(1, 0).hash);
+    desk.record_submit_answer(tx_hash, SubmitAnswer::Accepted, head(1, 0).hash);
     assert_eq!(
         desk.next_step(head(2, 1)),
         NextStep::CheckInclusion { tx_hash }
     );
-    desk.inclusion_checked(tx_hash, Some(1), head(2, 1).hash);
+    desk.record_inclusion_answer(tx_hash, Some(1), head(2, 1).hash);
 
     let included = PayoutState::Included {
         tx_hash,

@@ -124,7 +124,7 @@ fn server_config() -> Result<ServerConfig, rustls::Error> {
 }
 
 fn server_config_with(provider: CryptoProvider) -> Result<ServerConfig, rustls::Error> {
-    let key = Arc::new(connection_key()?);
+    let key = Arc::new(generate_connection_key()?);
     let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(&[&TLS13])?
         .with_no_client_auth()
@@ -136,7 +136,7 @@ fn server_config_with(provider: CryptoProvider) -> Result<ServerConfig, rustls::
 
 /// A new Ed25519 key, for one connection. It says nothing about the node, so two connections
 /// to one node do not show the same key.
-fn connection_key() -> Result<CertifiedKey, rustls::Error> {
+fn generate_connection_key() -> Result<CertifiedKey, rustls::Error> {
     let key_failure = |_| rustls::Error::General("no key for the connection".into());
     let key_pair = Ed25519KeyPair::generate().map_err(key_failure)?;
     let public_key = key_pair.public_key().as_der().map_err(key_failure)?;

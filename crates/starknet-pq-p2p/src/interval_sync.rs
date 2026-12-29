@@ -111,7 +111,7 @@ enum Stage {
     /// The bodies of the covered transactions, and the others whole.
     Transactions,
     /// Nothing more: the interval is complete, and the node waits to be told whether the
-    /// listing's proof verifies ([`Node::proof_verified`]).
+    /// listing's proof verifies ([`Node::on_proof_verdict`]).
     Verdict,
 }
 
@@ -677,7 +677,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             RangeDigestsReply::Digests(listing) => {
                 match self.fold_proof_ahead(peer, sync.after, listing) {
                     Ok(proof_ahead) => {
-                        let check = self.await_proof_ahead_verdict(proof_ahead);
+                        let check = self.ask_for_proof_ahead_verdict(proof_ahead);
                         sync.stage = Stage::DigestsVerdict(check);
                         Ok(())
                     }
@@ -697,7 +697,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// `true` if it does. With a proof that verifies the sync goes on to the headers, if the
     /// node kept the proof ahead, and ends if the peer left meanwhile; one that does not
     /// verify is the peer's fault.
-    pub(crate) fn interval_proof_ahead_verified(
+    pub(crate) fn on_interval_proof_ahead_verdict(
         &mut self,
         check: ProofCheckId,
         verifies: bool,
@@ -1151,7 +1151,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// The verdict of the proof named `check`, if it is the one the interval's sync waits
     /// for: `true` if it was. A proof that verifies commits the interval
     /// ([`Self::commit_interval`]); one that does not is the peer's fault.
-    pub(crate) fn interval_proof_verified(
+    pub(crate) fn on_interval_proof_verdict(
         &mut self,
         check: ProofCheckId,
         verifies: bool,

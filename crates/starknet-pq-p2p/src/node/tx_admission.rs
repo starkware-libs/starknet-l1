@@ -164,13 +164,19 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         if let Some(id) = incumbent
             && id != tx_hash
         {
-            self.replacement(&transaction.body, outcome.base_delay, id)?;
+            self.check_replacement(&transaction.body, outcome.base_delay, id)?;
         }
         Ok(incumbent)
     }
 
-    /// Compare bids at the same head. A stale incumbent yields to any valid replacement.
-    fn replacement(&mut self, body: &TxBody, base_delay: Delay, id: TxHash) -> Result<(), Refusal> {
+    /// Compares bids at the same head, and records the incumbent's bid in the pool the first
+    /// time it is checked at that head. A stale incumbent yields to any valid replacement.
+    fn check_replacement(
+        &mut self,
+        body: &TxBody,
+        base_delay: Delay,
+        id: TxHash,
+    ) -> Result<(), Refusal> {
         let head = self.chain.head().hash;
         let entry = self.pool.get(id).expect("pooled incumbent");
         let bid = |body: &TxBody, delay| ReplacementBid {
@@ -260,7 +266,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         // The blocks that waited for it go first: if one of them joins the chain, the
         // transaction is included, and is neither pooled nor announced on its own.
         for block_hash in self.pending.tx_arrived(&entry) {
-            self.try_validate(block_hash, now, restorations);
+            self.store_complete_subtree(block_hash, now, restorations);
         }
         if self.is_included(tx_hash) {
             return SubmitOutcome::AlreadyIncluded;
@@ -334,7 +340,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         } else {
             let evicted = self
                 .pool
-                .room_for(size_bytes, transaction.body.price)
+                .select_to_evict(size_bytes, transaction.body.price)
                 .ok_or(Refusal::PoolFull)?;
             for id in evicted {
                 let entry = self.pool.evict(id).expect("selected for eviction");

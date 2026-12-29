@@ -105,7 +105,7 @@ impl AuxCalls {
         let reward_address = reward_address_param(params)?;
         let candidate = self
             .handle
-            .candidate_for(reward_address)
+            .request_candidate(reward_address)
             .await
             .map_err(|_| service_stopped())?
             .map_err(candidate_refusal)?;
@@ -113,18 +113,18 @@ impl AuxCalls {
     }
 
     /// What became of the proof `submitauxblock` is called with.
-    async fn submission(&self, params: &[Value]) -> Result<SubmissionOutcome, CallError> {
+    async fn submit_proof(&self, params: &[Value]) -> Result<SubmissionOutcome, CallError> {
         let (block_hash, aux_pow_bytes) = proof_params(params)?;
         let submitted = self
             .handle
-            .aux_proof_submitted(block_hash, aux_pow_bytes)
+            .submit_aux_proof(block_hash, aux_pow_bytes)
             .await
             .map_err(|_| service_stopped())?;
         proof_outcome(block_hash, submitted)
     }
 
     async fn submit_aux_block(&self, params: &[Value]) -> Result<Value, CallError> {
-        let submission = self.submission(params).await;
+        let submission = self.submit_proof(params).await;
         let outcome = match &submission {
             Ok(outcome) => *outcome,
             Err(error) => refusal_outcome(error),

@@ -291,7 +291,7 @@ fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_reco
     // The recovery: account 0's key alone signs a change to the recovery key alone, at a
     // threshold of 1.
     let recovery = wallet
-        .send(5, payments.order(5, RECOVERY_NONCE), 1_000)
+        .sign_and_record(5, payments.order(5, RECOVERY_NONCE), 1_000)
         .unwrap();
     let change = policy.with_single_key(recovery_key.clone()).unwrap();
     assert_eq!(recovery.body.nonce, RECOVERY_NONCE);
@@ -314,7 +314,7 @@ fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_reco
     wallet.observe_account(5, record(*RECOVERY_NONCE + 1), 1_010, |_| true);
     wallet.observe_policy_state(5, in_force(change));
     let payment = wallet
-        .send(5, payments.order(5, Nonce(*RECOVERY_NONCE + 1)), 1_010)
+        .sign_and_record(5, payments.order(5, Nonce(*RECOVERY_NONCE + 1)), 1_010)
         .unwrap();
     assert_eq!(
         payment.body.action,
@@ -361,7 +361,7 @@ fn test_a_worker_can_pay_the_overdraft_fee_at_the_default_price() {
     );
     let price = DEFAULT_FEE_PARAMS.min_price();
     let overdraft = wallet
-        .send(
+        .sign_and_record(
             3,
             Order::Overdraw {
                 recipient: accounts.address(0),

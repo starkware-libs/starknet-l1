@@ -312,7 +312,7 @@ through them (`Executor::apply_block`, item 34):
       base delays win. Each bid uses the base delay from authorization at the
       head, excluding watcher extensions. Ties and competing alerts require
       the configured bump on the signed price. See [pool comparison](ACCOUNT_TX_DESIGN.md#configurable-policy-replacement-in-the-pool).
-    - **Templates.** `Executor::block_fields` runs the release phase and then the pool's
+    - **Templates.** `Executor::build_block` runs the release phase and then the pool's
       transactions in block order (6.2), at the template's timestamp, until the block is full.
       It gives the transactions the template holds, their gas and fees, the release
       commitment, and the transactions that failed. These leave the pool
@@ -1899,7 +1899,7 @@ Operations:
   in the cache until the whole block passed; E4 then writes them, with the block's undo record: the earlier
   value of every state row the block wrote, in key order. A phase or a transaction that fails leaves the
   state unchanged, and the block is reported invalid.
-  `block_fields` fills a block from a producer's candidates (6.2). `releases`
+  `build_block` fills a block from a producer's candidates (6.2). `releases`
   returns each hash and local effect in examination order, including reschedules.
   Both leave storage unchanged.
 - **`revert(block, undo record)`**, for the head block only, with the record the node read from `block_undo`.
@@ -3337,8 +3337,8 @@ block of the other. A fork shares its blocks up to the fork point, and a proof f
 the same block on both sides. All Starknet L1 networks share AuxPoW chain ID 39, so a pool can include only one of them in a given aux tree.
 
 **In the code: the candidates of the calls.** The node's side of `createauxblock` is built
-(`Node::candidate_for`), and so is its side of `submitauxblock`, below. A process reaches both through its
-node's handle (`NodeHandle::candidate_for` and `NodeHandle::aux_proof_submitted` in `starknet-pq-net`), whose
+(`Node::request_candidate`), and so is its side of `submitauxblock`, below. A process reaches both through its
+node's handle (`NodeHandle::request_candidate` and `NodeHandle::submit_aux_proof` in `starknet-pq-net`), whose
 service logs the warning at the cap. The port that serves them is built
 (`mining_server::serve_mining` in `starknet-pq-api`), and so are the two calls on it, below: it answers `POST /` alone, 404 for
 another path and 405 for another HTTP method, with no CORS headers, and asks for HTTP basic authentication
@@ -3431,7 +3431,7 @@ Candidates are remembered by block hash, up to a cap (*policy*, 1,000 by default
 bounds the signed transactions kept for candidates (6.5). The producer releases each
 copy when it forgets the last candidate that needs it.
 
-**In the code: a proof for a candidate.** The node's side of `submitauxblock` is `Node::aux_proof_submitted`,
+**In the code: a proof for a candidate.** The node's side of `submitauxblock` is `Node::submit_aux_proof`,
 which takes a block hash and the proof in the bytes a pool sends. The hash is looked up first, among the
 candidates made for reward addresses on the current head, as Namecoin does: one that is of none is refused
 whatever the bytes are. The bytes are then
@@ -3742,7 +3742,7 @@ already holds: what a prover gives its own node, range by range (8.9). It takes 
 that reads nothing of the node, so the node does not do it while it handles an event: every other peer would
 wait for it. Everything before the proof is checked when the listing arrives. The node then keeps what it
 derived, asks for the proof to be verified with the output it computed (`Action::VerifyProof`: the service
-runs the verifier on a thread of its own), and goes on. When it is told the verdict (`Node::proof_verified`)
+runs the verifier on a thread of its own), and goes on. When it is told the verdict (`Node::on_proof_verdict`)
 it writes, if its chain is still the one the listing was derived on:
 
 - The proven chain must not have changed since (another listing extended it, a reorg cut it, a prover took it

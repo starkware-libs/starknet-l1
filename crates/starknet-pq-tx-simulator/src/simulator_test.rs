@@ -384,7 +384,7 @@ fn weighted_workers_keep_their_scheme_on_growth_and_restart_and_sign_alone() {
         |_| true,
     );
     let payment = wallet
-        .send(5, workload.payments.next_order(5, Nonce(0)), 1_000)
+        .sign_and_record(5, workload.payments.next_order(5, Nonce(0)), 1_000)
         .unwrap();
     assert!(matches!(payment.body.action, Action::Transfer { .. }));
     assert_eq!(

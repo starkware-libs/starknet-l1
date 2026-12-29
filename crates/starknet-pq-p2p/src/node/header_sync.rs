@@ -54,7 +54,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             return;
         };
         // One listing at a time is open to a peer. One that waits for the backlog to drain
-        // is open too: `schedule_sync` asks for its next page, and a request sent meanwhile
+        // is open too: `advance_sync` asks for its next page, and a request sent meanwhile
         // would be answered beside that one.
         if state.headers_in_flight || state.headers_paused {
             return;
@@ -266,14 +266,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                             // The block the peer announced with a gap under it, now linked: it is
                             // relayed as a header announced with its parent held is (design §2.5
                             // step 2).
-                            self.known(peer, block_hash.0);
+                            self.mark_known(peer, block_hash.0);
                             self.relay_header(&header, &aux_pow);
                         }
                         stored
                     }
                 };
                 previous = Some(stored);
-                self.known(peer, block_hash.0);
+                self.mark_known(peer, block_hash.0);
                 // The peer is a source of what a pending block lacks.
                 self.sync_pending_from(peer, block_hash, &mut num_asked_again);
                 let state = self.peers.get_mut(&peer).expect("still connected");
@@ -307,7 +307,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     return;
                 }
                 self.abandon_header_queue(peer);
-                self.schedule_sync(peer, now);
+                self.advance_sync(peer, now);
                 return;
             }
             PageEnd::UnknownAncestor => {
@@ -315,7 +315,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 // No fault of the peer's: the sync ends here, and the peer's next
                 // announcement of a heavier chain starts another.
                 self.abandon_header_queue(peer);
-                self.schedule_sync(peer, now);
+                self.advance_sync(peer, now);
                 return;
             }
         };
@@ -342,7 +342,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 let stop_hash = state.headers_stop_hash;
                 self.send(peer, Message::GetHeaders(GetHeaders { locator, stop_hash }));
             } else {
-                // The next page is asked for once the backlog drains (`schedule_sync`): the
+                // The next page is asked for once the backlog drains (`advance_sync`): the
                 // headers stay no more than a page ahead of the blocks being fetched.
                 state.headers_paused = true;
             }
@@ -368,7 +368,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 return;
             }
         }
-        self.schedule_sync(peer, now);
+        self.advance_sync(peer, now);
     }
 
     /// Gives `peer` the bad point of a listing that ended without the header of the block it
@@ -400,7 +400,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             return;
         }
         // Nothing is queued with the peer an interval is synced from: its lists are not asked
-        // for meanwhile (`schedule_sync`), and headers left in its queue would pass for a
+        // for meanwhile (`advance_sync`), and headers left in its queue would pass for a
         // sync by signatures under way when the interval ends. It is synced from once the
         // interval ends instead, as for a block it announced whose parent the node lacks.
         let syncs_an_interval = self.is_syncing_interval_from(peer);
@@ -512,7 +512,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 return;
             }
         }
-        self.schedule_sync(peer, now);
+        self.advance_sync(peer, now);
     }
 
     /// A `BlockTxHashes` reply of `peer` lacked the list of the first of `unanswered_headers`, the
@@ -618,7 +618,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// block by block (design §3.5 step 4), and resumes a paused header sync once the backlog
     /// drained. Every caller is a step of the peer's sync, so a peer found idle here has just
     /// finished it.
-    pub(super) fn schedule_sync(&mut self, peer: PeerId, now: u64) {
+    pub(super) fn advance_sync(&mut self, peer: PeerId, now: u64) {
         if !self.peers.contains_key(&peer) {
             return;
         }

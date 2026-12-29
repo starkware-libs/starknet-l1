@@ -267,20 +267,20 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
 
     wait_for("a template containing the payment", || async {
         producer
-            .template()
+            .request_template()
             .await
             .unwrap()
             .is_some_and(|template| listed_tx_hashes(&template.tx_list) == [tx_hash])
     })
     .await;
-    let template = producer.template().await.unwrap().unwrap();
+    let template = producer.request_template().await.unwrap().unwrap();
     assert_eq!(listed_tx_hashes(&template.tx_list), vec![tx_hash]);
 
     // The candidate that pays an address is the template's block for that address, as the
     // template stands when the call is answered: a later second may have stamped it anew.
     let reward_address = Address::from([1; 32]);
     let candidate = producer
-        .candidate_for(reward_address)
+        .request_candidate(reward_address)
         .await
         .unwrap()
         .unwrap();
@@ -294,7 +294,7 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
     );
     let aux_pow = easiest_aux_pow(&mined);
     let block_hash = producer
-        .aux_proof_submitted(candidate.block_hash, aux_pow_bytes(&aux_pow))
+        .submit_aux_proof(candidate.block_hash, aux_pow_bytes(&aux_pow))
         .await
         .unwrap()
         .unwrap();
@@ -913,7 +913,7 @@ async fn a_candidate_for_an_address_and_its_proof_make_a_block_that_pays_the_add
     })
     .await;
     wait_for("a template", || async {
-        producer.template().await.unwrap().is_some()
+        producer.request_template().await.unwrap().is_some()
     })
     .await;
     let genesis_hash = genesis().hash();
@@ -921,11 +921,15 @@ async fn a_candidate_for_an_address_and_its_proof_make_a_block_that_pays_the_add
 
     // A node that produces no blocks has no candidate to give, and holds none.
     assert_eq!(
-        other.candidate_for(pool_address).await.unwrap(),
+        other.request_candidate(pool_address).await.unwrap(),
         Err(CandidateRefusal::NoTemplate)
     );
 
-    let candidate = producer.candidate_for(pool_address).await.unwrap().unwrap();
+    let candidate = producer
+        .request_candidate(pool_address)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(candidate.block_hash, candidate.header.hash());
     assert_eq!(candidate.header.reward_address, pool_address);
     assert_eq!(candidate.header.parent_hash, genesis_hash);
@@ -934,7 +938,7 @@ async fn a_candidate_for_an_address_and_its_proof_make_a_block_that_pays_the_add
     assert_eq!(candidate.forgotten, None);
     // The address is answered with the same candidate again.
     assert_eq!(
-        producer.candidate_for(pool_address).await.unwrap(),
+        producer.request_candidate(pool_address).await.unwrap(),
         Ok(candidate)
     );
 
@@ -943,14 +947,14 @@ async fn a_candidate_for_an_address_and_its_proof_make_a_block_that_pays_the_add
     // The refusals are the node's: an unknown hash, and a proof of another block.
     assert_eq!(
         producer
-            .aux_proof_submitted(BlockHash(Digest([9; 32])), proof.clone())
+            .submit_aux_proof(BlockHash(Digest([9; 32])), proof.clone())
             .await
             .unwrap(),
         Err(AuxProofRefusal::UnknownCandidate)
     );
     assert_eq!(
         other
-            .aux_proof_submitted(candidate.block_hash, proof.clone())
+            .submit_aux_proof(candidate.block_hash, proof.clone())
             .await
             .unwrap(),
         Err(AuxProofRefusal::UnknownCandidate)
@@ -958,7 +962,7 @@ async fn a_candidate_for_an_address_and_its_proof_make_a_block_that_pays_the_add
     let of_another_block = easiest_aux_pow_of(&genesis_hash);
     assert_eq!(
         producer
-            .aux_proof_submitted(candidate.block_hash, aux_pow_bytes(&of_another_block))
+            .submit_aux_proof(candidate.block_hash, aux_pow_bytes(&of_another_block))
             .await
             .unwrap(),
         Err(AuxProofRefusal::ProofFails(AuxPowError::WrongAuxRoot))
@@ -968,7 +972,7 @@ async fn a_candidate_for_an_address_and_its_proof_make_a_block_that_pays_the_add
     // The proof makes the block: it is the producer's head, stored with the proof's AuxPoW.
     assert_eq!(
         producer
-            .aux_proof_submitted(candidate.block_hash, proof.clone())
+            .submit_aux_proof(candidate.block_hash, proof.clone())
             .await
             .unwrap(),
         Ok(candidate.block_hash)
@@ -996,7 +1000,7 @@ async fn a_candidate_for_an_address_and_its_proof_make_a_block_that_pays_the_add
     // The candidate went with its head: the proof again is of no candidate.
     assert_eq!(
         producer
-            .aux_proof_submitted(candidate.block_hash, proof)
+            .submit_aux_proof(candidate.block_hash, proof)
             .await
             .unwrap(),
         Err(AuxProofRefusal::UnknownCandidate)
@@ -1010,11 +1014,11 @@ async fn test_a_block_of_the_current_chain_without_its_list_of_releases_is_a_bro
     let now = now_secs();
     let mut node = Node::new(node_config(true, true), MemoryStorage::new(), rules(), now).unwrap();
     let candidate = node
-        .candidate_for(Address::from([7; 32]), now)
+        .request_candidate(Address::from([7; 32]), now)
         .expect("a synced producer has a template");
     let aux_pow = easiest_aux_pow_of(&candidate.block_hash);
     let block_hash = node
-        .aux_proof_submitted(candidate.block_hash, &aux_pow_bytes(&aux_pow), now)
+        .submit_aux_proof(candidate.block_hash, &aux_pow_bytes(&aux_pow), now)
         .unwrap();
     assert_eq!(node.storage().block_releases(block_hash), Some(vec![]));
 
@@ -1072,15 +1076,19 @@ async fn test_a_block_that_leaves_the_current_chain_lists_no_releases() {
 async fn mine_a_block(node: &NodeHandle, reward_address: Address) -> BlockHash {
     let head_hash = node.head().await.unwrap().hash;
     wait_for("a template on the head", || async {
-        node.template()
+        node.request_template()
             .await
             .unwrap()
             .is_some_and(|template| template.parent_hash == head_hash)
     })
     .await;
-    let candidate = node.candidate_for(reward_address).await.unwrap().unwrap();
+    let candidate = node
+        .request_candidate(reward_address)
+        .await
+        .unwrap()
+        .unwrap();
     let aux_pow = easiest_aux_pow_of(&candidate.block_hash);
-    node.aux_proof_submitted(candidate.block_hash, aux_pow_bytes(&aux_pow))
+    node.submit_aux_proof(candidate.block_hash, aux_pow_bytes(&aux_pow))
         .await
         .unwrap()
         .unwrap()

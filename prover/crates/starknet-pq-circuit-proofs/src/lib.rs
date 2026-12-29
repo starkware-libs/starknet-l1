@@ -36,7 +36,7 @@
 //!   that arrive over time.
 //! - The tree's shape, the config, the formats and the verifier are the stable workspace's
 //!   (`starknet_pq_proof_verifier`), which every node has; the prover proves what that
-//!   verifier checks, and [`circuit_keys`] gives the keys it pins.
+//!   verifier checks, and [`build_circuit_keys`] gives the keys it pins.
 //! - `stwo_backend`: the steps every circuit shares on the proving repo's prover: padding,
 //!   proving, reading a proof and the fold's shape. `authorization_prover` builds each fold it
 //!   proves on the multiverifier.
@@ -57,5 +57,5 @@ pub use starknet_pq_proof_verifier::{
     AuthorizationProofConfig, AuthorizationVerifier, CircuitKeys, LeafConfig,
     MAX_AUTHORIZATION_PROOF_BYTES, ProofFormat, VerifyError,
 };
-pub use tree_circuits::{SetupError, TreeCircuit, circuit_keys};
+pub use tree_circuits::{SetupError, TreeCircuit, build_circuit_keys};
 pub use tx_signature::TxSignature;

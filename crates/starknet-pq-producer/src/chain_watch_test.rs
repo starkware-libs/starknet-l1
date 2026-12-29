@@ -125,7 +125,7 @@ async fn extensions_add_without_dropping_and_a_reorg_counts_its_depth() {
     let a1 = headers.add(genesis.hash(), 1, 0);
     let a2 = headers.add(a1, 1, 10);
     let switch = watch
-        .head_changed(headers.head(a2), |hash| headers.lookup(hash))
+        .switch_to_head(headers.head(a2), |hash| headers.lookup(hash))
         .await
         .unwrap();
     assert_eq!(
@@ -146,7 +146,7 @@ async fn extensions_add_without_dropping_and_a_reorg_counts_its_depth() {
     let b2 = headers.add(a1, 2, 0);
     let b3 = headers.add(b2, 2, 7);
     let switch = watch
-        .head_changed(headers.head(b3), |hash| headers.lookup(hash))
+        .switch_to_head(headers.head(b3), |hash| headers.lookup(hash))
         .await
         .unwrap();
     assert_eq!(
@@ -169,7 +169,7 @@ async fn extensions_add_without_dropping_and_a_reorg_counts_its_depth() {
     // Back to genesis's other child, two deep.
     let c1 = headers.add(genesis.hash(), 3, 0);
     let switch = watch
-        .head_changed(headers.head(c1), |hash| headers.lookup(hash))
+        .switch_to_head(headers.head(c1), |hash| headers.lookup(hash))
         .await
         .unwrap();
     assert_eq!(
@@ -187,7 +187,7 @@ async fn extensions_add_without_dropping_and_a_reorg_counts_its_depth() {
 
     // The same head again changes nothing.
     let switch = watch
-        .head_changed(headers.head(c1), |hash| headers.lookup(hash))
+        .switch_to_head(headers.head(c1), |hash| headers.lookup(hash))
         .await
         .unwrap();
     assert_eq!(
@@ -212,7 +212,7 @@ async fn a_missing_header_and_a_foreign_genesis_are_errors() {
     };
     assert_eq!(
         watch
-            .head_changed(unknown_head, |hash| headers.lookup(hash))
+            .switch_to_head(unknown_head, |hash| headers.lookup(hash))
             .await,
         Err(ChainWatchError::MissingHeader(unknown))
     );
@@ -237,7 +237,7 @@ async fn a_missing_header_and_a_foreign_genesis_are_errors() {
     let foreign = other_headers.add(other_genesis.hash(), 1, 0);
     assert_eq!(
         watch
-            .head_changed(other_headers.head(foreign), |hash| other_headers
+            .switch_to_head(other_headers.head(foreign), |hash| other_headers
                 .lookup(hash))
             .await,
         Err(ChainWatchError::ForeignGenesis(other_genesis.hash()))
@@ -269,13 +269,13 @@ async fn a_watch_started_on_a_stored_chain_reports_it_and_continues_from_its_hea
 
     // The head it started on changes nothing; the next block adds one.
     let same = watch
-        .head_changed(headers.head(a2), |hash| headers.lookup(hash))
+        .switch_to_head(headers.head(a2), |hash| headers.lookup(hash))
         .await
         .unwrap();
     assert_eq!((same.dropped, same.added), (0, 0));
     let a3 = headers.add(a2, 1, 0);
     let next = watch
-        .head_changed(headers.head(a3), |hash| headers.lookup(hash))
+        .switch_to_head(headers.head(a3), |hash| headers.lookup(hash))
         .await
         .unwrap();
     assert_eq!((next.height, next.dropped, next.added), (Height(3), 0, 1));
@@ -293,7 +293,7 @@ async fn block_intervals_are_the_gaps_between_the_timestamps_of_joining_blocks()
     let a1 = headers.add_at(genesis.hash(), 1, 0, 1_000_010);
     let a2 = headers.add_at(a1, 1, 0, 1_000_022);
     watch
-        .head_changed(headers.head(a2), |hash| headers.lookup(hash))
+        .switch_to_head(headers.head(a2), |hash| headers.lookup(hash))
         .await
         .unwrap();
     assert_eq!(watch.block_intervals().count(), 1);
@@ -313,7 +313,7 @@ async fn block_intervals_are_the_gaps_between_the_timestamps_of_joining_blocks()
     let b2 = headers.add_at(a1, 2, 0, 1_000_310);
     let b3 = headers.add_at(b2, 2, 0, 1_000_300);
     watch
-        .head_changed(headers.head(b3), |hash| headers.lookup(hash))
+        .switch_to_head(headers.head(b3), |hash| headers.lookup(hash))
         .await
         .unwrap();
     assert_eq!(watch.block_intervals().count(), 3);
@@ -324,7 +324,7 @@ async fn block_intervals_are_the_gaps_between_the_timestamps_of_joining_blocks()
 
     // The same head again measures nothing.
     watch
-        .head_changed(headers.head(b3), |hash| headers.lookup(hash))
+        .switch_to_head(headers.head(b3), |hash| headers.lookup(hash))
         .await
         .unwrap();
     assert_eq!(watch.block_intervals().count(), 3);
@@ -335,7 +335,7 @@ async fn block_intervals_are_the_gaps_between_the_timestamps_of_joining_blocks()
     let c3 = headers.add_at(c2, 3, 0, 1_000_405);
     let c4 = headers.add_at(c3, 3, 0, 1_000_405);
     watch
-        .head_changed(headers.head(c4), |hash| headers.lookup(hash))
+        .switch_to_head(headers.head(c4), |hash| headers.lookup(hash))
         .await
         .unwrap();
     assert_eq!(watch.block_intervals().count(), 6);
@@ -366,13 +366,13 @@ async fn the_gas_total_is_exact_for_blocks_of_the_largest_gas() {
     let a1 = headers.add(genesis.hash(), 1, u64::MAX);
     let a2 = headers.add(a1, 1, u64::MAX);
     watch
-        .head_changed(headers.head(a1), |hash| headers.lookup(hash))
+        .switch_to_head(headers.head(a1), |hash| headers.lookup(hash))
         .await
         .unwrap();
     assert_eq!(watch.gas_used(), u128::from(u64::MAX));
     // Two such blocks: more than a `u64` holds.
     watch
-        .head_changed(headers.head(a2), |hash| headers.lookup(hash))
+        .switch_to_head(headers.head(a2), |hash| headers.lookup(hash))
         .await
         .unwrap();
     assert_eq!(watch.gas_used(), 2 * u128::from(u64::MAX));
@@ -381,7 +381,7 @@ async fn the_gas_total_is_exact_for_blocks_of_the_largest_gas() {
     // A reorg to a block without gas takes both off the chain, and all of their gas.
     let b1 = headers.add(genesis.hash(), 2, 0);
     let switch = watch
-        .head_changed(headers.head(b1), |hash| headers.lookup(hash))
+        .switch_to_head(headers.head(b1), |hash| headers.lookup(hash))
         .await
         .unwrap();
     assert_eq!((switch.dropped, switch.added), (2, 1));
@@ -436,8 +436,9 @@ proptest! {
             }
             chain = new_chain;
 
-            let switch = runtime
-                .block_on(watch.head_changed(headers.head(head_hash), |hash| headers.lookup(hash)));
+            let switch = runtime.block_on(
+                watch.switch_to_head(headers.head(head_hash), |hash| headers.lookup(hash)),
+            );
             let height = Height(u64::try_from(chain.len() - 1).unwrap());
             prop_assert_eq!(switch, Ok(HeadSwitch { height, dropped, added }));
             prop_assert_eq!(&watch.main_chain, &chain);
@@ -491,11 +492,17 @@ async fn own_blocks_are_counted_while_on_the_main_chain() {
     };
     let mut watch = ChainWatch::new(&genesis);
     assert_eq!(watch.own_blocks(), 0);
-    watch.head_changed(headers.head(a2), lookup).await.unwrap();
+    watch
+        .switch_to_head(headers.head(a2), lookup)
+        .await
+        .unwrap();
     assert_eq!(watch.own_blocks(), 2);
     assert!(watch.head().own);
     // The reorg drops a2 and keeps a1: one own block is left.
-    watch.head_changed(headers.head(b3), lookup).await.unwrap();
+    watch
+        .switch_to_head(headers.head(b3), lookup)
+        .await
+        .unwrap();
     assert_eq!(watch.own_blocks(), 1);
     assert!(!watch.head().own);
     // And back.
@@ -506,6 +513,9 @@ async fn own_blocks_are_counted_while_on_the_main_chain() {
         let is_own = own.contains(&hash);
         async move { stored.map(|stored| (stored, is_own)) }
     };
-    watch.head_changed(headers.head(a4), lookup).await.unwrap();
+    watch
+        .switch_to_head(headers.head(a4), lookup)
+        .await
+        .unwrap();
     assert_eq!(watch.own_blocks(), 2);
 }

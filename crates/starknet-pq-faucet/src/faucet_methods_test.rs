@@ -89,9 +89,9 @@ async fn a_payout_is_queued_then_sent_then_included() {
 
     {
         let mut desk = desk.lock().await;
-        desk.submitted(tx_hash, SubmitAnswer::Accepted, head(1, 0).hash);
+        desk.record_submit_answer(tx_hash, SubmitAnswer::Accepted, head(1, 0).hash);
         desk.next_step(head(2, 1));
-        desk.inclusion_checked(tx_hash, Some(1), head(2, 1).hash);
+        desk.record_inclusion_answer(tx_hash, Some(1), head(2, 1).hash);
     }
     let included = json!({"state": "included", "hash": hash, "nonce": "0"});
     assert_eq!(request().await, included);

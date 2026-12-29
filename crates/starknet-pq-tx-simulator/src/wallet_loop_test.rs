@@ -138,7 +138,7 @@ async fn test_a_different_hash_at_the_same_nonce_does_not_hold_the_sender() {
     wallet.observe_policy_state(0, observed(delayed_account().policy().clone()));
     wallet.observe_account(0, record(1), 1_000, |_| true);
     let hash = wallet
-        .send(0, payment(), 1_000)
+        .sign_and_record(0, payment(), 1_000)
         .unwrap()
         .tx_hash(CONFIG.chain_id);
     let wallet = Arc::new(Mutex::new(wallet));
@@ -193,7 +193,7 @@ async fn test_a_different_hash_at_the_same_nonce_does_not_hold_the_sender() {
     assert_eq!(stats(&wallet).pending, 1);
     let mut wallet = lock(&wallet);
     assert!(!wallet.may_send(0));
-    let due = wallet.due_rebroadcasts(1_000 + CONFIG.rebroadcast_after_secs);
+    let due = wallet.take_due_rebroadcasts(1_000 + CONFIG.rebroadcast_after_secs);
     assert_eq!(due.len(), 1);
     assert_eq!(due[0].1.tx_hash(CONFIG.chain_id), hash);
 }
@@ -207,7 +207,7 @@ async fn test_a_refresh_carries_a_pending_change_through_to_the_hold() {
     wallet.observe_policy_state(0, observed(delayed_account().policy().clone()));
 
     let cancel = Order::Cancel { price: GasPrice(3) };
-    wallet.send(0, cancel, 1_000).unwrap();
+    wallet.sign_and_record(0, cancel, 1_000).unwrap();
     let wallet = Arc::new(Mutex::new(wallet));
     let address = lock(&wallet).address(0);
     let policy = delayed_account().policy().clone();
@@ -345,7 +345,7 @@ fn test_an_urgent_order_goes_first_until_it_fails_and_the_others_take_turns() {
         in_turn(2)
     );
     // An account that may not send is passed over, wrapping around.
-    wallet.send(2, payment(), 1_000).unwrap();
+    wallet.sign_and_record(2, payment(), 1_000).unwrap();
     assert_eq!(
         next_sender(&wallet, &none_urgent, 2, &NONE_FAILED),
         in_turn(0)
@@ -392,8 +392,8 @@ fn test_an_urgent_order_goes_first_until_it_fails_and_the_others_take_turns() {
     );
 
     // None may send: no sender.
-    wallet.send(0, payment(), 1_000).unwrap();
-    wallet.send(1, payment(), 1_000).unwrap();
+    wallet.sign_and_record(0, payment(), 1_000).unwrap();
+    wallet.sign_and_record(1, payment(), 1_000).unwrap();
     assert_eq!(next_sender(&wallet, &urgent, 0, &NONE_FAILED), None);
 }
 
@@ -477,7 +477,7 @@ fn wallet_with_two_delayed_transfers() -> (SharedWallet, [TxHash; 2]) {
     for (nonce, transfer) in (0u64..).zip(&mut transfers) {
         wallet.observe_account(0, record(nonce), 1_000, |_| true);
         *transfer = wallet
-            .send(0, payment(), 1_000)
+            .sign_and_record(0, payment(), 1_000)
             .unwrap()
             .tx_hash(CONFIG.chain_id);
     }

@@ -131,7 +131,7 @@ impl ChainWatch {
     /// # Errors
     ///
     /// A block on the way has no validated header, or the walk ended at another genesis.
-    pub async fn head_changed<Fut>(
+    pub async fn switch_to_head<Fut>(
         &mut self,
         head: ChainHead,
         header: impl Fn(BlockHash) -> Fut,

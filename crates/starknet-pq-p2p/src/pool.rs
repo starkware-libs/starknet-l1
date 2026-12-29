@@ -138,7 +138,7 @@ impl TxPool {
     /// Returns `None` if it exceeds the pool's limit on its own. When eviction is needed,
     /// also returns `None` if `price` is below the last evicted price or making room would
     /// evict an equal or higher bid.
-    pub fn room_for(&self, size_bytes: usize, price: GasPrice) -> Option<Vec<TxHash>> {
+    pub fn select_to_evict(&self, size_bytes: usize, price: GasPrice) -> Option<Vec<TxHash>> {
         let mut bytes = self.bytes.saturating_add(size_bytes);
         if bytes <= self.max_bytes {
             return Some(Vec::new());

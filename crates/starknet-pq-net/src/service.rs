@@ -417,11 +417,11 @@ enum Command {
     PoolPeers(oneshot::Sender<Vec<(PeerId, SocketAddr)>>),
     RemoveStaticPeer(SocketAddr),
     RebroadcastTransaction(TxHash, oneshot::Sender<bool>),
-    CandidateFor(
+    RequestCandidate(
         Address,
         oneshot::Sender<Result<AddressCandidate, CandidateRefusal>>,
     ),
-    AuxProofSubmitted(
+    SubmitAuxProof(
         BlockHash,
         Vec<u8>,
         oneshot::Sender<Result<BlockHash, AuxProofRefusal>>,
@@ -447,7 +447,7 @@ enum Command {
         oneshot::Sender<Result<Option<BlockContents>, BlockReadError>>,
     ),
     SyncState(oneshot::Sender<SyncState>),
-    Template(oneshot::Sender<Option<Arc<SharedTemplate>>>),
+    RequestTemplate(oneshot::Sender<Option<Arc<SharedTemplate>>>),
     Header(BlockHash, oneshot::Sender<Option<StoredHeader>>),
     IsOwnBlock(BlockHash, oneshot::Sender<bool>),
     PoolSize(oneshot::Sender<usize>),
@@ -572,26 +572,26 @@ impl NodeHandle {
     }
 
     /// The block candidate that pays `reward_address`, for a caller that mines it: the
-    /// node's side of `createauxblock` (design §6.8, [`Node::candidate_for`]). The service
+    /// node's side of `createauxblock` (design §6.8, [`Node::request_candidate`]). The service
     /// logs a warning when the candidate took the place of the oldest one at the cap.
-    pub async fn candidate_for(
+    pub async fn request_candidate(
         &self,
         reward_address: Address,
     ) -> Result<Result<AddressCandidate, CandidateRefusal>, ServiceStopped> {
-        self.ask(|reply| Command::CandidateFor(reward_address, reply))
+        self.ask(|reply| Command::RequestCandidate(reward_address, reply))
             .await
     }
 
-    /// Reports a proof of work for the candidate `block_hash` that [`Self::candidate_for`]
+    /// Reports a proof of work for the candidate `block_hash` that [`Self::request_candidate`]
     /// answered with, in the bytes pool software sends it: the node's side of
-    /// `submitauxblock` (design §6.8, [`Node::aux_proof_submitted`]). Returns the hash of
+    /// `submitauxblock` (design §6.8, [`Node::submit_aux_proof`]). Returns the hash of
     /// the block the proof made, which is then the head.
-    pub async fn aux_proof_submitted(
+    pub async fn submit_aux_proof(
         &self,
         block_hash: BlockHash,
         aux_pow_bytes: Vec<u8>,
     ) -> Result<Result<BlockHash, AuxProofRefusal>, ServiceStopped> {
-        self.ask(|reply| Command::AuxProofSubmitted(block_hash, aux_pow_bytes, reply))
+        self.ask(|reply| Command::SubmitAuxProof(block_hash, aux_pow_bytes, reply))
             .await
     }
 
@@ -708,8 +708,8 @@ impl NodeHandle {
     /// Requests the current template, rebuilding it if due: a mining call, which starts
     /// production on a node that has none. Returns `None` while the node has no template: it
     /// produces no blocks, or production waits for a sync.
-    pub async fn template(&self) -> Result<Option<Arc<SharedTemplate>>, ServiceStopped> {
-        self.ask(Command::Template).await
+    pub async fn request_template(&self) -> Result<Option<Arc<SharedTemplate>>, ServiceStopped> {
+        self.ask(Command::RequestTemplate).await
     }
 
     /// A stored block's header; `None` for an unknown or still pending block.
@@ -1314,11 +1314,11 @@ where
                         Some(being_handled)
                     }
                     Inbound::Gone(peer) => {
-                        self.peer_gone(peer);
+                        self.drop_peer(peer);
                         None
                     }
                     Inbound::Faulted(peer, reason) => {
-                        self.peer_faulted(peer, reason);
+                        self.drop_faulted_peer(peer, reason);
                         None
                     }
                 },
@@ -1537,7 +1537,7 @@ where
             .is_some_and(|connected| connected.is_feeler && connected.is_marked_good)
         {
             debug!(target: "net::service", %peer, "the feeler's address answered: closing the connection");
-            self.peer_gone(peer);
+            self.drop_peer(peer);
         }
         let elapsed = started.elapsed();
         self.message_stats.record_handling(kind, elapsed);
@@ -1602,8 +1602,8 @@ where
             Command::RebroadcastTransaction(tx_hash, reply) => {
                 let _ = reply.send(self.node.rebroadcast_transaction(tx_hash));
             }
-            Command::CandidateFor(reward_address, reply) => {
-                let candidate = self.node.candidate_for(reward_address, now);
+            Command::RequestCandidate(reward_address, reply) => {
+                let candidate = self.node.request_candidate(reward_address, now);
                 if let Ok(AddressCandidate {
                     forgotten: Some(forgotten),
                     ..
@@ -1619,11 +1619,8 @@ where
                 }
                 let _ = reply.send(candidate);
             }
-            Command::AuxProofSubmitted(block_hash, aux_pow_bytes, reply) => {
-                let _ = reply.send(
-                    self.node
-                        .aux_proof_submitted(block_hash, &aux_pow_bytes, now),
-                );
+            Command::SubmitAuxProof(block_hash, aux_pow_bytes, reply) => {
+                let _ = reply.send(self.node.submit_aux_proof(block_hash, &aux_pow_bytes, now));
             }
             Command::AuxPow(block_hash, reply) => {
                 let _ = reply.send(self.node.storage().aux_pow(block_hash));
@@ -1704,7 +1701,7 @@ where
                     num_peers: self.node.num_peers(),
                 });
             }
-            Command::Template(reply) => {
+            Command::RequestTemplate(reply) => {
                 let _ = reply.send(self.node.request_template(now).map(Arc::clone));
             }
             Command::Header(block_hash, reply) => {
@@ -1932,7 +1929,7 @@ where
             return;
         }
         info!(target: "net::service", %peer, "closing the outbound connection that least recently brought a block: one too many");
-        self.peer_gone(peer);
+        self.drop_peer(peer);
         self.manager.allow_extra_full_relay(false);
     }
 
@@ -2254,7 +2251,7 @@ where
             .find(|(_, connected)| connected.addr == addr)
             .map(|(peer, _)| *peer)
         {
-            self.peer_gone(peer);
+            self.drop_peer(peer);
         }
     }
 
@@ -2453,7 +2450,7 @@ where
         due_peers.sort_unstable();
         for peer in silent_peers {
             info!(target: "net::service", %peer, "no answer to a ping, dropping peer");
-            self.peer_gone(peer);
+            self.drop_peer(peer);
         }
         for peer in due_peers {
             // A number the peer cannot guess, so that it answers only a `Ping` it received.
@@ -2759,21 +2756,21 @@ where
         let is_queued = connected.queue(message);
         if !is_queued {
             warn!(target: "net::service", %peer, "send queue stalled, dropping peer");
-            self.peer_faulted(peer, DisconnectReason::SendQueueStalled);
+            self.drop_faulted_peer(peer, DisconnectReason::SendQueueStalled);
         }
         is_queued
     }
 
     /// Closes the connection of a peer that is gone, and tells the node: a reader or writer
     /// task ended, or the peer left a `Ping` unanswered.
-    fn peer_gone(&mut self, peer: PeerId) {
+    fn drop_peer(&mut self, peer: PeerId) {
         if self.close_peer(peer) {
             self.node.peer_disconnected(peer, now_secs());
         }
     }
 
     /// Closes the connection of a peer at fault and has the node score it.
-    fn peer_faulted(&mut self, peer: PeerId, reason: DisconnectReason) {
+    fn drop_faulted_peer(&mut self, peer: PeerId, reason: DisconnectReason) {
         if self.close_peer(peer) {
             info!(target: "net::service", %peer, ?reason, "disconnecting");
             self.node.peer_faulted(peer, reason, now_secs());
@@ -2879,7 +2876,7 @@ where
         };
         debug!(target: "net::service", check = check.0, verifies, ?elapsed, "proof verified");
         self.proof_check_stats.record(verifies, elapsed);
-        let result = self.node.proof_verified(check, verifies, now_secs());
+        let result = self.node.on_proof_verdict(check, verifies, now_secs());
         if let Some(reply) = self.listing_replies.remove(&check) {
             let result = result.expect("the node returns the result of a listing a caller gave");
             let _ = reply.send(result);

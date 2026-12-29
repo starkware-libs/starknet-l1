@@ -168,7 +168,10 @@ impl PayoutLoop {
         if answer != SubmitAnswer::Refused {
             self.num_payouts_in_flight.insert(tx_hash, count);
         }
-        self.desk.lock().await.submitted(tx_hash, answer, head);
+        self.desk
+            .lock()
+            .await
+            .record_submit_answer(tx_hash, answer, head);
     }
 
     /// Passes on that the chain of the head `head` has the transaction `tx_hash` at `depth`, or
@@ -189,7 +192,7 @@ impl PayoutLoop {
         self.desk
             .lock()
             .await
-            .inclusion_checked(tx_hash, depth, head);
+            .record_inclusion_answer(tx_hash, depth, head);
     }
 
     /// Passes on what a call to the node gave, after it tells the health check of a result. Each

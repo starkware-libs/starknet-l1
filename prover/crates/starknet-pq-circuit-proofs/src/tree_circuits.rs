@@ -259,7 +259,7 @@ impl TreeKeys {
 /// # Errors
 ///
 /// The [`SetupError`] of a config whose circuits do not fit their targets.
-pub fn circuit_keys(config: &AuthorizationProofConfig) -> Result<CircuitKeys, SetupError> {
+pub fn build_circuit_keys(config: &AuthorizationProofConfig) -> Result<CircuitKeys, SetupError> {
     let TreeProvers { leaves, fold, .. } = TreeProvers::build(config)?;
     // One commitment at a time, each scheme's leaf then leaf fold in the leaves' order, then
     // the fold: only the hashes are kept, so each prover is dropped before the next commits,

@@ -22,7 +22,7 @@ use starknet_pq_proof_verifier::{
 };
 
 use crate::stwo_backend::{CircuitProver, fold_shape};
-use crate::tree_circuits::{SetupError, TreeCircuit, TreeProvers, check_fits, circuit_keys};
+use crate::tree_circuits::{SetupError, TreeCircuit, TreeProvers, build_circuit_keys, check_fits};
 
 const SHA2: SignatureScheme = SignatureScheme::SlhDsaSha2_128s;
 const BLAKE2S: SignatureScheme = SignatureScheme::SlhBlake2s128s;
@@ -174,7 +174,7 @@ fn test_a_leaf_on_a_larger_trace_than_its_folds_is_lifted_to_its_own_size() {
 fn test_the_commitments_a_prover_keeps_give_the_pinned_keys() {
     // The commitments a prover makes once and opens in every proof are those the keys are of:
     // under the test format, whose nine fit a CI runner's memory together, they give the keys a
-    // node pins, the same as `circuit_keys`, which makes one commitment at a time.
+    // node pins, the same as `build_circuit_keys`, which makes one commitment at a time.
     let format = ProofFormat::InsecureTest;
     let provers = TreeProvers::build(&format.config()).expect("the config fits");
     provers.commit();
@@ -564,7 +564,7 @@ fn layout(prover: &CircuitProver) -> OrderedHashMap<PreProcessedColumnId, u32> {
 /// Builds `format`'s circuits and fails, with the keys they give, unless those are the pinned
 /// ones.
 fn assert_pinned_keys_are_built(format: ProofFormat) {
-    let built = circuit_keys(&format.config()).expect("the format's config fits");
+    let built = build_circuit_keys(&format.config()).expect("the format's config fits");
     assert!(
         format.circuit_keys() == built,
         "the circuits give other keys than the pinned ones: {format:?}: leaves {}, \

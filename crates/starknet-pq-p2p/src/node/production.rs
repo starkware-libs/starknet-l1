@@ -7,7 +7,7 @@ use std::sync::Arc;
 use tracing::{debug, error, info};
 
 use crate::candidate_book::{Candidate, CandidateBook};
-use crate::executor::BlockFields;
+use crate::executor::BuiltBlock;
 use crate::hash::{Address, BlockHash, TxHash};
 use crate::merkle::tx_list_root;
 use crate::producer::{BlockContent, SharedTemplate, Template};
@@ -65,7 +65,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     ///
     /// On the same head an address keeps its candidate, timestamp included, until the template
     /// lists other transactions. Earlier candidates can still receive proofs until forgotten.
-    pub fn candidate_for(
+    pub fn request_candidate(
         &mut self,
         reward_address: Address,
         now: u64,
@@ -103,12 +103,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// The candidate whose block hash is `block_hash`, if this producer made it for a reward
-    /// address on the current head ([`Node::candidate_for`]) and still remembers it.
+    /// address on the current head ([`Node::request_candidate`]) and still remembers it.
     pub fn address_candidate(&self, block_hash: BlockHash) -> Option<&Candidate> {
         self.producer.as_ref()?.candidates.get(block_hash)
     }
 
-    /// A proof of work came for the candidate `block_hash`, which [`Node::candidate_for`]
+    /// A proof of work came for the candidate `block_hash`, which [`Node::request_candidate`]
     /// answered with (design §6.8); `aux_pow_bytes` are the proof as pool software sends it
     /// ([`read_submitted_aux_pow`]), and `now` is in seconds since the Unix epoch. When the proof
     /// passes the AuxPoW check of design §6.1, which includes that it names the chain's slot of
@@ -125,7 +125,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// An [`AuxProofRefusal`]; the node is then as it was, but for
     /// [`AuxProofRefusal::NotConnected`], where the block is stored and is not the head, and
     /// for the time of its last mining call: a refused proof is a mining call too.
-    pub fn aux_proof_submitted(
+    pub fn submit_aux_proof(
         &mut self,
         block_hash: BlockHash,
         aux_pow_bytes: &[u8],
@@ -173,7 +173,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// Whether this node stored `block_hash` from a proof handed in to it
-    /// ([`Node::aux_proof_submitted`]) since it started, among the last
+    /// ([`Node::submit_aux_proof`]) since it started, among the last
     /// [`OWN_BLOCKS_REMEMBERED`](crate::node::OWN_BLOCKS_REMEMBERED) such blocks. For figures and logs alone: no rule reads it.
     pub fn is_own_block(&self, block_hash: BlockHash) -> bool {
         self.own_blocks.contains(&block_hash)
@@ -350,10 +350,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// The next block on the head at Unix time `now`, up to whom it pays, and the pool
-    /// transactions that failed in it ([`Executor::block_fields`]). `None` while production
+    /// transactions that failed in it ([`Executor::build_block`]). `None` while production
     /// waits, or where no block of this time is valid on the head.
     ///
-    /// [`Executor::block_fields`]: crate::executor::Executor::block_fields
+    /// [`Executor::build_block`]: crate::executor::Executor::build_block
     fn build_template(
         &self,
         maturity_secs: u64,
@@ -385,7 +385,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             });
         // A failure is the state's, which breaks a rule of its own: nothing is built on it.
         // Each build that fails logs it: one for each mining call, while there is no template.
-        let BlockFields {
+        let BuiltBlock {
             gas_used,
             release_commitment,
             fees,
@@ -393,7 +393,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             failed,
         } = self
             .executor
-            .block_fields(
+            .build_block(
                 &self.storage,
                 &self.next_block_params(),
                 self.config.block_gas_limit,

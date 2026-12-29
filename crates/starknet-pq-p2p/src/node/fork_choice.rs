@@ -342,7 +342,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     ?failure,
                     "a block failed state validation"
                 );
-                self.state_invalid(block_hash, now);
+                self.mark_state_invalid(block_hash, now);
                 return false;
             }
         };
@@ -372,7 +372,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// E8: a block failed state validation. The verdict is permanent: it depends only on the
     /// block and its ancestors.
-    fn state_invalid(&mut self, block_hash: BlockHash, now: u64) {
+    fn mark_state_invalid(&mut self, block_hash: BlockHash, now: u64) {
         self.metrics.state_invalid_blocks += 1;
         let marked = self.mark_invalid_with_descendants(block_hash);
         for hash in marked {

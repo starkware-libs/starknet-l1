@@ -27,10 +27,10 @@ pub struct FaucetHead {
 pub enum NextStep {
     /// Nothing at this head, unless a new request is queued and no transaction was submitted at it.
     Wait,
-    /// Submit this transaction, and pass the answer to [`Payer::submitted`].
+    /// Submit this transaction, and pass the answer to [`Payer::record_submit_answer`].
     Submit(Arc<Transaction>),
     /// Ask how deep the chain of this head has the transaction `tx_hash`, and pass the answer to
-    /// [`Payer::inclusion_checked`].
+    /// [`Payer::record_inclusion_answer`].
     CheckInclusion { tx_hash: TxHash },
 }
 
@@ -152,7 +152,7 @@ impl Payer {
     ///
     /// A new batch that is refused is queued again, for the next head. One that was offered
     /// before is kept, since a node may have it from then.
-    pub fn submitted(
+    pub fn record_submit_answer(
         &mut self,
         tx_hash: TxHash,
         answer: SubmitAnswer,
@@ -175,7 +175,7 @@ impl Payer {
     ///
     /// `depth` counts the blocks from the transaction's through the head `head_hash`, so it is 1
     /// in the head, and is `None` if the chain does not have the transaction.
-    pub fn inclusion_checked(
+    pub fn record_inclusion_answer(
         &mut self,
         tx_hash: TxHash,
         depth: Option<u64>,

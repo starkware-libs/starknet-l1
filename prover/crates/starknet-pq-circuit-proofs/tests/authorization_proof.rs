@@ -25,7 +25,7 @@ use circuit_common::finalize::ComponentSizes;
 use starknet_pq_authorization_proof::{AuthorizationEntry, TaggedAuthorizationEntry};
 use starknet_pq_circuit_proofs::{
     AuthorizationProofConfig, AuthorizationProver, AuthorizationVerifier, CombinedSide, LeafConfig,
-    ProofFormat, ProveError, TxSignature, VerifyError, circuit_keys,
+    ProofFormat, ProveError, TxSignature, VerifyError, build_circuit_keys,
 };
 use starknet_pq_ledger_core::{Authorization, Digest, KeyHash, Signature, SignatureScheme, TxHash};
 use starknet_pq_test_utils::{FAKE_NETWORK, FakeTxGenerator, proof_vector_inputs};
@@ -483,6 +483,9 @@ fn test_the_committed_proof_vector_is_the_proof_of_its_signatures() {
 /// A verifier of `config`'s proofs, made apart from any prover: with the keys of circuits it
 /// builds itself.
 fn verifier_of(config: &AuthorizationProofConfig) -> AuthorizationVerifier {
-    AuthorizationVerifier::new(config, &circuit_keys(config).expect("the config fits"))
-        .expect("the config's leaves keep their invariant")
+    AuthorizationVerifier::new(
+        config,
+        &build_circuit_keys(config).expect("the config fits"),
+    )
+    .expect("the config's leaves keep their invariant")
 }

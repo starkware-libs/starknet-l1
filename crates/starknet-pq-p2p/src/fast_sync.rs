@@ -545,7 +545,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// Asks for `proof` to be verified with `output` ([`Action::VerifyProof`]), and returns
-    /// the name the verdict comes back under ([`Self::proof_verified`]).
+    /// the name the verdict comes back under ([`Self::on_proof_verdict`]).
     pub(crate) fn ask_for_verdict(
         &mut self,
         proof: ProofBytes,
@@ -580,17 +580,17 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     ///
     /// If the node waits for no verdict under the name `check`: it asked for none, or was
     /// told already.
-    pub fn proof_verified(
+    pub fn on_proof_verdict(
         &mut self,
         check: ProofCheckId,
         verifies: bool,
         now: u64,
     ) -> Option<Result<(), ExtendProvenChainError>> {
-        if self.interval_proof_verified(check, verifies, now) {
+        if self.on_interval_proof_verdict(check, verifies, now) {
             return None;
         }
         if let Some(awaited_check) = self.proofs_ahead_awaiting_verdict.remove(&check) {
-            self.proof_ahead_verified(check, awaited_check, verifies, now);
+            self.on_proof_ahead_verdict(check, awaited_check, verifies, now);
             return None;
         }
         let (extension, origin) = self
@@ -636,7 +636,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// digests were folded onto and its peer is still there to give the ranges under it; the
     /// node then goes on with what waited for it: the sync of an interval, or else the
     /// request for the peer's ranges. One that does not verify is its peer's fault.
-    fn proof_ahead_verified(
+    fn on_proof_ahead_verdict(
         &mut self,
         check: ProofCheckId,
         awaited_check: ProofAheadCheck,
@@ -654,7 +654,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         if is_kept {
             self.proof_ahead = Some(proof_ahead);
         }
-        if self.interval_proof_ahead_verified(check, verifies, now) {
+        if self.on_interval_proof_ahead_verdict(check, verifies, now) {
             return;
         }
         if !verifies {
@@ -804,7 +804,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// Design §8.5, a `ProvenRanges` reply. One the node does not wait for from this peer is
     /// ignored ([`Self::take_proven_ranges_request`]). The node derives what a listing must
     /// prove ([`Self::derive_extension`]) and asks for the proof to be verified; once it is
-    /// ([`Self::proof_verified`]) the listing extends the proven chain and that peer is asked
+    /// ([`Self::on_proof_verdict`]) the listing extends the proven chain and that peer is asked
     /// again at once: a reply is one interval, and more may follow. Ranges that come without
     /// a proof wait for one: the node asks the peer for the digests of its ranges up to
     /// its chain proof's end ([`Self::on_range_digests`]). Once it holds that proof ahead, the
@@ -867,7 +867,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             }
         } else if let Some(listing) = listing {
             let extension = self.derive_extension(after, listing)?;
-            self.await_verdict(extension, ListingOrigin::Peer(peer));
+            self.ask_for_extension_verdict(extension, ListingOrigin::Peer(peer));
         } else {
             self.send_proven_ranges_request(peer, ProvenChainPart::Digests, now);
         }
@@ -877,7 +877,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// Design §8.5, a `RangeDigests` reply. One the node does not wait for from this peer is
     /// ignored ([`Self::take_proven_ranges_request`]). The node folds the digests onto the
     /// output its proven chain ends with and asks for the proof to be verified with the
-    /// result; once it is ([`Self::proof_verified`]) it keeps the proof and the digests, and
+    /// result; once it is ([`Self::on_proof_verdict`]) it keeps the proof and the digests, and
     /// asks the peer for the ranges under them.
     pub(crate) fn on_range_digests(&mut self, peer: PeerId, reply: RangeDigestsReply, now: u64) {
         if self.on_interval_digests(peer, &reply, now) {
@@ -891,7 +891,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         };
         match self.fold_proof_ahead(peer, request.after, &listing) {
             Ok(proof_ahead) => {
-                self.await_proof_ahead_verdict(proof_ahead);
+                self.ask_for_proof_ahead_verdict(proof_ahead);
             }
             Err(error) if error.is_the_listing_s_fault() => {
                 self.disconnect(peer, DisconnectReason::InvalidProvenRanges(error), now);
@@ -945,8 +945,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// Asks for the proof of `proof_ahead` to be verified, and keeps it aside until the
-    /// verdict comes ([`Self::proof_verified`]). Returns the name of that check.
-    pub(crate) fn await_proof_ahead_verdict(&mut self, proof_ahead: ProofAhead) -> ProofCheckId {
+    /// verdict comes ([`Self::on_proof_verdict`]). Returns the name of that check.
+    pub(crate) fn ask_for_proof_ahead_verdict(&mut self, proof_ahead: ProofAhead) -> ProofCheckId {
         let check = self.ask_for_verdict(proof_ahead.proof.clone(), proof_ahead.output);
         self.proofs_ahead_awaiting_verdict.insert(
             check,
@@ -1043,7 +1043,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// [`Self::extend_proven_chain`] without the wait for the proof: the node derives what
     /// `listing` must prove, asks for the proof to be verified ([`Action::VerifyProof`]),
     /// and returns the name of that check. The listing's result is what
-    /// [`Self::proof_verified`] returns for it.
+    /// [`Self::on_proof_verdict`] returns for it.
     ///
     /// # Errors
     ///
@@ -1055,12 +1055,16 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         listing: &RangeListing,
     ) -> Result<ProofCheckId, ExtendProvenChainError> {
         let extension = self.derive_extension(after, listing)?;
-        Ok(self.await_verdict(extension, ListingOrigin::Caller))
+        Ok(self.ask_for_extension_verdict(extension, ListingOrigin::Caller))
     }
 
     /// Asks for the proof of `extension` to be verified, and keeps the extension until the
     /// verdict comes.
-    fn await_verdict(&mut self, extension: Extension, origin: ListingOrigin) -> ProofCheckId {
+    fn ask_for_extension_verdict(
+        &mut self,
+        extension: Extension,
+        origin: ListingOrigin,
+    ) -> ProofCheckId {
         let check = self.ask_for_verdict(extension.proof.clone(), extension.output);
         self.extensions_awaiting_verdict
             .insert(check, (extension, origin));

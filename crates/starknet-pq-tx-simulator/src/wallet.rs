@@ -924,7 +924,7 @@ impl Wallet {
     /// # Errors
     ///
     /// As [`Self::prepare`].
-    pub fn send(
+    pub fn sign_and_record(
         &mut self,
         account: usize,
         order: impl Into<Order>,
@@ -1241,7 +1241,7 @@ impl Wallet {
     /// The transactions to announce again at `now`, each with the number of its account: for
     /// each account, the one sent at its current nonce, if it was last announced at least
     /// `rebroadcast_after_secs` ago. They are marked as announced at `now`.
-    pub fn due_rebroadcasts(&mut self, now: u64) -> Vec<(usize, Transaction)> {
+    pub fn take_due_rebroadcasts(&mut self, now: u64) -> Vec<(usize, Transaction)> {
         let after = self.config.rebroadcast_after_secs;
         let mut due = Vec::new();
         for (index, account) in self.accounts.iter_mut().enumerate() {
@@ -1257,9 +1257,9 @@ impl Wallet {
         due
     }
 
-    /// Makes every pending transaction due for [`Self::due_rebroadcasts`] now: for when a peer
+    /// Makes every pending transaction due for [`Self::take_due_rebroadcasts`] now: for when a peer
     /// connected that has not heard of them.
-    pub fn announce_pending_again(&mut self) {
+    pub fn make_rebroadcasts_due(&mut self) {
         for account in &mut self.accounts {
             if let Some(sent) = account.sent.get_mut(&account.record.nonce) {
                 sent.last_broadcast = 0;

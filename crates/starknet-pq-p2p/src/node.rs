@@ -253,7 +253,7 @@ pub enum Action {
         delay_millis: u64,
     },
     /// Find out whether `proof` verifies with the public output `output`, under the node's
-    /// verifier ([`Node::proof_verifier`]), and tell the node ([`Node::proof_verified`]).
+    /// verifier ([`Node::proof_verifier`]), and tell the node ([`Node::on_proof_verdict`]).
     /// Verifying is the one step of taking a listing that reads nothing of the node, and the
     /// slowest, so the node does not do it while it handles an event (design §8.5).
     VerifyProof {
@@ -464,7 +464,7 @@ enum NotStored {
 }
 
 /// Why a proof of work submitted for a candidate of a reward address made no block
-/// ([`Node::aux_proof_submitted`], design §6.8).
+/// ([`Node::submit_aux_proof`], design §6.8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuxProofRefusal {
     /// Production waits for a sync (design §3.7): the node takes no proof until it produces
@@ -485,7 +485,7 @@ pub enum AuxProofRefusal {
     NotConnected,
 }
 
-/// The block candidate of a reward address ([`Node::candidate_for`]): what the caller mines,
+/// The block candidate of a reward address ([`Node::request_candidate`]): what the caller mines,
 /// and what it is told about it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AddressCandidate {
@@ -523,7 +523,7 @@ impl AddressCandidate {
     }
 }
 
-/// Why a reward address gets no candidate ([`Node::candidate_for`]).
+/// Why a reward address gets no candidate ([`Node::request_candidate`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CandidateRefusal {
     /// The node has no block to offer: it is not a producer, production waits for a sync
@@ -617,7 +617,7 @@ struct ProducerState {
     last_shared: Option<Arc<SharedTemplate>>,
     /// When the template was last built or withdrawn, in Unix seconds.
     last_rebuild: u64,
-    /// The candidates made for reward addresses on the current head ([`Node::candidate_for`]),
+    /// The candidates made for reward addresses on the current head ([`Node::request_candidate`]),
     /// each derived from a template on that head.
     candidates: CandidateBook,
     /// Signed copies retained after pool removal for outstanding mining candidates.
@@ -1232,11 +1232,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             Message::GetListedTxs(entries) => self.on_get_listed_txs(peer, &entries),
             Message::Txs(reply) => self.on_txs(peer, reply, now),
             Message::BlockAnnounce(block) => {
-                self.known(peer, block.hash().0);
+                self.mark_known(peer, block.hash().0);
                 self.on_block(peer, block, BlockOrigin::Announce, now);
             }
             Message::HeaderAnnounce(announced) => {
-                self.known(peer, announced.hash().0);
+                self.mark_known(peer, announced.hash().0);
                 self.on_header_announce(peer, *announced, now);
             }
             Message::GetHeaders(request) => self.on_get_headers(peer, &request, now),
@@ -1350,7 +1350,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .collect();
         syncing_peers.sort();
         for peer in syncing_peers {
-            self.schedule_sync(peer, now);
+            self.advance_sync(peer, now);
         }
 
         self.age_out(now);
@@ -1527,7 +1527,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// Records that `peer` has `hash`.
-    fn known(&mut self, peer: PeerId, hash: Digest) {
+    fn mark_known(&mut self, peer: PeerId, hash: Digest) {
         if let Some(state) = self.peers.get_mut(&peer) {
             state.known_inventory.insert(hash);
         }

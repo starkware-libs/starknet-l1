@@ -66,10 +66,10 @@ pub enum StateFailure {
 /// could hold large transactions between hundreds of small ones that still fit.
 const MAX_MISFITS: usize = 50;
 
-/// The transactions a producer's block holds, and what its header must carry of their
-/// execution ([`Executor::block_fields`]).
+/// A block that [`Executor::build_block`] built: its transactions, and what its header must
+/// carry of their execution.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct BlockFields {
+pub(crate) struct BuiltBlock {
     /// The header's `gas_used`: the sum of the gas of `tx_list`, at most the block gas limit.
     pub gas_used: GasAmount,
     /// The header's `release_commitment`: the commitment to the final outcomes of the block's
@@ -201,7 +201,7 @@ impl Executor {
     /// finds it so, [`StateFailure::Tx`] when a candidate does, and [`StateFailure::Overflow`]
     /// when the fees overflow their sum, since they come out of balances and the total supply
     /// fits a `u128`.
-    pub(crate) fn block_fields<'a>(
+    pub(crate) fn build_block<'a>(
         &self,
         storage: &impl StateStorage,
         params: &ExecutionParams,
@@ -209,7 +209,7 @@ impl Executor {
         max_txs: usize,
         now: u64,
         candidates: impl IntoIterator<Item = (&'a TxBody, TxListEntry)>,
-    ) -> Result<BlockFields, StateFailure> {
+    ) -> Result<BuiltBlock, StateFailure> {
         let mut state = BlockState::new(self, storage);
         let releases = run_release_phase(&mut state, params, now)
             .map_err(|failure| StateFailure::Release { failure })?;
@@ -252,7 +252,7 @@ impl Executor {
                 })?;
             tx_list.push(entry);
         }
-        Ok(BlockFields {
+        Ok(BuiltBlock {
             gas_used,
             release_commitment: release_commitment(&outcomes_of(&releases)),
             fees,

@@ -1647,7 +1647,7 @@ fn a_complete_interval_waits_for_the_verdict_with_no_deadline_and_is_executed_an
     // The headers of the interval back the sync while its blocks, all held, are not written.
     assert!(syncer.has_header_backed_sync());
 
-    assert_eq!(syncer.proof_verified(check, true, NOW + 1_000), None);
+    assert_eq!(syncer.on_proof_verdict(check, true, NOW + 1_000), None);
     assert_eq!(syncer.head().hash, hashes[3]);
     // The blocks are validated when the interval is committed, after their headers arrived.
     for block_hash in &hashes[1..=3] {
@@ -1683,7 +1683,7 @@ fn a_header_the_interval_peer_announces_starts_no_request_for_lists_beside_the_i
     // The peer is marked instead, to be synced from once the interval ends.
     assert!(syncer.peer(LISTER).unwrap().announced_during_interval);
 
-    assert_eq!(syncer.proof_verified(check, true, NOW), None);
+    assert_eq!(syncer.on_proof_verdict(check, true, NOW), None);
     assert_eq!(syncer.head().hash, hashes[3]);
     // The peer holds more work still: its next interval is asked for, not its headers.
     let actions = syncer.drain_actions();
@@ -1708,7 +1708,7 @@ fn a_header_announced_while_its_interval_waits_keeps_its_arrival_when_the_interv
     assert_eq!(syncer.chain().get(hashes[1]).unwrap().arrival, live_arrival);
     assert_eq!(syncer.head().height, Height(0));
 
-    assert_eq!(syncer.proof_verified(check, true, NOW + 1_000), None);
+    assert_eq!(syncer.on_proof_verdict(check, true, NOW + 1_000), None);
     assert_eq!(syncer.head().hash, hashes[3]);
     let stored = *syncer.chain().get(hashes[1]).unwrap();
     assert_eq!(stored.arrival, live_arrival);
@@ -1782,7 +1782,7 @@ fn a_header_of_a_later_page_arrives_when_its_page_came_and_no_earlier_than_its_s
     let [check] = exchange.unchecked_proofs[..] else {
         panic!("one proof to verify, got {:?}", exchange.unchecked_proofs);
     };
-    assert_eq!(syncer.proof_verified(check, true, NOW + 106), None);
+    assert_eq!(syncer.on_proof_verdict(check, true, NOW + 106), None);
     assert_eq!(syncer.head().hash, hashes[3]);
 
     // The held header keeps its arrival. The one above it arrived with its own page, not
@@ -1808,7 +1808,7 @@ fn the_verdict_of_an_interval_whose_peer_left_commits_it_if_it_verifies_and_disc
         // The interval is all held: it still waits for the verdict.
         assert!(!syncer.is_synced());
         assert!(syncer.template().is_none());
-        assert_eq!(syncer.proof_verified(check, verifies, NOW), None);
+        assert_eq!(syncer.on_proof_verdict(check, verifies, NOW), None);
         assert_eq!(disconnects(&syncer.drain_actions()), vec![]);
         assert!(syncer.is_synced());
         let head = if verifies { hashes[3] } else { hashes[0] };
@@ -1831,13 +1831,13 @@ fn an_interval_sync_pauses_the_production_of_a_node_that_has_caught_up() {
     // A peer with no more work than the node: there is nothing to sync, so it has caught up.
     pool_peer(&mut syncer, 5);
     syncer.tick(NOW);
-    let candidate = syncer.candidate_for(address(50), NOW).unwrap();
+    let candidate = syncer.request_candidate(address(50), NOW).unwrap();
 
     let (mut syncer, asked) = meet_lister(syncer, &lister);
     assert_eq!(kinds_sent_to_lister(&asked), vec!["GetProvenRanges"]);
     assert!(syncer.template().is_none());
     assert_eq!(
-        syncer.aux_proof_submitted(candidate.block_hash, &[], NOW),
+        syncer.submit_aux_proof(candidate.block_hash, &[], NOW),
         Err(AuxProofRefusal::Syncing)
     );
 
@@ -1854,7 +1854,7 @@ fn an_interval_sync_pauses_the_production_of_a_node_that_has_caught_up() {
 #[test]
 fn a_proof_that_does_not_verify_disconnects_the_interval_s_peer_and_nothing_is_written() {
     let (mut syncer, _, hashes, check) = syncer_awaiting_the_verdict();
-    assert_eq!(syncer.proof_verified(check, false, NOW), None);
+    assert_eq!(syncer.on_proof_verdict(check, false, NOW), None);
     assert_eq!(
         disconnects(&syncer.drain_actions()),
         vec![(
@@ -1877,7 +1877,7 @@ fn an_interval_whose_start_is_no_longer_the_head_at_the_verdict_is_synced_by_sig
     assert_eq!(syncer.head().hash, block.hash());
     syncer.drain_actions();
 
-    assert_eq!(syncer.proof_verified(check, true, NOW), None);
+    assert_eq!(syncer.on_proof_verdict(check, true, NOW), None);
     let actions = syncer.drain_actions();
     // The proof was the peer's to give and it verified: no fault. Its blocks were derived
     // for a head that moved, so they are fetched again, by signatures.
@@ -2171,7 +2171,7 @@ fn the_proof_of_an_interval_s_digests_is_awaited_with_no_deadline_and_no_block_i
     assert_nothing_written(&syncer);
 
     // With the proof verified the node fetches the first interval, and the rest after it.
-    assert_eq!(syncer.proof_verified(check, true, NOW + 1_000), None);
+    assert_eq!(syncer.on_proof_verdict(check, true, NOW + 1_000), None);
     let actions = syncer.drain_actions();
     assert_eq!(kinds_sent_to_lister(&actions), vec!["GetHeaders"]);
     let exchange = exchange(&mut syncer, &mut lister, actions);
@@ -2196,7 +2196,7 @@ fn the_verdict_of_an_interval_s_digests_whose_peer_left_keeps_no_proof_and_fetch
         assert!(!syncer.is_synced());
         // A miner asks for work, which the node gives once it no longer syncs.
         assert!(syncer.request_template(NOW).is_none());
-        assert_eq!(syncer.proof_verified(check, verifies, NOW), None);
+        assert_eq!(syncer.on_proof_verdict(check, verifies, NOW), None);
         assert_eq!(syncer.drain_actions(), vec![], "verifies: {verifies}");
         assert!(syncer.is_synced());
         assert!(syncer.template().is_some(), "verifies: {verifies}");
@@ -2233,7 +2233,7 @@ fn no_interval_starts_before_the_verdict_of_the_digests_of_a_peer_that_left() {
 
         // With the verdict, whichever it is, the peer that waited is asked for an interval.
         let verdict_at = NOW + INTERVAL_REPLY_TIMEOUT_SECS;
-        assert_eq!(syncer.proof_verified(check, verifies, verdict_at), None);
+        assert_eq!(syncer.on_proof_verdict(check, verifies, verdict_at), None);
         let actions = syncer.drain_actions();
         assert_eq!(
             messages_to(&actions, second),
@@ -2372,7 +2372,7 @@ fn digests_whose_proof_does_not_verify_disconnect_the_interval_s_peer_and_nothin
     let [check] = exchange.unchecked_proofs[..] else {
         panic!("one proof to verify, got {:?}", exchange.unchecked_proofs);
     };
-    assert_eq!(syncer.proof_verified(check, false, NOW), None);
+    assert_eq!(syncer.on_proof_verdict(check, false, NOW), None);
     assert_eq!(
         disconnects(&syncer.drain_actions()),
         vec![(

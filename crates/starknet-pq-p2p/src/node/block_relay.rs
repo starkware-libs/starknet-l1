@@ -59,7 +59,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
         // Step 2: unknown parent.
         let Some(parent) = self.block_view(header.parent_hash) else {
-            return self.unknown_parent(peer, &header, &block.aux_pow, origin, now);
+            return self.on_unknown_parent(peer, &header, &block.aux_pow, origin, now);
         };
         // A header whose chain leaves the last final block is not taken (design §3.8): no
         // other check is made of it, and nothing is held against the peer.
@@ -81,7 +81,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 // The block hangs from headers this node does not hold, as one with an unknown
                 // parent does.
                 Err(HeaderRefusal::UnknownAncestor) => {
-                    return self.unknown_parent(peer, &header, &block.aux_pow, origin, now);
+                    return self.on_unknown_parent(peer, &header, &block.aux_pow, origin, now);
                 }
             }
         }
@@ -168,7 +168,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 // The fork grew to the chain's work from below it: the lists of its headers
                 // are asked of the announcer, this block's among them.
                 self.queue_bodies_to(peer, block_hash);
-                self.schedule_sync(peer, now);
+                self.advance_sync(peer, now);
                 return BlockOutcome::Accepted;
             }
         }
@@ -190,7 +190,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let block_hash = header.hash();
         if !self.chain.contains(block_hash) {
             let Some(parent) = self.block_view(header.parent_hash) else {
-                self.unknown_parent(peer, &header, &aux_pow, BlockOrigin::Announce, now);
+                self.on_unknown_parent(peer, &header, &aux_pow, BlockOrigin::Announce, now);
                 return;
             };
             // As for an announced block: one whose chain leaves the last final block is
@@ -207,7 +207,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     return;
                 }
                 Err(HeaderRefusal::UnknownAncestor) => {
-                    self.unknown_parent(peer, &header, &aux_pow, BlockOrigin::Announce, now);
+                    self.on_unknown_parent(peer, &header, &aux_pow, BlockOrigin::Announce, now);
                     return;
                 }
             }
@@ -224,7 +224,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .get(&peer)
             .is_some_and(|state| !state.header_queue.is_empty())
         {
-            self.schedule_sync(peer, now);
+            self.advance_sync(peer, now);
         }
     }
 
@@ -317,7 +317,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             state.sync_queue.push_back(block_hash);
         }
         if missing.is_empty() && !parent_pending {
-            self.try_validate(block_hash, now, &mut Vec::new());
+            self.store_complete_subtree(block_hash, now, &mut Vec::new());
         }
         BlockOutcome::Accepted
     }
@@ -372,7 +372,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// Step 9: stateless validation completes once nothing is missing; then E3, releasing
     /// the children parent first, and fork choice with state validation (step 10). Writes
     /// `restorations` before validating a block that is ready.
-    pub(super) fn try_validate(
+    pub(super) fn store_complete_subtree(
         &mut self,
         block_hash: BlockHash,
         now: u64,
@@ -389,8 +389,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    /// [`Self::try_validate`] for one block, without its children. `true` if the block was
-    /// stored, which releases them.
+    /// [`Self::store_complete_subtree`] for one block, without its children. `true` if the block
+    /// was stored, which releases them.
     fn store_if_complete(
         &mut self,
         block_hash: BlockHash,
@@ -567,7 +567,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// an interval syncs, marks `peer` to be synced from when that sync ends. It is relayed
     /// once its parent is held, by the sync that stores it (`on_headers`). One of a sync ends
     /// that sync, which its caller does.
-    fn unknown_parent(
+    fn on_unknown_parent(
         &mut self,
         peer: PeerId,
         header: &BlockHeader,
@@ -675,7 +675,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             if let Some(state) = self.peers.get_mut(&peer) {
                 state.sync_in_flight.remove(&block_hash);
             }
-            self.schedule_sync(peer, now);
+            self.advance_sync(peer, now);
         }
     }
 }

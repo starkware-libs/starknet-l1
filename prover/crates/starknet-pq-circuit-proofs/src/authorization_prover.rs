@@ -201,15 +201,15 @@ impl AuthorizationProver {
         right_proof: &[u8],
         right_output: &Digest,
     ) -> Result<Vec<u8>, ProveError> {
-        let left = self.fold_proof(CombinedSide::Left, left_proof, left_output)?;
-        let right = self.fold_proof(CombinedSide::Right, right_proof, right_output)?;
+        let left = self.verify_proof_to_fold(CombinedSide::Left, left_proof, left_output)?;
+        let right = self.verify_proof_to_fold(CombinedSide::Right, right_proof, right_output)?;
         let combined = self.prove_fold(TreeFold::Fold, &left, &right)?;
         Ok(serialize_proof(&combined.proof))
     }
 
     /// `proof_bytes` as a node the fold verifies, once it is checked to be a proof of the fold
     /// circuit with output `output`.
-    fn fold_proof(
+    fn verify_proof_to_fold(
         &self,
         side: CombinedSide,
         proof_bytes: &[u8],
@@ -263,8 +263,8 @@ impl AuthorizationProver {
             TreeFold::Fold => (&provers.fold_shared_config, &provers.fold),
         };
         // Each child was proven here by the circuit `fold` takes its children from, or accepted
-        // by the fold circuit's verifier for the output it is folded under (`fold_proof`), so
-        // the fold holds.
+        // by the fold circuit's verifier for the output it is folded under
+        // (`verify_proof_to_fold`), so the fold holds.
         let input = |node: &ProvenNode| CircuitVerifierInput {
             proof: node.proof.clone(),
             preprocessed_root: HashValue::from(node.preprocessed_root),

@@ -113,7 +113,7 @@ async fn test_at_genesis_there_is_no_proof_to_hold() {
     let mut work = Work::default();
     assert_eq!(
         prover
-            .holds_chain_proof_at(&mut work, (genesis, Height::GENESIS))
+            .obtain_chain_proof_or_rewind(&mut work, (genesis, Height::GENESIS))
             .await,
         Ok(true)
     );
@@ -143,12 +143,18 @@ async fn test_a_proof_the_node_holds_at_its_proven_end_replaces_the_window() {
         .push(held(&chain_proof(FORMAT.tag(), 3, 3)));
     work.chain_proofs
         .push(held(&chain_proof(FORMAT.tag(), 9, 5)));
-    assert_eq!(prover.holds_chain_proof_at(&mut work, end).await, Ok(true));
+    assert_eq!(
+        prover.obtain_chain_proof_or_rewind(&mut work, end).await,
+        Ok(true)
+    );
     // The node's proof is the window now, alone.
     assert_eq!(work.chain_proofs.heights().count(), 1);
     assert_eq!(work.chain_proofs.latest(), Some(&held(&latest)));
     // Asked again, the window answers: the node's proven chain is as it was.
-    assert_eq!(prover.holds_chain_proof_at(&mut work, end).await, Ok(true));
+    assert_eq!(
+        prover.obtain_chain_proof_or_rewind(&mut work, end).await,
+        Ok(true)
+    );
     assert_eq!(work.chain_proofs.heights().count(), 1);
     assert_eq!(proven_head(&prover.handle).await.end, end.0);
 }
@@ -164,7 +170,10 @@ async fn test_a_proof_the_window_holds_at_the_proven_end_is_used_without_the_nod
     work.chain_proofs.push(kept.clone());
     work.chain_proofs
         .push(held(&chain_proof(FORMAT.tag(), 7, 7)));
-    assert_eq!(prover.holds_chain_proof_at(&mut work, end).await, Ok(true));
+    assert_eq!(
+        prover.obtain_chain_proof_or_rewind(&mut work, end).await,
+        Ok(true)
+    );
     // The proof above the end is dropped and the one at it is the latest; the node, which
     // has none there, was not sent back.
     assert_eq!(work.chain_proofs.heights().count(), 1);
@@ -186,7 +195,7 @@ async fn test_a_proof_of_another_format_at_the_proven_end_stops_the_prover() {
     let mut work = Work::default();
     assert_eq!(
         prover
-            .holds_chain_proof_at(&mut work, (block(5), Height(5)))
+            .obtain_chain_proof_or_rewind(&mut work, (block(5), Height(5)))
             .await,
         Err(ProverStopped::OtherFormat { found: 0 })
     );
@@ -225,7 +234,7 @@ async fn test_with_no_proof_at_the_proven_end_the_node_goes_back_to_the_proof_it
         .push(held(&chain_proof(FORMAT.tag(), 2, 2)));
     assert_eq!(
         prover
-            .holds_chain_proof_at(&mut work, (block(5), Height(5)))
+            .obtain_chain_proof_or_rewind(&mut work, (block(5), Height(5)))
             .await,
         Ok(false)
     );
@@ -240,7 +249,7 @@ async fn test_with_no_proof_at_the_proven_end_the_node_goes_back_to_the_proof_it
     // At the next look the prover reads that proof, and folds on from it.
     assert_eq!(
         prover
-            .holds_chain_proof_at(&mut work, (block(3), Height(3)))
+            .obtain_chain_proof_or_rewind(&mut work, (block(3), Height(3)))
             .await,
         Ok(true)
     );
@@ -305,7 +314,7 @@ async fn test_with_no_proof_the_node_goes_back_to_genesis() {
     let mut work = Work::default();
     assert_eq!(
         prover
-            .holds_chain_proof_at(&mut work, (block(5), Height(5)))
+            .obtain_chain_proof_or_rewind(&mut work, (block(5), Height(5)))
             .await,
         Ok(false)
     );
@@ -318,7 +327,7 @@ async fn test_with_no_proof_the_node_goes_back_to_genesis() {
     );
     assert_eq!(
         prover
-            .holds_chain_proof_at(&mut work, (genesis, Height::GENESIS))
+            .obtain_chain_proof_or_rewind(&mut work, (genesis, Height::GENESIS))
             .await,
         Ok(true)
     );

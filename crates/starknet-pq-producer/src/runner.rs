@@ -299,7 +299,7 @@ where
     }
     let mut tasks = vec![
         service_task,
-        spawn_event_log(handle.clone(), Arc::clone(&chain_watch)),
+        spawn_chain_watch(handle.clone(), Arc::clone(&chain_watch)),
     ];
     if !run.peer_names.is_empty() {
         tasks.push(spawn_peer_resolver(handle.clone(), run));
@@ -428,12 +428,12 @@ fn short_address(address: Address) -> String {
     format!("{}..{}", &text[..6], &text[text.len() - 6..])
 }
 
-fn spawn_event_log(handle: NodeHandle, chain_watch: Arc<Mutex<ChainWatch>>) -> JoinHandle<()> {
+fn spawn_chain_watch(handle: NodeHandle, chain_watch: Arc<Mutex<ChainWatch>>) -> JoinHandle<()> {
     let events = handle.subscribe();
     tokio::spawn(async move {
         let _ = log_events(
             events,
-            || log_head(&handle, &chain_watch),
+            || refresh_head(&handle, &chain_watch),
             || handle.num_peers(),
         )
         .await;
@@ -481,7 +481,7 @@ where
     clippy::await_holding_invalid_type,
     reason = "only the logger moves the chain watch and the header service never locks it"
 )]
-async fn log_head(
+async fn refresh_head(
     handle: &NodeHandle,
     chain_watch: &Mutex<ChainWatch>,
 ) -> Result<(), ServiceStopped> {
@@ -491,7 +491,7 @@ async fn log_head(
         return Ok(());
     }
     let switch = watch
-        .head_changed(head, |hash| async move {
+        .switch_to_head(head, |hash| async move {
             let header = handle.header(hash).await.ok()??;
             let own = handle.is_own_block(hash).await.ok()?;
             Some((header, own))

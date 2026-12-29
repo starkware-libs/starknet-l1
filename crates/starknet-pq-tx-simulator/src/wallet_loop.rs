@@ -130,13 +130,13 @@ impl WalletLoop {
         }
         self.num_peers = num_peers_now;
         if more_peers {
-            lock(&self.wallet).announce_pending_again();
+            lock(&self.wallet).make_rebroadcasts_due();
         }
         if self.num_peers == 0 || !sync.synced || !sync.head_is_best_stored_block {
             return Ok(None);
         }
         let now = now_secs();
-        let due = lock(&self.wallet).due_rebroadcasts(now);
+        let due = lock(&self.wallet).take_due_rebroadcasts(now);
         for (account, transaction) in due {
             let tx_hash = transaction.tx_hash(lock(&self.wallet).chain_id());
             announce(handle, self.routing, account, tx_hash, transaction).await?;

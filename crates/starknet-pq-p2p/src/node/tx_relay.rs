@@ -127,7 +127,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// dropped.
     fn hold_tx_announce(&mut self, peer: PeerId, tx_hashes: &[TxHash]) {
         for tx_hash in tx_hashes {
-            self.known(peer, tx_hash.0);
+            self.mark_known(peer, tx_hash.0);
         }
         if let Some(state) = self.peers.get_mut(&peer) {
             // A local bound on a queue: holding less is the safe side.
@@ -212,7 +212,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             if is_repeated {
                 continue;
             }
-            self.known(peer, tx_hash.0);
+            self.mark_known(peer, tx_hash.0);
             // A pending block that misses a copy of it makes the announcer a source of that
             // copy (design §4.5 step 1), whatever copy the node holds. A copy held out of the
             // pool is offered to it all the same, as below: the fetched copy may be the one the
@@ -565,7 +565,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         if request.entry.as_ref().is_some_and(|asked| asked != &entry) {
             return Ok(());
         }
-        self.known(peer, tx_hash.0);
+        self.mark_known(peer, tx_hash.0);
         // A pending block needs its exact signer keys even if we hold another copy (§4.4).
         let is_awaited = self.pending.awaits(&entry);
         if !is_awaited && self.has_settled_copy(tx_hash) {
@@ -722,7 +722,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// `peer` listed, in a header sync, a block that is pending here: it is another source of
     /// the block's transactions (design §4.5 step 1). The block joins the peer's sync window,
     /// so what it lacks is asked of the peer as the window allows, `max_blocks_in_flight_per_peer`
-    /// blocks at a time ([`Self::schedule_sync`]), like a block the sync brought itself.
+    /// blocks at a time ([`Self::advance_sync`]), like a block the sync brought itself.
     /// `num_asked_again` counts the blocks one listing has put back at the head of the queue.
     ///
     /// A peer's headers can cover every pending block at once, a thousand of them on a devnet

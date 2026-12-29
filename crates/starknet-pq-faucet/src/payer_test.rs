@@ -74,7 +74,7 @@ fn check(
             tx_hash: transaction.tx_hash(CHAIN_ID),
         }
     );
-    payer.inclusion_checked(transaction.tx_hash(CHAIN_ID), depth, head.hash, queue);
+    payer.record_inclusion_answer(transaction.tx_hash(CHAIN_ID), depth, head.hash, queue);
 }
 
 /// Answers a submission of `transaction` at the head `block`.
@@ -85,7 +85,7 @@ fn answer(
     block: u64,
     queue: &mut PayoutQueue,
 ) {
-    payer.submitted(
+    payer.record_submit_answer(
         transaction.tx_hash(CHAIN_ID),
         answer,
         block_hash(block),
@@ -362,7 +362,7 @@ fn a_late_check_from_an_older_head_is_ignored() {
         assert_eq!(payer.next_step(head(2, 1), &mut queue), step);
         assert_eq!(payer.next_step(head(3, 1), &mut queue), step);
 
-        payer.inclusion_checked(first_hash, late_depth, block_hash(2), &mut queue);
+        payer.record_inclusion_answer(first_hash, late_depth, block_hash(2), &mut queue);
 
         assert_eq!(queue.state(&address(1)), sent(&first));
         check(&mut payer, &first, Some(1), head(3, 1), &mut queue);
@@ -385,7 +385,7 @@ fn a_late_check_is_ignored_while_the_payer_waits() {
     // A reorg frees both nonces, and the batch is valid again after one at nonce 0.
     assert_eq!(payer.next_step(head(3, 0), &mut queue), NextStep::Wait);
 
-    payer.inclusion_checked(first_hash, None, block_hash(2), &mut queue);
+    payer.record_inclusion_answer(first_hash, None, block_hash(2), &mut queue);
 
     assert_eq!(queue.state(&address(1)), sent(&first));
 }
@@ -702,14 +702,14 @@ impl Caller {
                 head_hash,
             } => self
                 .payer
-                .submitted(tx_hash, answer, head_hash, &mut self.queue),
+                .record_submit_answer(tx_hash, answer, head_hash, &mut self.queue),
             PastAnswer::Checked {
                 tx_hash,
                 depth,
                 head_hash,
             } => self
                 .payer
-                .inclusion_checked(tx_hash, depth, head_hash, &mut self.queue),
+                .record_inclusion_answer(tx_hash, depth, head_hash, &mut self.queue),
         }
     }
 }

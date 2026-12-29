@@ -209,7 +209,14 @@ async fn producers_make_blocks_only_with_miners_which_are_paid_for_them() {
     // at genesis, over a time in which a miner would have made several blocks.
     tokio::time::sleep(Duration::from_secs(2)).await;
     for producer in [&producer_0, &producer_1, &producer_2] {
-        assert!(producer.handle().template().await.unwrap().is_some());
+        assert!(
+            producer
+                .handle()
+                .request_template()
+                .await
+                .unwrap()
+                .is_some()
+        );
         assert_eq!(
             producer.handle().head().await.unwrap().height,
             Height::GENESIS

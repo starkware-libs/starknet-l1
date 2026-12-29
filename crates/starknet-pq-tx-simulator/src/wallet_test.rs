@@ -92,7 +92,7 @@ fn test_wallet_rejects_self_payment_and_overflow_then_combines_and_sorts_a_valid
     wallet.observe(0, record(FUNDS, 0), 1_000);
     let own = payment_to(wallet.address(0), 1);
     assert_eq!(
-        wallet.send(0, own, 1_000),
+        wallet.sign_and_record(0, own, 1_000),
         Err(OrderError::InvalidBody(TxBodyError::SelfTransfer))
     );
     let transfer = |byte, amount| Transfer {
@@ -107,7 +107,7 @@ fn test_wallet_rejects_self_payment_and_overflow_then_combines_and_sorts_a_valid
     for second_recipient in [2, 3] {
         let order = batch(vec![transfer(2, u128::MAX), transfer(second_recipient, 1)]);
         assert_eq!(
-            wallet.send(0, order, 1_000),
+            wallet.sign_and_record(0, order, 1_000),
             Err(OrderError::ArithmeticOverflow)
         );
     }
@@ -117,7 +117,7 @@ fn test_wallet_rejects_self_payment_and_overflow_then_combines_and_sorts_a_valid
     );
     assert_eq!(wallet.stats().sent, 0);
     let order = batch(vec![transfer(3, 10), transfer(2, 2), transfer(3, 5)]);
-    let signed = wallet.send(0, order, 1_000).unwrap();
+    let signed = wallet.sign_and_record(0, order, 1_000).unwrap();
     assert_eq!(
         signed.body.action,
         Action::Transfer {
@@ -136,7 +136,7 @@ fn test_wallet_signs_a_transfer_without_recipients() {
         transfers: Transfers::new(vec![]).unwrap(),
         ..payment(1)
     };
-    let signed_payment = wallet.send(0, empty_payment, 1_000).unwrap();
+    let signed_payment = wallet.sign_and_record(0, empty_payment, 1_000).unwrap();
     assert_eq!(
         signed_payment.body.action,
         Action::Transfer {
@@ -154,7 +154,7 @@ fn test_a_payment_carries_the_metadata_it_names_and_none_otherwise() {
         wallet.observe(account, record(FUNDS, 0), 1_000);
     }
     // No metadata unless the payment names some.
-    let without = wallet.send(0, payment(100), 1_000).unwrap();
+    let without = wallet.sign_and_record(0, payment(100), 1_000).unwrap();
     assert_eq!(body_of(&without).metadata, None);
     assert_eq!(body_of(&without).encoded_len(), 113);
     // The metadata the payment names is in the body the key signs, as it is.
@@ -162,7 +162,7 @@ fn test_a_payment_carries_the_metadata_it_names_and_none_otherwise() {
         0x40 + u8::try_from(index).unwrap()
     }));
     let with = wallet
-        .send(
+        .sign_and_record(
             1,
             Payment {
                 metadata: Some(metadata),
@@ -176,7 +176,7 @@ fn test_a_payment_carries_the_metadata_it_names_and_none_otherwise() {
     assert_roles(&with, Some(2), None);
     // 32 zero bytes are metadata like any other, not none.
     let zeros = wallet
-        .send(
+        .sign_and_record(
             2,
             Payment {
                 metadata: Some(Metadata([0; METADATA_BYTES])),
@@ -306,7 +306,7 @@ fn test_an_account_with_a_guardian_is_paid_from_only_with_its_guardian_s_key() {
     assert!(account.transfers_wait());
     let mut wallet = configured_wallet(vec![account], CONFIG);
     wallet.observe(0, record(FUNDS, 0), 1_000);
-    let tx = wallet.send(0, payment(100), 1_000).unwrap();
+    let tx = wallet.sign_and_record(0, payment(100), 1_000).unwrap();
     assert_eq!(body_of(&tx).sender, key(3).address());
     assert_roles(&tx, Some(3), Some(1));
 }
@@ -348,11 +348,14 @@ fn test_setup_uses_the_initial_key_and_the_guardian_can_cosign_at_nonce_zero() {
     wallet.observe(1, record(FUNDS, 0), 1_000);
     // Only setup may spend nonce zero when the requested policy differs.
     for order in [Order::Pay(payment(100)), CANCEL, OVERDRAW, RECOVER] {
-        assert_eq!(wallet.send(1, order, 1_000), Err(OrderError::SetupRequired));
+        assert_eq!(
+            wallet.sign_and_record(1, order, 1_000),
+            Err(OrderError::SetupRequired)
+        );
     }
     assert_eq!(wallet.stats().sent, 0);
     let setup = Order::Configure { price: GasPrice(3) };
-    let tx = wallet.send(1, setup.clone(), 1_000).unwrap();
+    let tx = wallet.sign_and_record(1, setup.clone(), 1_000).unwrap();
     let body = body_of(&tx);
     assert_eq!(body.sender, key(3).address());
     assert_eq!(body.nonce, Nonce(0));
@@ -375,7 +378,7 @@ fn test_setup_uses_the_initial_key_and_the_guardian_can_cosign_at_nonce_zero() {
     assert_roles(&signed(&wallet, 1, payment(100)), Some(3), Some(1));
     wallet.observe(1, record(FUNDS, 0), 1_002);
     wallet.observe_policy_state(1, PolicyStateAtHead::default());
-    assert_eq!(wallet.due_rebroadcasts(2_000), vec![(1, tx)]);
+    assert_eq!(wallet.take_due_rebroadcasts(2_000), vec![(1, tx)]);
     wallet.forget(1, Nonce(0));
     assert_eq!(
         wallet.prepare(1, payment(100)).err(),
@@ -390,7 +393,7 @@ fn a_payment_is_signed_by_the_account_at_its_nonce() {
     // The initial key hash is the address.
     assert_eq!(wallet.address(0), key(1).address());
     wallet.observe(0, record(FUNDS, 7), 1_000);
-    let tx = wallet.send(0, payment(100), 1_000).unwrap();
+    let tx = wallet.sign_and_record(0, payment(100), 1_000).unwrap();
     assert_eq!(
         body_of(&tx),
         &TxBody {
@@ -417,13 +420,13 @@ fn a_payment_is_signed_by_the_account_at_its_nonce() {
 #[test]
 fn test_an_accounts_first_payment_uses_nonce_zero() {
     let mut wallet = wallet();
-    let first = wallet.send(0, payment(100), 1_000).unwrap();
+    let first = wallet.sign_and_record(0, payment(100), 1_000).unwrap();
     assert_eq!(body_of(&first).nonce, Nonce(0));
     // The signature is by the key the requested policy lists.
     assert_roles(&first, Some(1), None);
     // The next one, once the first is included, carries none.
     wallet.observe(0, record(FUNDS - 500, 1), 1_000);
-    let second = wallet.send(0, payment(100), 1_010).unwrap();
+    let second = wallet.sign_and_record(0, payment(100), 1_010).unwrap();
     assert_eq!(body_of(&second).nonce, Nonce(1));
 }
 
@@ -431,14 +434,17 @@ fn test_an_accounts_first_payment_uses_nonce_zero() {
 fn an_account_has_a_single_live_transaction() {
     let mut wallet = wallet();
     assert!(wallet.is_idle(0));
-    wallet.send(0, payment(100), 1_000).unwrap();
+    wallet.sign_and_record(0, payment(100), 1_000).unwrap();
     assert!(!wallet.is_idle(0));
     assert!(wallet.is_idle(1), "the other account is free");
-    assert_eq!(wallet.send(0, payment(100), 1_001), Err(OrderError::Busy));
+    assert_eq!(
+        wallet.sign_and_record(0, payment(100), 1_001),
+        Err(OrderError::Busy)
+    );
     // The state shows the transaction included: the account can send again, at the next nonce.
     wallet.observe(0, record(FUNDS - 500, 1), 1_000);
     assert!(wallet.is_idle(0));
-    let next = wallet.send(0, payment(100), 1_010).unwrap();
+    let next = wallet.sign_and_record(0, payment(100), 1_010).unwrap();
     assert_eq!(body_of(&next).nonce, Nonce(1));
 }
 
@@ -462,7 +468,7 @@ fn the_balance_must_cover_the_most_the_payment_can_cost() {
     let max_cost = 100 + 3 * u128::from(max_gas.0);
     wallet.observe(0, record(max_cost - 1, 0), 1_000);
     assert_eq!(
-        wallet.send(0, payment(100), 1_000),
+        wallet.sign_and_record(0, payment(100), 1_000),
         Err(OrderError::InsufficientFunds)
     );
     let price = GasPrice(u128::MAX);
@@ -477,13 +483,13 @@ fn the_balance_must_cover_the_most_the_payment_can_cost() {
         },
     ] {
         assert_eq!(
-            wallet.send(0, order, 1_000),
+            wallet.sign_and_record(0, order, 1_000),
             Err(OrderError::ArithmeticOverflow)
         );
     }
     assert!(wallet.is_idle(0), "nothing was recorded");
     wallet.observe(0, record(max_cost, 0), 1_000);
-    assert!(wallet.send(0, payment(100), 1_000).is_ok());
+    assert!(wallet.sign_and_record(0, payment(100), 1_000).is_ok());
     assert_eq!(wallet.stats().sent, 1);
 }
 
@@ -498,8 +504,8 @@ fn stats_follow_sending_confirmation_and_balances() {
             ..WalletStats::default()
         }
     );
-    wallet.send(0, payment(100), 1_000).unwrap();
-    wallet.send(1, payment(100), 1_000).unwrap();
+    wallet.sign_and_record(0, payment(100), 1_000).unwrap();
+    wallet.sign_and_record(1, payment(100), 1_000).unwrap();
     let stats = wallet.stats();
     assert_eq!((stats.sent, stats.pending, stats.confirmed), (2, 2, 0));
     wallet.observe(0, record(FUNDS - 400, 1), 1_000);
@@ -515,16 +521,16 @@ fn stats_follow_sending_confirmation_and_balances() {
 #[test]
 fn a_transaction_not_included_in_time_is_announced_again() {
     let mut wallet = wallet();
-    let tx = wallet.send(0, payment(100), 1_000).unwrap();
-    assert!(wallet.due_rebroadcasts(1_029).is_empty());
-    assert_eq!(wallet.due_rebroadcasts(1_030), vec![(0, tx.clone())]);
+    let tx = wallet.sign_and_record(0, payment(100), 1_000).unwrap();
+    assert!(wallet.take_due_rebroadcasts(1_029).is_empty());
+    assert_eq!(wallet.take_due_rebroadcasts(1_030), vec![(0, tx.clone())]);
     // The clock starts again from the rebroadcast.
-    assert!(wallet.due_rebroadcasts(1_059).is_empty());
-    assert_eq!(wallet.due_rebroadcasts(1_060), vec![(0, tx)]);
+    assert!(wallet.take_due_rebroadcasts(1_059).is_empty());
+    assert_eq!(wallet.take_due_rebroadcasts(1_060), vec![(0, tx)]);
     assert_eq!(wallet.stats().rebroadcasts, 2);
     // Once included, it is never announced again.
     wallet.observe(0, record(FUNDS - 400, 1), 1_000);
-    assert!(wallet.due_rebroadcasts(9_999).is_empty());
+    assert!(wallet.take_due_rebroadcasts(9_999).is_empty());
 }
 
 #[test]
@@ -546,7 +552,7 @@ fn a_payment_prepared_and_signed_apart_is_recorded_only_when_handed_back() {
         Some(OrderError::Busy)
     );
     assert_eq!(
-        wallet.due_rebroadcasts(1_030),
+        wallet.take_due_rebroadcasts(1_030),
         vec![(0, signed_order.transaction)]
     );
 }
@@ -554,21 +560,21 @@ fn a_payment_prepared_and_signed_apart_is_recorded_only_when_handed_back() {
 #[test]
 fn a_new_peer_makes_the_pending_transactions_due_at_once() {
     let mut wallet = wallet();
-    let _included = wallet.send(0, payment(100), 1_000).unwrap();
-    let pending = wallet.send(1, payment(100), 1_000).unwrap();
+    let _included = wallet.sign_and_record(0, payment(100), 1_000).unwrap();
+    let pending = wallet.sign_and_record(1, payment(100), 1_000).unwrap();
     wallet.observe(0, record(FUNDS - 400, 1), 1_000);
-    assert!(wallet.due_rebroadcasts(1_001).is_empty());
-    wallet.announce_pending_again();
+    assert!(wallet.take_due_rebroadcasts(1_001).is_empty());
+    wallet.make_rebroadcasts_due();
     // The transaction comes with the number of its account, the wallet's second.
-    assert_eq!(wallet.due_rebroadcasts(1_001), vec![(1, pending)]);
+    assert_eq!(wallet.take_due_rebroadcasts(1_001), vec![(1, pending)]);
     // The clock starts again from that announcement.
-    assert!(wallet.due_rebroadcasts(1_030).is_empty());
+    assert!(wallet.take_due_rebroadcasts(1_030).is_empty());
 }
 
 #[test]
 fn a_reorg_makes_a_confirmed_transaction_pending_again_without_signing_a_new_one() {
     let mut wallet = wallet();
-    let tx = wallet.send(0, payment(100), 1_000).unwrap();
+    let tx = wallet.sign_and_record(0, payment(100), 1_000).unwrap();
     wallet.observe(0, record(FUNDS - 400, 1), 1_000);
     assert_eq!(wallet.stats().confirmed, 1);
     // The block that included it left the chain: the account is back at nonce 0.
@@ -576,9 +582,12 @@ fn a_reorg_makes_a_confirmed_transaction_pending_again_without_signing_a_new_one
     let stats = wallet.stats();
     assert_eq!((stats.confirmed, stats.pending, stats.reverted), (0, 1, 1));
     assert!(!wallet.is_idle(0));
-    assert_eq!(wallet.send(0, payment(100), 1_100), Err(OrderError::Busy));
+    assert_eq!(
+        wallet.sign_and_record(0, payment(100), 1_100),
+        Err(OrderError::Busy)
+    );
     // The same transaction is announced again, not a new one for the same nonce.
-    assert_eq!(wallet.due_rebroadcasts(1_100), vec![(0, tx)]);
+    assert_eq!(wallet.take_due_rebroadcasts(1_100), vec![(0, tx)]);
     wallet.observe(0, record(FUNDS - 400, 1), 1_000);
     assert_eq!(wallet.stats().confirmed, 1);
 }
@@ -588,7 +597,7 @@ fn sent_transactions_are_remembered_a_few_nonces_back() {
     let mut wallet = wallet();
     for nonce in 0..5u64 {
         wallet.observe(0, record(FUNDS, nonce), 1_000);
-        wallet.send(0, payment(1), 1_000).unwrap();
+        wallet.sign_and_record(0, payment(1), 1_000).unwrap();
     }
     wallet.observe(0, record(FUNDS, 5), 1_000);
     assert_eq!(wallet.stats().confirmed, 5);
@@ -603,7 +612,7 @@ fn sent_transactions_are_remembered_a_few_nonces_back() {
 #[test]
 fn a_transaction_the_node_refused_is_forgotten() {
     let mut wallet = wallet();
-    let tx = wallet.send(0, payment(100), 1_000).unwrap();
+    let tx = wallet.sign_and_record(0, payment(100), 1_000).unwrap();
     wallet.forget(0, body_of(&tx).nonce);
     assert!(wallet.is_idle(0));
     assert_eq!(wallet.stats().sent, 0);
@@ -628,8 +637,8 @@ fn inclusion_at_or_below(wallet: &Wallet, bound_ms: u64) -> u64 {
 fn the_time_to_inclusion_runs_from_sending_to_the_first_confirmation() {
     let mut wallet = wallet();
     assert_eq!(wallet.timings().inclusion.count(), 0);
-    wallet.send(0, payment(100), 1_000).unwrap();
-    wallet.send(1, payment(100), 1_004).unwrap();
+    wallet.sign_and_record(0, payment(100), 1_000).unwrap();
+    wallet.sign_and_record(1, payment(100), 1_004).unwrap();
     // Not included yet: nothing is timed, however often the account is observed.
     wallet.observe(0, record(FUNDS, 0), 1_005);
     assert_eq!(wallet.timings().inclusion.count(), 0);
@@ -652,7 +661,7 @@ fn the_time_to_inclusion_runs_from_sending_to_the_first_confirmation() {
 #[test]
 fn a_reverted_transaction_included_again_is_timed_once() {
     let mut wallet = wallet();
-    wallet.send(0, payment(100), 1_000).unwrap();
+    wallet.sign_and_record(0, payment(100), 1_000).unwrap();
     wallet.observe(0, record(FUNDS - 400, 1), 1_003);
     // A reorg takes it out, and a later block includes it again.
     wallet.observe(0, record(FUNDS, 0), 1_010);
@@ -666,7 +675,7 @@ fn a_reverted_transaction_included_again_is_timed_once() {
 #[test]
 fn a_clock_that_went_back_times_an_inclusion_at_zero() {
     let mut wallet = wallet();
-    wallet.send(0, payment(100), 1_000).unwrap();
+    wallet.sign_and_record(0, payment(100), 1_000).unwrap();
     wallet.observe(0, record(FUNDS - 400, 1), 990);
     assert_eq!(wallet.timings().inclusion.count(), 1);
     assert_eq!(wallet.timings().inclusion.sum_ms(), 0);
@@ -714,7 +723,7 @@ fn delayed_account(seed: u8) -> WalletAccount {
 fn wallet_with_a_delayed_transfer() -> (Wallet, TxHash) {
     let mut wallet = configured_wallet(vec![delayed_account(1)], CONFIG);
     wallet.observe(0, record(FUNDS, 0), 1_000);
-    let delayed_transfer = wallet.send(0, payment(100), 1_000).unwrap();
+    let delayed_transfer = wallet.sign_and_record(0, payment(100), 1_000).unwrap();
     assert_eq!(wallet.followed_transactions(), vec![]);
     wallet.observe(0, record(FUNDS - 300, 1), 1_001);
     (wallet, delayed_transfer.tx_hash(NETWORK))
@@ -855,7 +864,7 @@ fn test_inclusion_status_overrides_the_watcher_delay_at_signing() {
     };
     let mut wallet = configured_wallet(vec![account], config);
     wallet.observe(0, record(FUNDS, 1), 1_000);
-    let tx = wallet.send(0, payment(100), 1_000).unwrap();
+    let tx = wallet.sign_and_record(0, payment(100), 1_000).unwrap();
     wallet.observe(0, record(FUNDS - 300, 2), 1_001);
     assert_eq!(
         wallet.followed_transactions(),
@@ -932,7 +941,7 @@ fn test_a_transfer_awaiting_its_release_is_remembered_past_keep_nonces() {
     let (mut wallet, delayed_tx) = wallet_with_a_delayed_transfer();
     let mut followed = vec![(0, Nonce(0), delayed_tx)];
     for nonce in 1..4u64 {
-        let transaction = wallet.send(0, payment(1), 1_010).unwrap();
+        let transaction = wallet.sign_and_record(0, payment(1), 1_010).unwrap();
         wallet.observe(0, record(FUNDS - 300, nonce + 1), 1_011);
         followed.push((0, Nonce(nonce), transaction.tx_hash(NETWORK)));
     }
@@ -958,7 +967,7 @@ fn test_an_ended_transfer_is_remembered_keep_nonces_past_its_end() {
     // The account pays at nonces 1 to 3 while its transfer at nonce 0 waits.
     let mut later = Vec::new();
     for nonce in 1..4u64 {
-        let transaction = wallet.send(0, payment(1), 1_010).unwrap();
+        let transaction = wallet.sign_and_record(0, payment(1), 1_010).unwrap();
         wallet.observe(0, record(FUNDS - 300, nonce + 1), 1_011);
         later.push((0, Nonce(nonce), transaction.tx_hash(NETWORK)));
     }
@@ -995,7 +1004,7 @@ fn test_an_ended_transfer_is_remembered_keep_nonces_past_its_end() {
     wallet.observe_release(0, Nonce(0), released());
     for nonce in 4..7u64 {
         wallet.observe(0, record(FUNDS - 400, nonce), 1_014);
-        let transaction = wallet.send(0, payment(1), 1_014).unwrap();
+        let transaction = wallet.sign_and_record(0, payment(1), 1_014).unwrap();
         later.push((0, Nonce(nonce), transaction.tx_hash(NETWORK)));
     }
     wallet.observe(0, record(FUNDS - 400, 6), 1_015);
@@ -1018,7 +1027,7 @@ fn test_a_transfer_ended_again_in_another_block_is_remembered_keep_nonces_past_t
     );
     let mut later = Vec::new();
     for nonce in 1..3u64 {
-        let transaction = wallet.send(0, payment(1), 1_010).unwrap();
+        let transaction = wallet.sign_and_record(0, payment(1), 1_010).unwrap();
         wallet.observe(0, record(FUNDS - 300, nonce + 1), 1_011);
         later.push((0, Nonce(nonce), transaction.tx_hash(NETWORK)));
     }
@@ -1035,7 +1044,7 @@ fn test_a_transfer_ended_again_in_another_block_is_remembered_keep_nonces_past_t
     );
     assert_eq!(ends(&wallet), (2, 1, 0));
     for nonce in 3..5u64 {
-        let transaction = wallet.send(0, payment(1), 1_012).unwrap();
+        let transaction = wallet.sign_and_record(0, payment(1), 1_012).unwrap();
         wallet.observe(0, record(FUNDS - 300, nonce + 1), 1_013);
         later.push((0, Nonce(nonce), transaction.tx_hash(NETWORK)));
     }
@@ -1057,7 +1066,7 @@ fn test_a_cancel_is_a_change_that_changes_nothing_signed_by_the_owner_alone() {
     let mut wallet = configured_wallet(vec![guardian, account], CONFIG);
     wallet.observe(0, record(FUNDS, 1), 1_000);
     wallet.observe(1, record(FUNDS, 4), 1_000);
-    let tx = wallet.send(1, CANCEL, 1_000).unwrap();
+    let tx = wallet.sign_and_record(1, CANCEL, 1_000).unwrap();
     let body = body_of(&tx);
     assert_eq!(
         body.action,
@@ -1084,7 +1093,7 @@ fn test_a_cancel_is_a_change_that_changes_nothing_signed_by_the_owner_alone() {
 
     let mut first = Wallet::new(vec![self::account(5)], CONFIG);
     first.observe(0, record(FUNDS, 0), 1_000);
-    let tx = first.send(0, CANCEL, 1_000).unwrap();
+    let tx = first.sign_and_record(0, CANCEL, 1_000).unwrap();
     assert_eq!(body_of(&tx).nonce, Nonce(0));
 }
 
@@ -1227,7 +1236,7 @@ fn test_a_change_holds_its_account_while_the_node_shows_it_pending() {
     let mut wallet = configured_wallet(vec![delayed_account(1), account(2)], CONFIG);
     wallet.observe(0, record(FUNDS, 3), 1_000);
     wallet.observe(1, record(FUNDS, 3), 1_000);
-    wallet.send(0, CANCEL, 1_000).unwrap();
+    wallet.sign_and_record(0, CANCEL, 1_000).unwrap();
     assert_eq!(wallet.prepare(0, payment(1)).err(), Some(OrderError::Busy));
 
     // A block stamped 1_005 includes it: the node shows it pending, due at 1_007.
@@ -1268,7 +1277,7 @@ fn test_a_change_the_node_shows_due_when_first_seen_holds_its_account_not_at_all
     // holds the account, however late that is.
     let mut wallet = configured_wallet(vec![delayed_account(1)], CONFIG);
     wallet.observe(0, record(FUNDS, 3), 1_000);
-    wallet.send(0, CANCEL, 1_000).unwrap();
+    wallet.sign_and_record(0, CANCEL, 1_000).unwrap();
     wallet.observe(0, record(FUNDS - 10, 4), 1_060);
     wallet.observe_policy_state(0, after_one_change(delayed_policy(), None));
     assert!(wallet.may_send(0));
@@ -1304,7 +1313,7 @@ fn test_a_reorg_back_to_a_pending_change_holds_its_account_again() {
     // The account's transactions before nonce 3 are not the wallet's.
     wallet.observe(0, record(FUNDS, 3), 1_000);
     wallet.observe_policy_state(0, configured_in_force(delayed_policy()));
-    wallet.send(0, CANCEL, 1_000).unwrap();
+    wallet.sign_and_record(0, CANCEL, 1_000).unwrap();
     let pending_from = |requested_at| after_one_change(delayed_policy(), Some(requested_at));
     wallet.observe(0, record(FUNDS - 10, 4), 1_005);
     wallet.observe_policy_state(0, pending_from(1_005));
@@ -1375,7 +1384,7 @@ fn test_an_overdrawn_account_pays_again_once_its_promised_amounts_are_within_its
     // Account 0's transfer of 100 at nonce 0 awaits its release, and so does its overdraft at
     // nonce 1: together they promise more than the balance.
     let (mut wallet, _) = wallet_with_a_delayed_transfer();
-    let overdraft = wallet.send(0, OVERDRAW, 1_002).unwrap();
+    let overdraft = wallet.sign_and_record(0, OVERDRAW, 1_002).unwrap();
     // Its block charged it its most fees.
     let most_fees = most_fees(body_of(&overdraft));
     wallet.observe(0, record(FUNDS - 300 - most_fees, 2), 1_003);
@@ -1528,12 +1537,12 @@ fn test_a_recovery_is_signed_by_the_guardian_alone_and_paid_at_its_threshold_alo
     assert!(recovery_cost < max_cost(&signers(true)));
     wallet.observe(1, record(recovery_cost - 1, 4), 1_000);
     assert_eq!(
-        wallet.send(1, RECOVER, 1_000),
+        wallet.sign_and_record(1, RECOVER, 1_000),
         Err(OrderError::InsufficientFunds)
     );
     wallet.observe(1, record(recovery_cost, 4), 1_000);
 
-    let tx = wallet.send(1, RECOVER, 1_000).unwrap();
+    let tx = wallet.sign_and_record(1, RECOVER, 1_000).unwrap();
     assert_eq!(
         body_of(&tx),
         &TxBody {
@@ -1550,7 +1559,10 @@ fn test_a_recovery_is_signed_by_the_guardian_alone_and_paid_at_its_threshold_alo
         }
     );
     assert_roles(&tx, None, Some(1));
-    assert_eq!(wallet.send(1, RECOVER, 1_001), Err(OrderError::Busy));
+    assert_eq!(
+        wallet.sign_and_record(1, RECOVER, 1_001),
+        Err(OrderError::Busy)
+    );
 }
 
 #[test]
@@ -1562,14 +1574,17 @@ fn test_a_recovery_is_refused_without_its_key_or_a_guardian() {
     }
     for account in [1, 2] {
         assert_eq!(
-            wallet.send(account, RECOVER, 1_000),
+            wallet.sign_and_record(account, RECOVER, 1_000),
             Err(OrderError::NoRecoveryKey)
         );
     }
     // With no stored policy the account has its original key and no guardian.
     let mut wallet = recovery_wallet(CONFIG);
     wallet.observe_policy_state(1, PolicyStateAtHead::default());
-    assert_eq!(wallet.send(1, RECOVER, 1_000), Err(OrderError::NoGuardian));
+    assert_eq!(
+        wallet.sign_and_record(1, RECOVER, 1_000),
+        Err(OrderError::NoGuardian)
+    );
     assert!(wallet.is_idle(1));
     assert_eq!(wallet.stats().sent, 0);
     assert_eq!(
@@ -1586,7 +1601,7 @@ fn test_a_recovery_holds_its_account_while_pending_then_its_key_signs_until_a_re
         keep_nonces: 0,
         ..CONFIG
     });
-    wallet.send(1, RECOVER, 1_000).unwrap();
+    wallet.sign_and_record(1, RECOVER, 1_000).unwrap();
     // The second change row supplies the delay from inclusion at 1_003.
     let policy = recoverable_policy();
     let pending = PendingPolicyChange::schedule(
@@ -1872,7 +1887,10 @@ fn test_a_recovery_under_a_policy_in_force_with_a_recovery_delay_of_never_is_ref
     let stale = signed(&wallet, 1, RECOVER);
     let never = guarded_policy(3, &account(1));
     wallet.observe_policy_state(1, configured_in_force(never.clone()));
-    assert_eq!(wallet.send(1, RECOVER, 1000), Err(OrderError::RecoveryOff));
+    assert_eq!(
+        wallet.sign_and_record(1, RECOVER, 1000),
+        Err(OrderError::RecoveryOff)
+    );
     assert!(wallet.is_idle(1));
     assert_eq!(wallet.stats().sent, 0);
     assert_roles(&signed(&wallet, 1, payment(100)), Some(3), Some(1));
@@ -1930,7 +1948,7 @@ fn test_a_policy_in_force_naming_a_guardian_the_wallet_does_not_hold_refuses_wha
     }
     assert_roles(&signed(&wallet, 1, CANCEL), Some(3), None);
     assert_eq!(
-        wallet.send(1, payment(100), 1_000),
+        wallet.sign_and_record(1, payment(100), 1_000),
         Err(OrderError::GuardianNotHeld { named })
     );
     assert!(wallet.is_idle(1));
