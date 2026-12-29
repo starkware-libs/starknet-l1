@@ -3,14 +3,14 @@
 //! after the gas, price and balance checks succeed.
 
 use core::fmt;
-use std::collections::HashMap;
 
 use crate::inclusion_gas::{WATCHER_READ, times};
 use crate::transaction::{MAX_RECIPIENTS, total_amount};
 use crate::{
     AccountPolicyState, Action, Address, AlertTransitionError, Amount, CancelCount, Delay,
     DelayedTransfer, GasAmount, MAX_BLOCK_TIMESTAMP, MAX_WATCHERS, PolicyChangeError, PolicyRef,
-    PublicKey, RoleLists, SignatureScheme, SignerError, TokenId, TxBody, WatcherState, due,
+    PublicKey, RoleLists, SignatureScheme, SignerError, TokenId, TxBody, WatcherRows, WatcherState,
+    due,
 };
 
 /// What the action does at inclusion. The fee is separate for every action.
@@ -215,35 +215,16 @@ pub fn release_decision(
         let budget_left = budget_after_examination.checked_sub(recipients_gas)?;
         return Some((ReleaseDecision::Canceled, budget_left));
     }
+    let mut rows = WatcherRows::default();
     let history_watchers = sender_policy.activation_watchers(timestamp);
     let budget_after_histories =
         budget_after_examination.checked_sub(times(WATCHER_READ, history_watchers.len()))?;
-    // As at inclusion: the rows that decide the policy in force, then the rest of its own.
-    let mut rows: HashMap<Address, WatcherState> = history_watchers
-        .iter()
-        .map(|&id| (id, watcher(id)))
-        .collect();
-    let in_force = sender_policy.in_force(timestamp, |id| {
-        rows.get(&id)
-            .expect("the policy in force is decided by the histories of the activation watchers")
-            .history()
-    });
+    let in_force = rows.in_force(sender_policy, timestamp, &mut watcher);
     let policy = PolicyRef::Stored(in_force.active);
-    let unread_watchers: Vec<Address> = policy
-        .watchers()
-        .iter()
-        .copied()
-        .filter(|id| !rows.contains_key(id))
-        .collect();
     let budget_after_watchers =
-        budget_after_histories.checked_sub(times(WATCHER_READ, unread_watchers.len()))?;
+        budget_after_histories.checked_sub(times(WATCHER_READ, rows.num_missing(policy)))?;
     let budget_after_payment = budget_after_watchers.checked_sub(recipients_gas)?;
-    rows.extend(unread_watchers.into_iter().map(|id| (id, watcher(id))));
-    let wait = policy.watcher_delay(|id| {
-        rows.get(&id)
-            .expect("every watcher of the policy in force is read before its level is asked")
-            .current()
-    });
+    let wait = rows.watcher_delay(policy, watcher);
     let release_time = due(request.requested_at(), wait.seconds());
     if release_time > timestamp {
         Some((

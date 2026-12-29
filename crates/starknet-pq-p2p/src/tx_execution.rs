@@ -3,14 +3,12 @@
 //! position, then charge gas and apply the prepared action. Roll back every
 //! table together on failure. See ACCOUNT_TX_DESIGN.md, part 1.
 
-use std::collections::{HashMap, HashSet};
-
 use starknet_pq_ledger_core::transaction::total_amount;
 use starknet_pq_ledger_core::{
-    AccountPolicyState, Action, Address, Amount, BalanceError, ChainId, Delay, DelayParams,
-    DelayedTransfer, FeeParams, GasAmount, MAX_BLOCK_TIMESTAMP, Nonce, PolicyRef, PreparationError,
-    PreparedAction, PublicKey, RoleLists, SignatureScheme, Transfers, TxBody, TxBodyError,
-    WatcherState, balance_after, inclusion_gas, num_new_recipients, prepare_action,
+    Action, Amount, BalanceError, ChainId, Delay, DelayParams, DelayedTransfer, FeeParams,
+    GasAmount, MAX_BLOCK_TIMESTAMP, Nonce, PolicyRef, PreparationError, PreparedAction, PublicKey,
+    RoleLists, SignatureScheme, Transfers, TxBody, TxBodyError, WatcherRows, balance_after,
+    inclusion_gas, num_new_recipients, prepare_action,
 };
 
 use crate::block_state::BlockState;
@@ -148,44 +146,6 @@ pub(crate) fn execute_tx(
     outcome
 }
 
-fn load_activation_watchers(
-    state: &mut BlockState<'_, impl StateStorage>,
-    policy: &AccountPolicyState,
-    now: u64,
-    watchers: &mut HashMap<Address, WatcherState>,
-) {
-    for &address in policy.activation_watchers(now) {
-        load_watcher(state, address, watchers);
-    }
-}
-
-fn load_watcher(
-    state: &mut BlockState<'_, impl StateStorage>,
-    address: Address,
-    watchers: &mut HashMap<Address, WatcherState>,
-) {
-    watchers
-        .entry(address)
-        .or_insert_with(|| state.watcher(address).clone());
-}
-
-// Count the histories consulted by policy resolution, independently of any prefetch.
-fn policy_in_force<'a>(
-    policy: Option<&'a AccountPolicyState>,
-    now: u64,
-    watchers: &HashMap<Address, WatcherState>,
-    charged: &mut HashSet<Address>,
-) -> PolicyRef<'a> {
-    let Some(policy) = policy else {
-        return PolicyRef::Initial;
-    };
-    let view = policy.in_force(now, |id| {
-        charged.insert(id);
-        watchers[&id].history()
-    });
-    PolicyRef::Stored(view.active)
-}
-
 fn execute_action(
     state: &mut BlockState<'_, impl StateStorage>,
     params: &ExecutionParams,
@@ -201,19 +161,14 @@ fn execute_action(
         });
     }
     let row = state.account_policy_state(body.sender);
-    let mut watchers = HashMap::new();
-    if let Some(policy) = &row {
-        load_activation_watchers(state, policy, now, &mut watchers);
-    }
-    let mut charged_watchers = HashSet::new();
-    let active = policy_in_force(row.as_ref(), now, &watchers, &mut charged_watchers);
-    if matches!(body.action, Action::Alert { .. }) {
-        load_watcher(state, body.sender, &mut watchers);
-    } else {
-        for &address in active.watchers() {
-            load_watcher(state, address, &mut watchers);
-            charged_watchers.insert(address);
-        }
+    let mut watchers = WatcherRows::default();
+    let active = row.as_ref().map_or(PolicyRef::Initial, |policy| {
+        let in_force = watchers.in_force(policy, now, |id| state.watcher(id).clone());
+        PolicyRef::Stored(in_force.active)
+    });
+    let is_alert = matches!(body.action, Action::Alert { .. });
+    if !is_alert {
+        watchers.read_missing(active.watchers(), |id| state.watcher(id).clone());
     }
     // This only selects rows to load. Authorization below rejects a missing triplet.
     let guardian = if let Some(address) = active.guardian()
@@ -225,7 +180,16 @@ fn execute_action(
         None
     };
     if let Some(policy) = &guardian {
-        load_activation_watchers(state, policy, now, &mut watchers);
+        watchers.read_missing(policy.activation_watchers(now), |id| {
+            state.watcher(id).clone()
+        });
+    }
+    // The rows read so far are the ones charged for: those that decide the sender's policy
+    // in force and the guardian's and, unless the action is an alert, those of the sender's
+    // policy. An alert reads its sender's own row instead, which the alert's own charge covers.
+    let num_watchers = watchers.num_rows();
+    if is_alert {
+        watchers.read_missing(&[body.sender], |id| state.watcher(id).clone());
     }
     let (prepared, base_delay) = prepare_action(
         body,
@@ -238,12 +202,10 @@ fn execute_action(
                 guardian.as_ref()
             }
         },
-        |id| &watchers[&id],
+        |id| watchers.row(id),
         params.unsafe_schemes,
     )
     .map_err(TxFailure::Preparation)?;
-    // Resolving the guardian's policy also charges the watchers it consulted.
-    policy_in_force(guardian.as_ref(), now, &watchers, &mut charged_watchers);
     let num_new_recipients = match &body.action {
         Action::Transfer { transfers, .. } => {
             num_new_recipients(transfers.as_slice(), |id| state.account_exists(*id))
@@ -255,7 +217,7 @@ fn execute_action(
         signers,
         inclusion_gas::InclusionGasContext {
             active_policy: active,
-            num_watchers: charged_watchers.len(),
+            num_watchers,
             num_new_recipients,
             delayed: matches!(prepared, PreparedAction::Queue { .. }),
         },

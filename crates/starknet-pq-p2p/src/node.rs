@@ -18,7 +18,7 @@ use std::time::Instant;
 use starknet_pq_discovery::PeerAddress;
 use starknet_pq_ledger_core::{
     AccountPolicy, CancelCount, Delay, MAX_BLOCK_TIMESTAMP, PendingPolicyChange, PolicyRef,
-    PreparationError, SignerError, WatcherState,
+    PreparationError, SignerError, WatcherRows, WatcherState,
 };
 use tracing::{error, warn};
 
@@ -940,41 +940,29 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     ) -> PolicyStateAtHead {
         let now = self.chain.head_timestamp();
         let row = self.storage.account_policy_state(address);
-        let mut watchers = HashMap::new();
-        if let Some(policy) = &row {
-            for &id in policy.activation_watchers(now) {
-                watchers.insert(id, self.storage.watcher(id));
-            }
-        }
-        let mut history_watchers = Vec::new();
-        let view = row.as_ref().map(|policy| {
-            policy.in_force(now, |id| {
-                history_watchers.push(id);
-                watchers[&id].history()
-            })
-        });
-        // A watcher may also be this account or have supplied activation history.
-        let mut read_watcher = |id| {
-            watchers
-                .remove(&id)
-                .unwrap_or_else(|| self.storage.watcher(id))
-        };
-        let watcher = read_watcher(address);
+        let mut rows = WatcherRows::default();
+        let view = row
+            .as_ref()
+            .map(|policy| rows.in_force(policy, now, |id| self.storage.watcher(id)));
+        let history_watchers = row
+            .as_ref()
+            .map_or_else(Vec::new, |policy| policy.activation_watchers(now).to_vec());
         let watcher_alert_levels = include_watcher_delay_level.then(|| {
             let active = view.map_or(PolicyRef::Initial, |view| PolicyRef::Stored(view.active));
+            rows.read_missing(active.watchers(), |id| self.storage.watcher(id));
             active
                 .watchers()
                 .iter()
                 .map(|&id| {
-                    let alert = if id == address {
-                        watcher.current()
-                    } else {
-                        read_watcher(id).current()
-                    };
-                    alert.map_or(Delay::Zero, |alert| alert.level())
+                    rows.row(id)
+                        .current()
+                        .map_or(Delay::Zero, |alert| alert.level())
                 })
                 .collect()
         });
+        // The account may be one of the watchers read above.
+        rows.read_missing(&[address], |id| self.storage.watcher(id));
+        let watcher = rows.into_row(address);
         PolicyStateAtHead {
             watcher_alert_levels,
             history_watchers,

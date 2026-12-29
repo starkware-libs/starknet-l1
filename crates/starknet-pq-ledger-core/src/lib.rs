@@ -32,6 +32,7 @@ pub mod transaction;
 pub mod triplet;
 pub mod watcher_alert;
 pub mod watcher_history;
+pub mod watcher_rows;
 pub mod watcher_state;
 
 pub use starknet_pq_primitives::{
@@ -80,4 +81,5 @@ pub use transaction::{
 pub use triplet::{MAX_LOGICAL_KEYS, MAX_TRIPLETS, Triplet, TripletError, TripletIndex};
 pub use watcher_alert::{AlertTransitionError, WatcherAlert};
 pub use watcher_history::{MAX_WATCHER_HISTORY, WatcherHistory};
+pub use watcher_rows::WatcherRows;
 pub use watcher_state::WatcherState;
