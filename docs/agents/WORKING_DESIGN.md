@@ -642,10 +642,16 @@ Contents:
   the same block for more than 3 block intervals and no sync with a peer is under way. While it is, the node has
   one outbound slot that carries everything beyond its 8, filled as the others are: a given peer that waits
   takes it before an address of the book does. A check that finds the tip not stale takes the slot back. Every
-  45 seconds, a node with more outbound peers that carry everything than its 8 (counting those whose `Handshake`
-  it took) closes one: of those to addresses its book chose, the one that least recently sent a block the node
+  45 seconds, a node with more than its 8 outbound slots that carry everything held (by the peers whose
+  `Handshake` it took, and by the given peers that wait to be dialed, whether for a first dial, for the time
+  to retry or for the end of a ban) closes one connection: of those to
+  addresses its book chose, the one that least recently sent a block the node
   connected, one that sent none before any that did, and of equals the one connected last. So the extra
-  connection is the one closed unless it brought a block the others did not. A connection less than 30 seconds
+  connection is the one closed unless it brought a block the others did not. A given peer that waits counts
+  because the book leaves it a slot only while one is free: a connection the book made into the extra slot
+  would otherwise hold the slot of a given peer that was down, which would not be dialed again once the extra
+  slot is taken back. For the same reason a peer given while the book's connections hold every slot gets one
+  of them. A connection less than 30 seconds
   old, or one a sync is under way on (of headers, of blocks, or of an interval from proofs, 8.5), is kept and
   looked at again 45 seconds later. Once a connection is closed
   the slot is taken back until the next check finds the tip stale, so a stale tip costs the network one

@@ -1554,6 +1554,83 @@ async fn no_connection_to_a_peer_the_caller_named_is_closed_as_one_too_many() {
     assert_eq!(peer_numbers(&service), [PeerId(2)]);
 }
 
+/// A named peer that waits to be dialed holds a slot. The book's connection that took the
+/// extra slot beside it is one too many once that slot is taken back: it is closed, and
+/// the named peer is dialed again.
+#[tokio::test]
+async fn a_book_connection_is_closed_for_a_named_peer_that_waits_for_its_slot() {
+    let named = SocketAddr::from(([127, 0, 0, 2], 1));
+    let (mut service, _handle) = service_with_a_stale_tip().await;
+    service.manager.add_static_peer(named);
+    assert_eq!(service.manager.next_dials(|_| false, 0), [(named, 0)]);
+    service.manager.dial_failed(named, 0, 1);
+    service.manager.allow_extra_full_relay(true);
+    connect_book_peer(
+        &mut service,
+        PeerId(1),
+        SocketAddr::from(([127, 0, 0, 1], 1)),
+    );
+    service.manager.allow_extra_full_relay(false);
+    let retry_at = service.config.peer_manager.static_retry_secs;
+    assert_eq!(service.manager.next_dials(|_| false, retry_at), []);
+
+    service.close_extra_outbound();
+    assert_eq!(peer_numbers(&service), []);
+    assert_eq!(
+        service.manager.next_dials(|_| false, retry_at),
+        [(named, 1)]
+    );
+}
+
+/// A peer the node is given while its book's connections hold every slot waits as a
+/// candidate, which holds a slot: a connection of the book is closed, and the peer is
+/// dialed.
+#[tokio::test]
+async fn a_book_connection_is_closed_for_a_peer_given_while_the_book_holds_every_slot() {
+    let given = SocketAddr::from(([127, 0, 0, 2], 1));
+    let (mut service, _handle) = service_with(MemoryStorage::new(), |config| {
+        config.peer_manager.max_outbound = 1;
+        config.peer_manager.max_blocks_only = 0;
+        config.extra_outbound_min_age = Duration::ZERO;
+    })
+    .await;
+    connect_book_peer(
+        &mut service,
+        PeerId(1),
+        SocketAddr::from(([127, 0, 0, 1], 1)),
+    );
+    service.manager.add_candidate(given);
+    assert_eq!(service.manager.next_dials(|_| false, 0), []);
+
+    service.close_extra_outbound();
+    assert_eq!(peer_numbers(&service), []);
+    assert_eq!(service.manager.next_dials(|_| false, 0), [(given, 0)]);
+}
+
+/// With as many slots as the book's connection and the named peer that waits hold between
+/// them, nothing is closed.
+#[tokio::test]
+async fn no_connection_is_closed_while_a_named_peer_that_waits_has_a_slot() {
+    let named = SocketAddr::from(([127, 0, 0, 2], 1));
+    let (mut service, _handle) = service_with(MemoryStorage::new(), |config| {
+        config.peer_manager.max_outbound = 2;
+        config.peer_manager.max_blocks_only = 0;
+        config.extra_outbound_min_age = Duration::ZERO;
+    })
+    .await;
+    service.manager.add_static_peer(named);
+    assert_eq!(service.manager.next_dials(|_| false, 0), [(named, 0)]);
+    service.manager.dial_failed(named, 0, 1);
+    connect_book_peer(
+        &mut service,
+        PeerId(1),
+        SocketAddr::from(([127, 0, 0, 1], 1)),
+    );
+
+    service.close_extra_outbound();
+    assert_eq!(peer_numbers(&service), [PeerId(1)]);
+}
+
 /// A connection for blocks alone and one whose handshake is not taken are not counted
 /// among those that carry everything, so with one of each beside one full peer nothing
 /// is closed.

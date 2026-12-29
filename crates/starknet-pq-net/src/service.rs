@@ -128,7 +128,9 @@ pub struct ServiceConfig {
     /// How many of the node's block intervals the tip stays the same for before it is stale.
     pub stale_tip_block_intervals: u32,
     /// The time between two looks for an outbound connection to close, which a node closes
-    /// when it has more that carry everything than `peer_manager.max_outbound`.
+    /// when more of its slots that carry everything are held than
+    /// `peer_manager.max_outbound`, by its connections and by the candidates that wait to
+    /// be dialed.
     pub extra_outbound_check_interval: Duration,
     /// How long an outbound connection is open before it can be the one closed as one too
     /// many.
@@ -1779,18 +1781,30 @@ where
         self.manager.allow_extra_full_relay(is_stale);
     }
 
-    /// Closes one outbound connection if the node has more that carry everything, to peers
-    /// whose handshake it took, than `max_outbound` (design §1.1): of those to addresses its
+    /// Closes one outbound connection if more of the slots that carry everything are held
+    /// than `max_outbound` (design §1.1), by peers whose handshake the node took and by
+    /// the manager's candidates: of the connections to addresses its
     /// book chose, the one that least recently sent a block the node connected, and of
     /// equals the one made last, so the extra connection itself unless it brought a block
-    /// or is to a peer the caller named, which took the extra slot before the book could.
+    /// or is to a peer the node was given, which took the extra slot before the book could.
+    /// The candidates are the peers the node was given that wait to be dialed, whatever
+    /// each waits for: its first dial, the retry time after a dial that failed or a
+    /// connection that closed, or the end of a ban. One counts because the book leaves it
+    /// a slot only while one is free: without that, a connection the book made into the
+    /// extra slot would keep it from being dialed once the slot is taken back, and so would
+    /// the book's connections that hold every slot when a peer is given.
     /// As in Bitcoin Core, a connection younger than `extra_outbound_min_age`, or one a sync
     /// is under way on (of headers, of blocks, or of an interval from proofs), is kept, and
     /// looked at again next time. Once a connection is closed
     /// the extra slot is taken back until the tip is next found stale, which bounds the
-    /// connections a node makes for it. No connection to a peer the caller named is closed.
+    /// connections a node makes for it. No connection to a peer the node was given is closed.
     fn close_extra_outbound(&mut self) {
-        if self.full_relay_outbound_peers().count() <= self.config.peer_manager.max_outbound {
+        let num_slots_held = self
+            .full_relay_outbound_peers()
+            .count()
+            .checked_add(self.manager.num_candidates())
+            .expect("the peers and the candidates are held in memory, so their counts sum below the largest usize");
+        if num_slots_held <= self.config.peer_manager.max_outbound {
             return;
         }
         let candidates: Vec<ExtraOutboundCandidate> = self
