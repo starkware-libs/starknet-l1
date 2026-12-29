@@ -10,6 +10,22 @@
 - No single-letter locals, except short closure params and names that mirror the spec's math (`k`,
   `eta`, `rho` in an ML-KEM routine). When mirroring a spec, cite the section in a comment.
 - Distinguish counts from collections: `num_coefficients` vs `coefficients`.
+- A function's name covers its effects: what it changes, consumes, sends or writes. It takes a
+  verb for them, and so does a function that runs a procedure: builds, executes, verifies,
+  signs, searches (`build_block`, not `block_fields`). One that only reads or derives a value
+  takes the value's name (`head`, `block_hash`), and Rust's own forms keep their meaning
+  (`new`, `from_`, `to_`, `as_`, `into_`, `with_`). Only an effect that changes no later result
+  (a cache filled, a log line, a metric) is left to the doc comment, under any name, and no
+  name claims an effect the function lacks (`send` for one that sends nothing).
+- A name that asks a question (`is_`, `has_`, `holds_`) only answers it. One with an effect
+  that the rule above puts in the name is named for the effect: `mark_known`, not `known`.
+- A past-tense name reads as a notice. A function that makes something happen is the verb
+  (`drop_peer`, not `peer_gone`). A handler of something that happened is `on_<event>`
+  (`on_proof_verdict`) whatever it does in response, which its doc comment says: it is the one
+  name that neither covers its effects nor takes a verb.
+- A name says what a function is for, not each step it takes: `pay`, not
+  `sign_and_verify_and_send`. Two verbs joined by `and` are the most a name holds
+  (`sign_and_record`); a function that would need a third is named for its purpose or split.
 - One term per concept across the codebase. A rename is applied everywhere in the same PR.
 
 ## Layout
@@ -78,7 +94,6 @@
   passes that height. The implementation handles the exclusive bound and the maximum height.
 - Use `Option` when absence has a distinct meaning. If omission always means the same default,
   apply it at the boundary and pass the resulting value on.
-- Name functions so callers can tell when they change state, consume an item or perform I/O.
 
 ## Async
 
