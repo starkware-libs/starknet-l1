@@ -41,5 +41,7 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 
 [dev-dependencies]
 num-traits = { workspace = true }
+# The digest of a range that a test writes into a node's database.
+starknet-pq-authorization-proof = { path = "../starknet-pq-authorization-proof" }
 serde_json = { version = "1.0.140", default-features = false, features = ["std"] }
 tempfile = "3.27.0"

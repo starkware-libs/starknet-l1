@@ -73,27 +73,17 @@
 #                     can derive its keys, see docs/DEVNET.md)
 #   API_PORT          (producer) the port that serves the JSON-RPC API, POST /v0 and
 #                     /v0/submit, and GET /health (default 9545)
-#   PROOFS            (every role but miner) the proof format: standard or none (a node that
-#                     verifies no proof and asks for none; not for the prover or its
-#                     workers). Every node of a network must agree. With standard the nodes
-#                     keep every body: the producer needs RETENTION archive or full-archive,
-#                     and the transaction simulator and the syncer are archive nodes. Unset
-#                     or empty: no flag, and the node's default: a pruned node, as a node is
-#                     by default, has no verifier, and a node that keeps every body verifies
-#                     the standard format. The prover and its workers need standard named, so
-#                     that they make no proof the nodes do not verify
 #   REPLACE_SIGNATURES
-#                     (producer, tx-simulator, sync) true (default): a node with a proof
-#                     verifier drops the signatures its proven chain covers; false: it keeps
-#                     them (`--keep-signatures`). A node with no verifier, as a pruned node
-#                     is, holds no proof to replace them by, whatever the setting; with
-#                     PROOFS=none the flag is left out.
+#                     (producer, tx-simulator, sync) true (default): a node drops the
+#                     signatures its proven chain covers; false: it keeps them
+#                     (`--keep-signatures`) for as long as it keeps their bodies, which the
+#                     tx-simulator, always pruned, deletes once they are final and proven.
+#                     A producer with RETENTION=full-archive keeps them either way
 #   RETENTION         (producer) what the producer's node keeps of the blocks behind its head:
-#                     pruned (`--pruned`, which the node takes with PROOFS=none only), archive
-#                     or full-archive. Unset or empty: no flag, and the node is pruned, as a
-#                     node is by default
-#   FINALITY_DEPTH    (producer) the number of blocks after which a block is final,
-#                     `--finality-depth`, 1 or more. Unset or empty: the binary's, 180
+#                     pruned (`--pruned`), archive or full-archive. Unset or empty: no flag,
+#                     and the node is an archive node, as a node is by default. The
+#                     transaction simulator's node is always pruned, and the syncer's an
+#                     archive node
 #   PRUNE_BATCH_TXS   (producer) the most transactions the node deletes in one batch of its
 #                     pruning by depth, a batch a second, `--prune-batch-txs`, 1 or more; the
 #                     node refuses fewer than the network's full blocks add a second. Unset
@@ -225,29 +215,8 @@ number_of_pod_producer() {
     fi
 }
 
-# The proof format, which every node of the network must agree on. A miner is no node.
-proofs=${PROOFS:-}
-case "$proofs" in
-"" | standard | none) ;;
-*)
-    echo "PROOFS must be standard or none, got $proofs" >&2
-    exit 1
-    ;;
-esac
-proof_format() {
-    [ "$proofs" != none ] || args+=(--no-proofs)
-}
-# A node with a verifier reads the transaction lists of old blocks, so it keeps every body,
-# which a pruned node, as a node is by default, does not. The producer says what it keeps
-# (RETENTION); a node that does not is an archive node beside a verifier.
-archive_beside_proofs() {
-    [ "$proofs" != standard ] || args+=(--archive)
-}
-
-# Whether a node with a proof verifier drops the signatures its proven chain covers, as such
-# a node does by default. Not the prover's, which keeps them all. A node with no verifier, as
-# a pruned node is, holds no proof and replaces nothing, with the flag or without: with
-# PROOFS=none it is given none.
+# Whether a node drops the signatures its proven chain covers, as a node does by default. Not
+# the prover's, which keeps them all.
 replace=${REPLACE_SIGNATURES:-true}
 case "$replace" in
 true | false) ;;
@@ -257,26 +226,16 @@ true | false) ;;
     ;;
 esac
 replace_signatures() {
-    [ "$replace" = true ] || keep_signatures
-}
-keep_signatures() {
-    [ "$proofs" = none ] || args+=(--keep-signatures)
+    [ "$replace" = true ] || args+=(--keep-signatures)
 }
 
-# What the producer's node keeps of the blocks behind its head, how deep a block is final, and
-# how many transactions it deletes in a batch. A value that is none of a setting's stops the
+# What the producer's node keeps of the blocks behind its head, and how many transactions it
+# deletes in a batch. A value that is none of a setting's stops the
 # pod here. No other role reads them, so the shared configuration may set them for the
 # producers alone.
 retention() {
     case "${RETENTION:-}" in
-    "" | pruned)
-        if [ "$proofs" = standard ]; then
-            echo "PROOFS=$proofs: a pruned producer has no proof verifier, set RETENTION to" \
-                "archive or full-archive, or PROOFS to none" >&2
-            exit 1
-        fi
-        ;;
-    archive | full-archive) ;;
+    "" | pruned | archive | full-archive) ;;
     *)
         echo "RETENTION must be pruned, archive or full-archive, got $RETENTION" >&2
         exit 1
@@ -284,13 +243,6 @@ retention() {
     esac
     if [ -n "${RETENTION:-}" ]; then
         args+=("--$RETENTION")
-    fi
-    if [ -n "${FINALITY_DEPTH:-}" ]; then
-        if ! [[ "$FINALITY_DEPTH" =~ ^[1-9][0-9]{0,18}$ ]]; then
-            echo "FINALITY_DEPTH must be a number of blocks, 1 or more, got $FINALITY_DEPTH" >&2
-            exit 1
-        fi
-        args+=(--finality-depth "$FINALITY_DEPTH")
     fi
     if [ -n "${PRUNE_BATCH_TXS:-}" ]; then
         if ! [[ "$PRUNE_BATCH_TXS" =~ ^[1-9][0-9]{0,18}$ ]]; then
@@ -301,22 +253,12 @@ retention() {
     fi
 }
 
-# The prover and its workers make proofs, so they need the format named: with none set the
-# nodes are pruned and verify no proof.
-needs_proofs() {
-    if [ "$proofs" != standard ]; then
-        echo "PROOFS=$proofs: a $role makes proofs, set PROOFS to standard" >&2
-        exit 1
-    fi
-}
-
 binary=spq-devnet
 
 case "$role" in
 producer)
     number_of_pod_producer
     command=run
-    proof_format
     replace_signatures
     retention
     # The API for wallets and explorers. The mining calls are served on 127.0.0.1:9550 by
@@ -347,9 +289,9 @@ tx-simulator)
     # A node, with the node's flags, of its own binary, which takes no command word.
     binary=spq-tx-simulator
     command=
-    proof_format
-    archive_beside_proofs
     replace_signatures
+    # Nobody syncs from it, and it reads no old block.
+    args+=(--pruned)
     if [ "${SPLIT_ACCOUNTS:-true}" = true ]; then
         args+=(--split-accounts)
     fi
@@ -375,13 +317,10 @@ sync)
     # A node no miner calls and that serves nothing: it syncs from its volume on, from proofs
     # where its peers hold them, and follows the chain.
     command=run
-    proof_format
-    archive_beside_proofs
     replace_signatures
     dial_peers 0 "$producers"
     ;;
 prover)
-    needs_proofs
     binary=spq-prover
     command=prove
     args+=(--workers-listen "0.0.0.0:${PROVER_WORKERS_PORT:-9100}")
@@ -393,7 +332,6 @@ prover)
     dial_peers 0 "$producers"
     ;;
 prover-worker)
-    needs_proofs
     binary=spq-prover
     command=work
     # A worker is not a node: none of the node's flags.

@@ -9,6 +9,7 @@
     reason = "a helper of a flow test fails the test by panicking"
 )]
 
+use starknet_pq_proof_verifier::ProofFormat;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
@@ -17,7 +18,7 @@ use std::time::{Duration, Instant};
 use starknet_pq_api::aux_calls::TargetName;
 use starknet_pq_api::mining_credential::MiningAuth;
 use starknet_pq_devnet::chain_params::{
-    ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, reward_address,
+    ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, FINALITY, reward_address,
 };
 use starknet_pq_devnet::devnet_producer::{DATABASE_NAME, DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::testnet_preset::NetworkChoice;
@@ -65,14 +66,15 @@ fn config(peers: Vec<SocketAddr>, produce_blocks: bool, data_dir: &Path) -> Devn
         api_listen: None,
         mining_rpc: None,
         verbose: false,
-        proof_format: None,
+        proof_format: ProofFormat::Standard,
         replace_proven_signatures: false,
         max_pool_bytes: 1 << 28,
         pool_tx_ttl_secs: 3_600,
         inbound_tx_wait_secs: 1,
         discovery: Default::default(),
         log_connections: false,
-        retention: Retention::unpruned(),
+        finality: FINALITY,
+        retention: Retention::full_archive(),
         prune_batch_txs: PruneBatchTxs::DEFAULT,
     }
 }

@@ -45,5 +45,6 @@ proptest.workspace = true
 starknet-pq-devnet = { path = "../starknet-pq-devnet" }
 starknet-pq-devnet-accounts = { path = "../starknet-pq-devnet-accounts" }
 starknet-pq-p2p = { path = "../starknet-pq-p2p" }
+starknet-pq-proof-verifier = { path = "../starknet-pq-proof-verifier" }
 tempfile = "3.27.0"
 tokio = { version = "1.52.3", default-features = false, features = ["io-util", "test-util"] }

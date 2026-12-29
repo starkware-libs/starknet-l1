@@ -18,7 +18,7 @@ use starknet_pq_p2p::config::NodeConfig;
 use starknet_pq_p2p::hash::{Address, BlockHash};
 use starknet_pq_p2p::node::Node;
 use starknet_pq_p2p::rules::ConsensusRules;
-use starknet_pq_p2p::storage::{MemoryStorage, Storage};
+use starknet_pq_p2p::storage::Storage;
 use starknet_pq_p2p::units::Height;
 use tokio::sync::Mutex;
 use tokio::sync::broadcast::Receiver;
@@ -239,27 +239,9 @@ impl From<ServiceStopped> for RunError {
     }
 }
 
-/// [`launch_on_storage`] on a new [`MemoryStorage`] and without a proof verifier: a producer
-/// that starts from genesis and keeps nothing when it stops.
-///
-/// # Errors
-///
-/// See [`launch_on_storage`].
-pub async fn launch<R>(
-    config: NodeConfig,
-    rules: R,
-    run: &RunConfig,
-) -> Result<RunningProducer, RunError>
-where
-    R: ConsensusRules + Clone + Send + 'static,
-{
-    launch_on_storage(config, MemoryStorage::new(), rules, None, run).await
-}
-
 /// Starts the service on `run.listen` with a producer of `config` on `storage`, dials
 /// `run.peers`, and starts the chain watch. A `storage` that already holds a chain is continued
-/// from its head and state. The node has `proof_verifier` from the start; with `None` it
-/// verifies no proofs and syncs by signatures (design §8.5).
+/// from its head and state. The node has `proof_verifier` from the start.
 ///
 /// # Errors
 ///
@@ -269,7 +251,7 @@ pub async fn launch_on_storage<S, R>(
     config: NodeConfig,
     storage: S,
     rules: R,
-    proof_verifier: Option<Box<dyn ProofVerifier + Send + Sync>>,
+    proof_verifier: Box<dyn ProofVerifier + Send + Sync>,
     run: &RunConfig,
 ) -> Result<RunningProducer, RunError>
 where
@@ -281,9 +263,7 @@ where
     let mut node = Node::new(config, storage, rules, now_secs())
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     // Before the service starts: a handshake handled without the verifier syncs by signatures.
-    if let Some(verifier) = proof_verifier {
-        node.set_proof_verifier(verifier);
-    }
+    node.set_proof_verifier(proof_verifier);
     // Read before the service starts: where the storage left the chain, nothing synced yet.
     // The watch starts on that chain, so the status is right before the first new block.
     let start_head = node.head();

@@ -255,11 +255,17 @@ pub(crate) fn decode_proven_mark(bytes: &[u8]) -> Result<Option<BlockHash>, Deco
 }
 
 /// The `chain_meta` row of the pruning pass's floors: the height below which undo records are
-/// gone, then the one below which bodies are, each as a height encodes.
+/// gone, the one below which bodies are, then the bodies' floor at the end of the range the
+/// pass is in, each as a height encodes.
 pub fn encode_prune_floors(floors: PruneFloors) -> Vec<u8> {
-    let PruneFloors { undo, bodies } = floors;
+    let PruneFloors {
+        undo,
+        bodies,
+        bodies_end,
+    } = floors;
     let mut out = undo.encode();
     bodies.encode_to(&mut out);
+    bodies_end.encode_to(&mut out);
     out
 }
 
@@ -267,6 +273,7 @@ pub fn decode_prune_floors(reader: &mut Reader<'_>) -> Result<PruneFloors, Decod
     Ok(PruneFloors {
         undo: Height::decode_from(reader)?,
         bodies: Height::decode_from(reader)?,
+        bodies_end: Height::decode_from(reader)?,
     })
 }
 

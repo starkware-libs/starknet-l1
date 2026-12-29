@@ -1,12 +1,13 @@
 //! Exercise the JSON-RPC API over TCP. An unfinished upload and an idle keep-alive
 //! connection each release their slot at the corresponding deadline.
 
+use starknet_pq_proof_verifier::ProofFormat;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use starknet_pq_api::api_server::{ApiLimits, serve};
-use starknet_pq_devnet::chain_params::DEVNET_PARAMS;
+use starknet_pq_devnet::chain_params::{DEVNET_PARAMS, FINALITY};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, api_network_info, launch};
 use starknet_pq_devnet::testnet_preset::NetworkChoice;
 use starknet_pq_p2p::pruning::PruneBatchTxs;
@@ -39,12 +40,13 @@ fn config() -> DevnetConfig {
         inbound_tx_wait_secs: 1,
         discovery: Default::default(),
         log_connections: false,
+        finality: FINALITY,
         api_listen: None,
         mining_rpc: None,
         verbose: false,
-        proof_format: None,
+        proof_format: ProofFormat::Standard,
         replace_proven_signatures: false,
-        retention: Retention::unpruned(),
+        retention: Retention::full_archive(),
         prune_batch_txs: PruneBatchTxs::DEFAULT,
     }
 }

@@ -6,12 +6,13 @@
     reason = "a helper of a flow test fails the test by panicking"
 )]
 
+use starknet_pq_proof_verifier::ProofFormat;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use starknet_pq_devnet::chain_params::{
-    ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, FundedAccounts, reward_address,
+    ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, FINALITY, FundedAccounts, reward_address,
 };
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
@@ -64,12 +65,13 @@ fn producer_config() -> DevnetConfig {
         inbound_tx_wait_secs: 1,
         discovery: Default::default(),
         log_connections: false,
+        finality: FINALITY,
         api_listen: None,
         mining_rpc: None,
         verbose: false,
-        proof_format: None,
+        proof_format: ProofFormat::Standard,
         replace_proven_signatures: false,
-        retention: Retention::unpruned(),
+        retention: Retention::full_archive(),
         prune_batch_txs: PruneBatchTxs::DEFAULT,
     }
 }

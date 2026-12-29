@@ -127,11 +127,13 @@ derive the simulator source and genesis faucet keys. Update their secrets
 independent key instead, fund its address on the new chain. Restart affected pods once the
 secrets have synced.
 
-A producer is pruned by default: it deletes signatures, bodies and undo records once their
-block is 180 blocks deep, and has no proof verifier (`docs/DEVNET.md`, "Pruning by depth").
-`network.retention` (`archive` or `full-archive`) has the producers keep every body, and
-`network.proofs: standard` needs it: the pods of pruned producers do not start beside it. The
-prover (`prover.enabled`) needs `network.proofs: standard`, and its pods do not start without it.
+A producer is an archive node by default: it keeps every body, verifies proofs and deletes a
+signature once its block is past the finality depth and a proof covers it (`docs/DEVNET.md`, "Pruning by
+depth"), so without a prover every signature stays. The simulator is always a pruned node:
+it deletes undo records once their block is final, and signatures and bodies once it is final and
+proven. `network.retention: pruned` has the producers do the same. An archive node does not start
+on a volume a pruned one deleted bodies from: give the producers fresh volumes when you change
+`network.retention` from `pruned`.
 
 ## The API's firewall
 

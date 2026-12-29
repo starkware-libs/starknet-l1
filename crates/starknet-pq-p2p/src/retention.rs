@@ -1,24 +1,53 @@
 //! What a node keeps of the blocks behind its head, and for how long.
 //!
 //! A node's choice, not a rule of the network: its blocks and state are the same whatever it
-//! keeps, and only what it can serve differs. Three numbers of blocks and one yes or no, with
-//! rules that refuse a combination that makes no sense.
+//! keeps, and only what it can serve differs. Three numbers of blocks, with rules that refuse
+//! a combination that makes no sense.
 //!
-//! Finality is not in the protocol yet, so a fixed depth stands in for it
-//! ([`FINALITY_DEPTH_BLOCKS`]).
+//! An undo record goes by its number alone. A signature and a body also wait for a proof: they go
+//! once their block is past their number and in a range of the node's proven chain (design §8.4),
+//! so on a network without a prover a node keeps them all.
+//!
+//! What a node keeps is set in time and held in blocks ([`blocks_in`]): deleting by the clock
+//! would empty a node whose chain stopped.
+//!
+//! The rules and the presets go by a finality depth: the number of blocks after which the node
+//! takes a block as final for what it keeps, those of twice the time its finality windows take
+//! ([`finality_depth`]).
 
 use std::fmt;
 
+use crate::finality::FinalityParams;
 use crate::units::Height;
 
-/// How many blocks deep a block is taken as final, until the protocol has finality: an hour of
-/// 20-second blocks.
-pub const FINALITY_DEPTH_BLOCKS: u64 = 180;
+/// The blocks of `secs` seconds on a chain whose blocks come `block_interval_secs` apart,
+/// rounded up.
+///
+/// # Panics
+///
+/// If `block_interval_secs` is 0.
+pub const fn blocks_in(secs: u64, block_interval_secs: u64) -> u64 {
+    secs.div_ceil(block_interval_secs)
+}
 
-/// For how many of the newest blocks an archive node keeps undo records at least: 30 days of
-/// 20-second blocks. That is far past the finality depth, so that archive nodes can still
-/// follow a deep reorg if a fault of finality ever forces one.
-pub const ARCHIVE_UNDO_BLOCKS: u64 = 30 * 24 * 60 * 60 / 20;
+/// The finality depth on a chain whose blocks come `block_interval_secs` apart: the blocks of
+/// twice the time finality takes ([`FinalityParams::secs_to_final`]).
+///
+/// # Panics
+///
+/// If `block_interval_secs` is 0.
+pub const fn finality_depth(finality: FinalityParams, block_interval_secs: u64) -> u64 {
+    let secs = finality
+        .secs_to_final()
+        .checked_mul(2)
+        .expect("the time finality takes is at most 3 * 2^32 seconds");
+    blocks_in(secs, block_interval_secs)
+}
+
+/// For how long an archive node keeps undo records at least, in seconds: 30 days. That is far
+/// past the finality depth, so that archive nodes can still follow a deep reorg if a fault of
+/// finality ever forces one.
+pub const ARCHIVE_UNDO_SECS: u64 = 30 * 24 * 60 * 60;
 
 /// For how many of the newest blocks of the current chain a node keeps one kind of data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,7 +95,6 @@ impl fmt::Display for BlocksKept {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Retention {
     signatures: BlocksKept,
-    wait_for_proof: bool,
     undo: BlocksKept,
     bodies: BlocksKept,
 }
@@ -75,15 +103,13 @@ impl Retention {
     /// Checks the rules against `finality_depth`, the number of blocks after which a block is
     /// final.
     ///
-    /// - `signatures`: the newest blocks whose transactions keep their signatures.
-    /// - `wait_for_proof`: when false, a signature goes once its block is past `signatures`
-    ///   or a proof covers it, whichever is first; when true, only once both hold.
+    /// - `signatures`: the newest blocks whose transactions keep their signatures, proven or
+    ///   not.
     /// - `undo`: the newest blocks that keep their undo record.
     /// - `bodies`: the newest blocks that keep their transactions' bodies and the indexes
-    ///   that point to them.
+    ///   that point to them, proven or not.
     pub const fn new(
         signatures: BlocksKept,
-        wait_for_proof: bool,
         undo: BlocksKept,
         bodies: BlocksKept,
         finality_depth: u64,
@@ -101,57 +127,41 @@ impl Retention {
         if !bodies.keeps_at_least(signatures) {
             return Err(RetentionError::SignaturesAboveBodies);
         }
-        if wait_for_proof && !matches!(bodies, BlocksKept::All) {
-            return Err(RetentionError::WaitForProofWithoutAllBodies);
-        }
-        // Not a rule of the design: this build deletes an unproven signature with its body,
-        // and cannot hold an unproven body alone.
-        if !wait_for_proof && !signatures.keeps_at_least(bodies) {
-            return Err(RetentionError::UnprovenBodyAlone);
-        }
         Ok(Self {
             signatures,
-            wait_for_proof,
             undo,
             bodies,
         })
     }
 
-    /// What a node did before it could prune: nothing goes by its depth, and a proven
-    /// signature goes at once where the node replaces them.
-    pub const fn unpruned() -> Self {
-        Self {
-            signatures: BlocksKept::All,
-            wait_for_proof: false,
-            undo: BlocksKept::All,
-            bodies: BlocksKept::All,
-        }
-    }
-
-    /// A pruned node: signatures, bodies, indexes and undo records go once their block is
-    /// final.
+    /// A pruned node: undo records go once their block is final, and signatures, bodies and
+    /// indexes once it is final and proven.
     pub const fn pruned(finality_depth: u64) -> Self {
         let final_blocks = BlocksKept::Newest(finality_depth);
         Self {
             signatures: final_blocks,
-            wait_for_proof: false,
             undo: final_blocks,
             bodies: final_blocks,
         }
     }
 
     /// An archive node: bodies and indexes stay, a signature goes once final and proven, and
-    /// an undo record once its block is past the newest [`ARCHIVE_UNDO_BLOCKS`], or once final
-    /// where `finality_depth` is larger.
-    pub const fn archive(finality_depth: u64) -> Self {
-        let num_undo_blocks = if finality_depth > ARCHIVE_UNDO_BLOCKS {
+    /// an undo record once its block is past the newest of [`ARCHIVE_UNDO_SECS`], on a chain
+    /// whose blocks come `block_interval_secs` apart, or once final where `finality_depth` is
+    /// larger.
+    ///
+    /// # Panics
+    ///
+    /// If `block_interval_secs` is 0.
+    pub const fn archive(finality_depth: u64, block_interval_secs: u64) -> Self {
+        let archive_undo_blocks = blocks_in(ARCHIVE_UNDO_SECS, block_interval_secs);
+        let num_undo_blocks = if finality_depth > archive_undo_blocks {
             finality_depth
         } else {
-            ARCHIVE_UNDO_BLOCKS
+            archive_undo_blocks
         };
         Self {
             signatures: BlocksKept::Newest(finality_depth),
-            wait_for_proof: true,
             undo: BlocksKept::Newest(num_undo_blocks),
             bodies: BlocksKept::All,
         }
@@ -161,7 +171,6 @@ impl Retention {
     pub const fn full_archive() -> Self {
         Self {
             signatures: BlocksKept::All,
-            wait_for_proof: true,
             undo: BlocksKept::All,
             bodies: BlocksKept::All,
         }
@@ -169,10 +178,6 @@ impl Retention {
 
     pub const fn signatures(&self) -> BlocksKept {
         self.signatures
-    }
-
-    pub const fn wait_for_proof(&self) -> bool {
-        self.wait_for_proof
     }
 
     pub const fn undo(&self) -> BlocksKept {
@@ -183,17 +188,7 @@ impl Retention {
         self.bodies
     }
 
-    /// The newest blocks whose proven signatures stay where the node replaces proven
-    /// signatures: none when it does not wait for the proof.
-    pub const fn proven_signatures(&self) -> BlocksKept {
-        if self.wait_for_proof {
-            self.signatures
-        } else {
-            BlocksKept::Newest(0)
-        }
-    }
-
-    /// Whether anything goes by its depth alone: the work of the pruning pass.
+    /// Whether undo records or bodies go: the work of the pruning pass.
     pub const fn prunes_by_depth(&self) -> bool {
         !matches!((self.undo, self.bodies), (BlocksKept::All, BlocksKept::All))
     }
@@ -212,11 +207,6 @@ pub enum RetentionError {
     SignaturesBelowFinality,
     /// A signature would be kept after its body is gone.
     SignaturesAboveBodies,
-    /// A signature can wait for its proof without limit, so its body has to stay too.
-    WaitForProofWithoutAllBodies,
-    /// A signature would go by its depth while its body stays, with no proof for the body:
-    /// not built yet.
-    UnprovenBodyAlone,
 }
 
 impl fmt::Display for RetentionError {
@@ -228,11 +218,6 @@ impl fmt::Display for RetentionError {
                 "signatures must be kept for at least the finality depth"
             }
             Self::SignaturesAboveBodies => "signatures cannot be kept for longer than bodies",
-            Self::WaitForProofWithoutAllBodies => "waiting for the proof needs every body kept",
-            Self::UnprovenBodyAlone => {
-                "without waiting for the proof, signatures and bodies must be kept for the same \
-                 number of blocks (an unproven body alone is not built yet)"
-            }
         };
         write!(formatter, "{reason}")
     }

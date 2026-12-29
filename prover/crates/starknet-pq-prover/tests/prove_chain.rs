@@ -31,7 +31,8 @@ use std::time::{Duration, Instant};
 
 use starknet_pq_authorization_proof::{AuthorizationEntry, TaggedAuthorizationEntry};
 use starknet_pq_devnet::chain_params::{
-    ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, FundedAccounts, SeedSource, reward_address,
+    ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, FINALITY, FundedAccounts, SeedSource,
+    reward_address,
 };
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
@@ -41,7 +42,7 @@ use starknet_pq_net::service::{BlockParts, BlockSelector, NodeHandle};
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::node::ProvenHead;
 use starknet_pq_p2p::pruning::PruneBatchTxs;
-use starknet_pq_p2p::retention::Retention;
+use starknet_pq_p2p::retention::{BlocksKept, Retention};
 use starknet_pq_p2p::transaction::Transaction;
 use starknet_pq_p2p::units::{ChainId, Height};
 use starknet_pq_proof_verifier::{AuthorizationVerifier, ProofFormat};
@@ -100,12 +101,13 @@ fn config(peers: Vec<SocketAddr>, produce_blocks: bool) -> DevnetConfig {
         inbound_tx_wait_secs: 1,
         discovery: Default::default(),
         log_connections: false,
+        finality: FINALITY,
         api_listen: None,
         mining_rpc: None,
         verbose: false,
-        proof_format: None,
+        proof_format: FORMAT,
         replace_proven_signatures: false,
-        retention: Retention::unpruned(),
+        retention: Retention::full_archive(),
         prune_batch_txs: PruneBatchTxs::DEFAULT,
     }
 }
@@ -239,21 +241,19 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
     let tx_simulator = tx_simulator::launch(&tx_simulator_config(vec![producer_addr]))
         .await
         .unwrap();
-    // The prover's node: it does not mine and keeps no pool, and has the format's verifier.
-    let with_verifier = |peers: Vec<SocketAddr>| DevnetConfig {
-        proof_format: Some(FORMAT),
-        ..config(peers, false)
-    };
-    let node = launch(&with_verifier(vec![producer_addr])).await.unwrap();
+    // The prover's node: it does not mine and keeps no pool.
+    let node = launch(&config(vec![producer_addr], false)).await.unwrap();
     let handle = node.handle().clone();
     // A node like any other, connected to the prover's: it follows the chain by its
     // signatures, asks its peers for proven ranges, and replaces the signatures they cover.
     let node_addr = handle.local_addr().unwrap();
     let asking_node = launch(&DevnetConfig {
         replace_proven_signatures: true,
-        retention: Retention::unpruned(),
+        // Signatures are replaced as soon as they are proven.
+        retention: Retention::new(BlocksKept::Newest(0), BlocksKept::All, BlocksKept::All, 0)
+            .unwrap(),
         prune_batch_txs: PruneBatchTxs::DEFAULT,
-        ..with_verifier(vec![producer_addr, node_addr])
+        ..config(vec![producer_addr, node_addr], false)
     })
     .await
     .unwrap();
@@ -476,7 +476,7 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
     // others whole, verifying theirs, executes them, and commits them once the chain proof
     // verifies. The blocks past the proven chain it syncs by their signatures, which are all
     // uncovered.
-    let late_node = launch(&with_verifier(vec![node_addr])).await.unwrap();
+    let late_node = launch(&config(vec![node_addr], false)).await.unwrap();
     wait_for(
         "the late node to reach the prover's node's head",
         || async {

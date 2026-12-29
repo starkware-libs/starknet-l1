@@ -1,11 +1,13 @@
-//! A producer on disk that keeps its newest blocks alone prunes the rest while it produces:
-//! its figures say exactly which blocks and transactions went, a pruned block's transactions
-//! are gone while its header is served, a transaction's status says from which height the
-//! producer still has transactions, the newest blocks read whole, and its API says of a
-//! pruned block that it is pruned (`BLOCK_PRUNED`), which is no failure of the node. It keeps
-//! producing, and a second run on the same data directory keeps the head and prunes the blocks
-//! that come after it, from where the first run got. A second node, which prunes nothing,
-//! follows the producer's head throughout and still serves what the producer deleted.
+//! A pruned producer on disk deletes the undo records of its final blocks while it produces, and
+//! their transactions only once the blocks are proven. In its first run no proof covers a block,
+//! and it serves every block whole. Between the runs the test writes ranges of the proven chain
+//! into its database, as the node does once a proof verifies. In the second run the transactions of
+//! the blocks of each range go once its last block is final: they are gone while their headers
+//! are served, a transaction's status says from which height the producer still has transactions,
+//! the other blocks read whole, and its API says of a pruned block that it is pruned
+//! (`BLOCK_PRUNED`), which is no failure of the node. It keeps producing throughout. A second
+//! node, which prunes nothing, follows the producer's head and still serves what the producer
+//! deleted.
 //!
 //! The test is the producer's only miner, so every block is one it mined and every count is
 //! fixed.
@@ -15,6 +17,7 @@
     reason = "a helper of a flow test fails the test by panicking"
 )]
 
+use starknet_pq_proof_verifier::ProofFormat;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
@@ -25,36 +28,45 @@ use starknet_pq_api::api_server::ApiServer;
 use starknet_pq_api::aux_calls::TargetName;
 use starknet_pq_api::mining_credential::MiningAuth;
 use starknet_pq_api::mining_server::MiningServer;
+use starknet_pq_authorization_proof::ProofOutput;
 use starknet_pq_devnet::chain_params::{
-    ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, FundedAccounts, reward_address,
+    ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, FINALITY, FundedAccounts, reward_address,
 };
-use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
+use starknet_pq_devnet::devnet_producer::{DATABASE_NAME, DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::testnet_preset::NetworkChoice;
 use starknet_pq_json_rpc_client::json_rpc_endpoint::JsonRpcEndpoint;
 use starknet_pq_ledger_core::{Encode as _, RoleLists, TokenId, TransactionVersion, TripletIndex};
 use starknet_pq_miner::aux_rpc_client::AuxRpcClient;
 use starknet_pq_miner::hashing_thread::{AuxWork, ExtraNonceRun, HashingThread, StepOutcome};
 use starknet_pq_net::service::{BlockParts, BlockReadError, BlockSelector, TxStatus};
+use starknet_pq_p2p::finality::FinalityParams;
 use starknet_pq_p2p::hash::{BlockHash, TxHash};
 use starknet_pq_p2p::node::{SubmitOutcome, TxInclusion};
-use starknet_pq_p2p::pruning::{PruneBatchTxs, PruneMetrics};
+use starknet_pq_p2p::proven_range::ProvenRange;
+use starknet_pq_p2p::pruning::PruneBatchTxs;
 use starknet_pq_p2p::retention::Retention;
-use starknet_pq_p2p::storage::ChainHead;
+use starknet_pq_p2p::storage::{ChainHead, Storage as _, WriteOp};
 use starknet_pq_p2p::transaction::{
     Action, Amount, Nonce, Transaction, Transfer, Transfers, TxBody,
 };
 use starknet_pq_p2p::units::{ChainId, Height};
+use starknet_pq_storage::disk_storage::DiskStorage;
+use starknet_pq_storage::rocks_database::RocksDatabase;
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 const WAIT: Duration = Duration::from_secs(60);
 
-/// The number of newest blocks the producer keeps, and the depth that stands in for finality.
+/// The number of newest blocks whose undo records the producer keeps, and the depth that stands in for finality.
 const DEPTH: u64 = 4;
 /// The height the first run mines to after its payments: three times the depth.
 const FIRST_RUN_HEIGHT: Height = Height(12);
-/// The blocks the second run adds: more than the depth, so that it prunes blocks of its own.
+/// The last heights of the two ranges the test writes. The first is final when the second run
+/// starts, the second once that run has added [`DEPTH`] blocks.
+const RANGE_ENDS: [Height; 2] = [Height(7), FIRST_RUN_HEIGHT];
+/// The blocks the second run adds: more than the depth, so that some past the last range are
+/// final.
 const SECOND_RUN_BLOCKS: u64 = 6;
 /// The blocks mined at most before a pooled payment is in one: the template of the block
 /// after the next lists it.
@@ -90,19 +102,21 @@ fn config(peers: Vec<SocketAddr>) -> DevnetConfig {
         status_interval: Duration::from_secs(1),
         run_for: None,
         verbose: false,
-        proof_format: None,
+        proof_format: ProofFormat::Standard,
         replace_proven_signatures: false,
         max_pool_bytes: 1 << 28,
         pool_tx_ttl_secs: 3_600,
         inbound_tx_wait_secs: 1,
         discovery: Default::default(),
         log_connections: false,
-        retention: Retention::unpruned(),
+        finality: FINALITY,
+        retention: Retention::full_archive(),
         prune_batch_txs: PruneBatchTxs::DEFAULT,
     }
 }
 
-/// A producer on a database in `data_dir` that keeps its newest [`DEPTH`] blocks, and prunes a full
+/// A producer on a database in `data_dir` that decides a block four seconds after it came, deletes
+/// what a pruned node does below its newest [`DEPTH`] blocks, and prunes a full
 /// block's transactions a batch: blocks ten seconds apart add more each second than the default
 /// batch takes, and every batch of the test is far under either.
 fn pruning_producer_config(data_dir: &Path, peers: Vec<SocketAddr>) -> DevnetConfig {
@@ -115,6 +129,8 @@ fn pruning_producer_config(data_dir: &Path, peers: Vec<SocketAddr>) -> DevnetCon
     DevnetConfig {
         produce_blocks: true,
         data_dir: Some(data_dir.to_path_buf()),
+        // The node prunes no block its windows have not decided.
+        finality: FinalityParams::new(2, 1).unwrap(),
         retention: Retention::pruned(DEPTH),
         prune_batch_txs,
         ..config(peers)
@@ -354,48 +370,52 @@ fn payment(payer: &FundedAccounts, nonce: u64) -> Transaction {
     }
 }
 
-/// Waits until `producer`, whose run started on a chain pruned up to `pruned_at_start`, has
-/// pruned every block of `chain` below the newest [`DEPTH`] and nothing else, and has none
-/// left to prune. Returns the height of the last block pruned.
-async fn wait_until_pruned(
-    producer: &DevnetProducer,
-    chain: &MinedChain,
-    pruned_at_start: Height,
-) -> Height {
-    let last_pruned = Height(chain.head().height.0 - DEPTH);
-    let expected = (
-        last_pruned.0 - pruned_at_start.0,
-        chain.num_payments_in(pruned_at_start, last_pruned),
-        0,
-    );
+/// Writes into the database in `data_dir`, of a producer that stopped, the ranges of the proven
+/// chain that end at [`RANGE_ENDS`] on `chain`, with made-up digests.
+fn store_proven_ranges(data_dir: &Path, chain: &MinedChain) {
+    let mut storage = DiskStorage::<RocksDatabase>::open(data_dir.join(DATABASE_NAME)).unwrap();
+    let mut after = Height::GENESIS;
+    for last_height in RANGE_ENDS {
+        let num_txs = chain.num_payments_in(after, last_height);
+        assert_ne!(num_txs, 0, "the fixture: each range covers a payment");
+        storage.write(vec![WriteOp::PutProvenRange {
+            range: ProvenRange {
+                after: chain.hash_at(after),
+                last: chain.hash_at(last_height),
+                last_height,
+                num_txs,
+                num_entries: num_txs,
+                digest: ProofOutput([0; 32]),
+            },
+        }]);
+        after = last_height;
+    }
+}
+
+/// Waits until `producer` has pruned `num_blocks` blocks and deleted `num_txs` transactions in this
+/// run, and has nothing left to prune.
+async fn wait_until_pruned(producer: &DevnetProducer, num_txs: u64, num_blocks: u64) {
     let started = Instant::now();
     loop {
-        let PruneMetrics {
-            num_batches,
-            num_blocks,
-            num_txs,
-            lag_blocks,
-            batch_durations,
-        } = producer.metrics_snapshot().await.unwrap().node.prune;
-        if (num_blocks, num_txs, lag_blocks) == expected {
-            assert_eq!(batch_durations.count(), num_batches);
-            return last_pruned;
+        let prune = producer.metrics_snapshot().await.unwrap().node.prune;
+        let pruned = (prune.num_blocks, prune.num_txs, prune.lag_blocks);
+        if pruned == (num_blocks, num_txs, 0) {
+            assert_eq!(prune.batch_durations.count(), prune.num_batches);
+            return;
         }
         assert!(
             started.elapsed() < WAIT,
-            "the producer pruned (blocks, transactions, lag) = \
-             {:?} under a head at {}, and {expected:?} was expected",
-            (num_blocks, num_txs, lag_blocks),
-            chain.head().height.0,
+            "the producer pruned (blocks, transactions, lag) = {pruned:?}, and \
+             ({num_blocks}, {num_txs}, 0) was expected",
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
-/// Checks what `producer` serves of `chain` once it pruned up to `last_pruned`, from its
-/// handle and from its API at `api`: every header, no transaction of a pruned block, and
-/// every newer block whole.
-async fn assert_serves_the_newest_blocks_alone(
+/// Checks what `producer` serves of `chain` once it deleted the transactions of the blocks up to
+/// `last_pruned`, from its handle and from its API at `api`: every header, no transaction of a
+/// pruned block, and every newer block whole.
+async fn assert_serves_the_blocks_after(
     producer: &DevnetProducer,
     api: SocketAddr,
     chain: &MinedChain,
@@ -556,11 +576,11 @@ async fn assert_follows_and_keeps_everything(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_producer_prunes_while_it_produces_and_after_a_restart() {
+async fn a_producer_prunes_undo_records_once_final_and_transactions_once_proven_too() {
     let payer = FundedAccounts::derive(&PARAMS, PAYER + 1, None);
     let data_dir = TempDir::new().unwrap();
 
-    // First run: payments in the first blocks, then blocks up to three times the depth.
+    // First run: payments in the first blocks, and one past the first range.
     let producer = launch(&pruning_producer_config(data_dir.path(), vec![]))
         .await
         .unwrap();
@@ -574,25 +594,16 @@ async fn a_producer_prunes_while_it_produces_and_after_a_restart() {
     .await;
     let ports = ProducerPorts::of(&producer).await;
     let mut chain = MinedChain::from_genesis(&producer).await;
-    for nonce in 0..3 {
+    for nonce in 0..2 {
         chain.mine_payment(&ports, &producer, &payer, nonce).await;
     }
+    chain.mine_to(&ports, &producer, RANGE_ENDS[0]).await;
+    chain.mine_payment(&ports, &producer, &payer, 2).await;
     chain.mine_to(&ports, &producer, FIRST_RUN_HEIGHT).await;
-    let last_pruned = wait_until_pruned(&producer, &chain, Height::GENESIS).await;
-    assert_eq!(last_pruned, Height(FIRST_RUN_HEIGHT.0 - DEPTH));
-    assert_eq!(
-        chain.num_payments_in(Height::GENESIS, last_pruned),
-        3,
-        "the fixture: every payment so far is in a block that is pruned"
-    );
-    assert_serves_the_newest_blocks_alone(&producer, ports.api(), &chain, last_pruned).await;
-    assert_follows_and_keeps_everything(&follower, &producer, &chain, &payer).await;
-
-    // It keeps producing: a payment after the pruning is included, and the blocks that pass
-    // the depth with it are pruned in their turn.
-    chain.mine_payment(&ports, &producer, &payer, 3).await;
-    let last_pruned = wait_until_pruned(&producer, &chain, Height::GENESIS).await;
-    assert_serves_the_newest_blocks_alone(&producer, ports.api(), &chain, last_pruned).await;
+    assert_eq!(chain.head().height, FIRST_RUN_HEIGHT);
+    // The undo records of the final blocks go, and no transaction.
+    wait_until_pruned(&producer, 0, FIRST_RUN_HEIGHT.0 - DEPTH).await;
+    assert_serves_the_blocks_after(&producer, ports.api(), &chain, Height::GENESIS).await;
     assert_follows_and_keeps_everything(&follower, &producer, &chain, &payer).await;
 
     // The writes of the database that connect a block are timed, and so is each block the
@@ -612,8 +623,9 @@ async fn a_producer_prunes_while_it_produces_and_after_a_restart() {
     ports.stop().await;
     producer.shutdown().await;
 
-    // Second run, on the same data directory: the head is the stored one, what was pruned
-    // stays pruned, and nothing is pruned twice.
+    // Second run, on the same data directory: the head is the stored one, and the transactions of
+    // the final range go. The other range's last block is not final yet, so it stays whole.
+    store_proven_ranges(data_dir.path(), &chain);
     let producer = launch(&pruning_producer_config(
         data_dir.path(),
         vec![follower_addr],
@@ -622,29 +634,32 @@ async fn a_producer_prunes_while_it_produces_and_after_a_restart() {
     .unwrap();
     assert_eq!(producer.handle().head().await.unwrap(), chain.head());
     let ports = ProducerPorts::of(&producer).await;
-    assert_eq!(
-        wait_until_pruned(&producer, &chain, last_pruned).await,
-        last_pruned
-    );
-    assert_serves_the_newest_blocks_alone(&producer, ports.api(), &chain, last_pruned).await;
+    let [first_end, second_end] = RANGE_ENDS;
+    let first_range_txs = chain.num_payments_in(Height::GENESIS, first_end);
+    wait_until_pruned(&producer, first_range_txs, first_end.0).await;
+    assert_serves_the_blocks_after(&producer, ports.api(), &chain, first_end).await;
     wait_for("the two nodes connected again", || async {
         producer.handle().num_peers().await.unwrap() == 1
     })
     .await;
 
-    // It produces again, and prunes the blocks that pass the depth in this run: those and
-    // no other, so the count is of this run's blocks.
-    chain.mine_payment(&ports, &producer, &payer, 4).await;
+    // It produces again: the second range goes in its turn, and no transaction of a block past
+    // it, however old.
+    chain.mine_payment(&ports, &producer, &payer, 3).await;
     let second_run_height = Height(chain.head().height.0 + SECOND_RUN_BLOCKS);
     chain.mine_to(&ports, &producer, second_run_height).await;
-    let pruned_in_first_run = last_pruned;
-    let last_pruned = wait_until_pruned(&producer, &chain, pruned_in_first_run).await;
+    let final_height = Height(second_run_height.0 - DEPTH);
     assert_eq!(
-        chain.num_payments_in(pruned_in_first_run, last_pruned),
-        2,
-        "the fixture: the second run prunes the payment of each run that the first run kept"
+        chain.num_payments_in(second_end, final_height),
+        1,
+        "the fixture: the second run's payment is in a final block no range covers"
     );
-    assert_serves_the_newest_blocks_alone(&producer, ports.api(), &chain, last_pruned).await;
+    wait_for("the second range's transactions to go", || async {
+        let prune = producer.metrics_snapshot().await.unwrap().node.prune;
+        (prune.num_txs, prune.lag_blocks) == (chain.num_payments_in(Height::GENESIS, second_end), 0)
+    })
+    .await;
+    assert_serves_the_blocks_after(&producer, ports.api(), &chain, second_end).await;
     assert_follows_and_keeps_everything(&follower, &producer, &chain, &payer).await;
 
     ports.stop().await;

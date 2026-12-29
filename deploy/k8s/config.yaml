@@ -27,20 +27,15 @@ data:
   # Producers only: the port of the JSON-RPC API; keep equal to the `api` container port of
   # producers.yaml and to the Services' target port.
   API_PORT: "9545"
-  # Every node: the proof format, "standard" or "none". With "standard" a node verifies
-  # proofs and asks its peers for proven ranges; with "none" it verifies every signature.
-  # Every node must agree, and the prover needs "standard". With "none" the transaction
-  # simulator is pruned, and a node whose volume has had bodies deleted does not start with a
-  # proof verifier, so change it with "Start over" (README).
-  PROOFS: "standard"
   # Producers only: what a producer keeps of the blocks behind its head, "pruned", "archive"
-  # or "full-archive" (docs/DEVNET.md, "Pruning by depth"). A node is pruned by default, and
-  # a pruned node has no proof verifier, so beside a proof format the producers are archive
-  # nodes. With PROOFS "none", leave it out for pruned producers.
+  # or "full-archive" (docs/DEVNET.md, "Pruning by depth"). A node is an archive node by
+  # default, which other nodes sync from. The transaction simulator's node is always pruned.
+  # An archive node does not start on a volume that a pruned one deleted bodies from, so
+  # change "pruned" to another with "Start over" (README).
   RETENTION: "archive"
   # The producers, the transaction simulator and the syncer drop the 7.9 KB signature of each
-  # transaction a verified proof covers and keep its body, as a node with a proof verifier
-  # does by default (docs/DEVNET.md); the prover keeps them. To have them keep them, set
+  # transaction a verified proof covers and keep its body, as a node does by default
+  # (docs/DEVNET.md); the prover keeps them. To have them keep them, set
   # REPLACE_SIGNATURES: "false"; a restart applies it, but restores none already dropped.
   # Prover and proving workers (deploy/k8s/prover): the prover's port that the workers
   # connect to; keep equal to the `workers` ports of prover.yaml.

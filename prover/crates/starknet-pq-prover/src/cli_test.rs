@@ -2,7 +2,7 @@ use std::ffi::OsString;
 
 use starknet_pq_devnet::chain_params::{ChainParams, DEVNET_PARAMS};
 use starknet_pq_devnet::cli::{CliError, default_config};
-use starknet_pq_devnet::testnet_preset::NetworkChoice;
+use starknet_pq_devnet::testnet_preset::{NetworkChoice, TESTNET_PARAMS};
 use starknet_pq_p2p::retention::Retention;
 use starknet_pq_p2p::units::ChainId;
 use starknet_pq_proof_verifier::ProofFormat;
@@ -12,6 +12,9 @@ use crate::cli::{ProverCliError, ProverCommand, parse_args};
 use crate::prover_process::ProveConfig;
 use crate::range_policy::RangePolicy;
 use crate::worker_process::{DEFAULT_REDIAL_INTERVAL, WorkerConfig};
+
+/// The finality depth of a node of the default block interval.
+const FINALITY_DEPTH: u64 = TESTNET_PARAMS.finality_depth();
 
 fn parse(args: &[&str]) -> Result<ProverCommand, ProverCliError> {
     parse_args(args.iter().map(OsString::from))
@@ -100,18 +103,21 @@ fn default_prove_config() -> ProveConfig {
     devnet.relay_txs = false;
     devnet.produce_blocks = false;
     devnet.listen = "127.0.0.1:0".parse().unwrap();
-    // Nor drops a signature: it proves from them. A node is pruned by default, with no
-    // verifier; a prover's deletes nothing and verifies what it proves.
-    assert_eq!(devnet.retention, Retention::pruned(180));
+    // Nor drops a signature: it proves from them. A node is an archive node by default; a
+    // prover's deletes nothing and verifies what it proves.
+    assert_eq!(
+        devnet.retention,
+        Retention::archive(FINALITY_DEPTH, TESTNET_PARAMS.block_interval_secs)
+    );
+    assert_eq!(devnet.proof_format, ProofFormat::Standard);
     devnet.retention = Retention::full_archive();
     devnet.replace_proven_signatures = false;
-    devnet.proof_format = Some(ProofFormat::Standard);
     ProveConfig {
         format: ProofFormat::Standard,
         policy: RangePolicy::DEFAULT,
         workers_listen: "127.0.0.1:9100".parse().unwrap(),
         max_ranges_in_flight: DEFAULT_RANGES_IN_FLIGHT,
-        reorg_depth: 460,
+        reorg_depth: FINALITY_DEPTH + 100,
         devnet,
     }
 }
@@ -200,13 +206,12 @@ fn test_a_prover_s_node_keeps_every_body_whatever_it_is_told() {
     );
     assert_eq!(
         retention(&[&prove[..], &["--archive"]].concat()),
-        Retention::archive(180)
+        Retention::archive(FINALITY_DEPTH, TESTNET_PARAMS.block_interval_secs)
     );
-    // One that deletes bodies is not: the prover's node verifies its proofs, and a verifier
-    // reads the transaction lists of old blocks.
+    // One that deletes bodies is not: the prover may prove any block again.
     assert_eq!(
         parse(&[&prove[..], &["--pruned"]].concat()),
-        Err(ProverCliError::Flag(CliError::PrunedBodiesWithProofs))
+        Err(ProverCliError::DeletesBodies)
     );
 }
 
@@ -266,11 +271,6 @@ fn test_a_prover_does_not_mine_and_keeps_its_node_s_verifier() {
         Err(ProverCliError::Flag(CliError::UnknownFlag(
             "--insecure-test-proofs".to_string()
         )))
-    );
-    // The node's flag for no verifier is not a prover's: its node verifies its listings.
-    assert_eq!(
-        parse(&[&["prove"][..], &listen, &["--no-proofs"]].concat()),
-        Err(ProverCliError::NotForProve("--no-proofs".to_string()))
     );
     // A flag the node does not know is the node's parser's to refuse.
     assert!(matches!(

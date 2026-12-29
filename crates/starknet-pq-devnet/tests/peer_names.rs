@@ -1,10 +1,11 @@
 //! A peer given by name: the name is resolved, the peer is dialed, and the two nodes sync.
 
+use starknet_pq_proof_verifier::ProofFormat;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use starknet_pq_devnet::chain_params::{
-    ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, reward_address,
+    ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, FINALITY, reward_address,
 };
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
@@ -39,14 +40,15 @@ fn config(produce_blocks: bool, peer_names: Vec<String>) -> DevnetConfig {
         status_interval: Duration::from_secs(1),
         run_for: None,
         verbose: false,
-        proof_format: None,
+        proof_format: ProofFormat::Standard,
         replace_proven_signatures: false,
         max_pool_bytes: 1 << 28,
         pool_tx_ttl_secs: 3_600,
         inbound_tx_wait_secs: 1,
         discovery: Default::default(),
         log_connections: false,
-        retention: Retention::unpruned(),
+        finality: FINALITY,
+        retention: Retention::full_archive(),
         prune_batch_txs: PruneBatchTxs::DEFAULT,
     }
 }

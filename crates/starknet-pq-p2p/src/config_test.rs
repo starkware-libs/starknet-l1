@@ -51,11 +51,10 @@ fn a_node_that_prunes_needs_a_batch_that_keeps_up_with_its_chain_s_full_blocks()
         Err(ConfigError::PruneBatchTxs { value: 3, min: 4 })
     );
     assert_eq!(
-        on_chain(Retention::archive(2), 3),
+        on_chain(Retention::archive(2, 20), 3),
         Err(ConfigError::PruneBatchTxs { value: 3, min: 4 })
     );
     // A node that deletes nothing by depth never reads its bound.
-    assert_eq!(on_chain(Retention::unpruned(), 3), Ok(()));
     assert_eq!(on_chain(Retention::full_archive(), 3), Ok(()));
     assert_eq!(
         ConfigError::PruneBatchTxs { value: 3, min: 4 }.to_string(),

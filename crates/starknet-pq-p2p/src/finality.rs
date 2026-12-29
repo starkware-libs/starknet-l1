@@ -46,7 +46,7 @@ impl FinalityParams {
     /// # Errors
     ///
     /// `half_window_secs` is zero, or either length is above 2^32 seconds.
-    pub fn new(delay_secs: u64, half_window_secs: u64) -> Result<Self, FinalityParamsError> {
+    pub const fn new(delay_secs: u64, half_window_secs: u64) -> Result<Self, FinalityParamsError> {
         if half_window_secs == 0 {
             return Err(FinalityParamsError::ZeroHalfWindow);
         }
@@ -57,6 +57,16 @@ impl FinalityParams {
             delay_secs,
             half_window_secs,
         })
+    }
+
+    /// The time finality takes: `D + 2L`, from the arrival of a block's header to the end of
+    /// the window that decides it, when each window opens on time.
+    pub const fn secs_to_final(self) -> u64 {
+        self.half_window_secs
+            .checked_mul(2)
+            .expect("a length is at most 2^32 seconds")
+            .checked_add(self.delay_secs)
+            .expect("three lengths of at most 2^32 seconds")
     }
 
     /// `s`: when the window starts whose first child of `F` arrived at `first_child_secs`.
@@ -141,8 +151,8 @@ pub(crate) struct Finality {
     /// block, is in `F` or a child of `F` by its own arrival, with no walk down to the
     /// decided block. Not stored: the headers' arrivals give it back.
     synced_in_f: HashSet<BlockHash>,
-    /// While a pin waits for a live block: the block of the current chain up to which there
-    /// is none above the decided block, so the next look starts above it.
+    /// The block of the current chain up to which the last look found no live block above the
+    /// decided one, so the next look starts above it.
     no_live_block_through: Option<(Height, BlockHash)>,
     /// `s` of the open window once it was found to start with a validated child of `F`, so
     /// the children are looked through once a window.
@@ -274,9 +284,12 @@ impl Finality {
     }
 
     /// The child of `F` on the current chain: its first live block above the decided one.
-    /// While there is none, the block it looked up to is kept, and the next call looks above
-    /// it alone if it is still on the current chain.
-    fn first_live_block_above_decided(&mut self, chain: &ChainIndex) -> Option<BlockHash> {
+    /// The block up to which there is none is kept, and the next call looks above it alone if
+    /// it is still on the current chain.
+    pub(crate) fn first_live_block_above_decided(
+        &mut self,
+        chain: &ChainIndex,
+    ) -> Option<BlockHash> {
         let decided_height = chain
             .get(self.state.decided)
             .expect("the decided block is on the current chain, which the index holds")
@@ -303,7 +316,14 @@ impl Finality {
                     == ArrivalSource::Live
             });
         self.no_live_block_through = match found {
-            Some(_) => None,
+            Some(hash) => {
+                let header = &chain
+                    .get(hash)
+                    .expect("a block of the current chain")
+                    .header;
+                let below = header.height.minus(1).expect("above the decided block");
+                Some((below, header.parent_hash))
+            }
             None => Some((head.height, head.hash)),
         };
         found

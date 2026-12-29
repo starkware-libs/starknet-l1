@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 use proptest::prelude::*;
@@ -16,7 +17,7 @@ use crate::tx_list_entry::test_support::entry_of_hash;
 /// signature for as long as its body.
 fn keeping(undo: u64, bodies: u64) -> Retention {
     let bodies = BlocksKept::Newest(bodies);
-    Retention::new(bodies, false, BlocksKept::Newest(undo), bodies, 0).unwrap()
+    Retention::new(bodies, BlocksKept::Newest(undo), bodies, 0).unwrap()
 }
 
 /// The writes that prune the block of `chain` at `height` in one batch: of its undo record if
@@ -79,20 +80,41 @@ fn set_floors(undo: u64, bodies: u64) -> WriteOp {
     }
 }
 
+/// The floors of a pass that is in no range.
 fn floors(undo: u64, bodies: u64) -> PruneFloors {
     PruneFloors {
         undo: Height(undo),
         bodies: Height(bodies),
+        bodies_end: Height(bodies),
     }
 }
 
 /// A bound no batch reaches: the batch takes everything that may go.
 const UNBOUNDED: usize = usize::MAX;
 
-/// Plans one batch for the head of `chain` and writes it.
+/// Plans one batch for the head of `chain`, given no side block, and writes it.
 fn prune(chain: &mut StoredChain, retention: &Retention, max_txs: usize) -> PrunePlan {
-    let plan = prune_plan(&chain.storage, retention, chain.head_height(), max_txs);
+    prune_with(chain, &mut Vec::new(), retention, max_txs)
+}
+
+/// Plans one batch for the head of `chain`, given `side_blocks`, and writes it. The side blocks
+/// it was over leave `side_blocks`.
+fn prune_with(
+    chain: &mut StoredChain,
+    side_blocks: &mut Vec<(Height, BlockHash)>,
+    retention: &Retention,
+    max_txs: usize,
+) -> PrunePlan {
+    let plan = prune_plan(
+        &chain.storage,
+        retention,
+        chain.head_height(),
+        None,
+        side_blocks.iter().copied(),
+        max_txs,
+    );
     chain.storage.write(plan.ops.clone());
+    side_blocks.drain(..plan.num_side_blocks);
     plan
 }
 
@@ -101,12 +123,26 @@ fn nothing_is_planned_while_only_genesis_is_below_the_blocks_kept() {
     // Three blocks kept under a head at 3 are heights 1 to 3.
     let chain = StoredChain::new(&[1, 1, 1]);
     assert_eq!(
-        prune_plan(&chain.storage, &Retention::pruned(3), Height(3), UNBOUNDED),
+        prune_plan(
+            &chain.storage,
+            &Retention::pruned(3),
+            Height(3),
+            None,
+            [],
+            UNBOUNDED
+        ),
         PrunePlan::default()
     );
     let genesis_alone = StoredChain::new(&[]);
     assert_eq!(
-        prune_plan(&genesis_alone.storage, &keeping(0, 0), Height(0), UNBOUNDED),
+        prune_plan(
+            &genesis_alone.storage,
+            &keeping(0, 0),
+            Height(0),
+            None,
+            [],
+            UNBOUNDED
+        ),
         PrunePlan::default()
     );
 }
@@ -129,6 +165,7 @@ fn exactly_the_blocks_below_the_cut_off_are_planned_and_deleted() {
             num_blocks: 3,
             num_txs: 5,
             lag_blocks: 0,
+            num_side_blocks: 0,
         }
     );
 
@@ -155,6 +192,41 @@ fn exactly_the_blocks_below_the_cut_off_are_planned_and_deleted() {
 }
 
 #[test]
+fn nothing_goes_from_the_first_undecided_block_up() {
+    let mut chain = StoredChain::new(&[1; 6]);
+    // Under a head at 6, two blocks kept are heights 5 and 6, and the finality windows have
+    // decided no block above height 2.
+    let mut prune_undecided = |first_undecided| {
+        let plan = prune_plan(
+            &chain.storage,
+            &Retention::pruned(2),
+            Height(6),
+            Some(Height(first_undecided)),
+            [],
+            UNBOUNDED,
+        );
+        chain.storage.write(plan.ops);
+        assert_eq!(plan.lag_blocks, 0);
+        (
+            chain.storage.prune_floors(),
+            chain.heights_with_undo(),
+            chain.heights_with_list(),
+        )
+    };
+    assert_eq!(
+        prune_undecided(3),
+        (floors(3, 3), vec![3, 4, 5, 6], vec![3, 4, 5, 6])
+    );
+    // A block below the floors is not one to go back for.
+    assert_eq!(
+        prune_undecided(1),
+        (floors(3, 3), vec![3, 4, 5, 6], vec![3, 4, 5, 6])
+    );
+    // Past the cut-off of the retention it changes nothing.
+    assert_eq!(prune_undecided(6), (floors(5, 5), vec![5, 6], vec![5, 6]));
+}
+
+#[test]
 fn undo_records_and_bodies_each_go_below_their_own_cut_off() {
     let mut chain = StoredChain::new(&[1; 8]);
     // Under a head at 8: undo records kept from height 7, bodies from height 4.
@@ -175,6 +247,7 @@ fn undo_records_and_bodies_each_go_below_their_own_cut_off() {
             num_blocks: 6,
             num_txs: 3,
             lag_blocks: 0,
+            num_side_blocks: 0,
         }
     );
     assert_eq!(chain.heights_with_undo(), [7, 8]);
@@ -200,6 +273,7 @@ fn a_retention_that_keeps_every_body_deletes_undo_records_alone() {
             num_blocks: 3,
             num_txs: 0,
             lag_blocks: 0,
+            num_side_blocks: 0,
         }
     );
     assert_eq!(chain.heights_with_undo(), [4, 5]);
@@ -229,6 +303,7 @@ fn a_floor_at_its_end_is_left_and_the_lag_counts_only_the_blocks_left_to_prune()
             num_txs: 1,
             // Heights 2, 3 and 4: not the heights up to the undo records' floor.
             lag_blocks: 3,
+            num_side_blocks: 0,
         }
     );
     let lags: Vec<u64> = (0..3)
@@ -254,6 +329,8 @@ fn a_batch_steps_over_the_heights_between_its_two_stretches() {
         &chain.storage,
         &keeping(2, HEAD - 2),
         Height(HEAD),
+        None,
+        [],
         UNBOUNDED,
     );
     assert_eq!(
@@ -268,6 +345,7 @@ fn a_batch_steps_over_the_heights_between_its_two_stretches() {
             num_blocks: 2,
             num_txs: 2,
             lag_blocks: 0,
+            num_side_blocks: 0,
         }
     );
 }
@@ -297,8 +375,114 @@ fn a_batch_goes_on_at_the_later_stretch_after_the_heights_between_the_two() {
             num_blocks: 5,
             num_txs: 4,
             lag_blocks: 0,
+            num_side_blocks: 0,
         }
     );
+}
+
+#[test]
+fn bodies_wait_for_a_proof_and_undo_records_do_not() {
+    // Under a head at 6, two blocks kept are heights 5 and 6. A side block stays with the
+    // bodies of its height.
+    let mut chain = StoredChain::unproven(&[1; 6]);
+    let side_block = chain.put_side_block(&[tx_hash_at(1, 0)], 0);
+    let mut side_blocks = vec![(Height(1), side_block)];
+    let retention = Retention::pruned(2);
+    let plan = prune_with(&mut chain, &mut side_blocks, &retention, UNBOUNDED);
+    assert_eq!((plan.num_blocks, plan.num_txs, plan.lag_blocks), (4, 0, 0));
+    assert_eq!(chain.storage.prune_floors(), floors(5, 1));
+    assert_eq!(chain.heights_with_undo(), [5, 6]);
+    assert_eq!(chain.heights_with_list(), [1, 2, 3, 4, 5, 6]);
+    assert_eq!(chain.txs_with_row(), chain.txs_at(1..=6));
+    assert_eq!(side_blocks, [(Height(1), side_block)]);
+
+    // Blocks 1 to 3 are proven: their bodies go, and block 4's stays.
+    chain.prove([1, 3]);
+    let plan = prune_with(&mut chain, &mut side_blocks, &retention, UNBOUNDED);
+    assert_eq!((plan.num_blocks, plan.num_txs, plan.lag_blocks), (4, 3, 0));
+    assert_eq!(chain.storage.prune_floors(), floors(5, 4));
+    assert_eq!(chain.heights_with_list(), [4, 5, 6]);
+    assert_eq!(chain.txs_with_row(), chain.txs_at(4..=6));
+    assert_eq!(side_blocks, []);
+}
+
+#[test]
+fn the_bodies_of_a_range_go_once_its_last_block_may() {
+    // Ranges over heights 1 and 2, and 3 to 5.
+    let mut chain = StoredChain::unproven(&[1; 8]);
+    chain.prove([2, 5]);
+    // Four blocks kept are heights 5 to 8: the second range's last block stays, so all of the
+    // range does.
+    let plan = prune(&mut chain, &Retention::pruned(4), UNBOUNDED);
+    assert_eq!(plan.lag_blocks, 0);
+    assert_eq!(chain.storage.prune_floors(), floors(5, 3));
+    assert_eq!(chain.heights_with_list(), [3, 4, 5, 6, 7, 8]);
+    // So it does where the finality windows have not decided its last block.
+    let undecided = prune_plan(
+        &chain.storage,
+        &Retention::pruned(3),
+        Height(8),
+        Some(Height(5)),
+        [],
+        UNBOUNDED,
+    );
+    assert_eq!(undecided, PrunePlan::default());
+
+    let plan = prune(&mut chain, &Retention::pruned(3), UNBOUNDED);
+    assert_eq!(plan.lag_blocks, 0);
+    assert_eq!(chain.storage.prune_floors(), floors(6, 6));
+    assert_eq!(chain.heights_with_list(), [6, 7, 8]);
+}
+
+#[test]
+fn a_pass_stopped_inside_a_range_goes_through_it_whatever_the_node_keeps_by_then() {
+    // Ranges over heights 1 to 3, 4 and 5; under a head at 7, heights 1 to 5 may go.
+    let mut chain = StoredChain::unproven(&[1; 7]);
+    chain.prove([3, 4, 5]);
+    let in_a_range = |bodies| PruneFloors {
+        bodies: Height(bodies),
+        ..floors(6, 4)
+    };
+    let plan = prune(&mut chain, &keeping_every_body(2), UNBOUNDED);
+    assert_eq!((plan.num_blocks, plan.lag_blocks), (5, 0));
+    // The batch looks at the first range alone, which is enough for it.
+    let plan = prune(&mut chain, &Retention::pruned(2), 1);
+    assert_eq!((plan.num_blocks, plan.lag_blocks), (1, 4));
+    assert_eq!(chain.storage.prune_floors(), in_a_range(2));
+
+    // The node now keeps more blocks: the range it is in still goes, and no other.
+    let plan = prune(&mut chain, &Retention::pruned(6), 1);
+    assert_eq!((plan.num_blocks, plan.lag_blocks), (1, 1));
+    assert_eq!(chain.storage.prune_floors(), in_a_range(3));
+    let plan = prune(&mut chain, &Retention::pruned(6), UNBOUNDED);
+    assert_eq!((plan.num_blocks, plan.lag_blocks), (1, 0));
+    assert_eq!(chain.storage.prune_floors(), floors(6, 4));
+    assert_eq!(chain.heights_with_list(), [4, 5, 6, 7]);
+}
+
+#[test]
+fn a_batch_that_its_range_or_undo_records_fill_starts_no_other_range() {
+    // Ranges over heights 1 and 2, 3, and 4, each block with three transactions; under a head
+    // at 6, heights 1 to 4 may go. A batch of one block's transactions goes over one block.
+    let mut chain = StoredChain::unproven(&[3; 6]);
+    chain.prove([2, 3, 4]);
+    for (bodies, bodies_end) in [(2, 3), (3, 3), (4, 4), (5, 5)] {
+        prune(&mut chain, &Retention::pruned(2), 3);
+        assert_eq!(
+            chain.storage.prune_floors(),
+            PruneFloors {
+                bodies_end: Height(bodies_end),
+                ..floors(bodies, bodies)
+            }
+        );
+    }
+
+    // Nor does one that undo records below the next range fill.
+    let mut chain = StoredChain::unproven(&[3; 6]);
+    chain.prove([1, 2]);
+    chain.storage.write(vec![set_floors(1, 2)]);
+    prune(&mut chain, &Retention::pruned(2), 1);
+    assert_eq!(chain.storage.prune_floors(), floors(2, 2));
 }
 
 #[test]
@@ -346,6 +530,7 @@ fn a_block_without_transactions_counts_for_one_in_a_batch() {
             num_blocks: 3,
             num_txs: 0,
             lag_blocks: 5,
+            num_side_blocks: 0,
         }
     );
     // And so does one that only loses its undo record.
@@ -384,6 +569,7 @@ fn the_batches_of_one_block_go_through_its_list_in_order_and_end_where_one_batch
         num_txs: 2,
         // The block at height 2, and the one the batch stopped inside.
         lag_blocks: 2,
+        num_side_blocks: 0,
     };
     assert_eq!(prune(&mut chain, &retention, 2), expected);
     // The block reads as pruned, and what the batch left is whole: each transaction has its
@@ -408,6 +594,7 @@ fn the_batches_of_one_block_go_through_its_list_in_order_and_end_where_one_batch
         num_blocks: 0,
         num_txs: 1,
         lag_blocks: 2,
+        num_side_blocks: 0,
     };
     assert_eq!(prune(&mut chain, &retention, 2), expected);
     assert_eq!(chain.storage.prune_floors(), floors(2, 2));
@@ -423,6 +610,7 @@ fn the_batches_of_one_block_go_through_its_list_in_order_and_end_where_one_batch
         num_blocks: 1,
         num_txs: 2,
         lag_blocks: 0,
+        num_side_blocks: 0,
     };
     assert_eq!(prune(&mut chain, &retention, 2), expected);
     assert_eq!(prune(&mut chain, &retention, 2), PrunePlan::default());
@@ -449,7 +637,7 @@ fn what_a_batch_left_of_a_block_goes_whatever_the_node_keeps_by_then() {
     );
 
     // The node now keeps everything: the block's list is gone, so the rest of it goes too.
-    let plan = prune(&mut chain, &Retention::unpruned(), UNBOUNDED);
+    let plan = prune(&mut chain, &Retention::full_archive(), UNBOUNDED);
     assert_eq!(
         plan,
         PrunePlan {
@@ -460,11 +648,12 @@ fn what_a_batch_left_of_a_block_goes_whatever_the_node_keeps_by_then() {
             num_blocks: 0,
             num_txs: 2,
             lag_blocks: 0,
+            num_side_blocks: 0,
         }
     );
     assert_eq!(chain.txs_with_row(), chain.txs_at(2..=2));
     assert_eq!(
-        prune(&mut chain, &Retention::unpruned(), UNBOUNDED),
+        prune(&mut chain, &Retention::full_archive(), UNBOUNDED),
         PrunePlan::default()
     );
 }
@@ -510,7 +699,7 @@ fn a_transaction_another_block_lists_keeps_its_rows_and_loses_its_index_entry() 
     assert_eq!(chain.storage.blocks_including(shared), [(side_block, 0)]);
     assert_eq!(chain.storage.blocks_including(alone), []);
     assert_eq!(chain.storage.block_txs(chain.blocks[1]), None);
-    // The side block is no block of the current chain: the pass leaves it whole.
+    // The batch was given no side block: it leaves this one whole.
     assert_eq!(
         chain.storage.block_txs(side_block),
         Some(vec![entry_of_hash(shared)])
@@ -563,6 +752,7 @@ fn a_transaction_another_block_lists_with_other_keys_loses_its_entry_and_keeps_i
             num_blocks: 1,
             num_txs: 1,
             lag_blocks: 0,
+            num_side_blocks: 0,
         }
     );
     assert!(!chain.storage.has_entry(&entry_of_hash(copied)));
@@ -613,7 +803,149 @@ fn another_block_that_lists_a_pruned_transaction_without_its_list_panics() {
         undo: false,
         list: true,
     }]);
-    prune_plan(&chain.storage, &Retention::pruned(1), Height(2), UNBOUNDED);
+    prune_plan(
+        &chain.storage,
+        &Retention::pruned(1),
+        Height(2),
+        None,
+        [],
+        UNBOUNDED,
+    );
+}
+
+/// The write that takes from `block_hash` all of `listed`, of which the rows of `gone` go.
+fn prune_side_txs(block_hash: BlockHash, listed: &[TxHash], gone: &[TxHash]) -> WriteOp {
+    WriteOp::PruneTxs {
+        block_hash,
+        first_position: 0,
+        listed: listed.to_vec(),
+        entries: entries_of(gone),
+        bodies: gone.to_vec(),
+    }
+}
+
+#[test]
+fn a_side_block_below_the_bodies_floor_goes_with_the_rows_it_shares() {
+    // Heights 1 and 2 may go. The first side block lists a transaction of each, and one of
+    // height 3, which stays; the second shares its own with the first.
+    let mut chain = StoredChain::new(&[1, 1, 1]);
+    let [low, middle, kept] = [1, 2, 3].map(|height| tx_hash_at(height, 0));
+    let first_side = chain.put_side_block(&[low, middle, kept], 0);
+    let second_side = chain.put_side_block(&[middle], 1);
+    let mut side_blocks = vec![(Height(1), first_side), (Height(1), second_side)];
+
+    let plan = prune_with(
+        &mut chain,
+        &mut side_blocks,
+        &Retention::pruned(1),
+        UNBOUNDED,
+    );
+    let prune_list = |block_hash| WriteOp::PruneBlock {
+        block_hash,
+        undo: false,
+        list: true,
+    };
+    assert_eq!(
+        plan,
+        PrunePlan {
+            ops: [
+                // Each row goes with the last block of the batch that lists it.
+                prune_block(&chain, 1, true, true, vec![]),
+                prune_block(&chain, 2, true, true, vec![]),
+                vec![
+                    set_floors(3, 3),
+                    prune_list(first_side),
+                    prune_side_txs(first_side, &[low, middle, kept], &[low]),
+                    prune_list(second_side),
+                    prune_side_txs(second_side, &[middle], &[middle]),
+                ],
+            ]
+            .concat(),
+            num_blocks: 4,
+            num_txs: 2,
+            lag_blocks: 0,
+            num_side_blocks: 2,
+        }
+    );
+    assert_eq!(chain.txs_with_row(), [kept]);
+    for side_block in [first_side, second_side] {
+        assert_eq!(chain.storage.block_txs(side_block), None);
+        assert!(chain.storage.header(side_block).is_some());
+    }
+    assert_eq!(chain.storage.blocks_including(low), []);
+    assert_eq!(chain.storage.blocks_including(middle), []);
+    assert_eq!(chain.storage.blocks_including(kept), [(chain.blocks[3], 0)]);
+}
+
+#[test]
+fn a_side_block_at_or_above_the_bodies_floor_stays() {
+    // Every undo record below the head goes, and no body: the side block stays with them.
+    for (retention, expected_floors) in [
+        (keeping(1, 3), floors(3, 1)),
+        (keeping_every_body(1), floors(3, 1)),
+    ] {
+        let mut chain = StoredChain::new(&[1, 1, 1]);
+        let side_block = chain.put_side_block(&[tx_hash_at(1, 0)], 0);
+        let mut side_blocks = vec![(Height(1), side_block)];
+        let plan = prune_with(&mut chain, &mut side_blocks, &retention, UNBOUNDED);
+        assert_eq!((plan.num_side_blocks, plan.lag_blocks), (0, 0));
+        assert_eq!(chain.storage.prune_floors(), expected_floors);
+        assert_eq!(side_blocks, [(Height(1), side_block)]);
+        assert_eq!(
+            chain.storage.block_txs(side_block),
+            Some(entries_of(&[tx_hash_at(1, 0)]))
+        );
+    }
+}
+
+#[test]
+fn a_batch_may_stop_inside_a_side_block_and_takes_one_pruned_already_for_one() {
+    let mut chain = StoredChain::new(&[2, 1]);
+    let shared = chain.txs[1].clone();
+    let side_block = chain.put_side_block(&shared, 0);
+    let mut side_blocks = vec![(Height(1), side_block)];
+    let retention = Retention::pruned(1);
+
+    // The first batch takes the block of the chain, and the first transaction of the side block.
+    let plan = prune_with(&mut chain, &mut side_blocks, &retention, 3);
+    assert_eq!((plan.num_blocks, plan.num_txs, plan.lag_blocks), (2, 1, 1));
+    assert_eq!(side_blocks, []);
+    assert_eq!(
+        chain.storage.prune_leftover(),
+        Some(PruneLeftover {
+            block_hash: side_block,
+            first_position: 1,
+            listed: entries_of(&shared[1..]),
+        })
+    );
+    assert!(!chain.storage.has_tx(shared[0]));
+    assert!(chain.storage.has_tx(shared[1]));
+
+    // The next, of a node started again, which knows the side block but not that it was over
+    // it: the leftover goes, and the side block without its list takes the rest of the batch.
+    let empty_side_block = chain.put_side_block(&[], 1);
+    side_blocks = vec![(Height(1), side_block), (Height(1), empty_side_block)];
+    let plan = prune_with(&mut chain, &mut side_blocks, &retention, 2);
+    assert_eq!(
+        plan,
+        PrunePlan {
+            ops: vec![
+                WriteOp::PruneTxs {
+                    block_hash: side_block,
+                    first_position: 1,
+                    listed: vec![shared[1]],
+                    entries: entries_of(&shared[1..]),
+                    bodies: vec![shared[1]],
+                },
+                WriteOp::SetPruneLeftover { leftover: None },
+            ],
+            num_blocks: 0,
+            num_txs: 1,
+            lag_blocks: 1,
+            num_side_blocks: 1,
+        }
+    );
+    assert_eq!(side_blocks, [(Height(1), empty_side_block)]);
 }
 
 #[test]
@@ -625,16 +957,38 @@ fn the_floors_never_go_back() {
     // A shorter chain, as after a reorg, and a retention that keeps more: both cut-offs are
     // below the floors.
     assert_eq!(
-        prune_plan(&chain.storage, &Retention::pruned(2), Height(5), UNBOUNDED),
+        prune_plan(
+            &chain.storage,
+            &Retention::pruned(2),
+            Height(5),
+            None,
+            [],
+            UNBOUNDED
+        ),
         PrunePlan::default()
     );
     assert_eq!(
-        prune_plan(&chain.storage, &Retention::pruned(6), Height(8), UNBOUNDED),
+        prune_plan(
+            &chain.storage,
+            &Retention::pruned(6),
+            Height(8),
+            None,
+            [],
+            UNBOUNDED
+        ),
         PrunePlan::default()
     );
     // One more block moves them on by one.
     assert_eq!(
-        prune_plan(&chain.storage, &Retention::pruned(2), Height(9), 1).ops,
+        prune_plan(
+            &chain.storage,
+            &Retention::pruned(2),
+            Height(9),
+            None,
+            [],
+            1
+        )
+        .ops,
         [
             prune_block(&chain, 7, true, true, chain.txs[7].clone()),
             vec![set_floors(8, 8)],
@@ -667,7 +1021,14 @@ fn a_block_above_the_bodies_floor_without_its_list_panics() {
     // The list goes and the floor stays: no write of the pass does that.
     let ops = prune_block(&chain, 1, false, true, vec![]);
     chain.storage.write(ops);
-    prune_plan(&chain.storage, &Retention::pruned(1), Height(3), UNBOUNDED);
+    prune_plan(
+        &chain.storage,
+        &Retention::pruned(1),
+        Height(3),
+        None,
+        [],
+        UNBOUNDED,
+    );
 }
 
 /// A retention that keeps few blocks: undo records for up to five, and bodies for up to
@@ -677,7 +1038,6 @@ fn small_retention() -> impl Strategy<Value = Retention> {
         Some(more_bodies) => keeping(undo, undo + more_bodies),
         None => Retention::new(
             BlocksKept::Newest(undo),
-            true,
             BlocksKept::Newest(undo),
             BlocksKept::All,
             0,
@@ -689,44 +1049,91 @@ fn small_retention() -> impl Strategy<Value = Retention> {
 proptest! {
     /// Bounded batches, run until none is left under an earlier head and then under the
     /// head, leave the storage one unbounded batch under the head leaves, whether or not
-    /// they stop inside blocks. On the way no batch takes more than its bound, the floors
+    /// they stop inside blocks, on the current chain or off it. On the way no batch takes more than its bound, the floors
     /// only move forward, and the lag a batch reports is the number of blocks the batches
-    /// after it start, with the one it stopped inside.
+    /// after it start, with the one it stopped inside; or more, where a range has several blocks.
+    /// The bodies go through the end of a range.
     #[test]
     fn bounded_batches_end_in_the_storage_of_one_unbounded_batch(
-        num_txs in prop::collection::vec(0usize..6, 0..12),
+        blocks in prop::collection::vec((0usize..6, any::<bool>()), 0..12),
+        one_block_ranges in any::<bool>(),
         retention in small_retention(),
         max_txs in 1usize..8,
         earlier_head in any::<prop::sample::Index>(),
-        shared_tx in prop::option::of(any::<prop::sample::Index>()),
+        side_block_txs in prop::collection::vec(
+            prop::collection::vec(any::<prop::sample::Index>(), 0..4),
+            0..3,
+        ),
     ) {
+        // Each block's number of transactions, and the heights ranges end at.
+        let num_txs: Vec<usize> = blocks.iter().map(|(num_txs, _)| *num_txs).collect();
+        let range_ends: Vec<u64> = (1u64..)
+            .zip(&blocks)
+            .filter(|(_, (_, ends_range))| one_block_ranges || *ends_range)
+            .map(|(height, _)| height)
+            .collect();
         let stored_chain = || {
-            let mut chain = StoredChain::new(&num_txs);
+            let mut chain = StoredChain::unproven(&num_txs);
+            chain.prove(range_ends.iter().copied());
             let txs: Vec<TxHash> = chain.txs.iter().flatten().copied().collect();
-            if let Some(shared_tx) = shared_tx && !txs.is_empty() {
-                chain.put_side_block(&[*shared_tx.get(&txs)], 0);
+            let mut side_blocks = Vec::new();
+            for (salt, shared_txs) in (0u64..).zip(&side_block_txs) {
+                let shared_txs: BTreeSet<usize> = shared_txs
+                    .iter()
+                    .filter(|_| !txs.is_empty())
+                    .map(|shared_tx| shared_tx.index(txs.len()))
+                    .collect();
+                let shared_txs: Vec<TxHash> =
+                    shared_txs.into_iter().map(|index| txs[index]).collect();
+                side_blocks.push((Height(1), chain.put_side_block(&shared_txs, salt)));
             }
-            chain
+            (chain, side_blocks)
         };
-        let mut at_once = stored_chain();
-        let plan = prune(&mut at_once, &retention, UNBOUNDED);
+        let (mut at_once, mut side_blocks) = stored_chain();
+        let plan = prune_with(&mut at_once, &mut side_blocks, &retention, UNBOUNDED);
         prop_assert_eq!(plan.lag_blocks, 0);
+        let pruned_floors = at_once.storage.prune_floors();
+        prop_assert_eq!(pruned_floors.bodies, pruned_floors.bodies_end);
+        let last_pruned = pruned_floors.bodies.0 - 1;
+        prop_assert!(last_pruned == 0 || range_ends.contains(&last_pruned));
+        // The side blocks go when, and only when, the block of the chain at their height does.
+        if at_once.storage.prune_floors().bodies > Height(1) {
+            prop_assert_eq!(&side_blocks, &[]);
+            // No row is left but those of the chain's blocks that stay.
+            let first_kept = at_once.storage.prune_floors().bodies.0;
+            let last = u64::try_from(num_txs.len()).unwrap();
+            prop_assert_eq!(at_once.txs_with_row(), at_once.txs_at(first_kept..=last));
+        } else {
+            prop_assert_eq!(side_blocks.len(), side_block_txs.len());
+        }
         prop_assert_eq!(at_once.storage.prune_leftover(), None);
 
-        let mut in_batches = stored_chain();
+        let (mut in_batches, mut side_blocks) = stored_chain();
         let head_height = in_batches.head_height();
         let earlier_head_height =
             Height(u64::try_from(earlier_head.index(num_txs.len() + 1)).unwrap());
         // Every batch but the last of a head takes a block or a transaction, so there are no
         // more than this many.
-        let mut num_batches_left = 2 * (num_txs.iter().sum::<usize>() + num_txs.len() + 1);
+        let num_side_txs: usize = side_block_txs.iter().map(Vec::len).sum();
+        let mut num_batches_left = 2 * (num_txs.iter().sum::<usize>()
+            + num_txs.len()
+            + num_side_txs
+            + side_block_txs.len()
+            + 1);
         for head_height in [earlier_head_height, head_height] {
             let mut lag_before: Option<u64> = None;
             loop {
                 let floors_before = in_batches.storage.prune_floors();
                 let had_leftover = in_batches.storage.prune_leftover().is_some();
-                let plan =
-                    prune_plan(&in_batches.storage, &retention, head_height, max_txs);
+                let plan = prune_plan(
+                    &in_batches.storage,
+                    &retention,
+                    head_height,
+                    None,
+                    side_blocks.iter().copied(),
+                    max_txs,
+                );
+                side_blocks.drain(..plan.num_side_blocks);
                 let num_listed: usize = plan
                     .ops
                     .iter()
@@ -747,10 +1154,13 @@ proptest! {
                 // The block a batch stops inside stays in the lag until its last piece.
                 let has_leftover = in_batches.storage.prune_leftover().is_some();
                 if let Some(lag_before) = lag_before {
-                    prop_assert_eq!(
-                        plan.num_blocks + plan.lag_blocks + u64::from(had_leftover),
-                        lag_before + u64::from(has_leftover)
-                    );
+                    let lag = plan.num_blocks + plan.lag_blocks + u64::from(had_leftover);
+                    let expected_lag = lag_before + u64::from(has_leftover);
+                    if one_block_ranges {
+                        prop_assert_eq!(lag, expected_lag);
+                    } else {
+                        prop_assert!(lag <= expected_lag);
+                    }
                 }
                 lag_before = Some(plan.lag_blocks);
                 let floors_after = in_batches.storage.prune_floors();
@@ -779,6 +1189,7 @@ fn plan_of(writes: bool, num_blocks: u64, num_txs: u64, lag_blocks: u64) -> Prun
         num_blocks,
         num_txs,
         lag_blocks,
+        num_side_blocks: 0,
     }
 }
 

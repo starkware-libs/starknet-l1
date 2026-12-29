@@ -11,15 +11,19 @@ use starknet_pq_ledger_core::{
 };
 use starknet_pq_net::connection_summary::ConnectionKind;
 use starknet_pq_net::discovery_stats::DialKind;
+use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::node::{Refusal, SubmitOutcome};
-use starknet_pq_p2p::storage::WriteOp;
+use starknet_pq_p2p::storage::{ChainHead, StoredHeader, WriteOp};
 use starknet_pq_p2p::transaction::{Transaction, size_bytes};
 use tempfile::TempDir;
 
 use super::*;
 use crate::chain_params::{DEVNET_PARAMS, FundedAccounts, reward_address};
 use crate::cli::default_config;
-use crate::testnet_preset::{TESTNET_GENESIS_ACCOUNTS, TESTNET_GENESIS_HASH};
+use crate::testnet_preset::{TESTNET_GENESIS_ACCOUNTS, TESTNET_GENESIS_HASH, TESTNET_PARAMS};
+
+/// The finality depth of a node of the default block interval.
+const FINALITY_DEPTH: u64 = TESTNET_PARAMS.finality_depth();
 
 /// The default config, which joins the testnet, listening where nothing else does.
 fn testnet_config() -> DevnetConfig {
@@ -111,42 +115,6 @@ async fn a_testnet_node_of_other_parameters_is_refused_before_it_opens_storage()
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_node_that_deletes_bodies_beside_a_proof_verifier_is_refused_before_it_opens_storage() {
-    let parent = TempDir::new().unwrap();
-    let data_dir = parent.path().join("data");
-    let mut config = testnet_config();
-    assert_eq!(config.retention, Retention::pruned(180));
-    config.proof_format = Some(ProofFormat::Standard);
-    config.replace_proven_signatures = true;
-    config.data_dir = Some(data_dir.clone());
-
-    let Err(RunError::Io(error)) = launch(&config).await else {
-        panic!("a node that deletes bodies beside a proof verifier was launched");
-    };
-
-    assert_eq!(
-        error
-            .get_ref()
-            .unwrap()
-            .downcast_ref::<PrunedBodiesWithProofs>(),
-        Some(&PrunedBodiesWithProofs)
-    );
-    assert!(!data_dir.exists());
-    // An archive node keeps every body.
-    config.retention = Retention::archive(180);
-    assert_eq!(PrunedBodiesWithProofs::check(&config), Ok(()));
-    // A node that deletes them has no verifier, and does not replace proven signatures.
-    config.retention = Retention::pruned(180);
-    config.proof_format = None;
-    assert_eq!(
-        PrunedBodiesWithProofs::check(&config),
-        Err(PrunedBodiesWithProofs)
-    );
-    config.replace_proven_signatures = false;
-    assert_eq!(PrunedBodiesWithProofs::check(&config), Ok(()));
-}
-
 /// A node on a new chain of the devnet in `data_dir`, with no miner.
 fn on_disk_config(data_dir: &Path) -> DevnetConfig {
     DevnetConfig {
@@ -157,60 +125,75 @@ fn on_disk_config(data_dir: &Path) -> DevnetConfig {
     }
 }
 
-/// Stores in the database in `data_dir` that the pruning pass deleted the bodies of the block at
-/// height 1.
+/// Puts an empty block on genesis, the head of the database in `data_dir`, and stores that the
+/// pruning pass deleted its bodies.
 fn store_pruned_bodies(data_dir: &Path) {
     let path = data_dir.join(DATABASE_NAME);
     let mut storage = DiskStorage::<RocksDatabase>::open(path).unwrap();
-    storage.write(vec![WriteOp::SetPruneFloors {
-        floors: PruneFloors {
-            undo: Height(1),
-            bodies: Height(2),
+    let genesis = storage.header(storage.head().unwrap().hash).unwrap();
+    assert_eq!(genesis.height, Height::GENESIS);
+    let header = BlockHeader {
+        parent_hash: genesis.header.hash(),
+        height: Height(1),
+        ..genesis.header
+    };
+    let block_hash = header.hash();
+    let total_work = genesis.total_work.plus(header.difficulty_target.work());
+    storage.write(vec![
+        WriteOp::PutBlock {
+            block_hash,
+            stored: StoredHeader {
+                header,
+                height: Height(1),
+                total_work,
+                ..genesis
+            },
+            aux_pow: None,
+            transactions: vec![],
         },
-    }]);
+        WriteOp::ConnectHead {
+            head: ChainHead {
+                hash: block_hash,
+                height: Height(1),
+                total_work,
+            },
+        },
+        WriteOp::PruneBlock {
+            block_hash,
+            undo: false,
+            list: true,
+        },
+        WriteOp::SetPruneFloors {
+            floors: PruneFloors {
+                undo: Height(1),
+                bodies: Height(2),
+                bodies_end: Height(2),
+            },
+        },
+    ]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_database_bodies_were_deleted_from_is_refused_beside_a_proof_verifier() {
+async fn a_database_bodies_were_deleted_from_opens_for_a_pruned_node_alone() {
     let data_dir = TempDir::new().unwrap();
-    let mut with_verifier = on_disk_config(data_dir.path());
-    with_verifier.proof_format = Some(ProofFormat::Standard);
-    with_verifier.replace_proven_signatures = true;
-    with_verifier.retention = Retention::full_archive();
-    launch(&with_verifier).await.unwrap().shutdown().await;
+    let mut config = on_disk_config(data_dir.path());
+    config.replace_proven_signatures = true;
+    config.retention = Retention::pruned(FINALITY_DEPTH);
+    launch(&config).await.unwrap().shutdown().await;
     store_pruned_bodies(data_dir.path());
+    launch(&config).await.unwrap().shutdown().await;
 
-    let Err(RunError::Io(error)) = launch(&with_verifier).await else {
-        panic!("a node with a verifier was launched on pruned bodies");
+    config.retention = Retention::archive(FINALITY_DEPTH, DEVNET_PARAMS.block_interval_secs);
+    let Err(RunError::Io(error)) = launch(&config).await else {
+        panic!("an archive node was launched on pruned bodies");
     };
     assert_eq!(
         error
             .get_ref()
             .unwrap()
-            .downcast_ref::<PrunedBodiesWithProofs>(),
-        Some(&PrunedBodiesWithProofs)
+            .downcast_ref::<BodiesDeletedEarlier>(),
+        Some(&BodiesDeletedEarlier)
     );
-
-    // Nor does it open for a node without a verifier that replaces proven signatures.
-    let mut without_verifier = DevnetConfig {
-        proof_format: None,
-        ..with_verifier
-    };
-    assert!(without_verifier.replace_proven_signatures);
-    let Err(RunError::Io(error)) = launch(&without_verifier).await else {
-        panic!("a node that replaces signatures was launched on pruned bodies");
-    };
-    assert_eq!(
-        error
-            .get_ref()
-            .unwrap()
-            .downcast_ref::<PrunedBodiesWithProofs>(),
-        Some(&PrunedBodiesWithProofs)
-    );
-
-    // It opens for a node that does neither.
-    without_verifier.replace_proven_signatures = false;
-    launch(&without_verifier).await.unwrap().shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -26,7 +26,7 @@ use crate::node::fast_sync::fast_sync_test::{
     digest, extend_by_one_range, fold, four_digests, guarded_account_digests, guarded_node,
     listing, node_on_blocks_with_a_guarded_account, node_on_blocks_with_an_uncovered_transaction,
     node_on_blocks_with_transactions, node_on_blocks_with_two_uncovered_transactions,
-    range_ends_at, stored_range, test_entry, two_key_node,
+    range_ends_at, replace_signatures_once_proven, stored_range, test_entry, two_key_node,
 };
 use crate::node::interval_sync::{
     INTERVAL_REPLY_TIMEOUT_SECS, IntervalState, MAX_INTERVAL_BLOCKS, MAX_INTERVAL_SYNCS_PER_HEAD,
@@ -588,6 +588,7 @@ fn test_an_entry_proven_on_a_dropped_branch_is_taken_again_with_the_interval_tha
     let peer = pool_peer(&mut syncer, 3);
 
     // The syncing node first proves a sibling of block 1 containing block 3's first entry.
+    replace_signatures_once_proven(&mut syncer.config);
     deliver(&mut syncer, peer, &txs[1]);
     let sibling = block_on(hashes[0], &[&txs[1]], 9);
     announce(&mut syncer, peer, &sibling);

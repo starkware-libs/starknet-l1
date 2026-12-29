@@ -114,15 +114,17 @@ producer's pod runs a miner beside it, on its cookie ([`deploy/k8s`](../deploy/k
 
 ## Replacing signatures with proofs
 
-A node with a proof verifier drops the 7.9 KB signature of each transaction its proven chain
+A node drops the 7.9 KB signature of each transaction its proven chain
 covers and keeps the body (design section 8.7), unless it is given
 `--keep-signatures`, as a node that others sync by signatures from is. It does so a range at a
 time, about 8,000 transactions a second, also for the blocks proven while it kept them, so a node
-restarted without the flag drops them. The prover's node keeps every signature, to prove from. The newest blocks, which no
-proof covers yet (two hours of them at the prover's defaults), keep their signatures.
+restarted without the flag drops them. The prover's node keeps every signature, to prove from.
+The newest blocks, which no proof covers yet (those of twice the time finality takes, at the
+prover's defaults), keep their signatures.
 
 Such a node cannot serve the signatures it dropped, so a node that syncs by signatures
-needs a peer that kept them: give `--keep-signatures` to at least one producer. `spq-prover
+needs a peer that kept them: give `--keep-signatures` to at least one producer that keeps every body,
+as a producer does by default, since a node that deletes a body deletes its signature with it. `spq-prover
 prove` keeps them whatever its flags say.
 
 ## The database
@@ -169,43 +171,55 @@ may each dial the other and hold two connections.
 
 ## Pruning by depth
 
-A node is pruned unless told otherwise: it deletes signatures, bodies and undo records once
-their block is final, and has no proof verifier. A prover's node keeps everything.
+A node is an archive node unless told otherwise: it keeps every body, so that other nodes sync
+from it, verifies proofs, and deletes a signature once its block is final and a proof covers it.
+Without a prover on the network it therefore keeps every signature. A prover's node keeps
+everything. An archive node does not start on a data directory that a pruned node deleted bodies
+from, since it could not serve them: give it `--pruned` again, or start it on an empty directory.
 
-What a node keeps of the blocks behind its head is three numbers of blocks and one yes or no:
-for how many of the newest blocks it keeps signatures, undo records, and bodies with the
-indexes that point to them, and whether a signature waits for its proof. A preset sets all four,
-at most one of:
+What a node keeps of the blocks behind its head is three times: for how long it keeps
+signatures, undo records, and bodies with the indexes that point to them. Undo records go by
+their time alone. Signatures and bodies also wait until a proof covers their block. A preset sets
+all three times, at most one of:
 
 | Flag | Signatures | Undo records | Bodies and indexes |
 |---|---|---|---|
-| `--pruned` | until final | until final | until final |
-| `--archive` | until final and proven | the newest 129,600 blocks, or until final where that is more | all |
+| `--pruned` | until final and proven | until final | until final and proven |
+| `--archive` | until final and proven | 30 days | all |
 | `--full-archive` | all | all | all |
 
-A block is final `--finality-depth N` blocks deep, 180 unless told otherwise (finality is not
-in the protocol yet); a small N lets a local run prune after a few blocks. An archive node keeps
-undo records for 30 days of 20-second blocks, far past that depth, so that it can still follow a
-deep reorg if a fault of finality ever forces one. They take an estimated 60 GB at 100
-transactions a second; `--keep-undo-blocks` keeps fewer.
-`--keep-signature-blocks N|all`, `--keep-undo-blocks N|all` and `--keep-body-blocks N|all` each
-replace one number of the preset, and `--wait-for-proof` makes a signature wait for both its
-depth and its proof. The flags come in any order. The node refuses numbers that do not go
-together and names the rule: undo records and signatures are kept for at least the finality
-depth, bodies for at least as long as undo records and signatures, waiting for the proof needs
-every body, and without it signatures and bodies are kept for the same number of blocks.
+A node takes a block as final after twice the time its finality windows take, 7,440 seconds. The
+windows' lengths are constants of the network, and no flag changes them.
+`--keep-signature-secs N|all`, `--keep-undo-secs N|all` and `--keep-body-secs N|all` each
+replace one time of the preset, `--archive`'s where the command line names none. The flags come
+in any order. An archive node keeps undo records
+far longer than finality takes, so that it can still follow a deep reorg if a fault of finality
+ever forces one. They take an estimated 60 GB at 100 transactions a second; `--keep-undo-secs`
+keeps fewer.
 
-A signature goes in one of two ways. Past the bodies' depth it goes with its body. Where the
-body stays, it goes when the node replaces it with its proof (see "Replacing signatures with
-proofs"), which a node that waits for the proof does only for the blocks past the signatures'
-depth, and `--keep-signatures` never.
+The node turns each time into blocks once, when it starts: the time over the network's block
+interval, rounded up, so 7,440 seconds are 372 blocks of 20 seconds. From then on it counts blocks
+under its head and reads no clock, so a node whose chain stopped keeps what it has. It refuses
+times that do not go together and names the rule, which it checks on the blocks: undo records and
+signatures are kept for at least the finality depth, the blocks of 7,440 seconds, and bodies for
+at least as long as undo records and signatures.
 
-A node that deletes bodies (`--pruned`, or `--keep-body-blocks N`) has no proof verifier: a node
-with one reads the transaction lists of old blocks for its proven chain. A node that keeps every
-body (`--archive`, `--full-archive`) verifies the standard format unless given `--no-proofs`. A
-node that deletes bodies follows the chain and produces blocks beside nodes that verify proofs,
-but it syncs by signatures alone, so it cannot sync the blocks whose signatures its peers already
-dropped (see "Replacing signatures with proofs").
+Whatever the times are, the node deletes nothing of a block that came while it ran and that its
+finality windows have not decided, nor of any block above it: where blocks come fast it keeps more,
+and a local run deletes nothing it mined before the windows decide it. Blocks synced from peers
+go by their number alone: those below the first such block, or all of them while there is none.
+
+A proof covers a range of blocks, and a node checks later proofs, and replaces
+signatures, from the lists of a whole range. So the bodies of a range go together, with their
+signatures, once every block of it is past the bodies' time. Where no prover ever worked, a pruned
+node keeps every signature and every body, and deletes undo records alone.
+
+A signature goes in one of two ways. Where its body goes, it goes with it. Where the body stays,
+it goes when the node replaces it with its proof (see "Replacing signatures with proofs"), once
+its block is past the signatures' time, and with `--keep-signatures` never.
+
+A pruned node cannot be a prover's: after a reorg a prover may prove any block again, so
+`spq-prover prove` refuses a retention that deletes bodies.
 
 The node deletes on its one-second tick, in a write of its own: one batch of at most
 `--prune-batch-txs N` transactions, which may stop inside a block and go on at the next tick.
@@ -214,8 +228,7 @@ transactions a second the node can delete. Without the flag N is 384, about 5 ms
 measured on a virtual machine, or what the network's full blocks add each second
 where that is more (blocks of 4,096 transactions 20 seconds apart add 205). The node refuses an N
 below that number, 0 included, since it could never keep up with full blocks. It checks the flag
-on every node, and a node that deletes nothing by depth (`--full-archive`) does not use it, as
-with `--finality-depth`.
+on every node, and a node that deletes nothing by depth (`--full-archive`) does not use it.
 
 A block is pruned from its first batch on: its list of transactions goes then, and the node
 answers for the block as for one whose bodies are gone, while the transactions the batch did not
@@ -229,14 +242,17 @@ transactions as not included. `spq_getTransactionStatus` returns, as `txs_kept_f
 lowest height whose transactions the node still holds, so a client can tell that a transaction
 reported as not included may be in an older block. A peer that asks it for such a block is told it
 does not hold it, so a node cannot sync from genesis through pruned peers alone. A node cannot
-revert a block whose undo record it deleted: a chain with more work that forks off below the undo
-records it kept stops the node. A faucet follows each payout for 100 blocks and takes one the node
+revert a block whose undo record or transactions it deleted, so it stays on its chain when one with
+more work forks off below them, and logs an error that names the branch. It happens where the node
+synced from peers on a chain the rest of the network left: start such a node on an empty data
+directory. A faucet follows each payout for 100 blocks and takes one the node
 reports as not included for unpaid, so its node must keep bodies for 100 blocks at least, as the
-default depth of 180 does, or it pays again a payout whose block was pruned.
+preset `--pruned` does at 20-second blocks, or it pays again a payout whose block was pruned.
 
 In a pod (`deploy/k8s/entrypoint.sh`) the producer's node takes them from `RETENTION` (`pruned`,
-`archive` or `full-archive`), `FINALITY_DEPTH` and `PRUNE_BATCH_TXS`; a value the node would not
-take stops the pod, and no other role reads them.
+`archive` or `full-archive`) and `PRUNE_BATCH_TXS`; a value the node would not
+take stops the pod, and no other role reads them. The transaction simulator's node is always
+`--pruned`.
 
 ## The mining calls' port
 
@@ -535,8 +551,7 @@ outdated nodes then stay alone on a chain of the old rules.
 A new node that joins later syncs the whole chain with the new release. Give it only updated
 nodes as `--peer`, and among them one that can serve the chain from genesis: one that still has
 every transaction ("Pruning by depth"), each with its signatures or with a proof that the new
-release verifies ("Replacing signatures with proofs"). For a new node with `--no-proofs` it must
-have every signature. Without such a peer the sync never ends.
+release verifies ("Replacing signatures with proofs"). Without such a peer the sync never ends.
 
 A node refuses to start, with `the stored block at height H follows upgrade …, and this release
 has … there`, when its stored chain missed the upgrade. Its release is older than its chain, or it
@@ -550,7 +565,7 @@ with the same message if there is one.
   If there is none, stop here and keep the data directory: it may hold the only full copy of the
   blocks below `H`. Otherwise start the node with an empty data directory. Delete the old one only
   once the node has caught up, and keep it if this node kept signatures that the others replaced by
-  proofs (the prover's node, or one with `--keep-signatures` or `--no-proofs`): no other node can
+  proofs (the prover's node, or one with `--keep-signatures`): no other node can
   give them back.
 - **None does: the whole network missed the height.** Delete nothing, since the chain exists only in
   these directories. Go back to the previous release, on which the nodes start as before, and wait

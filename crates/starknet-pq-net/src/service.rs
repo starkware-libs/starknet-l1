@@ -295,9 +295,10 @@ impl BlockContents {
             return Ok(None);
         };
         let Some(tx_list) = storage.block_txs(hash) else {
-            // The pruning pass deletes the lists of the current chain's blocks below its
-            // floor, but genesis: there the list is gone by the node's own choice.
-            let pruned = chain.is_on_main_chain(hash)
+            // The pruning pass deletes the lists of the blocks below its floor, but genesis, on
+            // the current chain or off it: there the list is gone by the node's own choice. A
+            // header held without its block, which was never validated, had none.
+            let pruned = stored.validated_secs.is_some()
                 && Height::GENESIS < stored.height
                 && stored.height < storage.prune_floors().bodies;
             return Err(if pruned {

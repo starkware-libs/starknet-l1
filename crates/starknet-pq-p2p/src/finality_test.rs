@@ -617,3 +617,37 @@ fn a_child_marked_invalid_opens_the_window_and_counts_against_the_candidate() {
         assert_eq!(windows.state().first_locked, first_locked, "ties: {ties}");
     }
 }
+
+#[test]
+fn the_first_live_block_above_the_decided_one_is_found_past_synced_blocks_and_after_a_reorg() {
+    let mut chain = new_chain();
+    let genesis = chain.genesis_hash();
+    let mut finality = finality(&chain);
+    assert_eq!(finality.first_live_block_above_decided(&chain), None);
+    let first_synced = add(&mut chain, genesis, 1, 1, synced(1), true);
+    let second_synced = add(&mut chain, first_synced, 2, 1, synced(2), true);
+    assert_eq!(finality.first_live_block_above_decided(&chain), None);
+    let first_live = add(&mut chain, second_synced, 3, 1, live(3), true);
+    add(&mut chain, first_live, 4, 1, live(4), true);
+    // It stays the answer, looked for above the synced blocks alone.
+    for _ in 0..2 {
+        assert_eq!(
+            finality.first_live_block_above_decided(&chain),
+            Some(first_live)
+        );
+        assert_eq!(
+            finality.no_live_block_through,
+            Some((Height(2), second_synced))
+        );
+    }
+
+    // The chain leaves the second synced block for a live one: the look starts over.
+    for _ in 0..3 {
+        chain.disconnect_head();
+    }
+    let live_sibling = add(&mut chain, first_synced, 5, 9, live(5), true);
+    assert_eq!(
+        finality.first_live_block_above_decided(&chain),
+        Some(live_sibling)
+    );
+}

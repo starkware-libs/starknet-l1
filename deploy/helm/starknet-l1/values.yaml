@@ -48,34 +48,26 @@ network:
   # Number of producers in the whole network, one per cluster. Each cluster's producer.number
   # is one of 1 to producers.
   producers: 3
-  # The proof format: standard or none. Every node must agree, and the prover needs standard.
-  # Unset, each node's default by what it keeps: a pruned node has no proof verifier, and a
-  # producer of retention archive or full-archive verifies the standard format, while the
-  # simulator and the syncer stay pruned; name the format beside such a retention so that
-  # they agree. standard needs retention archive or full-archive, and the prover's pods do not
-  # start without it named. A node whose volume has had bodies deleted does not start beside a
-  # verifier: naming standard, or giving a producer that ran pruned retention archive or
-  # full-archive, needs fresh volumes.
-  # proofs: standard
   # What a producer keeps of the blocks behind its head: pruned, archive or full-archive.
-  # Unset, the node's default, pruned: it deletes signatures, bodies and undo records once
-  # their block is final. An archive producer deletes a signature only once a proof covers
-  # it, and a full-archive one never: without a format named and a prover, every signature
-  # stays, about 7.9 KB a transaction, until the volume is full. An archive producer keeps the
-  # undo records of its newest 129600 blocks, an estimated 60 GB at 100 transactions a second.
+  # Unset, the node's default, archive: it keeps every body, so that other nodes sync from
+  # it. An archive producer deletes a signature only once a proof covers it, and a
+  # full-archive one never: without a prover, every signature stays, about 7.9 KB a
+  # transaction, until the volume is full. A pruned producer deletes undo records once their
+  # block is final, and signatures and bodies once it is final and proven. An archive
+  # producer keeps the undo records of its newest 30 days, an estimated 60 GB at 100
+  # transactions a second. An archive producer does not start on a volume a pruned one deleted
+  # bodies from: change pruned to another with fresh volumes. The simulator is always pruned.
   # retention: archive
-  # The number of blocks after which a block is final, and the most transactions a producer
-  # deletes in one pruning batch. The producer alone reads the two; the simulator and the
-  # syncer keep the node's defaults. Unset, the node's defaults: 180, and 384 or the
-  # network's full-block transaction rate where that is more (410 with 4096-transaction
-  # blocks every 10 seconds). A producer refuses a batch below that rate and does not start.
-  # finalityDepth: "180"
+  # The most transactions a producer deletes in one pruning batch. The producer alone reads
+  # it; the simulator and the syncer keep the node's default. Unset, the node's default: 384,
+  # or the network's full-block transaction rate where that is more
+  # (410 with 4096-transaction blocks every 10 seconds). A producer refuses a batch below that
+  # rate and does not start.
   # pruneBatchTxs: "512"
-  # A node with a proof verifier (a format in proofs, or a producer that keeps every body)
-  # drops the signatures a verified proof covers, as such a node does by default, but for a
-  # full-archive producer, which keeps them all; false has the producers, the simulator and
-  # the syncer keep them. A node with no verifier replaces none. The prover always keeps
-  # them.
+  # A node drops the signatures a verified proof covers by default, but for a full-archive
+  # producer, which keeps them all; false has the producers, the simulator and the syncer
+  # keep them for as long as they keep the bodies, which the simulator, always pruned, deletes
+  # once they are final and proven. The prover always keeps them.
   # replaceSignatures: false
   statusSecs: 30
 

@@ -130,13 +130,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             }
         };
         // The transactions are fetched only for a chain with at least the work of the current
-        // one (design §3.5), a tie included, that the finality windows let the node follow
-        // (design §4.10), and a block's only once its parent's are held or being fetched. A
-        // header of a fork with less work stays a header. A synced header was queued for its
-        // list by the same rule (`queue_bodies_to`).
+        // one (design §3.5), a tie included, that the node may follow (design §4.10, §5.6), and
+        // a block's only once its parent's are held or being fetched. A header of a fork with
+        // less work stays a header. A synced header was queued for its list by the same rule
+        // (`queue_bodies_to`).
         let has_the_work = stored.status != BlockStatus::StateInvalid
             && stored.total_work >= self.chain.head().total_work
-            && self.chain.passes_decided_floor(block_hash);
+            && self.may_follow(block_hash);
         let parent_is_fetched =
             parent.status == BlockStatus::Stored || self.pending.contains(header.parent_hash);
         if held_header.is_none() && origin == BlockOrigin::Announce {

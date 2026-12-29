@@ -1188,26 +1188,38 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// Replaces the signatures of each covered entry with the block its range starts after
     /// (design §8.7). One write covers all the ranges after the last one visited (genesis
-    /// after a start) through the range in which the node read the entries of `max_txs`
-    /// transactions, the proven chain's end, or the last range before the first with a block
-    /// whose proven signatures the node's retention still keeps
-    /// ([`Retention::proven_signatures`]): a range goes whole.
+    /// after a start, or the last range the pruning pass deleted the lists of) through the range
+    /// in which the node read the entries of `max_txs` transactions, the proven chain's end, or
+    /// the last range before the first with a block whose signatures stay: one the node's
+    /// retention keeps them for ([`Retention::signatures`]), or one the finality windows have not
+    /// decided. A range goes whole.
     ///
-    /// [`Retention::proven_signatures`]: crate::retention::Retention::proven_signatures
+    /// [`Retention::signatures`]: crate::retention::Retention::signatures
     pub(crate) fn replace_signatures(&mut self, max_txs: usize) {
-        let Some(first_kept) = self
-            .config
-            .retention
-            .proven_signatures()
-            .first_kept(self.chain.head().height)
-        else {
+        let retention = self.config.retention;
+        // Such a node's pruning pass deletes both at once.
+        if retention.signatures() == retention.bodies() {
+            return;
+        }
+        let Some(first_kept) = retention.signatures().first_kept(self.chain.head().height) else {
             return;
         };
+        let first_kept = self
+            .first_undecided()
+            .map_or(first_kept, |height| height.min(first_kept));
         // A node without a verifier cannot tell which entries a proof covers.
         let Some(verifier) = self.proof_verifier.as_deref() else {
             return;
         };
         let (mut range_start, mut range_start_height) = self.replaced_signatures_to;
+        let last_pruned = self.storage.prune_floors().last_of_pruned_ranges();
+        if last_pruned > range_start_height {
+            range_start = self
+                .chain
+                .main_chain_at(last_pruned)
+                .expect("the pruning pass deletes blocks below the head");
+            range_start_height = last_pruned;
+        }
         let mut ops = Vec::new();
         let mut num_txs = 0;
         while num_txs < max_txs

@@ -9,6 +9,7 @@
     reason = "a helper of a flow test fails the test by panicking"
 )]
 
+use starknet_pq_proof_verifier::ProofFormat;
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -18,7 +19,8 @@ use serde_json::{Value, json};
 use starknet_pq_api::api_counters::{ApiMethod, SubmitAnswer};
 use starknet_pq_api::hex_param::from_hex;
 use starknet_pq_devnet::chain_params::{
-    ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, FUNDED_BALANCE, FundedAccounts, reward_address,
+    ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, FINALITY, FUNDED_BALANCE, FundedAccounts,
+    reward_address,
 };
 use starknet_pq_devnet::devnet_producer::{ApiListen, DevnetConfig, NODE_COMMIT, launch, run};
 use starknet_pq_devnet::local_miner::LocalMiner;
@@ -86,14 +88,15 @@ fn config(peers: Vec<SocketAddr>, produce_blocks: bool) -> DevnetConfig {
         api_listen: None,
         mining_rpc: None,
         verbose: false,
-        proof_format: None,
+        proof_format: ProofFormat::Standard,
         replace_proven_signatures: false,
         max_pool_bytes: 1 << 28,
         pool_tx_ttl_secs: 3_600,
         inbound_tx_wait_secs: 1,
         discovery: Default::default(),
         log_connections: false,
-        retention: Retention::unpruned(),
+        finality: FINALITY,
+        retention: Retention::full_archive(),
         prune_batch_txs: PruneBatchTxs::DEFAULT,
     }
 }

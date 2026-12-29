@@ -395,7 +395,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let has_the_work = self.chain.get(tip).is_some_and(|stored| {
             stored.status == BlockStatus::HeaderOnly
                 && stored.total_work >= self.chain.head().total_work
-        }) && self.chain.passes_decided_floor(tip);
+        }) && self.may_follow(tip);
         if !has_the_work {
             return;
         }
@@ -452,9 +452,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         while let Some(queued) = expected.pop_front() {
             let header = queued.header;
             let block_hash = header.hash();
-            // Asked for before the last decided block moved off its chain (design §4.10):
+            // Asked for before the node stopped following its chain (design §4.10, §5.6):
             // the list is not read, and one the reply lacks is not asked for again.
-            if !self.chain.passes_decided_floor(block_hash) {
+            if !self.chain.passes_follow_floor(block_hash) {
                 continue;
             }
             let Some(tx_list) = lists.remove(&block_hash) else {
@@ -492,7 +492,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                         // A block of this reply may have moved the decided block: what left
                         // it is not put back.
                         while let Some(queued) = expected.pop_back() {
-                            if self.chain.passes_decided_floor(queued.header.hash()) {
+                            if self.chain.passes_follow_floor(queued.header.hash()) {
                                 state.header_queue.push_front(queued);
                             }
                         }
@@ -522,7 +522,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// are asked for again after `TX_LIST_RETRY_WAIT_SECS`, and the peer gets a bad point
     /// (design §4.8), so one that never has the list is disconnected: no count of retries
     /// ends the asking. Those whose chain has less work than the current one by now, or
-    /// leaves the last block the finality windows decided (design §4.10), leave the queue
+    /// is one the node no longer follows (design §4.10, §5.6), leave the queue
     /// instead, as any queued do, and cost the peer no bad point.
     fn tx_lists_not_found(
         &mut self,
@@ -541,9 +541,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .header
             .hash();
         for queued in unanswered_headers.into_iter().rev() {
-            // One asked for before the last decided block moved off its chain is asked for no
-            // more.
-            if self.chain.passes_decided_floor(queued.header.hash()) {
+            // One asked for before the node stopped following its chain is asked for no more.
+            if self.chain.passes_follow_floor(queued.header.hash()) {
                 state.header_queue.push_front(queued);
             }
         }
@@ -557,7 +556,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .front()
             .is_some_and(|queued| queued.header.hash() == lacks_the_list_of);
         if !is_still_queued {
-            // Its chain fell below ours or left the decided block: there is no list to ask
+            // Its chain fell below ours or is no longer followed: there is no list to ask
             // for again. The reply was read up to that list, so it says nothing of the
             // headers left in the queue: they are asked for with no wait, and the peer gets
             // no bad point.

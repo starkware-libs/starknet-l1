@@ -350,6 +350,30 @@ fn test_a_copy_signed_by_other_keys_than_a_block_lists_completes_nothing() {
 }
 
 #[test]
+fn blocks_listing_gives_the_blocks_of_the_exact_entry_in_hash_order() {
+    let by_sender = signed_by(1, body(1, 0, 2, 2, 5));
+    let by_other_key = signed_by(4, body(1, 0, 2, 2, 5));
+    let mut pending = PendingBlocks::new();
+    for (hash, listed) in [(3, &by_sender), (2, &by_other_key), (1, &by_sender)] {
+        pending.insert(
+            block_hash(hash),
+            block_listing(block_hash(0), entries(&[listed]), 10, 1),
+            false,
+        );
+    }
+    let [sender_entry, other_entry] =
+        [&by_sender, &by_other_key].map(|tx| TxListEntry::of_transaction(tx, TEST_NETWORK));
+
+    assert_eq!(
+        pending.blocks_listing(&sender_entry),
+        vec![block_hash(1), block_hash(3)]
+    );
+    assert_eq!(pending.blocks_listing(&other_entry), vec![block_hash(2)]);
+    pending.remove(block_hash(2));
+    assert_eq!(pending.blocks_listing(&other_entry), vec![]);
+}
+
+#[test]
 fn test_two_blocks_listing_one_transaction_under_other_keys_hold_a_copy_each() {
     let by_sender = signed_by(1, body(1, 0, 2, 2, 5));
     let by_other_key = signed_by(4, body(1, 0, 2, 2, 5));

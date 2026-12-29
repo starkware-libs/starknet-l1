@@ -9,7 +9,7 @@ use std::ops::Bound::{Excluded, Unbounded};
 
 use crate::block::BlockHeader;
 use crate::hash::{BlockHash, DIGEST_BYTES};
-use crate::storage::{Arrival, BlockStatus, ChainHead, Storage, StoredHeader};
+use crate::storage::{Arrival, BlockStatus, ChainHead, PruneFloors, Storage, StoredHeader};
 use crate::units::Height;
 use crate::upgrades::{UpgradeId, Upgrades};
 
@@ -130,6 +130,11 @@ pub struct ChainIndex {
     blocks: HashMap<BlockHash, StoredHeader>,
     /// Eligible side blocks in height order so explorer reads never scan history.
     side_blocks: BTreeSet<(Height, BlockHash)>,
+    /// The blocks off the current chain, by height, whose list of transactions the pruning pass
+    /// has not been over since the start: every one stored after its stateless validation, one
+    /// marked invalid since included. One whose list an earlier run deleted is among them until
+    /// the pass finds that out.
+    unpruned_side_blocks: BTreeSet<(Height, BlockHash)>,
     /// `main_chain[height]`, genesis first.
     main_chain: Vec<BlockHash>,
     head: ChainHead,
@@ -139,6 +144,10 @@ pub struct ChainIndex {
     /// through: the last block its finality windows decided (design §4.10). Genesis while
     /// none is.
     decided_floor: Height,
+    /// The height of the highest block of the current chain that the node can no longer
+    /// revert, since it pruned what that reads (design §5.6). Genesis while there is none. It
+    /// can be above `decided_floor`.
+    pruned_floor: Height,
     /// The height of the block of the current chain that every header the node takes hangs
     /// from: the last block its finality windows left final (design §3.8). Genesis while
     /// none is. At or below `decided_floor`: a block is decided before it is final, and a
@@ -163,8 +172,10 @@ impl ChainIndex {
             blocks: HashMap::from([(hash, stored)]),
             children: HashMap::new(),
             decided_floor: Height::GENESIS,
+            pruned_floor: Height::GENESIS,
             header_floor: Height::GENESIS,
             side_blocks: BTreeSet::new(),
+            unpruned_side_blocks: BTreeSet::new(),
             main_chain: vec![hash],
             head: ChainHead {
                 hash,
@@ -216,18 +227,29 @@ impl ChainIndex {
             }
             main_chain.push(hash);
         }
+        let pruned_floor = highest_block_past_revert(store.prune_floors());
+        if pruned_floor > head.height {
+            return Err(ChainRecoveryError::MissingHeight(pruned_floor));
+        }
         let mut index = Self {
             blocks,
             main_chain,
             head,
             side_blocks: BTreeSet::new(),
+            unpruned_side_blocks: BTreeSet::new(),
             children: HashMap::new(),
             decided_floor: Height::GENESIS,
+            pruned_floor,
             header_floor: Height::GENESIS,
         };
         for (&hash, stored) in &index.blocks {
-            if stored.status == BlockStatus::Stored && !index.is_on_main_chain(hash) {
-                index.side_blocks.insert((stored.height, hash));
+            if !index.is_on_main_chain(hash) {
+                if stored.status == BlockStatus::Stored {
+                    index.side_blocks.insert((stored.height, hash));
+                }
+                if stored.validated_secs.is_some() {
+                    index.unpruned_side_blocks.insert((stored.height, hash));
+                }
             }
             if stored.height != Height::GENESIS {
                 index
@@ -323,8 +345,14 @@ impl ChainIndex {
                 .or_default()
                 .push(block_hash);
         }
-        if stored.status == BlockStatus::Stored && !self.is_on_main_chain(block_hash) {
-            self.side_blocks.insert((stored.height, block_hash));
+        if !self.is_on_main_chain(block_hash) {
+            if stored.status == BlockStatus::Stored {
+                self.side_blocks.insert((stored.height, block_hash));
+            }
+            if stored.validated_secs.is_some() {
+                self.unpruned_side_blocks
+                    .insert((stored.height, block_hash));
+            }
         }
     }
 
@@ -430,13 +458,27 @@ impl ChainIndex {
         marked
     }
 
+    /// The blocks off the current chain whose list of transactions the pruning pass has yet to
+    /// look at, the lowest first.
+    pub(crate) fn unpruned_side_blocks(&self) -> impl Iterator<Item = (Height, BlockHash)> + '_ {
+        self.unpruned_side_blocks.iter().copied()
+    }
+
+    /// Takes note that the pruning pass was over the first `num_blocks` of
+    /// [`Self::unpruned_side_blocks`].
+    pub(crate) fn side_blocks_pruned(&mut self, num_blocks: usize) {
+        for _ in 0..num_blocks {
+            self.unpruned_side_blocks.pop_first();
+        }
+    }
+
     /// The headers held whose parent is `block_hash`.
     pub fn children(&self, block_hash: BlockHash) -> &[BlockHash] {
         self.children.get(&block_hash).map_or(&[], Vec::as_slice)
     }
 
-    /// Makes `block_hash`, a block of the current chain, the block every chain the node
-    /// follows passes through (design §4.10).
+    /// Makes `block_hash`, a block of the current chain, the last the finality windows decided:
+    /// every chain the node follows passes through it (design §4.10).
     ///
     /// # Panics
     ///
@@ -447,6 +489,39 @@ impl ChainIndex {
             "set_decided_floor: the block is not on the current chain"
         );
         self.decided_floor = self.blocks[&block_hash].height;
+    }
+
+    /// Takes note that the pruning pass got to `floors`: the node follows no chain that leaves
+    /// a block it can no longer revert (design §5.6). Returns whether that cuts off a chain the
+    /// node could follow before: whether a header off the current chain hangs from one of the
+    /// blocks it could still revert to and now cannot.
+    ///
+    /// # Panics
+    ///
+    /// If the current chain does not reach the highest block below the floors.
+    pub(crate) fn set_prune_floors(&mut self, floors: PruneFloors) -> bool {
+        let old_floor = self.follow_floor();
+        self.pruned_floor = highest_block_past_revert(floors);
+        assert!(
+            self.pruned_floor <= self.head.height,
+            "set_prune_floors: the head is pruned"
+        );
+        (old_floor.0..self.follow_floor().0).any(|height| {
+            let next_on_chain = self.main_chain_at(Height(height).plus(1));
+            let on_chain = self
+                .main_chain_at(Height(height))
+                .expect("the floor is a height of the current chain");
+            self.children(on_chain)
+                .iter()
+                .any(|child| Some(*child) != next_on_chain)
+        })
+    }
+
+    /// The height of the block of the current chain that every chain the node follows passes
+    /// through: the last block its finality windows decided, or the highest it can no longer
+    /// revert where that is higher.
+    fn follow_floor(&self) -> Height {
+        self.decided_floor.max(self.pruned_floor)
     }
 
     /// Makes `block_hash`, a block of the current chain, the block every header the node
@@ -472,13 +547,32 @@ impl ChainIndex {
         self.joins_main_chain_from(parent_hash, self.header_floor)
     }
 
-    /// Whether the chain that ends at the header `block_hash` passes through the decided
-    /// floor ([`Self::set_decided_floor`]): the walk down from it meets the current chain at that floor or
-    /// above. It takes as many steps as the header is off the current chain, and none while
-    /// the floor is genesis, as it is on a node with no finality windows: every header is
-    /// held on top of its parent, down to genesis.
-    pub fn passes_decided_floor(&self, block_hash: BlockHash) -> bool {
+    /// Whether the node may follow the chain that ends at the header `block_hash`: whether it
+    /// passes through the last decided block ([`Self::set_decided_floor`]) and through the
+    /// highest block the node can no longer revert ([`Self::set_prune_floors`]). The walk down
+    /// from it meets the current chain at the higher of the two or above. It takes as many
+    /// steps as the header is off the current chain, and none while both are genesis, as they
+    /// are on a node with no finality windows that pruned nothing.
+    pub fn passes_follow_floor(&self, block_hash: BlockHash) -> bool {
+        self.joins_main_chain_from(block_hash, self.follow_floor())
+    }
+
+    /// Whether the chain that ends at the header `block_hash` passes through the last decided
+    /// block, whatever the node pruned.
+    pub(crate) fn passes_decided_floor(&self, block_hash: BlockHash) -> bool {
         self.joins_main_chain_from(block_hash, self.decided_floor)
+    }
+
+    /// The first header off the current chain on the way up from it to the header
+    /// `block_hash`; `None` for a header on the current chain or one not held.
+    pub(crate) fn branch_start(&self, block_hash: BlockHash) -> Option<BlockHash> {
+        let mut start = None;
+        let mut current = block_hash;
+        while !self.is_on_main_chain(current) {
+            start = Some(current);
+            current = self.blocks.get(&current)?.header.parent_hash;
+        }
+        start
     }
 
     /// Whether the walk down from the header `block_hash` meets the current chain at
@@ -504,21 +598,31 @@ impl ChainIndex {
         }
     }
 
-    /// Whether `block_hash` is a stored block, not marked invalid, on a chain through the
-    /// floor, with strictly more total work than the head (design §4.5 step 10: a tie stays).
+    /// Whether `block_hash` is a stored block, not marked invalid, on a chain the node may
+    /// follow, with strictly more total work than the head (design §4.5 step 10: a tie stays).
     pub fn beats_head(&self, block_hash: BlockHash) -> bool {
         self.blocks.get(&block_hash).is_some_and(|stored| {
             stored.status == BlockStatus::Stored && stored.total_work > self.head.total_work
-        }) && self.passes_decided_floor(block_hash)
+        }) && self.passes_follow_floor(block_hash)
     }
 
-    /// The stored block with the most total work on a chain with no invalid block that
-    /// passes through the decided floor (design §4.5 step 10). It looks once at every header held on
-    /// top of that floor's block, so fork choice calls it only at startup. Among equals:
-    /// `prefer` if it is one of them, else the head if it is one of them, else the lowest
-    /// hash. `prefer` is the block the node stood
-    /// on when fork choice began: a switch that failed part of the way has moved the head, and
-    /// only strictly more work keeps the node off the block it stood on.
+    /// The header with the most total work on a chain with no invalid block, whether or not the
+    /// node may follow it. It looks at every header held.
+    pub(crate) fn heaviest_header(&self) -> BlockHash {
+        self.blocks
+            .iter()
+            .filter(|(_, stored)| stored.status != BlockStatus::StateInvalid)
+            .max_by_key(|(hash, stored)| (stored.total_work, **hash))
+            .map_or(self.head.hash, |(hash, _)| *hash)
+    }
+
+    /// The stored block with the most total work on a chain with no invalid block that the
+    /// node may follow (design §4.5 step 10). It looks once at every header held on top of the
+    /// floor's block ([`Self::passes_follow_floor`]), so fork choice calls it only at startup.
+    /// Among equals: `prefer` if it is one of them, else the head if it is one of them, else
+    /// the lowest hash. `prefer` is the block the node stood on when fork choice began: a
+    /// switch that failed part of the way has moved the head, and only strictly more work keeps
+    /// the node off the block it stood on.
     pub fn best_block(&self, prefer: Option<BlockHash>) -> BlockHash {
         let rank = |hash: BlockHash| {
             if Some(hash) == prefer {
@@ -529,12 +633,12 @@ impl ChainIndex {
                 2
             }
         };
-        // The chains through the decided floor are the headers on top of the current chain's block at
-        // the floor: one walk up from it finds them, where asking each stored block
-        // (`passes_decided_floor`) would walk down from every one.
+        // The chains the node may follow are the headers on top of the current chain's block
+        // at the floor: one walk up from it finds them, where asking each stored block
+        // (`passes_follow_floor`) would walk down from every one.
         let floor_block = self
-            .main_chain_at(self.decided_floor)
-            .expect("the decided floor is a height of the current chain");
+            .main_chain_at(self.follow_floor())
+            .expect("the floor is a height of the current chain");
         let mut candidates = Vec::new();
         let mut to_visit = vec![floor_block];
         while let Some(hash) = to_visit.pop() {
@@ -700,6 +804,8 @@ impl ChainIndex {
             "connect: not a child of the head"
         );
         self.side_blocks.remove(&(stored.height, block_hash));
+        self.unpruned_side_blocks
+            .remove(&(stored.height, block_hash));
         self.main_chain.push(block_hash);
         self.head = ChainHead {
             hash: block_hash,
@@ -716,6 +822,8 @@ impl ChainIndex {
         );
         let removed = self.main_chain.pop().expect("checked above");
         self.side_blocks.insert((self.head.height, removed));
+        self.unpruned_side_blocks
+            .insert((self.head.height, removed));
         let parent = *self.main_chain.last().expect("genesis remains");
         let stored = self.blocks[&parent];
         self.head = ChainHead {
@@ -725,6 +833,18 @@ impl ChainIndex {
         };
         removed
     }
+}
+
+/// The highest block a node that pruned up to `floors` can no longer revert, if it is on the
+/// current chain: the one just below the higher of the two. Reverting a block reads its undo
+/// record and its list of transactions; and it drops the range of the proven chain that holds
+/// the block, which the node could not derive again without the lists of all its blocks.
+fn highest_block_past_revert(floors: PruneFloors) -> Height {
+    floors
+        .undo
+        .max(floors.bodies_end)
+        .minus(1)
+        .expect("the floors start at height 1")
 }
 
 #[cfg(test)]

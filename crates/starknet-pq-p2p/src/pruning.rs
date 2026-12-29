@@ -7,13 +7,20 @@
 //! and the entries no batch got to are stored as the leftover, which the next batch starts
 //! with.
 //!
-//! A batch only deletes blocks of the current chain that are past a cut-off, which a reorg
-//! never reaches, so a plan stays right when the head moves between the read and the write.
+//! Undo records go once their block is past their cut-off. Transactions go once a proof covers
+//! their block as well, and by whole ranges of the proven chain (design §8.4): the node derives a
+//! range from the lists of all its blocks, so it keeps those of a range that a reorg could still
+//! drop, and those of blocks no range covers yet.
+//!
+//! A batch only deletes blocks of the current chain that are past a cut-off, which no reorg
+//! reverts from then on (`ChainIndex::passes_follow_floor`), and blocks off it below the floor
+//! of the bodies, which no chain the node follows holds. So a plan stays right when the head
+//! moves between the read and the write.
 //! It does not when a block is stored in between that lists a transaction the plan deletes
 //! the row of: the plan took the row for one no other stored block lists. The node plans and
 //! writes within one event, so nothing comes between.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::duration_counts::DurationCounts;
@@ -126,20 +133,50 @@ impl std::error::Error for PruneBatchError {}
 /// One batch of pruning.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct PrunePlan {
-    /// The writes of the batch, the new floors and the new leftover last; empty when nothing
-    /// may go.
+    /// The writes of the batch, for storage to apply as one: their order carries no meaning.
+    /// Empty when nothing may go.
     pub ops: Vec<WriteOp>,
     /// Blocks the batch starts to prune: of their undo record, or of their list of
     /// transactions.
     pub num_blocks: u64,
     /// Transactions whose body the batch deletes.
     pub num_txs: u64,
-    /// Blocks past a cut-off that the batch leaves for the next, the one it stopped inside
-    /// included.
+    /// Blocks that may go and that the batch leaves for the next, the one it stopped inside
+    /// included. While there are more ranges of the proven chain to delete than the batch looked
+    /// at, every block below the cut-off of the bodies counts as one that may go.
     pub lag_blocks: u64,
+    /// How many of the side blocks the batch was given it was over, from the first on: those it
+    /// starts to prune, and those pruned already.
+    pub num_side_blocks: usize,
 }
 
 impl PrunePlan {
+    /// Starts to prune the block `block_hash`: of its undo record if `prunes_undo`, and of its
+    /// list if `listed` gives it, with as many of its transactions as `budget_left`, at least
+    /// 1, allows. A block that gives none takes one of it. Returns the entries it left.
+    fn prune_block<S: Storage>(
+        &mut self,
+        other_lists: &mut OtherLists<'_, S>,
+        block_hash: BlockHash,
+        prunes_undo: bool,
+        listed: Option<Vec<TxListEntry>>,
+        budget_left: &mut usize,
+    ) -> Option<PruneLeftover> {
+        // A count for the node's metrics: saturating.
+        self.num_blocks = self.num_blocks.saturating_add(1);
+        self.ops.push(WriteOp::PruneBlock {
+            block_hash,
+            undo: prunes_undo,
+            list: listed.is_some(),
+        });
+        let listed = listed.unwrap_or_default();
+        if listed.is_empty() {
+            *budget_left -= 1;
+            return None;
+        }
+        self.prune_txs(other_lists, block_hash, 0, listed, budget_left)
+    }
+
     /// Adds the write that deletes the first entries of `listed`, which are the entries of
     /// the list of the block `block_hash` from `first_position` on: as many as `budget_left`
     /// allows, which it takes them from. Returns the entries it left.
@@ -151,6 +188,7 @@ impl PrunePlan {
         mut listed: Vec<TxListEntry>,
         budget_left: &mut usize,
     ) -> Option<PruneLeftover> {
+        other_lists.pruned_blocks.insert(block_hash);
         let num_taken = listed.len().min(*budget_left);
         let left = listed.split_off(num_taken);
         if !listed.is_empty() {
@@ -158,10 +196,10 @@ impl PrunePlan {
             let mut entries = Vec::new();
             let mut bodies = Vec::new();
             for entry in &listed {
-                // What another stored block lists stays: that block is a side block, and
-                // still reads the rows. One that lists the transaction with the same keys
+                // What another stored block lists stays: that block, on the current chain or
+                // off it, still reads the rows. One that lists the transaction with the same keys
                 // reads the entry; one that lists it with other keys, the body alone.
-                match other_lists.listing(block_hash, entry) {
+                match other_lists.listing(entry) {
                     Listing::None => {
                         entries.push(entry.clone());
                         bodies.push(entry.tx_hash);
@@ -198,14 +236,20 @@ impl PrunePlan {
 }
 
 /// One batch of what `retention` lets a node delete under a head at `head_height`, from the
-/// floors and the leftover `storage` holds. The batch takes at most `max_txs` entries of the
-/// blocks' lists of transactions, a block that gives none counting for one, so that a run of
-/// empty blocks is bounded too. It may stop inside a block, whose other entries it stores as
-/// the leftover; the next batch starts with them, whatever `retention` says by then, since
-/// that block's list is gone. With a `max_txs` of 0 it plans nothing.
+/// floors and the leftover `storage` holds. `side_blocks` are the blocks off the current chain
+/// that may still hold their list of transactions, the lowest first: once it is through with
+/// the current chain, the batch goes over those below the bodies' floor. The batch takes at
+/// most `max_txs` entries of the blocks' lists of transactions, a block that gives none counting
+/// for one, so that a run of empty blocks, or of side blocks pruned already, is bounded too. It
+/// may stop inside a block, whose other entries it stores as the leftover; the next batch starts
+/// with them, whatever `retention` says by then, since that block's list is gone. With a
+/// `max_txs` of 0 it plans nothing.
 ///
 /// The block at `head_height` itself always stays, whatever `retention` keeps: a node reads
-/// its head's list and undo record.
+/// its head's list and undo record. So do the block at `first_undecided` and every block above
+/// it, which the finality windows may still leave; `None` when there is no such block. The list
+/// and the transactions of a block also stay until it is in a range of the proven chain of
+/// which every block may go.
 ///
 /// # Panics
 ///
@@ -215,25 +259,29 @@ pub fn prune_plan<S: Storage>(
     storage: &S,
     retention: &Retention,
     head_height: Height,
+    first_undecided: Option<Height>,
+    side_blocks: impl IntoIterator<Item = (Height, BlockHash)>,
     max_txs: usize,
 ) -> PrunePlan {
     let floors = storage.prune_floors();
     let leftover = storage.prune_leftover();
-    // The first height each kind keeps: never past the head, and a floor that is already
+    // The highest a floor may go, whatever the retention.
+    let max_end = first_undecided.map_or(head_height, |height| height.min(head_height));
+    // The first height each kind keeps: never past that end, and a floor that is already
     // there, or past it after a reorg to a shorter chain, has nothing to do.
     let end_above = |kept: BlocksKept, floor: Height| {
         kept.first_kept(head_height)
-            .map_or(floor, |first_kept| first_kept.min(head_height).max(floor))
+            .map_or(floor, |first_kept| first_kept.min(max_end).max(floor))
     };
     let undo_end = end_above(retention.undo(), floors.undo);
-    let bodies_end = end_above(retention.bodies(), floors.bodies);
-    let end = undo_end.max(bodies_end);
+    let bodies_cut_off = end_above(retention.bodies(), floors.bodies_end);
 
     let mut plan = PrunePlan::default();
     let mut budget_left = max_txs;
     let mut other_lists = OtherLists {
         storage,
         lists: HashMap::new(),
+        pruned_blocks: HashSet::new(),
     };
     // Where a leftover starts tells one from another: a batch that takes any of it moves that.
     let start_of = |leftover: &Option<PruneLeftover>| {
@@ -256,72 +304,85 @@ pub fn prune_plan<S: Storage>(
             &mut budget_left,
         )
     });
-    // The lowest height with something to prune: a floor that is at its end has no work, and
-    // may be far below the other.
-    let undo_start = if floors.undo < undo_end {
-        floors.undo
-    } else {
-        end
-    };
-    let bodies_start = if floors.bodies < bodies_end {
-        floors.bodies
-    } else {
-        end
-    };
-    let mut height = undo_start.min(bodies_start);
+    let mut new_floors = floors;
+    let mut next_range_end = end_of_next_range(storage, new_floors, bodies_cut_off);
     // A block that leaves entries took the last of the budget.
-    while height < end && budget_left > 0 {
-        let prunes_undo = floors.undo <= height && height < undo_end;
-        let prunes_bodies = floors.bodies <= height && height < bodies_end;
-        if !prunes_undo && !prunes_bodies {
-            // Past one kind's stretch and below the other's: no height between them has work,
-            // and they may be as far apart as the chain is long.
-            height = undo_start.max(bodies_start);
-            continue;
+    while budget_left > 0 {
+        let undo_height = (new_floors.undo < undo_end).then_some(new_floors.undo);
+        let is_in_range = new_floors.bodies < new_floors.bodies_end;
+        let bodies_height = (is_in_range || next_range_end.is_some()).then_some(new_floors.bodies);
+        // The lower floor that has work: the two may be as far apart as the chain is long.
+        let Some(height) = undo_height.into_iter().chain(bodies_height).min() else {
+            break;
+        };
+        let prunes_undo = undo_height == Some(height);
+        let prunes_bodies = bodies_height == Some(height);
+        if prunes_bodies && !is_in_range {
+            // At the first block of a range: only now is the node to go through it.
+            new_floors.bodies_end =
+                next_range_end.expect("bodies outside a range have work only when one follows");
+            next_range_end = end_of_next_range(storage, new_floors, bodies_cut_off);
         }
         let block_hash = storage
             .main_chain_at(height)
             .expect("a height below the head has a block of the current chain");
-        // A count for the node's metrics: saturating.
-        plan.num_blocks = plan.num_blocks.saturating_add(1);
-        plan.ops.push(WriteOp::PruneBlock {
-            block_hash,
-            undo: prunes_undo,
-            list: prunes_bodies,
-        });
-        let listed = if prunes_bodies {
+        let listed = prunes_bodies.then(|| {
             storage
                 .block_txs(block_hash)
                 .expect("a block of the current chain at or above the bodies' floor has its list")
-        } else {
-            Vec::new()
-        };
-        if listed.is_empty() {
-            budget_left -= 1;
-        } else {
-            new_leftover =
-                plan.prune_txs(&mut other_lists, block_hash, 0, listed, &mut budget_left);
+        });
+        new_leftover = plan.prune_block(
+            &mut other_lists,
+            block_hash,
+            prunes_undo,
+            listed,
+            &mut budget_left,
+        );
+        if prunes_undo {
+            new_floors.undo = height.plus(1);
         }
-        height = height.plus(1);
+        if prunes_bodies {
+            new_floors.bodies = height.plus(1);
+        }
     }
-
-    let new_floors = PruneFloors {
-        undo: height.min(undo_end).max(floors.undo),
-        bodies: height.min(bodies_end).max(floors.bodies),
-    };
     if new_floors != floors {
         plan.ops
             .push(WriteOp::SetPruneFloors { floors: new_floors });
     }
+    let mut side_blocks = side_blocks
+        .into_iter()
+        .take_while(|(height, _)| *height < new_floors.bodies);
+    while budget_left > 0
+        && let Some((_, block_hash)) = side_blocks.next()
+    {
+        plan.num_side_blocks += 1;
+        // A side block without its list lost it to an earlier batch.
+        let Some(listed) = storage.block_txs(block_hash) else {
+            budget_left -= 1;
+            continue;
+        };
+        new_leftover = plan.prune_block(
+            &mut other_lists,
+            block_hash,
+            false,
+            Some(listed),
+            &mut budget_left,
+        );
+    }
     // A metric: the heights either kind is still to go over, a height of both counted once,
-    // and the block the batch stopped inside. The two stretches can lie apart, so the
-    // distance from `height` to `end` is not it.
+    // the side blocks left, and the block the batch stopped inside.
+    let bodies_lag_end = if next_range_end.is_some() {
+        bodies_cut_off
+    } else {
+        new_floors.bodies_end
+    };
     let undo_left = undo_end - new_floors.undo;
-    let bodies_left = bodies_end - new_floors.bodies;
-    let both_left = undo_end.min(bodies_end) - new_floors.undo.max(new_floors.bodies);
+    let bodies_left = bodies_lag_end - new_floors.bodies;
+    let both_left = undo_end.min(bodies_lag_end) - new_floors.undo.max(new_floors.bodies);
     plan.lag_blocks = undo_left
         .saturating_add(bodies_left)
         .saturating_sub(both_left)
+        .saturating_add(u64::try_from(side_blocks.count()).unwrap_or(u64::MAX))
         .saturating_add(u64::from(new_leftover.is_some()));
     if start_of(&new_leftover) != leftover_start {
         plan.ops.push(WriteOp::SetPruneLeftover {
@@ -331,7 +392,27 @@ pub fn prune_plan<S: Storage>(
     plan
 }
 
-/// How the stored blocks other than the one a batch prunes list a transaction of it.
+/// The [`PruneFloors::bodies_end`] of the range of the proven chain that follows the one of
+/// `floors`, if every block of it is below `cut_off`.
+fn end_of_next_range<S: Storage>(
+    storage: &S,
+    floors: PruneFloors,
+    cut_off: Height,
+) -> Option<Height> {
+    if floors.bodies_end >= cut_off {
+        return None;
+    }
+    let range_start = storage
+        .main_chain_at(floors.last_of_pruned_ranges())
+        .expect("a height below the head has a block of the current chain");
+    let range = storage.proven_range(range_start)?;
+    // A row that does not go forward is not a chain of ranges.
+    (floors.bodies_end..cut_off)
+        .contains(&range.last_height)
+        .then(|| range.last_height.plus(1))
+}
+
+/// How the stored blocks other than those a batch prunes list a transaction of one of them.
 enum Listing {
     /// No other block lists it.
     None,
@@ -347,21 +428,25 @@ enum Listing {
 struct OtherLists<'a, S> {
     storage: &'a S,
     lists: HashMap<BlockHash, Vec<TxListEntry>>,
+    /// The blocks this batch takes transactions of. It starts on a block only when it is
+    /// through with the one before, so for the next they list nothing any more, though
+    /// `storage` still says they do.
+    pruned_blocks: HashSet<BlockHash>,
 }
 
 impl<S: Storage> OtherLists<'_, S> {
-    /// How the stored blocks but `block_hash` list the transaction of `entry`.
+    /// How the stored blocks but those the batch prunes, the one it is at included, list the
+    /// transaction of `entry`.
     ///
     /// # Panics
     ///
     /// If one of them has no list of transactions, or none at the position the index names.
-    /// Only blocks of the current chain below the bodies' floor lose their list. One of them
-    /// keeps index entries past its list only while its last transactions are the leftover,
-    /// and no other block of the chain lists those: a transaction is in one block of a chain.
-    fn listing(&mut self, block_hash: BlockHash, entry: &TxListEntry) -> Listing {
+    /// Only the pass deletes a list, and it keeps index entries past the list only for the
+    /// leftover, which each batch starts with.
+    fn listing(&mut self, entry: &TxListEntry) -> Listing {
         let mut listing = Listing::None;
         for (other_hash, position) in self.storage.blocks_including(entry.tx_hash) {
-            if other_hash == block_hash {
+            if self.pruned_blocks.contains(&other_hash) {
                 continue;
             }
             let list = self.lists.entry(other_hash).or_insert_with(|| {
@@ -406,6 +491,7 @@ impl PruneMetrics {
             num_blocks,
             num_txs,
             lag_blocks,
+            num_side_blocks: _,
         } = plan;
         self.lag_blocks = *lag_blocks;
         if ops.is_empty() {

@@ -946,7 +946,7 @@ fn node<S: Storage>(storage: S) -> Node<S, FixedTargetRules> {
         known_inventory_size: 64,
         producer: None,
         replace_proven_signatures: false,
-        retention: Retention::unpruned(),
+        retention: Retention::full_archive(),
         prune_batch_txs: PruneBatchTxs::DEFAULT,
     };
     let rules = FixedTargetRules {
@@ -2026,6 +2026,7 @@ pub(crate) fn floors(undo: u64, bodies: u64) -> PruneFloors {
     PruneFloors {
         undo: Height(undo),
         bodies: Height(bodies),
+        bodies_end: Height(bodies),
     }
 }
 
@@ -2040,6 +2041,21 @@ pub(crate) fn stored_chain(
     let mut blocks = Vec::new();
     extend_chain(&mut on_disk, &mut blocks, num_blocks + 1, num_txs);
     (directory, on_disk, blocks)
+}
+
+/// The op that stores a range of the proven chain over `chain_block` alone, on `parent`.
+fn prove_block(parent: &ChainBlock, chain_block: &ChainBlock) -> WriteOp {
+    let num_txs = u64::try_from(chain_block.entries.len()).unwrap();
+    WriteOp::PutProvenRange {
+        range: ProvenRange {
+            after: parent.block_hash,
+            last: chain_block.block_hash,
+            last_height: chain_block.height,
+            num_txs,
+            num_entries: num_txs,
+            digest: ProofOutput([0; 32]),
+        },
+    }
 }
 
 /// The ops that prune `chain_block` of everything, as the pass does in one batch when no
@@ -2132,20 +2148,25 @@ fn prune_floors_start_at_height_one_and_the_last_written_outlive_a_reopen() {
         floors: floors(7, 3),
     }]);
     assert_eq!(on_disk.prune_floors(), floors(7, 3));
+    let inside_a_range = PruneFloors {
+        bodies_end: Height(0x0103),
+        ..floors(u64::MAX, 0x0102)
+    };
     on_disk.write(vec![WriteOp::SetPruneFloors {
-        floors: floors(u64::MAX, 0x0102),
+        floors: inside_a_range,
     }]);
     drop(on_disk);
 
     let reopened = open(&directory);
-    assert_eq!(reopened.prune_floors(), floors(u64::MAX, 0x0102));
-    // The row: the two heights as heights encode, the undo records' first.
+    assert_eq!(reopened.prune_floors(), inside_a_range);
+    // The row: the heights as heights encode, the undo records' first.
     assert_eq!(
         chain_meta_row(&reopened, PRUNE_FLOORS_KEY),
         Some(
             [
                 [0xff; 8].as_slice(),
-                [0x02, 0x01, 0, 0, 0, 0, 0, 0].as_slice()
+                [0x02, 0x01, 0, 0, 0, 0, 0, 0].as_slice(),
+                [0x03, 0x01, 0, 0, 0, 0, 0, 0].as_slice(),
             ]
             .concat()
         )
@@ -2240,11 +2261,19 @@ fn a_pruned_block_reads_as_absent_and_what_another_block_lists_stays() {
     ]);
     assert_eq!(on_disk.proven_by(proven_entry), Some(genesis.block_hash));
     assert_eq!(other_entry.tx_hash, copied_entry.tx_hash);
+    on_disk.write(vec![prove_block(genesis, first)]);
 
-    // The pass, with a retention of the head alone, reads from the file that the first block
+    // The block is proven. The pass, with a retention of the head alone, reads from the file that the first block
     // goes whole but for what its sibling lists: the second transaction, and the body of the
     // third.
-    let plan = prune_plan(&on_disk, &Retention::pruned(1), Height(2), usize::MAX);
+    let plan = prune_plan(
+        &on_disk,
+        &Retention::pruned(1),
+        Height(2),
+        None,
+        [],
+        usize::MAX,
+    );
     assert_eq!(
         plan.ops,
         vec![
@@ -2482,7 +2511,20 @@ fn the_durations_of_the_writes_that_connect_a_block_are_counted_and_of_no_other(
 #[test]
 fn a_plan_over_a_thousand_transactions_prunes_them_on_disk() {
     let (_directory, mut on_disk, blocks) = stored_chain(64, 16);
-    let plan = prune_plan(&on_disk, &Retention::pruned(1), Height(64), usize::MAX);
+    on_disk.write(
+        blocks
+            .windows(2)
+            .map(|pair| prove_block(&pair[0], &pair[1]))
+            .collect(),
+    );
+    let plan = prune_plan(
+        &on_disk,
+        &Retention::pruned(1),
+        Height(64),
+        None,
+        [],
+        usize::MAX,
+    );
     assert_eq!(
         (plan.num_blocks, plan.num_txs, plan.lag_blocks),
         (63, 1_008, 0)
@@ -2965,7 +3007,6 @@ fn any_chain_pruned_as_it_grows_reads_back_as_from_the_memory_storage() {
         });
         let retention = Retention::new(
             bodies,
-            false,
             BlocksKept::Newest(num_undo_kept),
             bodies,
             num_undo_kept,
@@ -2975,13 +3016,20 @@ fn any_chain_pruned_as_it_grows_reads_back_as_from_the_memory_storage() {
         let mut storages = BothStorages::open(&directory, MemoryStorage::new());
         let mut blocks: Vec<ChainBlock> = Vec::new();
         let (mut entries, mut block_hashes) = (Vec::new(), Vec::new());
+        let mut side_blocks = Vec::new();
         let last = generated_blocks.len() - 1;
         for (index, generated) in generated_blocks.into_iter().enumerate() {
-            let (chain_block, sibling, ops) = generated_connect(blocks.last(), generated);
+            let (chain_block, sibling, mut ops) = generated_connect(blocks.last(), generated);
+            ops.extend(
+                blocks
+                    .last()
+                    .map(|parent| prove_block(parent, &chain_block)),
+            );
             entries.extend(chain_block.entries.iter().cloned());
             block_hashes.push(chain_block.block_hash);
             if let Some(sibling) = sibling {
                 block_hashes.push(sibling.block_hash);
+                side_blocks.push((sibling.height, sibling.block_hash));
                 // The sibling's own copies: what it shares is in the block's list.
                 entries.extend(
                     sibling
@@ -3004,8 +3052,13 @@ fn any_chain_pruned_as_it_grows_reads_back_as_from_the_memory_storage() {
             };
             if let Some(max_txs) = max_txs {
                 let BothStorages { in_memory, on_disk } = &storages;
-                let plan = prune_plan(in_memory, &retention, head_height, max_txs);
-                prop_assert_eq!(&prune_plan(on_disk, &retention, head_height, max_txs), &plan);
+                let sides = || side_blocks.iter().copied();
+                let plan = prune_plan(in_memory, &retention, head_height, None, sides(), max_txs);
+                prop_assert_eq!(
+                    &prune_plan(on_disk, &retention, head_height, None, sides(), max_txs),
+                    &plan
+                );
+                side_blocks.drain(..plan.num_side_blocks);
                 storages.write(plan.ops);
             }
             storages.assert_same_prunable(&entries, &block_hashes);
@@ -3019,6 +3072,7 @@ fn any_chain_pruned_as_it_grows_reads_back_as_from_the_memory_storage() {
         let expected_floors = PruneFloors {
             undo: first_kept(retention.undo()),
             bodies: first_kept(retention.bodies()),
+            bodies_end: first_kept(retention.bodies()),
         };
         prop_assert_eq!(expected_floors.undo, Height(head_height.0 - num_undo_kept + 1));
         let BothStorages { in_memory, on_disk } = storages;

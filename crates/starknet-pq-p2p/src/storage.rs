@@ -381,9 +381,9 @@ pub enum WriteOp {
     PutChainProof { chain_proof: ChainProof },
     /// Deletes the node's chain proof, if it holds one.
     DeleteChainProof,
-    /// Deletes what a node no longer keeps of a block of the current chain that is past a
-    /// cut-off of its retention. A row that is not there is skipped. Where the pruning pass got is
-    /// in the same write, so a pass that a crash stops goes on from there.
+    /// Deletes what a node no longer keeps of a block that is past a cut-off of its retention,
+    /// on the current chain or off it. A row that is not there is skipped. Where the pruning pass
+    /// got is in the same write, so a pass that a crash stops goes on from there.
     PruneBlock {
         block_hash: BlockHash,
         /// Whether `block_undo[block_hash]` goes.
@@ -416,7 +416,7 @@ pub enum WriteOp {
 }
 
 /// How far the pruning pass got: every block of the current chain below a height, but genesis,
-/// was pruned of that kind of data. Both start at height 1.
+/// was pruned of that kind of data. All start at height 1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PruneFloors {
     /// Undo records are gone below this height.
@@ -425,6 +425,21 @@ pub struct PruneFloors {
     /// those of [`PruneLeftover`] and those another stored block still lists
     /// ([`WriteOp::PruneTxs`]).
     pub bodies: Height,
+    /// The bodies' floor once the pass is through with the range of the proven chain it is in:
+    /// one above the range's last block, and `bodies` between two ranges. The bodies of a range
+    /// go whole (design §8.4), so a block below this height is reverted no more, though the
+    /// pass may not have been over it yet.
+    pub bodies_end: Height,
+}
+
+impl PruneFloors {
+    /// The last block of the last range of the proven chain whose bodies the pass began to
+    /// delete; genesis for none.
+    pub(crate) fn last_of_pruned_ranges(self) -> Height {
+        self.bodies_end
+            .minus(1)
+            .expect("the floors start at height 1")
+    }
 }
 
 impl Default for PruneFloors {
@@ -432,13 +447,14 @@ impl Default for PruneFloors {
         Self {
             undo: Height(1),
             bodies: Height(1),
+            bodies_end: Height(1),
         }
     }
 }
 
 /// What the pruning pass left of a block it deleted in part: the block's list of transactions
 /// is gone, and these entries of it are still to go, with the transactions' rows. The block
-/// is the last one below the bodies' floor.
+/// is below the bodies' floor, on the current chain or off it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PruneLeftover {
     pub block_hash: BlockHash,

@@ -148,11 +148,11 @@ pub struct NodeConfig {
     pub producer: Option<ProducerConfig>,
     /// Whether the node drops the signatures of the transactions its proven chain covers and
     /// keeps their bodies (design §8.7), after which it cannot serve them, in the blocks past
-    /// those `retention` keeps proven signatures for. Off on a prover's node, which proves from
-    /// them.
+    /// those `retention` keeps signatures for. Off on a prover's node, which proves from them.
     pub replace_proven_signatures: bool,
-    /// What the node keeps of the blocks behind its head. A node that deletes bodies must
-    /// have no proof verifier: its proven chain would read the lists of blocks it pruned.
+    /// What the node keeps of the blocks behind its head. A node without a proof verifier has
+    /// no proven chain but the one it already stores, and deletes no signature and no body
+    /// past it.
     pub retention: Retention,
     /// The most transactions one batch of the pruning pass takes, a batch a tick. A node that
     /// prunes by depth needs at least what its chain's full blocks add each second

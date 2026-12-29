@@ -8,7 +8,7 @@ use starknet_pq_devnet::cli::{
     CliError, Command, NON_PRODUCER_LISTEN, RETENTION_PRESET_FLAGS,
     check_mining_password_placement, parse_args as parse_devnet_args, parse_in_range,
 };
-use starknet_pq_devnet::devnet_producer::PrunedBodiesWithProofs;
+use starknet_pq_p2p::retention::BlocksKept;
 use starknet_pq_proof_verifier::ProofFormat;
 
 use crate::chain_prover::{
@@ -26,7 +26,7 @@ const MAX_RANGE_DEPTH: u64 = 10_000;
 pub const USAGE: &str = "\
 usage: spq-prover prove --workers-listen ADDR [--range-signatures N] [--range-blocks K]
                         [--range-depth D] [--ranges-in-flight M] [--reorg-depth R]
-                        [spq-devnet run flags, without --no-proofs]
+                        [spq-devnet run flags]
        spq-prover work --prover HOST:PORT
 
 `prove` runs a prover of a Starknet L1 development network (design section 8.9): a node that
@@ -35,8 +35,9 @@ range's proof onto one chain proof, and serves the result to the nodes that ask.
 cover signatures of SLH-DSA-SHA2-128s and SLH-BLAKE2s-128s; a transaction with a signature of
 another scheme is not proven, and nodes fetch it whole. The prover's own process proves
 nothing: without a worker, nothing is proven.
-A node is pruned by default; a prover's keeps everything (--full-archive) unless given another
-preset, and deletes no body: it proves from the signatures and verifies its own proofs.
+A node is an archive node by default; a prover's keeps everything (--full-archive) unless
+given another preset, and deletes no body: it proves from the signatures and verifies its own
+proofs.
 
 `work` runs a proving worker: a process without a node that connects to a prover, proves the
 ranges it is given and sends the proofs back. It takes every core. Under the standard format,
@@ -50,8 +51,8 @@ The connection is not authenticated or encrypted; the prover's node verifies eve
   --range-blocks K       (prove) close a range that holds a signature at its Kth block, 1 to
                          1024 (default 360); a range with no signature stays open
   --range-depth D        (prove) take a block into a range once D blocks are above it, 0 to
-                         10000 (default 360, two hours of 20-second blocks, past
-                         the depth at which blocks are to be final)
+                         10000 (default: the 20-second blocks of twice the
+                         time finality takes)
   --ranges-in-flight M   (prove) closed ranges that wait for their proofs at once, 1 to 1024
                          (default 16): at least the number of workers
   --reorg-depth R        (prove) keep in memory the chain proof at every range end of the
@@ -64,8 +65,7 @@ The connection is not authenticated or encrypted; the prover's node verifies eve
   --prover HOST:PORT     (work) the --workers-listen address of the prover to work for; the
                          name is resolved at every dial
 
-The other flags of `prove` are those of `spq-devnet run`, but `--no-proofs`, since a prover's
-node verifies what its prover gives it. Its node keeps every signature its prover proves
+The other flags of `prove` are those of `spq-devnet run`. Its node keeps every signature its prover proves
 from, where another node drops those a proof covers. See `spq-devnet --help`. A prover's
 node serves the mining calls only when a mining flag is given, not by default with a data
 directory.";
@@ -93,8 +93,8 @@ pub enum ProverCliError {
     Flag(CliError),
     /// A flag `work` does not take, given to it.
     NotForWork(String),
-    /// A flag of the devnet node that `prove` does not take, given to it.
-    NotForProve(String),
+    /// A retention that deletes bodies, for a prover's node.
+    DeletesBodies,
     /// `work` without `--prover`.
     MissingProver,
 }
@@ -109,7 +109,11 @@ impl fmt::Display for ProverCliError {
             }
             Self::Flag(error) => write!(formatter, "{error}"),
             Self::NotForWork(flag) => write!(formatter, "`work` does not take `{flag}`"),
-            Self::NotForProve(flag) => write!(formatter, "`prove` does not take `{flag}`"),
+            Self::DeletesBodies => write!(
+                formatter,
+                "a prover's node keeps every body, and the retention flags delete some: after a \
+                 reorg it proves blocks again, from their transactions"
+            ),
             Self::MissingProver => write!(formatter, "`work` needs `--prover HOST:PORT`"),
         }
     }
@@ -129,8 +133,8 @@ impl From<CliError> for ProverCliError {
 ///
 /// The command is missing or unknown; for `work`, the first argument that is not UTF-8, is
 /// not one of its flags or lacks its value, or `--prover` is not given; for `prove`, a flag
-/// without its value or with one out of range, a flag the devnet node refuses, the devnet
-/// node's `--no-proofs`, which a prover's node does not take, or `--workers-listen` not given.
+/// without its value or with one out of range, a flag the devnet node refuses, a retention that deletes bodies, or
+/// `--workers-listen` not given.
 pub fn parse_args(
     args: impl IntoIterator<Item = OsString>,
 ) -> Result<ProverCommand, ProverCliError> {
@@ -166,10 +170,6 @@ fn parse_prove_args(
     while let Some(arg) = args.next() {
         let flag = arg.to_str().unwrap_or_default().to_string();
         match flag.as_str() {
-            // A prover's node verifies what its prover gives it.
-            "--no-proofs" => {
-                return Err(ProverCliError::NotForProve(flag));
-            }
             "--workers-listen" | "--range-signatures" | "--range-blocks" | "--range-depth"
             | "--reorg-depth" | "--ranges-in-flight" => {
                 // `--mining-password` in the place of a value would leave the password
@@ -212,8 +212,8 @@ fn parse_prove_args(
             }
         }
     }
-    // A node is pruned by default, and a pruned node deletes the signatures a prover proves
-    // from: a prover's node deletes nothing unless told what to keep.
+    // A node is an archive node by default, which deletes the signatures a proof covers, and
+    // a prover proves from them: a prover's node deletes nothing unless told what to keep.
     if !is_retention_given {
         devnet_args.push(OsString::from("--full-archive"));
     }
@@ -238,11 +238,11 @@ fn parse_prove_args(
     // proves the reverted ranges again, from their signatures. With no finality, any
     // block may be reorged out; once blocks become final, those below it could go.
     devnet.replace_proven_signatures = false;
-    // Its node verifies what it proves, in its format.
-    devnet.proof_format = Some(ProofFormat::Standard);
-    // Which reads the transaction lists of old blocks, so it must delete no body.
-    PrunedBodiesWithProofs::check(&devnet)
-        .map_err(|PrunedBodiesWithProofs| CliError::PrunedBodiesWithProofs)?;
+    // Its prover may go back to the last chain proof it holds, or to genesis, and prove every
+    // block after it again: other nodes delete the bodies of proven blocks, it must not.
+    if devnet.retention.bodies() != BlocksKept::All {
+        return Err(ProverCliError::DeletesBodies);
+    }
     Ok(ProverCommand::Prove(Box::new(ProveConfig {
         format: ProofFormat::Standard,
         policy,

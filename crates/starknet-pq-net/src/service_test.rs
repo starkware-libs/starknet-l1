@@ -80,6 +80,13 @@ fn a_list_the_node_pruned_is_told_apart_from_one_that_is_missing() {
     chain.connect(second_hash);
     // A block at the first block's height that is not on the current chain.
     let side_hash = insert_empty_block(&mut chain, genesis_hash, Height(1), 4);
+    let header_only_hash = insert_empty_block(&mut chain, genesis_hash, Height(1), 5);
+    let header_only = StoredHeader {
+        status: BlockStatus::HeaderOnly,
+        validated_secs: None,
+        ..*chain.get(header_only_hash).unwrap()
+    };
+    chain.insert(header_only_hash, header_only);
     let read = |storage: &MemoryStorage, block_hash| {
         BlockContents::read(
             &chain,
@@ -117,6 +124,7 @@ fn a_list_the_node_pruned_is_told_apart_from_one_that_is_missing() {
             floors: PruneFloors {
                 undo: Height(2),
                 bodies: Height(2),
+                bodies_end: Height(2),
             },
         },
         WriteOp::SetPruneLeftover {
@@ -160,9 +168,15 @@ fn a_list_the_node_pruned_is_told_apart_from_one_that_is_missing() {
         ),
         Err(BlockReadError::PrunedTxList(first_hash))
     );
-    // Genesis is never pruned, the pass has not reached the second block, and it never
-    // touches a block off the current chain: a list missing there is a broken invariant.
-    for block_hash in [genesis_hash, second_hash, side_hash] {
+    // So is a block off the current chain at its height, and a header held without its block,
+    // which never had a list, is not.
+    assert_eq!(
+        read(&storage, side_hash),
+        Err(BlockReadError::PrunedTxList(side_hash))
+    );
+    // Genesis is never pruned, and the pass has not reached the second block: a list missing
+    // there is a broken invariant.
+    for block_hash in [genesis_hash, second_hash, header_only_hash] {
         assert_eq!(
             read(&storage, block_hash),
             Err(BlockReadError::MissingTxList(block_hash))

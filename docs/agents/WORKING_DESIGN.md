@@ -1278,7 +1278,7 @@ space for eight missing hashes require 41,157,161 bytes, within the 40 MiB frame
    descends from an invalid block is invalid too, and its header is stored and relayed all the same, alone: its
    proof of work was paid for.
 7. The transactions are fetched (step 5) only if the block's chain has **at least the work of our current
-   chain** and passes through the last block the finality windows decided (4.10); a block of a fork with less work stays a header (4.5 step 6). A fork that reaches the chain's work
+   chain** and passes through the last block the finality windows decided (4.10) and the highest block the node can no longer revert (5.6); a block of a fork with less work stays a header (4.5 step 6). A fork that reaches the chain's work
    from below has the lists of its headers asked of the announcer of the block that got it there, lowest
    block first (3.5 step 4). That announcer may hold those headers alone and be fetching the lists itself: a
    list it lacks is asked for again (3.5 step 4).
@@ -1640,7 +1640,8 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
      at its fourth or fifth such reply in a row, by where in the minute the first one fell: a minute and a
      half to two minutes after it. So no sync waits
      on it for good, and no count of retries ends the asking. Headers whose chain has less work than our
-     current chain by then, or leaves the last block the finality windows decided (4.10), are not asked for
+     current chain by then, or leaves the last block the finality windows decided (4.10) or the highest
+     block the node can no longer revert (5.6), are not asked for
      again: they leave the queue. When the first list the reply lacked is of such a header, the reply costs
      the peer no bad point, and the headers left in the queue are asked for with no wait: the reply is read
      up to its first missing list, so it says nothing of theirs. And
@@ -1901,8 +1902,7 @@ What this relies on:
 
 - **A block can be reverted only while its undo record is kept.** The transactions alone are not enough: a
   policy change does not hold the row it replaces, and nothing in a block lists what its release phase did. A node keeps the
-  records its retention says (5.6), those of its last 180 blocks on a devnet node by default, and can follow a reorg no
-  deeper.
+  records its retention says (5.6), and follows no chain that forks off below them.
 - Two nodes hold the same state because they applied the same blocks. Nothing in the protocol lets them compare it;
   a bug in one executor shows up as a disagreement on a block's validity.
 - The reward is minted **after** the block's transactions, so a producer cannot spend it in
@@ -2184,7 +2184,7 @@ Steps in the agreed order (2.5), with the local work.
      step 8; **no penalty** for the relayer.
 10. **Fork choice and state validation**. The node follows the chain with the **most total work** among the
     stored chains that hold no block marked invalid and pass through the last block the finality windows
-    decided (4.10): the sum, over its blocks, of the work each block's target represents, not the block count. Ties: stay on the current chain (after a switch that failed part of the way,
+    decided (4.10) and the highest block the node can no longer revert (5.6): the sum, over its blocks, of the work each block's target represents, not the block count. Ties: stay on the current chain (after a switch that failed part of the way,
     the chain the node was on before it, 4.6 step 4). The head is the best stored block whenever fork choice ends,
     so the block just stored is the only one that can beat it, and the two are compared without a search of the
     stored blocks. If a block of its branch then fails during the switch, the answer of 4.6 step 4 is known
@@ -2316,8 +2316,6 @@ The events that add no points:
 - `N`: how many block intervals before a pending block is forgotten; a cap on pending blocks per peer.
 - **Spam.** Should the node rate-limit peers whose transactions incur signature
   checks but fail verification or encounter a full pool?
-- **Undo depth**. A node keeps the undo records (`block_undo`, 4.2) its retention says (5.6). What it
-  does on a reorg deeper than that is open: today it stops at the missing record.
 - **Pool revalidation.** E6 revisits transactions from touched accounts and returning senders.
   After a disconnect, or when the next block follows another upgrade, it also revisits every
   sender in the pool. On any other forward step, should a change to a guardian or watcher
@@ -2477,7 +2475,8 @@ it. The rows a write changes are worked out before the database gets them. The w
 synced before the node goes on.
 
 Pool membership and pending blocks stay in memory. Every list entry in a stored
-block has both a body and an entry for its signer keys, even after a crash.
+block has both a body and an entry for its signer keys, even after a crash, until pruning takes
+the block's list (5.6).
 A missing row breaks this invariant. The RPC service logs an error if a
 body is missing and preserves its slot in the response. The format marker is checked when a
 populated database is opened.
@@ -2491,7 +2490,7 @@ populated database is opened.
 | `block_txs` | `block_hash` → `List[tx_entry]` | Ordered hashes and public keys for the block's copies (item 35). The node can recompute and serve the commitment after replacing signatures. | E3 |
 | `tx_blocks` | `tx_hash ‖ block_hash ‖ position` → empty | Reverse index of `block_txs` with the zero-based `u32` position on each fork. | E3 |
 | `main_chain` | `height` → `block_hash` | The current chain. | E4, E5 |
-| `chain_meta` | key → value | `head` (hash, height, total work). `finality`: what the finality windows decided (4.10); absent on a node that has run none. `chain_proof`: the node's chain proof (8.4). `prune_floors`: how far the pruning pass got (5.6), two heights as little-endian `u64`s, the undo records' then the lists'; no row reads as height 1 for both. `prune_leftover`: what the pass has still to delete of the last block whose list it took (5.6): the block's hash, the position of the first entry left (a little-endian `u32`), then a `u32` count and each entry left, its hash with its keys as in `block_txs`; no row when nothing is left. | E4, E5; `finality` when a window pins, ends or halts (4.10); the chain proof when the proven chain changes (8.4 to 8.6); whichever of the floors and the leftover changed, with each pruning batch (5.6) |
+| `chain_meta` | key → value | `head` (hash, height, total work). `finality`: what the finality windows decided (4.10); absent on a node that has run none. `chain_proof`: the node's chain proof (8.4). `prune_floors`: how far the pruning pass got (5.6), three heights as little-endian `u64`s: the undo records' floor, the lists', and `bodies_end`, the one the lists' reaches with the range of the proven chain the pass is in; no row reads as height 1 for each. `prune_leftover`: what the pass has still to delete of the last block whose list it took (5.6): the block's hash, the position of the first entry left (a little-endian `u32`), then a `u32` count and each entry left, its hash with its keys as in `block_txs`; no row when nothing is left. | E4, E5; `finality` when a window pins, ends or halts (4.10); the chain proof when the proven chain changes (8.4 to 8.6); whichever of the floors and the leftover changed, with each pruning batch (5.6) |
 | `accounts` | address → (balance, nonce, waiting fees, cancel count) | A 16-byte balance, an eight-byte nonce, 16 bytes of waiting fees and a four-byte cancel count (item 29). A missing row reads as zero for all four. | E4, E5 |
 | `account_policy_states` | address → `AccountPolicyState` | Full policy and optional pending change. Missing selects the initial policy (item 31). | E4, E5 |
 | `delayed_transfers` | `(release time, sequence number)` → `(tx hash, sender, requested at, cancel count, fee, records paid for, List[transfer])` | The queue of delayed transfers (4.2), written when a transfer comes to wait and read, deleted and rewritten by the release phase of a block (item 30), both when the node connects a block (`Executor::apply_block`). The key is 16 bytes, the release time then the sequence number, each a big-endian `u64`, so the order of the table is the order of the queue: by release time, then by the order the transfers were queued in. The row: the hash of the transaction that requested the transfer, its sender, the timestamp of the block that included the request as a `u64`, the sender's cancel count at the request as a `u32`, the fee the request paid in 16 bytes, the number of recipient records it paid to create in one byte, then the transfers as a transaction carries them (142 bytes for one recipient). More records paid for than transfers does not decode. Read in key order: the first row at or after a key. State after `chain_meta.head`, changed only together with the head. | E4, E5 |
@@ -2511,10 +2510,10 @@ can change without rewriting the index.
 - **A reorg** (E6): a transaction from a block that left the chain is offered to the pool only if no block of the new
   current chain includes it.
 
-A transaction included in a block of the current chain is deleted only by a
-node whose retention says so (5.6), as the devnet node's does by default. Side-chain retention is
-open. A `txs` entry is needed as long as any stored block lists that hash with
-those keys. The body is needed as long as any stored block lists the hash.
+A transaction included in a block of the current chain is deleted only by a node whose retention
+says so (5.6), as a pruned devnet node's does, and one in a side-chain block alone goes with that
+block, by the same retention. A `txs` entry is needed as long as any stored block lists that hash
+with those keys. The body is needed as long as any stored block lists the hash.
 
 ### 5.2 In-memory maps (caches)
 
@@ -2711,7 +2710,8 @@ newest first).
    again after each failed switch. Run E6 once for the final head, even if it did not change, so the node
    publishes its head and builds its template without waiting for another block.
 6. Other maps in 5.2 start empty. Pending blocks and their holds were in memory.
-   All stored branches retain their bodies and listed entries (E3).
+   All stored branches retain their bodies and listed entries (E3), except for what the
+   node pruned (5.6).
 
 **E10. Announcements and requests** (section 2).
 
@@ -2761,7 +2761,6 @@ assumes a reverted block's entry is signed. E6 skips proven entries (8.7).
 
 ### 5.5 Open questions
 
-- Side-chain retention: how long to keep side-chain blocks and the transactions only they include.
 - Sizes of the `valid_signatures`, `invalid_signatures` and `known_inventory` caches; the request timeout.
 - A local hash of `accounts` in the logs, per block, so that two operators can compare states when debugging. Not
   part of the protocol.
@@ -2777,55 +2776,85 @@ assumes a reverted block's entry is signed. E6 skips proven entries (8.7).
 A node deletes what its retention no longer keeps of the blocks behind its head
 (`NodeConfig::retention`, the `retention` and `pruning` modules of `starknet-pq-p2p`). It is the
 node's own choice and no rule of the network: its blocks and its state are the same whatever it
-keeps, and only what it can serve differs. Finality is not in the protocol, so a fixed depth
-stands in for it: 180 blocks, which a command line may replace.
+keeps, and only what it can serve and how deep a reorg it can follow differ.
+
+**The finality depth** is the number of blocks after which the node takes a block as final for what
+it keeps: twice the time finality takes, `D + 2L` of the node's finality windows (4.10), over the
+network's block interval, rounded up (`finality_depth`). On the devnet and the testnet
+`ChainParams::finality_depth` computes it from the constants `FINALITY_DELAY_SECS` and
+`FINALITY_HALF_WINDOW_SECS`, which no command line changes: 7,440 seconds, 372 blocks of 20 seconds.
 
 **What a node keeps.** Three numbers of blocks, each a count of the newest blocks or all of
-them, and one yes or no:
+them. A command line gives each number as a time, in seconds, which the node
+turns into blocks once, over the network's block interval and rounded up (`blocks_in`). The pass
+counts blocks under the head and reads no clock: deleting by the clock would empty a node whose
+chain stopped. Undo records go by their number alone. Signatures and bodies also stay for as long as
+no range of the proven chain covers their block (8.4), whatever the numbers: on a network
+that never had a prover, a node deletes neither.
 
 | Value | What stays for that many of the newest blocks |
 |---|---|
 | signatures | the transactions' signatures |
 | undo | the blocks' undo records (`block_undo`) |
 | bodies | the blocks' transaction lists (`block_txs`), their entries in `tx_blocks`, and the transactions' rows: the entry of `txs` each block lists, with its signatures or the mark of a proof, and the body in `tx_bodies` |
-| wait for the proof | whether a signature goes only once its block is past the signatures' number and a proof covers it, or at the first of the two |
 
 `Retention::new` refuses values that do not go together: undo records and signatures are kept
 for at least the finality depth; bodies for at least as long as undo records, since reverting a
-block reads its list, and as signatures; waiting for the proof needs every body; and without
-it signatures and bodies are kept for the same number of blocks, since the node deletes an
-unproven signature only with its body. Three presets:
+block reads its list, and as signatures. Three presets:
 
-| Preset | Signatures | Undo | Bodies | Waits for the proof |
-|---|---|---|---|---|
-| pruned | finality depth | finality depth | finality depth | no |
-| archive | finality depth | 129,600 blocks, or the finality depth where that is more | all | yes |
-| full archive | all | all | all | yes |
+| Preset | Signatures | Undo | Bodies |
+|---|---|---|---|
+| pruned | finality depth | finality depth | finality depth |
+| archive | finality depth | 30 days of blocks, or the finality depth where that is more | all |
+| full archive | all | all | all |
 
-An archive node keeps the undo records of 30 days of 20-second blocks (`ARCHIVE_UNDO_BLOCKS`), so
-that it can still follow a deep reorg if a fault of finality ever forces one.
+An archive node keeps the undo records of 30 days (`ARCHIVE_UNDO_SECS`), so that it can still
+follow a deep reorg if a fault of finality ever forces one.
 
-A `NodeConfig` with the retention of none of them (`Retention::unpruned`) keeps every undo
-record and every body, and where it replaces signatures (8.7) does so as soon as a proof covers
-them. A node that deletes bodies must have no proof
-verifier, since its proven chain reads the lists of old blocks (8.4), and must not replace
-proven signatures (`NodeConfig::replace_proven_signatures`, 8.7), which reads the lists of the
-blocks a stored range covers; `starknet-pq-p2p` checks neither. The devnet node takes the
-presets, each value and the bound of a batch from its command line (`docs/DEVNET.md`). It
-refuses a retention that deletes bodies beside a proof verifier or the replacing of proven
-signatures, and either on a database an earlier run deleted bodies from
-(`PrunedBodiesWithProofs`); its command line turns the replacing off with the verifier. With
-no preset on its command line the devnet node is pruned, and with no flag for the proofs it has
-the verifier of the standard format only if it keeps every body. A prover's node
-(`spq-prover prove`) is a full archive unless given another preset.
+The devnet node takes the presets, each value and the bound of a batch from its command line
+(`docs/DEVNET.md`). With no preset there it is an archive node, so that nodes started with no flag
+can sync from each other. It refuses to keep every body on a database an earlier run deleted some
+from (`BodiesDeletedEarlier`), since it could not serve them. A prover's node (`spq-prover prove`)
+is a full archive unless given another preset, and refuses one that deletes bodies: its prover may
+go back to an earlier chain proof, or to genesis, and prove every block after it again (8.6).
 
 **The pass.** On each tick the node deletes one batch, in a write of its own
-(`Node::prune_by_depth_tick`). `chain_meta.prune_floors` holds two heights, one for undo records
-and one for bodies: every block of the current chain below a floor, but genesis, lost its undo
-record, or its list of transactions. A batch goes up from the lower floor that has work, block by
-block of the current chain, to the first height each kind still keeps under the head. The head
-block always stays. An entry of `txs` stays while another stored block lists the transaction with
-the same keys, and a body while another stored block lists the transaction.
+(`Node::prune_by_depth_tick`). `chain_meta.prune_floors` holds two floors, one for undo records and
+one for bodies: every block of the current chain below a floor, but genesis, lost its undo record,
+or its list of transactions. With them it holds the height the bodies' floor is to reach
+(`bodies_end`, next). A batch goes up from the lower floor that has work, block by block of
+the current chain, to the first height each kind still keeps under the head, and then over the
+side-chain blocks. The head block always stays. On a node with finality windows so do the first live
+block of the current chain above the last decided one (4.10) and every block above it, whatever
+their number: where blocks come faster than the interval, or the windows are halted, more blocks
+than the finality depth can be undecided. The synced blocks below that live block go by the number
+alone though nothing decided them, and so does every synced block while there is no such live block,
+so that a pruned node that syncs a long chain need not store it whole first. An entry of `txs` stays
+while another stored block lists the transaction with the same keys, and a body while another stored
+block lists the transaction.
+
+**The bodies of a range go together.** The proven chain reads the lists of a range's blocks when it
+extends by the range (8.4) and when it replaces the range's signatures (8.7), and a reorg into a range
+drops the whole of it (8.6), after which a range over its first blocks is proven anew. So the pass
+takes the bodies of a range only once every block of it is past the bodies' number and below the
+first undecided block, and commits to the whole range before it takes the first: `bodies_end`, one
+above the range's last block, moves in the write that starts the range, and from then on no reorg
+reaches the range (below). The proven chain therefore starts at a range end at or above the last
+pruned block, where only its own rows are read: the ranges, their digests and the chain proof, which
+the pass never deletes. A batch commits to a range only when it gets to its first block.
+
+**Side-chain blocks.** A block off the current chain below the bodies' floor is in no chain the node
+can follow any more (below), so what is left of a batch after the current chain goes to those, the
+lowest first: the block's list, its entries of `tx_blocks`, and the rows no other stored block lists.
+So a transaction that a lost block shares with the one that won loses its rows with the last of the
+two. The headers stay, with their status and times, so the finality windows (4.10) decide the same.
+A node that keeps every body keeps its side-chain blocks too. The node holds in memory which
+side-chain blocks the pass has yet to look at (`ChainIndex::unpruned_side_blocks`): at a start all
+that were ever stored, so a node that starts to prune, or whose side-chain block was stored below the
+floor, catches up, and one whose list is gone costs one of a batch, once a run. Where a pending block
+lists a copy that a batch deletes, the node holds that copy in memory for it, as one that arrived
+(4.5 step 8). If what the batch deletes is a proven mark (8.7), which has no signature to hold, the node
+forgets the pending block, as past the held-bytes cap: fetched again, the block asks for a signed copy.
 
 **A batch stops inside a block.** A batch takes at most `NodeConfig::prune_batch_txs` transactions,
 a block that gives none counting for one, so no batch takes more entries of lists than the bound,
@@ -2852,10 +2881,21 @@ bound below what its chain's full blocks add each second (`max_txs_per_block` ov
 without end. Blocks of 4,096 transactions 20 seconds apart add 205 a second, a little over half the
 384. A node that starts to prune a chain it kept whole catches up a batch a tick.
 
-**Signatures.** Past the bodies' number a signature goes with its body. Where the body stays, it
-goes when the node replaces it with its proof (8.7), which a node does only for the ranges
-whose last block is past the number of blocks it keeps proven signatures for: none for a node
-that does not wait for the proof, the signatures' number for one that does.
+**No reorg below what was pruned.** Reverting a block reads its undo record and its list, so the
+block just below the higher of the undo records' floor and `bodies_end` is the highest the node can no
+longer revert, as are all below it. The node follows no chain that leaves it (`ChainIndex::passes_follow_floor`), as none
+that leaves the last decided block (4.10): fork choice does not take such a chain (4.5 step 10), at a
+start neither, its transactions are not fetched, and what was being fetched of it is dropped when the
+floors move. Its headers are stored and relayed. On a node with finality windows this matters only for
+synced blocks no window decided yet; on one without, for every reorg deeper than what it keeps. When
+the node refuses for this reason alone a chain with more work than its own, it logs an error, once
+for each of the last 16 such branches (`REFUSED_BRANCHES_REMEMBERED`), and at a start for the chain
+with the most work: if the network is on that chain, the node needs an empty data directory to join it.
+
+**Signatures.** Where a node deletes a body, its signature goes with it. Where the body stays, the
+signature goes when the node replaces it with its proof (8.7), which a node does only for the ranges
+whose last block is past the signatures' number and below the first undecided block. A node that
+keeps signatures and bodies for the same number of blocks replaces none: they go together.
 
 **What a pruned node serves.** It keeps every header. Of a block whose bodies are gone it answers a
 peer's `GetBlockTxHashes` and `GetTxs` as for a block and transactions it does not hold, reports
@@ -2870,11 +2910,16 @@ may be in one below it. It is 1 on a node that deleted no body.
 
 - A node that syncs blocks from a peer that pruned them is told the peer does not hold them,
   and asks again without end. It needs a peer that kept them.
-- A node cannot revert a block whose undo record it deleted. Fork choice does not check for
-  it: a chain with more work that forks off below the undo floor stops the node at the missing
-  record. Such a reorg is deeper than the number of blocks whose undo records the node keeps,
-  which is at least the finality depth.
-- Side-chain blocks, and the rows of `block_releases` and `transfer_status`, are not deleted.
+- A node stays on its chain when one with more work forks off below what it pruned, and does not
+  recover by itself. A pruned node that first synced a chain with less work, from peers that held no
+  better one, and pruned past the fork is such a node: it needs an empty data directory.
+- While the finality windows are halted (4.10), a node deletes nothing from the first live block
+  above the last decided one up, so what it keeps grows with the chain until a person acts.
+- A pruned node still lists the proven ranges whose blocks it deleted, and gives no block of them, so
+  it uses up one of the syncs of an interval a node starts at one head (8.5). A node whose first
+  `MAX_INTERVAL_SYNCS_PER_HEAD` syncs all go to such peers turns to a sync by signatures, for which
+  it needs a peer that kept the signatures.
+- The rows of `block_releases` and `transfer_status` are not deleted.
 
 ---
 
@@ -3638,8 +3683,8 @@ step 6) and dropped with the blocks they cover (8.6). A range's row holds its di
 serve a sync an interval a reply and to fall back to after a reorg, and the digests of the ranges since the
 checkpoint before its last alone. The code keeps no checkpoint. A sync needs none, since a node takes ranges a
 reply at a time under one proof that ends past them (8.5, "A proof ahead"). Nor does a reorg: the prover
-proves two hours behind the head, past the hour or so at which blocks are to be final, so none is expected to
-revert a proven block; finality is not in the protocol yet, and 8.6 says what a deeper reorg costs. The code
+proves twice the time finality takes behind the head (8.9), so none is expected to
+revert a proven block, and 8.6 says what a deeper reorg costs. The code
 keeps every range's digest in their place. The digests tie a node's ranges to its proof, however far ahead
 that proof ends: with them it serves the ranges after any range end below its chain proof's (8.5), and after
 any reorg the ranges below the fork stay (8.6). The cost is 32 bytes a range.)
@@ -3813,9 +3858,8 @@ what its peers list, over blocks it already holds and verified by their signatur
   again. A request to a peer that left is forgotten with it.
 - The node keeps the signatures of these blocks, which it verified itself, unless it is set to replace
   them (8.7).
-- **A node of the devnet** that keeps every body (`--archive`, `--full-archive`) has the verifier of
-  the standard format unless it is started with `--no-proofs`, so it asks. A node that deletes bodies, as a
-  pruned node does and a node is by default (5.6), has none, and neither has a miner.
+- **Every node of the devnet**, a pruned one too, has the verifier of the standard format, so it asks. A
+  miner is no node and has none.
 
 **Syncing an interval** (`interval_sync`), for blocks the node does not hold yet.
 
@@ -3935,8 +3979,9 @@ In the code:
   derives their entries from the new blocks' transaction lists, and verifies the new chain proof from the kept
   digests and the new ones. So a reorg costs the reverted ranges.
 - **The prover's lag makes such a reorg rare.** A block enters a range once `RANGE_DEPTH` blocks are above it,
-  two hours of blocks by default (8.9), and finality is to come within about an hour. Finality is not in the
-  protocol yet, so nothing rules out a deeper reorg, and the rest of this section says what one costs.
+  by default those of twice the time finality takes (8.9). The prover does not ask whether the finality
+  windows decided a block, and they can lock or halt (4.10), so a deeper reorg is not ruled out, and the rest
+  of this section says what one costs.
 - The prover keeps every signature, and the chain proof at every range end of the last `PROVER_REORG_DEPTH`
   blocks, and at the last range end at or before them: a range can be longer than that
   depth, and this way a fork within it always has a range end to resume from. It resumes from the range end
@@ -3985,7 +4030,9 @@ holds the proof the prover last read from its node, and those it made since.
   A transfer to one recipient without metadata has a 113-byte body.
 - It serves the bodies it keeps, and the ranges and digests up to the end of the chain proof it holds, with
   that proof, within the caps of a reply (8.5). It lists no range past that end, and nothing without a chain
-  proof (8.6). A node that prunes bodies has no verifier (5.6), so it holds none. A chain of more ranges than
+  proof (8.6). A node that prunes bodies lists those ranges too, for peers that hold the blocks, and
+  answers `NotFound` for what it deleted of them (5.6): a node that syncs the interval then takes it from
+  another peer (8.5). A chain of more ranges than
   one reply of digests holds cannot be synced from genesis by proofs (8.11).
 - It cannot serve signatures it never held or has replaced. Uncovered transactions and the newest blocks need a
   peer that kept them.
@@ -4003,15 +4050,17 @@ can replace signatures covered by its proven chain (8.4, 8.5).
 - Replace only the `txs` entry for the hash and signer keys the covered block
   lists. Every block sharing that entry uses the mark. The body and entries
   for other keys stay unchanged. Skip entries already marked.
-- Replacement is local and leaves blocks and state unchanged. A devnet node with a
-  verifier replaces by default. `--keep-signatures` and `--no-proofs` disable replacement.
+- Replacement is local and leaves blocks and state unchanged. A devnet node replaces
+  by default. `--keep-signatures` disables replacement.
   A prover's node (`spq-prover prove`) always disables replacement so it can
   prove reverted ranges again after a reorg (8.6).
 - Uncovered entries keep their signatures. The node's verifier says which those are (8.2), so a
   node without one replaces nothing.
-- A node whose retention keeps proven signatures for a number of its newest
-  blocks (5.6) replaces only in the ranges whose last block is below them: a
-  range goes whole.
+- It replaces only in the ranges whose last block is past the number of newest
+  blocks the retention keeps signatures for, and below the first undecided
+  block (5.6): a range goes whole. A scan starts past the ranges whose bodies
+  the node deleted, and a node that deletes signatures and bodies at one depth
+  scans none.
 - A prover takes blocks into ranges once they are `RANGE_DEPTH` deep (8.9).
   A deep reorg can drop a proven range (8.6). Its marks stay with their entries.
   The node skips a proven entry when returning transactions to the pool (E6).
@@ -4087,9 +4136,9 @@ protocol role: it is trusted by no one, and any node may run one.
 - **Closing a range** (built: `range_policy`). The next range starts after the previous one's last block, or
   after genesis. Only covered signatures count toward `RANGE_MAX_SIGNATURES`, those of either
   proven scheme alike. The prover adds
-  blocks once they are `RANGE_DEPTH` deep: by default two hours of blocks at the default interval of 20
-  seconds, so that a block is final well before it is proven (8.6). The depth is a number of blocks, so a
-  network of another block interval sets its own. The prover closes the range when it reaches the signature
+  blocks once they are `RANGE_DEPTH` deep: by default the finality depth of the testnet (5.6), twice
+  the time finality takes, so that a block is final well before it is proven (8.6). The depth is a number of
+  blocks, so a network of another block interval sets its own. The prover closes the range when it reaches the signature
   threshold or spans `RANGE_MAX_BLOCKS` blocks, provided it has at least one covered signature.
   If the block threshold (at most 1,024) passes without one, the range stays open until a
   block brings one (8.4). A range is proven in a subtree per scheme it holds signatures of, each padding its last leaf
@@ -4203,14 +4252,13 @@ protocol role: it is trusted by no one, and any node may run one.
 
 ```
 MAX_INTERVAL_ENTRIES    most entries of the ranges in one reply                      262,144
-RANGE_DEPTH             blocks above a block before it enters a range: two hours     360
-                        of 20-second blocks
+RANGE_DEPTH             blocks above a block before it enters a range                the testnet's finality
+                                                                                     depth (5.6)
 RANGE_MAX_SIGNATURES    signatures at which a range closes                           480
 RANGE_MAX_BLOCKS        blocks at which a range closes                               360
-PROVER_REORG_DEPTH      blocks back for which the prover keeps every chain proof     460
-                        by default, 100 past RANGE_DEPTH (and the last
-                        one at or before them), of the proof it last read from
-                        its node and those it made since (8.11)
+PROVER_REORG_DEPTH      blocks back for which the prover keeps every chain proof     RANGE_DEPTH + 100
+                        (and the last one at or before them), of the proof it
+                        last read from its node and those it made since (8.11)
 SIGNATURES_PER_LEAF     signatures one leaf of a scheme verifies; fixed per scheme   65 (SHA2), 99 (BLAKE2s)
                         by the format tag
 PROOF_REQUEST_TIMEOUT   how long a request for ranges over blocks the node holds     5 s
@@ -4308,7 +4356,7 @@ The range and prover values are the prover's own and do not affect validity.
   proven chain over the blocks it holds (8.5). So a node that fell back to signatures once stays on them until
   its proven chain has caught up with its head.
 - **Peers that kept signatures.** Nothing tells a node which of its peers replaced their signatures (8.7). A
-  node that syncs by signatures, as a node with no verifier must, learns it from `NotFound` and can sync the
+  node that syncs by signatures learns it from `NotFound` and can sync the
   proven blocks only from a peer that kept them. A network where nodes replace them needs nodes that keep
   them, as the prover's does, and a way to find those.
 - **One peer for a whole interval.** The listing, headers, transaction lists and transactions all come from

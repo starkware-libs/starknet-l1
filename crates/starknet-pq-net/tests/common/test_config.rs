@@ -47,7 +47,7 @@ pub(super) fn default_node_config() -> NodeConfig {
         known_inventory_size: 256,
         producer: None,
         replace_proven_signatures: false,
-        retention: Retention::unpruned(),
+        retention: Retention::full_archive(),
         prune_batch_txs: PruneBatchTxs::DEFAULT,
     }
 }

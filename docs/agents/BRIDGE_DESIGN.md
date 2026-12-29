@@ -421,10 +421,10 @@ an entry's `body` or the `releases` list comes back `null`.
   that waited from the block that included it. A watcher's alert holds a lock up to two weeks after its
   request, and a lock that is due then waits for the release budget with no cap (`ACCOUNT_TX_DESIGN.md`,
   2.5), so nothing bounds how far that block is behind the one that credits the lock. A node that prunes
-  answers `BLOCK_PRUNED` past its depth, and the `--pruned` preset keeps 180 blocks, about an hour: too
-  few. `--keep-body-blocks` sets a depth and `--archive` keeps every block's transactions
-  (`../DEVNET.md`). A pod's entrypoint sets retention for a producer's node only, and its depth by a
-  preset and the finality depth, not by `--keep-body-blocks`. How deep a signer's node keeps is not
+  answers `BLOCK_PRUNED` for the blocks it deleted, and the `--pruned` preset keeps only those of twice
+  the time finality takes and those no proof covers: too few. `--keep-body-secs` sets a time and `--archive` keeps every block's transactions
+  (`../DEVNET.md`). A pod's entrypoint sets retention for a producer's node only, and by a
+  preset, not by `--keep-body-secs`. How deep a signer's node keeps is not
   settled. It goes with the first point and with locks that wait.
 - **The fee on a lock (Q-i).** Whether the SNBL2 mints the full amount is not decided here.
 

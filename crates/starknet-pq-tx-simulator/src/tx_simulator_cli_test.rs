@@ -243,7 +243,7 @@ fn the_node_s_flags_reach_the_simulator_s_node() {
         "DEV_42",
         "--metrics-listen",
         "[::]:9100",
-        "--no-proofs",
+        "--keep-signatures",
         "--seed",
         "3",
     ]);
@@ -252,7 +252,7 @@ fn the_node_s_flags_reach_the_simulator_s_node() {
         config.node.metrics_listen,
         Some("[::]:9100".parse().unwrap())
     );
-    assert_eq!(config.node.proof_format, None);
+    assert!(!config.node.replace_proven_signatures);
     assert_eq!(config.simulator.seed, 3);
     // An error of the node's flags is the node parser's.
     assert_eq!(

@@ -20,7 +20,7 @@ use starknet_pq_p2p::finality::FinalityParams;
 use starknet_pq_p2p::hash::{Address, DomainTag};
 use starknet_pq_p2p::issuance_schedule::IssuanceSchedule;
 use starknet_pq_p2p::pruning::PruneBatchTxs;
-use starknet_pq_p2p::retention::Retention;
+use starknet_pq_p2p::retention::{Retention, finality_depth};
 use starknet_pq_p2p::units::{ChainId, ProtocolVersion};
 use starknet_pq_p2p::upgrades::Upgrades;
 use starknet_pq_pow::compact_target::{CompactTarget, FULL_TARGET_BYTES, FullTarget};
@@ -117,6 +117,13 @@ pub const FINALITY_DELAY_SECS: u64 = 3_600;
 /// `L` of the finality windows: from a window's start to its pin, and from the pin to its
 /// end. Far above twice the time a header takes to cross a devnet.
 pub const FINALITY_HALF_WINDOW_SECS: u64 = 60;
+/// The finality windows of every node of the network, and the one place that says how long
+/// finality takes.
+pub const FINALITY: FinalityParams =
+    match FinalityParams::new(FINALITY_DELAY_SECS, FINALITY_HALF_WINDOW_SECS) {
+        Ok(params) => params,
+        Err(_) => panic!("the devnet's window lengths are within the bound"),
+    };
 /// Transactions are eligible for the first template built after admission.
 const MATURITY_SECS: u64 = 0;
 /// The rebuild interval of a template is the block interval divided by this, and at least a
@@ -234,6 +241,16 @@ impl ChainParams {
         })
     }
 
+    /// The finality depth of the network's nodes: the blocks of twice the time its finality
+    /// windows take.
+    ///
+    /// # Panics
+    ///
+    /// When the block interval is zero, which the command line does not give.
+    pub const fn finality_depth(&self) -> u64 {
+        finality_depth(FINALITY, self.block_interval_secs)
+    }
+
     pub fn rules(&self) -> DevnetRules {
         DevnetRules {
             start_target: self.target(),
@@ -283,14 +300,11 @@ impl ChainParams {
             max_tx_requests_in_flight_per_peer: MAX_TX_REQUESTS_IN_FLIGHT_PER_PEER,
             max_tx_announces_tracked_per_peer: MAX_TX_ANNOUNCES_TRACKED_PER_PEER,
             invalid_cache_size: 1_024,
-            finality: Some(
-                FinalityParams::new(FINALITY_DELAY_SECS, FINALITY_HALF_WINDOW_SECS)
-                    .expect("the devnet's window lengths are within the bound"),
-            ),
+            finality: Some(FINALITY),
             known_inventory_size: 4_096,
             producer,
             replace_proven_signatures: false,
-            retention: Retention::unpruned(),
+            retention: Retention::full_archive(),
             prune_batch_txs: PruneBatchTxs::DEFAULT,
         }
     }

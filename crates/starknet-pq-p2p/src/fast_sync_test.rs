@@ -36,7 +36,7 @@ use crate::proof_check::ProofCheckId;
 use crate::proven_range::ProvenRange;
 use crate::proven_ranges_reply::{ListedRanges, ProvenRangesReply, RangeListing};
 use crate::range_digests_reply::{DigestListing, RangeDigestsReply};
-use crate::retention::Retention;
+use crate::retention::{BlocksKept, Retention};
 use crate::rules::test_support::rules;
 use crate::storage::{Storage, WriteOp};
 use crate::transaction::test_support::{
@@ -744,7 +744,7 @@ pub(crate) fn config_with_a_two_key_account() -> NodeConfig {
 #[test]
 fn test_a_co_signed_transaction_gives_an_entry_for_each_listed_key_the_guardian_s_too() {
     let (mut node, hashes, txs) = node_on_blocks_with_a_guarded_account();
-    node.config.replace_proven_signatures = true;
+    replace_signatures_once_proven(&mut node.config);
     let [first_digest, second_digest] = guarded_account_digests(&txs);
 
     // A proof that covers the account's signature and not the guardian's is of other
@@ -1018,6 +1018,17 @@ fn a_transaction_of_a_scheme_the_format_does_not_prove_is_counted_and_gives_no_e
     );
 }
 
+/// A retention that keeps everything but signatures, and none of those once they are proven.
+fn dropping_signatures_once_proven() -> Retention {
+    Retention::new(BlocksKept::Newest(0), BlocksKept::All, BlocksKept::All, 0).unwrap()
+}
+
+/// Sets the node of `config` to replace each signature as soon as a proof covers it.
+pub(crate) fn replace_signatures_once_proven(config: &mut NodeConfig) {
+    config.replace_proven_signatures = true;
+    config.retention = dropping_signatures_once_proven();
+}
+
 /// Whether the node holds `tx` as its body alone, marked with the block `after` (design §8.7).
 fn held_as_body_alone(node: &TestNode, tx: &Transaction, after: BlockHash) -> bool {
     let entry = TxListEntry::of_transaction(tx, TEST_NETWORK);
@@ -1029,7 +1040,7 @@ fn held_as_body_alone(node: &TestNode, tx: &Transaction, after: BlockHash) -> bo
 #[test]
 fn a_node_set_to_replace_signatures_holds_what_its_proven_chain_covers_as_bodies_alone() {
     let (mut node, hashes, txs) = node_on_blocks_with_an_uncovered_transaction();
-    node.config.replace_proven_signatures = true;
+    replace_signatures_once_proven(&mut node.config);
     // Blocks 1 to 3, of whose three transactions the proof covers the first and the last.
     let output = digest(&[&txs[0], &txs[2]]);
     let listed = listing(&hashes, &[3], output);
@@ -1069,7 +1080,7 @@ fn a_node_set_to_replace_signatures_at_a_start_does_so_for_the_ranges_it_proved_
     // Started again and set to, it goes through its ranges from genesis, at most a range
     // past the one in which it read the transactions a tick allows: one here.
     let mut config = node.config().clone();
-    config.replace_proven_signatures = true;
+    replace_signatures_once_proven(&mut config);
     let mut node: TestNode = Node::new(config, node.into_storage(), rules(), NOW).unwrap();
     // Until it is given its verifier it cannot tell what the proofs cover, and keeps them.
     node.replace_signatures(1);
@@ -1105,11 +1116,11 @@ fn a_node_keeps_the_proven_signatures_of_the_blocks_its_retention_keeps_them_for
     // range end the node replaces signatures up to.
     for (retention, replaced_to) in [
         // Proven signatures stay for blocks 4 to 6, so the range that ends at 4 waits.
-        (Retention::archive(3), 3),
+        (Retention::archive(3, 20), 3),
         // They stay for blocks 3 to 6, so the range that ends at 3 waits too.
-        (Retention::archive(4), 1),
+        (Retention::archive(4, 20), 1),
         (Retention::full_archive(), 0),
-        (Retention::unpruned(), 4),
+        (dropping_signatures_once_proven(), 4),
     ] {
         let (mut node, hashes, txs) = node_on_blocks_with_transactions();
         node.config.replace_proven_signatures = true;
@@ -1152,13 +1163,50 @@ fn a_node_keeps_the_proven_signatures_of_the_blocks_its_retention_keeps_them_for
 }
 
 #[test]
+fn a_node_that_deleted_the_bodies_of_a_range_replaces_and_extends_after_it_once_restarted() {
+    // Under a head at 6, bodies stay for blocks 3 to 6, and signatures for blocks 5 and 6.
+    let (mut node, hashes, txs) = node_on_blocks_with_transactions();
+    node.config.retention = Retention::new(
+        BlocksKept::Newest(2),
+        BlocksKept::Newest(2),
+        BlocksKept::Newest(4),
+        0,
+    )
+    .unwrap();
+    let [digest_1, digest_2, digest_3, _] = four_digests(&txs);
+    let at_3 = fold(digest_1, digest_2);
+    extend_by_one_range(&mut node, &hashes, 0, 1, digest_1);
+    extend_by_one_range(&mut node, &hashes, 1, 3, at_3);
+    // The range over block 1 goes, and the one over blocks 2 and 3 stays.
+    node.tick(NOW);
+    assert_eq!(node.storage.block_txs(hashes[1]), None);
+    assert!(node.storage.block_txs(hashes[2]).is_some());
+
+    let mut config = node.config.clone();
+    config.replace_proven_signatures = true;
+    let mut node = Node::new(config, node.into_storage(), rules(), NOW).unwrap();
+    node.set_proof_verifier(Box::new(HashingVerifier));
+    assert_eq!(node.proven_head().end, hashes[3]);
+    node.tick(NOW);
+    assert_eq!(node.replaced_signatures_to, (hashes[3], Height(3)));
+    assert!(held_as_body_alone(&node, &txs[1], hashes[1]));
+
+    extend_by_one_range(&mut node, &hashes, 3, 4, fold(at_3, digest_3));
+    node.tick(NOW);
+    assert_eq!(node.replaced_signatures_to, (hashes[4], Height(4)));
+    assert!(held_as_body_alone(&node, &txs[3], hashes[3]));
+}
+
+#[test]
 fn a_reverted_transaction_whose_signature_was_replaced_does_not_return_to_the_pool() {
     // The same reorg on a node that replaces the signatures and on one that keeps them.
     let digests = four_digests(&node_on_blocks_with_transactions().2);
     let at_3 = fold(digests[0], digests[1]);
     for replaces in [false, true] {
         let (mut node, hashes, txs) = node_on_blocks_with_transactions();
-        node.config.replace_proven_signatures = replaces;
+        if replaces {
+            replace_signatures_once_proven(&mut node.config);
+        }
         extend_by_one_range(&mut node, &hashes, 0, 1, digests[0]);
         extend_by_one_range(&mut node, &hashes, 1, 3, at_3);
         extend_by_one_range(&mut node, &hashes, 3, 4, fold(at_3, digests[2]));
@@ -1789,7 +1837,7 @@ fn test_replacing_signatures_keeps_the_copy_listed_under_other_keys() {
     // stays on a side branch until its child arrives.
     let mut node = two_key_node(config_with_a_two_key_account());
     node.set_proof_verifier(Box::new(HashingVerifier));
-    node.config.replace_proven_signatures = true;
+    replace_signatures_once_proven(&mut node.config);
     let peer = pool_peer(&mut node, 3);
     deliver(&mut node, peer, &by_first_key);
     let genesis = node.head().hash;

@@ -589,8 +589,8 @@ kubectl apply -n <namespace> -k .
 kubectl apply -n <namespace> -f ../pod-monitoring.yaml   # scrapes the prover and the syncer too
 ```
 
-At the defaults a block is proven once two hours of blocks are above it, so on a devnet younger
-than that `proven=` in the status lines and `spq_proven_height` stay 0. To try the prover on a
+At the defaults a block is proven once the blocks of twice the time finality takes are above it,
+so on a devnet younger than that `proven=` in the status lines and `spq_proven_height` stay 0. To try the prover on a
 fresh devnet, set `RANGE_DEPTH` to a few blocks in `config.yaml`.
 
 The syncer runs the devnet's image, which must have this entrypoint: an image built before
@@ -599,29 +599,28 @@ like the transaction simulator, and its workers dial the prover. Both of their p
 machines, some of which lack AVX2. The proofs cover signatures of `SLH-DSA-SHA2-128s` and
 `SLH-BLAKE2s-128s`; a transaction signed under another scheme is not proven, and nodes keep and
 fetch it whole.
-`PROOFS` in
-`config.yaml` is the format every node verifies and the prover makes, `standard`. With `none`
-the nodes verify every signature and ask for no proof, and the prover and its workers refuse
-to start. A node with a verifier keeps every body, which a pruned node, as a node is by
-default, does not: `RETENTION` in `config.yaml` makes the producers archive nodes, and beside
-a format a producer's pod does not start without it. With `none` the transaction simulator is
-pruned, and a node whose volume has had bodies deleted does not start with a verifier, so change
-`PROOFS` with "Start over". The prover keeps its chain proof on its volume and stops on a volume
-whose chain proof is of another format than the image makes. A chain proof of the same format
-made under other circuit keys, by an image whose format changed its circuits under the same tag,
-passes that check but nothing extends it: the prover retries the fold onto it without end, and a
-node with the new keys refuses it. Deploy an image that changes the format or its circuits with
-"Start over" too.
+Every node verifies the format the prover makes, `standard`. The producers are archive nodes,
+which a node is by default and `RETENTION` in `config.yaml` names, and so are the prover and the
+syncer. The transaction simulator is a pruned node: once a block is final it deletes its undo
+record, and once a proof covers the block too, its signatures and bodies. Without a prover, it
+keeps those. An archive node does not start on a volume a pruned node deleted bodies from:
+change `RETENTION` from `pruned` with "Start over". The prover keeps its chain proof on its
+volume and stops on a volume whose chain proof is of another format than the image makes. A
+chain proof of the same format made under other circuit keys, by an image whose format changed
+its circuits under the same tag, passes that check but nothing extends it: the prover retries
+the fold onto it without end, and a node with the new keys refuses it. Deploy an image that
+changes the format or its circuits with "Start over" too.
 
-**Replacing signatures.** With a proof format in `PROOFS`, as this devnet has, and unless
-`REPLACE_SIGNATURES` is `"false"` in `config.yaml`, the producers,
-the transaction simulator and the syncer drop the signature of each transaction their proven
-chain covers, and keep its body (`docs/DEVNET.md`). The prover's node keeps them to prove
-from, and serves them: a node that syncs proven blocks by signatures needs the prover, or a
-node with `REPLACE_SIGNATURES` `"false"`, among its `PEERS`, beside the producers, which serve
-the blocks no proof covers yet. A change
-needs a restart of those pods (`--keep-signatures` when false), not "Start over": a node
-goes through the blocks proven before as well, about 8,000 transactions a second.
+**Replacing signatures.** Unless `REPLACE_SIGNATURES` is `"false"` in `config.yaml`, the
+producers and the syncer drop the signature of each transaction their proven chain covers, and
+keep its body (`docs/DEVNET.md`). A pruned node, as the transaction simulator is, deletes both
+together whatever the setting, and a producer with `RETENTION` `full-archive` keeps every
+signature. The prover's node keeps them to prove
+from, and serves them: a node that syncs proven blocks by signatures needs the prover, or a node
+with `REPLACE_SIGNATURES` `"false"`, among its `PEERS`, beside the producers, which serve the
+blocks no proof covers yet. A change needs a restart of those pods (`--keep-signatures` when
+false), not "Start over": a node goes through the blocks proven before as well, about 8,000
+transactions a second.
 
 **Workers.** The prover proves nothing itself. Each worker asks for 28 cores and 96 GiB, with a
 limit of 108 GiB, a machine of 32 vCPUs and 128 GB to itself, and can be on a spot machine:
@@ -635,9 +634,9 @@ proof a worker sends.
 `RANGE_BLOCKS`, `RANGE_DEPTH`, `RANGES_IN_FLIGHT` and `REORG_DEPTH`, which `config.yaml` leaves
 unset. By default a range closes at the first block that brings it to 480 signatures, or at its
 360th block if it holds a signature by then (one with none stays open); a block is taken once
-360 are above it, two hours of 20-second blocks (a network of another block interval sets its
-own `RANGE_DEPTH`, and `REORG_DEPTH` follows it unless set); and 16 ranges wait for their
-proofs at once (`spq-prover --help`). Under the shipped load a block of one interval holds up
+the 20-second blocks of twice the time finality takes are above it (a network of another block
+interval sets its own `RANGE_DEPTH`, and `REORG_DEPTH` follows it unless set); and 16 ranges wait
+for their proofs at once (`spq-prover --help`). Under the shipped load a block of one interval holds up
 to 40 payments, and usually somewhat fewer ("Tune"), about 60 signatures since an odd-indexed
 account's payment has two signatures, so a range is about eight blocks. A block that takes
 several intervals holds those intervals' payments, so a range of such blocks is fewer. A change
@@ -666,10 +665,10 @@ times of `authorization_proof_cost`.
   proof onto the chain proof is one fold, about 24 seconds there. At 22 a leaf on the n2 workers,
   a worker spent 0.94 seconds per signature over 5,135 signatures in 30 ranges, and a fold onto
   the chain proof took 10.8 to 12.8 seconds.
-- **How far the proofs trail the head.** A block is taken once `RANGE_DEPTH` are above it, 360
-  by default, and a range is whole blocks proven by one worker. So the proven chain trails the
-  head by two hours of 20-second blocks and the time to fill, prove and fold a range, and a
-  devnet younger than that has no proof yet.
+- **How far the proofs trail the head.** A block is taken once `RANGE_DEPTH` are above it, by
+  default the blocks of twice the time finality takes, and a range is whole blocks proven by one
+  worker. So the proven chain trails the head by those blocks and the time to fill, prove and fold a
+  range, and a devnet younger than that has no proof yet.
 - **How many workers.** The seconds of a worker that the ranges of a minute take / 60, and one
   more to catch up after a slow stretch. At 120 payments a minute, a typical eight-block range
   has about 480 signatures. Its 5 leaves and 5 folds, plus one fold onto the chain proof,
@@ -698,12 +697,12 @@ A node at genesis asks a peer for its proven ranges, fetches the blocks they cov
 bodies of their transactions in place of the signatures, executes them in memory, verifies the
 one proof and only then writes them, in one write: the log shows a `new head` line whose
 `added=` is the number of blocks. The rest of the chain, past the end of the peers' chain
-proof, it syncs by signatures, two hours of blocks by default. On a devnet with no proof yet
-the peers list nothing, and the syncer syncs the whole chain by signatures. Applying `prover/`
+proof, it syncs by signatures, by default the blocks of twice the time finality takes. On a devnet
+with no proof yet the peers list nothing, and the syncer syncs the whole chain by signatures. Applying `prover/`
 again scales `syncer` back to 0.
 
 What to expect, as measured when the proofs trailed the head by 6 blocks and a range: a syncer
-next to a copy of it with `PROOFS` set to `none`, which verifies every signature, both on
+next to a copy of it that verified every signature, both on
 e2-standard-4 machines, two runs each, after 22 to 25 seconds of key derivation before the node
 listens:
 

@@ -180,6 +180,17 @@ impl PendingBlocks {
             .is_some_and(|listing| listing.values().any(|listed| listed == entry))
     }
 
+    /// The pending blocks that list `entry`, in the order of their hashes.
+    pub fn blocks_listing(&self, entry: &TxListEntry) -> Vec<BlockHash> {
+        self.listed_by
+            .get(&entry.tx_hash)
+            .into_iter()
+            .flatten()
+            .filter(|(_, listed)| *listed == entry)
+            .map(|(block_hash, _)| *block_hash)
+            .collect()
+    }
+
     /// Whether a pending block misses the copy of `entry`: it lists `entry`, and the node
     /// holds no copy signed by its keys.
     pub fn awaits(&self, entry: &TxListEntry) -> bool {

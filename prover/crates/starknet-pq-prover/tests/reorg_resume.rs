@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use starknet_pq_authorization_proof::{AuthorizationEntry, TaggedAuthorizationEntry};
 use starknet_pq_devnet::chain_params::{
-    ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, reward_address,
+    ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, FINALITY, reward_address,
 };
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
@@ -84,12 +84,13 @@ fn config(peers: Vec<SocketAddr>, produce_blocks: bool) -> DevnetConfig {
         inbound_tx_wait_secs: 1,
         discovery: Default::default(),
         log_connections: false,
+        finality: FINALITY,
         api_listen: None,
         mining_rpc: None,
         verbose: false,
-        proof_format: None,
+        proof_format: FORMAT,
         replace_proven_signatures: false,
-        retention: Retention::unpruned(),
+        retention: Retention::full_archive(),
         prune_batch_txs: PruneBatchTxs::DEFAULT,
     }
 }
@@ -207,12 +208,9 @@ async fn a_prover_resumes_from_the_chain_proof_it_kept_at_the_range_end_before_a
     let a_addr = on_a.handle().local_addr().unwrap();
     let on_b = producer(vec![first_addr]).await;
     let b_addr = on_b.handle().local_addr().unwrap();
-    let node = launch(&DevnetConfig {
-        proof_format: Some(FORMAT),
-        ..config(vec![first_addr, a_addr], false)
-    })
-    .await
-    .unwrap();
+    let node = launch(&config(vec![first_addr, a_addr], false))
+        .await
+        .unwrap();
     let handle = node.handle().clone();
 
     let pool = WorkerPool::listen(SocketAddr::from(([127, 0, 0, 1], 0)), FORMAT.tag())

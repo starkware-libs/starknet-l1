@@ -77,8 +77,8 @@ fn test_the_default_policy_fits_the_caps() {
     let policy = RangePolicy::DEFAULT;
     assert!((1..=MAX_RANGE_SIGNATURES).contains(&policy.max_signatures));
     assert!((1..=MAX_RANGE_BLOCKS).contains(&policy.max_blocks));
-    // Two hours of 20-second blocks.
-    assert_eq!(policy.depth, 360);
+    // Twice the 3,720 seconds finality takes, in 20-second blocks.
+    assert_eq!(policy.depth, 372);
 }
 
 #[test]

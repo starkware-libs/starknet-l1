@@ -37,6 +37,48 @@ fn new_index_holds_genesis_as_head() {
 }
 
 #[test]
+fn the_pass_is_given_each_block_off_the_chain_whose_list_was_stored() {
+    let mut index = chain_of(2);
+    let genesis_hash = index.genesis_hash();
+    let given = |index: &ChainIndex| index.unpruned_side_blocks().collect::<Vec<_>>();
+    assert_eq!(given(&index), []);
+
+    // Two blocks of a side branch, the lower of which is then marked invalid.
+    let [low, high] = extend(&mut index, genesis_hash, 2, 100, 1, false)
+        .try_into()
+        .unwrap();
+    assert_eq!(given(&index), [(Height(1), low), (Height(2), high)]);
+    let stored = *index.get(low).unwrap();
+    index.insert(
+        low,
+        StoredHeader {
+            status: BlockStatus::StateInvalid,
+            ..stored
+        },
+    );
+    assert_eq!(given(&index), [(Height(1), low), (Height(2), high)]);
+
+    // A block that leaves the chain is added, and one that joins it goes.
+    let head = index.disconnect_head();
+    assert_eq!(given(&index).len(), 3);
+    index.connect(head);
+    assert_eq!(given(&index), [(Height(1), low), (Height(2), high)]);
+
+    index.side_blocks_pruned(1);
+    assert_eq!(given(&index), [(Height(2), high)]);
+
+    // A header whose block never passed the stateless validation has no list.
+    let header_only = StoredHeader {
+        header: header(genesis_hash, 200),
+        status: BlockStatus::HeaderOnly,
+        validated_secs: None,
+        ..stored
+    };
+    index.insert(header_only.header.hash(), header_only);
+    assert_eq!(given(&index), [(Height(2), high)]);
+}
+
+#[test]
 fn locator_matches_the_design_example_at_height_100() {
     let index = chain_of(100);
     let expected_heights = [
@@ -412,6 +454,18 @@ fn from_storage_rebuilds_blocks_and_main_chain() {
     assert_eq!(rebuilt.main_chain, index.main_chain);
     assert_eq!(rebuilt.blocks, index.blocks);
     assert_eq!(rebuilt.forks(None), index.forks(None));
+    // The blocks marked invalid were stored with their lists too.
+    let [failed_low, failed_high] = failed[..] else {
+        panic!("two blocks failed");
+    };
+    assert_eq!(
+        rebuilt.unpruned_side_blocks().collect::<Vec<_>>(),
+        [
+            (Height(2), side_hash),
+            (Height(3), failed_low),
+            (Height(4), failed_high),
+        ]
+    );
     assert_eq!(
         rebuilt.forks(None).blocks,
         vec![ForkBlock {
@@ -422,6 +476,30 @@ fn from_storage_rebuilds_blocks_and_main_chain() {
     );
     assert!(rebuilt.contains(side_hash));
     assert!(!rebuilt.is_on_main_chain(side_hash));
+
+    // The index knows from the start which blocks the store no longer lets it revert.
+    let prune_up_to = |store: &mut MemoryStorage, undo| {
+        store.write(vec![WriteOp::SetPruneFloors {
+            floors: PruneFloors {
+                undo: Height(undo),
+                ..PruneFloors::default()
+            },
+        }]);
+    };
+    prune_up_to(&mut store, 2);
+    let pruned = ChainIndex::from_storage(&store).unwrap().unwrap();
+    assert!(pruned.passes_follow_floor(side_hash));
+    prune_up_to(&mut store, 3);
+    let pruned = ChainIndex::from_storage(&store).unwrap().unwrap();
+    assert!(!pruned.passes_follow_floor(side_hash));
+    // A head below what is pruned is a store no node wrote.
+    let past_head = index.head().height.plus(1);
+    prune_up_to(&mut store, past_head.0 + 1);
+    assert_eq!(
+        ChainIndex::from_storage(&store).unwrap_err(),
+        ChainRecoveryError::MissingHeight(past_head)
+    );
+    prune_up_to(&mut store, 1);
 
     // Point the head at a sibling without changing the height mapping.
     let side_head = ChainHead {
@@ -488,13 +566,13 @@ fn fork_choice_takes_no_block_whose_chain_leaves_the_floor() {
     assert_eq!(index.best_block(None), low_fork);
 
     index.set_decided_floor(second);
-    assert!(index.passes_decided_floor(second));
-    assert!(index.passes_decided_floor(head));
-    assert!(index.passes_decided_floor(high_fork));
+    assert!(index.passes_follow_floor(second));
+    assert!(index.passes_follow_floor(head));
+    assert!(index.passes_follow_floor(high_fork));
     // Below the floor, on the chain or off it, and a hash the index does not hold.
-    assert!(!index.passes_decided_floor(first));
-    assert!(!index.passes_decided_floor(low_fork));
-    assert!(!index.passes_decided_floor(BlockHash::from([9; 32])));
+    assert!(!index.passes_follow_floor(first));
+    assert!(!index.passes_follow_floor(low_fork));
+    assert!(!index.passes_follow_floor(BlockHash::from([9; 32])));
     assert!(!index.beats_head(low_fork));
     assert!(index.beats_head(high_fork));
     assert_eq!(index.best_block(None), high_fork);
@@ -506,8 +584,69 @@ fn fork_choice_takes_no_block_whose_chain_leaves_the_floor() {
     let [_, on_high_fork] = extend(&mut index, high_fork, 2, 400, 1, false)[..] else {
         panic!("two blocks");
     };
-    assert!(!index.passes_decided_floor(on_low_fork));
+    assert!(!index.passes_follow_floor(on_low_fork));
     assert_eq!(index.best_block(None), on_high_fork);
+}
+
+#[test]
+fn fork_choice_takes_no_block_whose_chain_leaves_a_block_that_can_no_longer_be_reverted() {
+    // The pass is inside a range that ends below `bodies_end`, whose first block it pruned.
+    let floors = |undo, bodies_end| PruneFloors {
+        undo: Height(undo),
+        bodies: Height(bodies_end).min(Height(2)),
+        bodies_end: Height(bodies_end),
+    };
+    let mut index = chain_of(3);
+    let genesis_hash = index.genesis_hash();
+    let first = index.main_chain_at(Height(1)).unwrap();
+    let second = index.main_chain_at(Height(2)).unwrap();
+    // Two forks with more work than the chain: one from genesis, one from the second block.
+    let [_, low_fork] = extend(&mut index, genesis_hash, 2, 100, 10, false)[..] else {
+        panic!("two blocks");
+    };
+    let [high_fork] = extend(&mut index, second, 1, 200, 5, false)[..] else {
+        panic!("one block");
+    };
+    // Nothing is pruned: genesis itself is never reverted.
+    assert!(!index.set_prune_floors(floors(1, 1)));
+    assert!(index.passes_follow_floor(low_fork));
+
+    // Heights 1 and 2 are pruned, of either kind, or are to be with the rest of a range: a chain passes through the block at height 2,
+    // and the fork from genesis is cut off, which is told once.
+    for pruned in [floors(3, 1), floors(1, 3)] {
+        assert!(!index.set_prune_floors(floors(1, 1)));
+        assert!(index.set_prune_floors(pruned));
+        assert!(!index.set_prune_floors(pruned));
+        assert!(index.passes_follow_floor(second));
+        assert!(index.passes_follow_floor(high_fork));
+        assert!(!index.passes_follow_floor(first));
+        assert!(!index.passes_follow_floor(low_fork));
+        // The finality windows decided nothing: they would let the node follow it.
+        assert!(index.passes_decided_floor(low_fork));
+        assert!(!index.beats_head(low_fork));
+        assert_eq!(index.best_block(None), high_fork);
+    }
+
+    // The higher of the two floors holds, and a floor that cuts off no chain says so.
+    index.set_decided_floor(second);
+    assert!(!index.set_prune_floors(floors(2, 2)));
+    assert!(!index.passes_follow_floor(first));
+    assert!(index.passes_follow_floor(high_fork));
+    assert!(index.set_prune_floors(floors(4, 1)));
+    assert!(!index.passes_follow_floor(high_fork));
+}
+
+#[test]
+fn the_start_of_a_branch_is_its_first_header_off_the_current_chain() {
+    let mut index = chain_of(2);
+    let first = index.main_chain_at(Height(1)).unwrap();
+    let fork = extend(&mut index, first, 3, 100, 1, false);
+    for block_hash in &fork {
+        assert_eq!(index.branch_start(*block_hash), Some(fork[0]));
+    }
+    assert_eq!(index.branch_start(first), None);
+    assert_eq!(index.branch_start(index.head().hash), None);
+    assert_eq!(index.branch_start(BlockHash::from([9; 32])), None);
 }
 
 #[test]
@@ -542,10 +681,10 @@ fn a_header_passes_the_header_floor_if_its_chain_meets_the_current_one_at_the_fl
 
     // The two floors are apart: the decided one, higher, leaves this one where it is.
     index.set_decided_floor(head);
-    assert!(!index.passes_decided_floor(high_fork));
+    assert!(!index.passes_follow_floor(high_fork));
     assert!(index.passes_header_floor(high_fork));
     assert!(index.passes_header_floor(second));
-    assert!(!index.passes_decided_floor(low_fork));
+    assert!(!index.passes_follow_floor(low_fork));
     assert!(!index.passes_header_floor(low_fork));
 }
 

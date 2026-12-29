@@ -18,6 +18,10 @@ use crate::node::{Action, Node, Offer, touched_address};
 /// What the node logs when its finality windows halt, and at a start on a stored halt.
 pub(super) const FINALITY_HALTED: &str = "finality halted: a live header came on the last decided block, or on the synced headers above it, and no valid block followed it within the delay; nothing more is pinned until a person looks into it";
 
+/// What the node logs when it refuses a chain with more work because it pruned what following
+/// it needs.
+const HEAVIER_CHAIN_REFUSED: &str = "a chain with more work leaves the current one below what this node pruned, so the node cannot follow it and stays where it is; if the network is on that chain, start the node on an empty data directory";
+
 impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// Moves the node to the stored chain with the most work that holds no invalid block,
     /// validating the state of every block it connects (design §4.6). A block that fails is
@@ -102,6 +106,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             };
         }
         self.head_is_best_stored_block = true;
+        if stored_block.is_none() {
+            // An earlier run may have stored a chain the node cannot follow: this logs it.
+            self.may_follow(self.chain.heaviest_header());
+        }
         if !moved && stored_block.is_some() {
             return;
         }
@@ -136,16 +144,53 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    /// Stops fetching the chains that no longer pass through the last decided block, which
-    /// just moved: the headers queued for their lists and the lists asked for, of each peer,
-    /// and the pending blocks. Their headers stay. Each entry is looked at: one peer's queue
-    /// can hold headers of several chains. It walks each of them, and each pending block,
-    /// down to the current chain.
-    fn drop_fetches_off_the_floor(&mut self, now: u64) {
+    /// Whether the node may follow the chain that ends at the header `tip`
+    /// ([`ChainIndex::passes_follow_floor`](crate::chain::ChainIndex::passes_follow_floor)).
+    /// A chain with more work than the current one that the finality windows would let it
+    /// follow, but that leaves a block it pruned, is logged as an error, once for each branch
+    /// while the node remembers it (`REFUSED_BRANCHES_REMEMBERED`): other nodes may be on it,
+    /// and this one needs new data to join them.
+    pub(super) fn may_follow(&mut self, tip: BlockHash) -> bool {
+        if self.chain.passes_follow_floor(tip) {
+            return true;
+        }
+        let has_more_work = self
+            .chain
+            .get(tip)
+            .is_some_and(|stored| stored.total_work > self.chain.head().total_work);
+        if has_more_work
+            && self.chain.passes_decided_floor(tip)
+            && let Some(branch) = self.chain.branch_start(tip)
+            && self.refused_branches.insert(branch)
+        {
+            let head = self.chain.head().hash;
+            error!(target: "pruning", %tip, %branch, %head, "{HEAVIER_CHAIN_REFUSED}");
+        }
+        false
+    }
+
+    /// Stops fetching the chains the node may no longer follow, after the last decided block or
+    /// the pruning pass moved: the headers queued for their lists and the lists asked for, of
+    /// each peer, and the pending blocks. Their headers stay. Each entry is looked at: one
+    /// peer's queue can hold headers of several chains. It walks each of them, and each pending
+    /// block, down to the current chain. A chain with more work than the current one is logged
+    /// as [`Self::may_follow`] does: its peer may never announce it again.
+    pub(super) fn drop_fetches_off_the_floor(&mut self, now: u64) {
+        let head_work = self.chain.head().total_work;
+        let mut heavier_dropped: Vec<BlockHash> = Vec::new();
         for state in self.peers.values_mut() {
             let num_fetched = state.header_queue.len() + state.tx_hashes_in_flight.len();
             let passes =
-                |queued: &StoredHeader| self.chain.passes_decided_floor(queued.header.hash());
+                |queued: &StoredHeader| self.chain.passes_follow_floor(queued.header.hash());
+            heavier_dropped.extend(
+                state
+                    .header_queue
+                    .iter()
+                    .chain(&state.tx_hashes_in_flight)
+                    .chain(&state.last_header)
+                    .filter(|queued| queued.total_work > head_work && !passes(queued))
+                    .map(|queued| queued.header.hash()),
+            );
             let first_queued = state.first_queued();
             state.header_queue.retain(passes);
             state.end_wait_if_first_queued_changed(first_queued);
@@ -173,8 +218,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .pending
             .iter()
             .map(|(block_hash, _)| *block_hash)
-            .filter(|block_hash| !self.chain.passes_decided_floor(*block_hash))
+            .filter(|block_hash| !self.chain.passes_follow_floor(*block_hash))
             .collect();
+        for block_hash in heavier_dropped.iter().chain(&off_the_floor) {
+            self.may_follow(*block_hash);
+        }
         for block_hash in off_the_floor {
             self.drop_pending_subtree(block_hash, false, now);
         }
@@ -191,9 +239,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    /// The best stored block by a search of those on top of the last decided block, which is
-    /// all of them on a node with no finality windows, preferring `stood_on` among equals
-    /// ([`ChainIndex::best_block`](crate::chain::ChainIndex::best_block)).
+    /// The best stored block by a search of those on chains the node may follow, preferring
+    /// `stood_on` among equals ([`ChainIndex::best_block`](crate::chain::ChainIndex::best_block)).
     fn best_stored_block(&mut self, stood_on: BlockHash) -> BlockHash {
         self.metrics.stored_block_scans += 1;
         self.chain.best_block(Some(stood_on))

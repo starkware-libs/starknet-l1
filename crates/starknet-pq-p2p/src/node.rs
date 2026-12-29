@@ -89,6 +89,8 @@ use fast_sync::{
 
 /// How many blocks the node remembers it announced (`Node::announced`).
 const ANNOUNCED_RETENTION: usize = 64;
+/// How many branches refused for what the node pruned it remembers as logged.
+const REFUSED_BRANCHES_REMEMBERED: usize = 16;
 
 /// The block that includes a transaction on the current chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -648,6 +650,9 @@ pub struct Node<S, R> {
     chain: ChainIndex,
     /// The finality windows (design §4.10); `None` on a node configured to run none.
     finality: Option<Finality>,
+    /// The first blocks of the last [`REFUSED_BRANCHES_REMEMBERED`] branches refused for what
+    /// the node pruned, each logged once while it is among them.
+    refused_branches: RecentSet<BlockHash>,
     executor: Executor,
     pool: TxPool,
     pending: PendingBlocks,
@@ -840,6 +845,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             rules,
             chain,
             finality,
+            refused_branches: RecentSet::new(REFUSED_BRANCHES_REMEMBERED),
             pending: PendingBlocks::new(),
             announced: RecentSet::new(ANNOUNCED_RETENTION),
             in_flight: InFlightRequests::default(),
@@ -1363,7 +1369,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.interval_sync_tick(now);
         self.proven_ranges_tick(now);
         self.replace_signatures_tick();
-        self.prune_by_depth_tick();
+        self.prune_by_depth_tick(now);
 
         // Last: aging the pool can move transactions a pending block lists into `held`.
         self.forget_past_held_cap(now);
