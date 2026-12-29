@@ -955,7 +955,6 @@ fn node<S: Storage>(storage: S) -> Node<S, FixedTargetRules> {
         prune_batch_txs: PruneBatchTxs::DEFAULT,
     };
     let rules = FixedTargetRules {
-        target: CompactTarget::EASIEST,
         reward: Amount(1_000),
     };
     Node::new(config, storage, rules, 1_700_000_000).unwrap()
@@ -1499,7 +1498,6 @@ fn apply_generated_block(
     txs: &[(TxBody, Signers)],
 ) -> Result<(BlockHeader, AppliedBlock), StateFailure> {
     let rules = FixedTargetRules {
-        target: CompactTarget::EASIEST,
         reward: Amount(1_000),
     };
     let params = ExecutionParams {

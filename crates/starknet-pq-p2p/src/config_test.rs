@@ -5,6 +5,7 @@ use starknet_pq_ledger_core::{BLOCK_GAS_LIMIT, GasPrice, MAX_TX_GAS};
 use super::test_support::config;
 use super::*;
 use crate::candidate_book::CandidateCap;
+use crate::rules::test_support::rules;
 use crate::transaction::test_support::address;
 use crate::upgrades::test_support::{SECOND_UPGRADE, TWO_UPGRADES};
 use crate::upgrades::{Upgrade, UpgradeId};
@@ -197,14 +198,17 @@ fn test_genesis_config_digest_hashes_the_documented_preimage() {
     preimage.extend(1_000_u128.to_le_bytes());
     preimage.extend(config.delay_params.encode());
     preimage.extend([0x0b, 0x0a, 0, 0, 0, 0, 0, 0]);
+    preimage.push(0); // Constant subsidy.
+    preimage.extend(1_000_000_u128.to_le_bytes());
+    preimage.push(0); // Fixed target.
     assert_eq!(
-        config.genesis_config_digest(),
+        config.genesis_config_digest(&rules()),
         LedgerHasher::hash(GENESIS_CONFIG_TAG, &preimage)
     );
     assert_eq!(GENESIS_CONFIG_TAG.as_str(), "SNPQ/GENESIS-CONFIG/v0");
     assert_eq!(
-        config.genesis_config_digest().to_string(),
-        "bd921e23a1a1640d75081e54d8383bf14412ee2c98d64fc876016ad9e0e08de4"
+        config.genesis_config_digest(&rules()).to_string(),
+        "a03a16fd82b938a962823c90bbbf56712db95d7017b49bd711ceb97f42442ad2"
     );
 }
 
@@ -212,7 +216,7 @@ fn test_genesis_config_digest_hashes_the_documented_preimage() {
 fn test_genesis_header_carries_the_config_digest_and_the_genesis_params() {
     let config = config_with_two_accounts();
     assert_eq!(
-        config.genesis_header(),
+        config.genesis_header(&rules()),
         BlockHeader {
             upgrade_id: Upgrade::LAUNCH.id,
             parent_hash: BlockHash::default(),
@@ -220,7 +224,7 @@ fn test_genesis_header_carries_the_config_digest_and_the_genesis_params() {
             tx_list_commitment: tx_list_root(&[]),
             release_commitment: release_commitment(&[]),
             gas_used: GasAmount(0),
-            reward_address: Address(config.genesis_config_digest()),
+            reward_address: Address(config.genesis_config_digest(&rules())),
             timestamp: 1_600_000_000,
             difficulty_target: CompactTarget::EASIEST,
         }
@@ -257,7 +261,7 @@ fn test_genesis_hash_differs_for_every_change_to_state_or_rules() {
         .map(|change| {
             let mut config = base.clone();
             change(&mut config);
-            config.genesis_header().hash()
+            config.genesis_header(&rules()).hash()
         })
         .collect();
     assert_eq!(genesis_hashes.len(), changes.len());
@@ -267,7 +271,10 @@ fn test_genesis_hash_differs_for_every_change_to_state_or_rules() {
 fn a_later_upgrade_does_not_change_the_genesis_hash() {
     let mut upgraded_config = config();
     upgraded_config.upgrades = TWO_UPGRADES;
-    assert_eq!(upgraded_config.genesis_header(), config().genesis_header());
+    assert_eq!(
+        upgraded_config.genesis_header(&rules()),
+        config().genesis_header(&rules())
+    );
 }
 
 #[test]
@@ -280,5 +287,5 @@ fn test_genesis_hash_ignores_what_a_node_picks_for_itself() {
     own.block_interval_secs += 1;
     own.max_future_timestamp_secs += 1;
     own.replace_proven_signatures = !base.replace_proven_signatures;
-    assert_eq!(own.genesis_header(), base.genesis_header());
+    assert_eq!(own.genesis_header(&rules()), base.genesis_header(&rules()));
 }

@@ -16,7 +16,6 @@ use starknet_pq_p2p::rules::FixedTargetRules;
 use starknet_pq_p2p::storage::MemoryStorage;
 use starknet_pq_p2p::transaction::Amount;
 use starknet_pq_p2p::units::{ConnectionNonce, PingNonce, ProtocolVersion};
-use starknet_pq_pow::compact_target::CompactTarget;
 use starknet_pq_pow::work::Work;
 use tokio::io::{ReadHalf, WriteHalf};
 use tokio::net::TcpListener;
@@ -63,10 +62,7 @@ pub(super) async fn try_spawn_node_with_handshake_deadline(
     handshake_deadline: Duration,
     configure: impl FnOnce(&mut ServiceConfig),
 ) -> io::Result<(NodeHandle, JoinHandle<()>)> {
-    let rules = FixedTargetRules {
-        target: CompactTarget::EASIEST,
-        reward: Amount(1),
-    };
+    let rules = FixedTargetRules { reward: Amount(1) };
     let mut node_config = default_node_config();
     node_config.request_timeout_secs = handshake_deadline.as_secs();
     let node = Node::new(node_config, MemoryStorage::new(), rules, now_secs()).unwrap();

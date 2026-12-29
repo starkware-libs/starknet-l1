@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use starknet_pq_ledger_core::{
     Delay, GasAmount, Height, LedgerHash, LedgerHasher, PolicyRef, SignatureScheme, Triplet,
 };
@@ -134,8 +136,7 @@ fn funded_accounts_are_distinct_reproducible_and_differ_per_network() {
     assert_eq!(accounts.len(), 8);
     assert!(!accounts.is_empty());
     let genesis = accounts.genesis_accounts();
-    let addresses: std::collections::HashSet<_> =
-        genesis.iter().map(|(address, _)| *address).collect();
+    let addresses: HashSet<_> = genesis.iter().map(|(address, _)| *address).collect();
     assert_eq!(addresses.len(), genesis.len());
     assert!(
         genesis
@@ -299,7 +300,7 @@ fn node_config_validates_for_a_relay_node_and_a_producer() {
     assert!(!tx_simulator.relay_txs);
     assert_eq!(relay.genesis, params(CHAIN_ID, 10).genesis_params());
     assert_eq!(
-        relay.genesis_header(),
+        relay.genesis_header(&params(CHAIN_ID, 10).rules()),
         params(CHAIN_ID, 10).genesis_header(accounts.genesis_accounts())
     );
     assert_eq!(relay.genesis_accounts, accounts.genesis_accounts());
@@ -369,31 +370,38 @@ fn test_growing_a_simulator_keeps_its_keys_and_separates_instances() {
 }
 
 #[test]
-fn a_stored_chain_is_bound_to_its_difficulty_adjustment() {
-    let accounts = FundedAccounts::derive(&params(CHAIN_ID, 10), 8, None);
-    let config = params(CHAIN_ID, 10).node_config(accounts.genesis_accounts(), true, None);
-    let fixed = network_params(&config, None);
-    // A chain of a fixed difficulty is bound by its genesis hash alone.
-    assert_eq!(fixed, format!("genesis={}", config.genesis_header().hash()));
-    let adjustment = |block_interval_secs, half_life_secs| {
-        Some(DifficultyAdjustment {
-            genesis_timestamp: DEFAULT_GENESIS_TIMESTAMP,
+fn genesis_binds_the_block_interval_only_with_asert() {
+    let genesis = |block_interval_secs, difficulty_half_life_blocks| {
+        ChainParams {
             block_interval_secs,
-            half_life_secs: NonZeroU64::new(half_life_secs).unwrap(),
-        })
+            difficulty_half_life_blocks,
+            ..params(CHAIN_ID, 10)
+        }
+        .genesis_header(Vec::new())
+        .hash()
     };
-    let minute = network_params(&config, adjustment(60, 3_600));
-    assert_eq!(
-        minute,
-        format!("{fixed} block-interval-secs=60 difficulty-half-life-secs=3600")
-    );
-    // Another interval or another half-life is another network.
-    assert_ne!(network_params(&config, adjustment(180, 3_600)), minute);
-    assert_ne!(network_params(&config, adjustment(60, 1_800)), minute);
-    // So is another number of funded accounts.
-    let more_accounts = FundedAccounts::derive(&params(CHAIN_ID, 10), 9, None);
-    let more = params(CHAIN_ID, 10).node_config(more_accounts.genesis_accounts(), true, None);
-    assert_ne!(network_params(&more, None), fixed);
+    let fixed_hash = genesis(60, None);
+    assert_eq!(genesis(180, None), fixed_hash);
+    let hashes = [
+        fixed_hash,
+        genesis(60, Some(60)),
+        genesis(180, Some(20)), // Same half-life in seconds, different interval.
+        genesis(60, Some(30)),  // Same interval, different half-life.
+    ];
+    assert_eq!(HashSet::from(hashes).len(), hashes.len());
+}
+
+#[test]
+fn genesis_binds_both_issuance_parameters() {
+    let params = params(CHAIN_ID, 10);
+    let config = params.node_config(Vec::new(), false, None);
+    let mut other_total = params.rules();
+    other_total.issuance_schedule.total_rewards = Amount(1);
+    let mut other_decay = params.rules();
+    other_decay.issuance_schedule.decay_blocks = NonZeroU64::MIN;
+    let hashes = [params.rules(), other_total, other_decay]
+        .map(|rules| config.genesis_header(&rules).hash());
+    assert_eq!(HashSet::from(hashes).len(), hashes.len());
 }
 
 #[test]
@@ -403,7 +411,6 @@ fn the_rules_are_the_network_s_target_adjustment_and_reward() {
     assert_eq!(
         fixed.rules(),
         DevnetRules {
-            start_target: compact(0x2019_9999),
             difficulty_adjustment: None,
             issuance_schedule: ISSUANCE_SCHEDULE,
         }
@@ -414,7 +421,6 @@ fn the_rules_are_the_network_s_target_adjustment_and_reward() {
         ..fixed
     };
     let adjustment = DifficultyAdjustment {
-        genesis_timestamp: DEFAULT_GENESIS_TIMESTAMP,
         block_interval_secs: 60,
         half_life_secs: NonZeroU64::new(3_600).unwrap(),
     };
@@ -472,16 +478,19 @@ fn test_guarded_accounts_use_the_two_funded_delays() {
 }
 
 #[test]
-fn test_a_stored_chain_is_bound_to_price_bounds_and_release_limit() {
-    let accounts = FundedAccounts::derive(&params(CHAIN_ID, 10), 8, None);
-    let config = params(CHAIN_ID, 10).node_config(accounts.genesis_accounts(), true, None);
-    let line = network_params(&config, None);
-    let mut changed = config.clone();
-    changed.fee_params = FeeParams::new(GasPrice(1), GasPrice(1_000)).unwrap();
-    assert_ne!(network_params(&changed, None), line);
-    let mut changed = config;
-    changed.delay_params = DelayParams::new(GasAmount(BLOCK_GAS_LIMIT.0 - 1)).unwrap();
-    assert_ne!(network_params(&changed, None), line);
+fn genesis_binds_the_price_bounds_and_release_limit() {
+    let base = params(CHAIN_ID, 10);
+    let other_prices = ChainParams {
+        fee_params: FeeParams::new(GasPrice(1), GasPrice(1_000)).unwrap(),
+        ..base
+    };
+    let other_limit = ChainParams {
+        delay_params: DelayParams::new(GasAmount(BLOCK_GAS_LIMIT.0 - 1)).unwrap(),
+        ..base
+    };
+    let hashes =
+        [base, other_prices, other_limit].map(|params| params.genesis_header(Vec::new()).hash());
+    assert_eq!(HashSet::from(hashes).len(), hashes.len());
 }
 
 #[test]

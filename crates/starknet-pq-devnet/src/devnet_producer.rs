@@ -22,6 +22,7 @@ use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::config::NodeConfig;
 use starknet_pq_p2p::finality::FinalityParams;
+use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::pruning::PruneBatchTxs;
 use starknet_pq_p2p::retention::{BlocksKept, Retention};
 use starknet_pq_p2p::storage::{MemoryStorage, PruneFloors, Storage};
@@ -40,10 +41,7 @@ use tokio::sync::{MutexGuard, Semaphore};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
-use crate::chain_params::{
-    ChainParams, MAX_FUTURE_TIMESTAMP_SECS, PROTOCOL_VERSION, network_params,
-};
-use crate::difficulty_adjustment::DifficultyAdjustment;
+use crate::chain_params::{ChainParams, MAX_FUTURE_TIMESTAMP_SECS, PROTOCOL_VERSION};
 use crate::metrics_endpoint::{
     ACCEPT_RETRY_DELAY, MAX_CONCURRENT_SCRAPES, MetricsSnapshot, ProcessInfo, Role, answer_scrape,
     next_scrape, render, render_api, render_mining_port,
@@ -316,6 +314,10 @@ impl std::error::Error for BodiesDeletedEarlier {}
 /// keeps them all ([`BodiesDeletedEarlier`]); or a node launch failure.
 pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
     let (network, params) = (config.network, config.params);
+    // Check the preset before deriving the target and ASERT half-life, which assume valid inputs.
+    if network == NetworkChoice::Testnet && params != TESTNET_PARAMS {
+        return Err(RunError::Io(io::Error::other(NotTestnetParams)));
+    }
     let genesis_accounts: Arc<[(Address, Amount)]> =
         tokio::task::spawn_blocking(move || network.genesis_accounts(&params))
             .await
@@ -333,16 +335,12 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
     node_config.finality = Some(config.finality);
     node_config.retention = config.retention;
     node_config.prune_batch_txs = config.prune_batch_txs;
-    match config.network {
-        NetworkChoice::Testnet => {
-            check_genesis_hash(TESTNET_GENESIS_HASH, node_config.genesis_header().hash())
-                .map_err(|wrong_genesis| RunError::Io(io::Error::other(wrong_genesis)))?;
-            // The hash does not cover the block interval or the difficulty adjustment.
-            if config.params != TESTNET_PARAMS {
-                return Err(RunError::Io(io::Error::other(NotTestnetParams)));
-            }
-        }
-        NetworkChoice::Devnet => {}
+    if network == NetworkChoice::Testnet {
+        check_genesis_hash(
+            TESTNET_GENESIS_HASH,
+            node_config.genesis_header(&params.rules()).hash(),
+        )
+        .map_err(|wrong_genesis| RunError::Io(io::Error::other(wrong_genesis)))?;
     }
     let (producer, storage_connect_writes) = match &config.data_dir {
         None => (
@@ -396,8 +394,8 @@ async fn launch_on_disk(
     node_config: NodeConfig,
     data_dir: &Path,
 ) -> Result<(RunningProducer, ConnectWriteDurations), RunError> {
-    let difficulty_adjustment = config.params.difficulty_adjustment();
-    let storage = open_storage(data_dir, &node_config, difficulty_adjustment)?;
+    let genesis_hash = node_config.genesis_header(&config.params.rules()).hash();
+    let storage = open_storage(data_dir, genesis_hash)?;
     BodiesDeletedEarlier::check(&storage, &config.retention)
         .map_err(|error| RunError::Io(io::Error::other(error)))?;
     let connect_writes = storage.connect_write_durations();
@@ -435,20 +433,15 @@ async fn launch_node<S: Storage + Send + 'static>(
 /// # Errors
 ///
 /// The directory or the database could not be created or opened, another process holds the
-/// database, or it belongs to another chain. The genesis hash covers `--chain-id`,
-/// `--genesis-timestamp`, the target from `--difficulty`, the price bounds, delay parameters and
-/// block limits. Storage also records the difficulty adjustment (`--block-interval-secs` with an
-/// adjustment, `--fixed-difficulty` without).
+/// database, or it belongs to another chain.
 fn open_storage(
     data_dir: &Path,
-    node_config: &NodeConfig,
-    difficulty_adjustment: Option<DifficultyAdjustment>,
+    genesis_hash: BlockHash,
 ) -> io::Result<DiskStorage<RocksDatabase>> {
     std::fs::create_dir_all(data_dir)?;
     let path = data_dir.join(DATABASE_NAME);
     let mut storage = DiskStorage::open(&path)
         .map_err(|error| io::Error::other(format!("{}: {error}", path.display())))?;
-    let genesis_hash = node_config.genesis_header().hash();
     match storage.head() {
         Some(head) => info!(
             target: "devnet::storage",
@@ -467,8 +460,7 @@ fn open_storage(
             path.display()
         )));
     }
-    // The genesis hash does not cover the difficulty adjustment.
-    let params = network_params(node_config, difficulty_adjustment);
+    let params = format!("genesis={genesis_hash}");
     storage
         .bind_to_network(params.as_bytes())
         .map_err(|other| {

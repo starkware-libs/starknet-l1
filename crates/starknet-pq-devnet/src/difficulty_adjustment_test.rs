@@ -11,7 +11,6 @@ const GENESIS_TIMESTAMP: u64 = 1_000_000;
 
 /// The testnet's rule: a block every 20 seconds and a half-life of 60 of them.
 const ADJUSTMENT: DifficultyAdjustment = DifficultyAdjustment {
-    genesis_timestamp: GENESIS_TIMESTAMP,
     block_interval_secs: 20,
     half_life_secs: NonZeroU64::new(1_200).unwrap(),
 };
@@ -23,6 +22,13 @@ fn target(bits: u32) -> CompactTarget {
 /// The target 2^208 * 0x4000: halved and doubled exactly in the compact form.
 fn start_target() -> CompactTarget {
     target(0x1c40_0000)
+}
+
+fn genesis(difficulty_target: CompactTarget) -> GenesisParams {
+    GenesisParams {
+        timestamp: GENESIS_TIMESTAMP,
+        difficulty_target,
+    }
 }
 
 /// The header of a block at `height` stamped `timestamp`. Its target is one the rule does not
@@ -50,7 +56,7 @@ fn target_behind(height: u64, secs_behind: i64) -> CompactTarget {
 fn target_behind_from(start_target: CompactTarget, height: u64, secs_behind: i64) -> CompactTarget {
     let due = GENESIS_TIMESTAMP + ADJUSTMENT.block_interval_secs * height;
     ADJUSTMENT.next_target(
-        start_target,
+        genesis(start_target),
         &parent(height, due.checked_add_signed(secs_behind).unwrap()),
     )
 }
@@ -129,12 +135,12 @@ fn a_target_past_a_limit_is_the_limit() {
     // As far behind the schedule as a header can be, and as far ahead: a block every second,
     // the least between two timestamps, up to the last timestamp a header may have.
     assert_eq!(
-        ADJUSTMENT.next_target(start_target(), &parent(1, MAX_BLOCK_TIMESTAMP)),
+        ADJUSTMENT.next_target(genesis(start_target()), &parent(1, MAX_BLOCK_TIMESTAMP)),
         CompactTarget::EASIEST
     );
     assert_eq!(
         ADJUSTMENT.next_target(
-            start_target(),
+            genesis(start_target()),
             &parent(MAX_BLOCK_TIMESTAMP - GENESIS_TIMESTAMP, MAX_BLOCK_TIMESTAMP)
         ),
         CompactTarget::HARDEST
@@ -174,7 +180,7 @@ fn response(hash_rate_factor: f64, elapsed_secs: f64) -> (f64, f64) {
     let mut now = 0.0;
     let mut head = parent(0, GENESIS_TIMESTAMP);
     loop {
-        let next_target = ADJUSTMENT.next_target(start_target(), &head);
+        let next_target = ADJUSTMENT.next_target(genesis(start_target()), &head);
         let interval = difficulty_of(next_target) / hash_rate;
         if now + interval > elapsed_secs {
             let blocks_ahead = head.height.0.to_f64().unwrap() - now / block_interval();
@@ -248,7 +254,7 @@ fn random_block_times_hold_the_schedule_and_a_steady_difficulty() {
     let mut head = parent(0, GENESIS_TIMESTAMP);
     let (mut sum, mut sum_of_squares) = (0.0, 0.0);
     for _ in 0..NUM_BLOCKS {
-        let difficulty = difficulty_of(ADJUSTMENT.next_target(start_target(), &head));
+        let difficulty = difficulty_of(ADJUSTMENT.next_target(genesis(start_target()), &head));
         let relative = difficulty / start_difficulty;
         sum += relative;
         sum_of_squares += relative * relative;

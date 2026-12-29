@@ -68,7 +68,7 @@ const REWARD: u128 = 1_000_000;
 /// The genesis header every node of the test's network stores: what a node picks for itself
 /// does not change it.
 fn genesis() -> BlockHeader {
-    node_config(true, false).genesis_header()
+    node_config(true, false).genesis_header(&rules())
 }
 
 fn node_config(relay_txs: bool, producer: bool) -> NodeConfig {
@@ -86,7 +86,6 @@ fn node_config(relay_txs: bool, producer: bool) -> NodeConfig {
 
 fn rules() -> FixedTargetRules {
     FixedTargetRules {
-        target: CompactTarget::EASIEST,
         reward: Amount(REWARD),
     }
 }

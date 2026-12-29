@@ -11,13 +11,12 @@
 use std::num::NonZeroU64;
 
 use starknet_pq_p2p::block::BlockHeader;
+use starknet_pq_p2p::config::GenesisParams;
 use starknet_pq_pow::compact_target::{CompactTarget, FullTarget};
 
 /// The rule that sets the target of every block of a chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DifficultyAdjustment {
-    /// The genesis block's timestamp, in seconds since the Unix epoch: where the schedule starts.
-    pub genesis_timestamp: u64,
     /// The block interval the adjustment holds, in seconds, from 1 to
     /// [`MAX_BLOCK_INTERVAL_SECS`](crate::chain_params::MAX_BLOCK_INTERVAL_SECS).
     pub block_interval_secs: u64,
@@ -27,21 +26,25 @@ pub struct DifficultyAdjustment {
 }
 
 impl DifficultyAdjustment {
-    /// The target a child of `parent` must carry on a chain whose genesis block has the target
-    /// `start_target`:
+    /// The target a child of `parent` must carry, starting at the timestamp and target of
+    /// `genesis`. With `start_target` the genesis target, this is
     /// `start_target * 2^((parent timestamp - genesis timestamp - parent height * interval) / half-life)`,
     /// computed in integers ([`FullTarget::mul_power_of_two`]) and rounded down to the compact
     /// form, toward harder. A target past the easiest or the hardest a header may hold is that
     /// limit. The child of the genesis block has the target `start_target`.
-    pub fn next_target(&self, start_target: CompactTarget, parent: &BlockHeader) -> CompactTarget {
+    pub fn next_target(&self, genesis: GenesisParams, parent: &BlockHeader) -> CompactTarget {
+        let GenesisParams {
+            timestamp,
+            difficulty_target,
+        } = genesis;
         let scheduled_secs = i128::from(parent.height.0)
             .checked_mul(i128::from(self.block_interval_secs))
             .expect("a height below 2^64 times an interval of at most a day");
         let secs_behind_schedule = i128::from(parent.timestamp)
-            .checked_sub(i128::from(self.genesis_timestamp))
+            .checked_sub(i128::from(timestamp))
             .and_then(|secs_since_genesis| secs_since_genesis.checked_sub(scheduled_secs))
             .expect("two times below 2^64 and a product below 2^81");
-        start_target
+        difficulty_target
             .full()
             .mul_power_of_two(secs_behind_schedule, self.half_life_secs)
             // The rule itself: a target past a limit is the limit. One that does not fit 256

@@ -10,7 +10,6 @@
 #[path = "common/test_config.rs"]
 mod test_config;
 
-use starknet_pq_pow::compact_target::CompactTarget;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -55,10 +54,7 @@ async fn start_listening_with_localhost_scored(
         ip: LOCALHOST,
         score,
     }]);
-    let rules = FixedTargetRules {
-        target: CompactTarget::EASIEST,
-        reward: Amount(1),
-    };
+    let rules = FixedTargetRules { reward: Amount(1) };
     let node = Node::new(default_node_config(), storage, rules, now_secs()).unwrap();
     let mut config = ServiceConfig::new(NETWORK, listen);
     config.tick_interval = TICK_INTERVAL;

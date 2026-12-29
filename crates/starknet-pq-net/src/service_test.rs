@@ -26,6 +26,7 @@ mod test_config;
 
 const PEER: PeerId = PeerId(1);
 const OTHER_PEER: PeerId = PeerId(2);
+const RULES: FixedTargetRules = FixedTargetRules { reward: Amount(1) };
 const WAIT: Duration = Duration::from_secs(5);
 /// Long enough for a task that could run to have run.
 const SETTLE: Duration = Duration::from_millis(100);
@@ -873,12 +874,8 @@ async fn service_with(
     storage: MemoryStorage,
     configure: impl FnOnce(&mut ServiceConfig),
 ) -> (Service<MemoryStorage, FixedTargetRules>, NodeHandle) {
-    let rules = FixedTargetRules {
-        target: CompactTarget::EASIEST,
-        reward: Amount(1),
-    };
     let config = test_config::default_node_config();
-    let node = Node::new(config, storage, rules, now_secs()).unwrap();
+    let node = Node::new(config, storage, RULES, now_secs()).unwrap();
     let mut config = ServiceConfig::new(test_config::NETWORK, None);
     // A private network's book takes the loopback addresses these tests use.
     config.address_policy = AddressPolicy::PrivateNetwork;
@@ -1340,7 +1337,9 @@ async fn a_delayed_transfer_keeps_its_status_when_the_block_of_its_request_is_pr
     let mut storage = MemoryStorage::new();
     storage.write(vec![WriteOp::PutTransferStatus {
         tx_hash: tx_hash(1),
-        block_hash: test_config::default_node_config().genesis_header().hash(),
+        block_hash: test_config::default_node_config()
+            .genesis_header(&RULES)
+            .hash(),
         entry: TransferStatusEntry::Requested { release_time },
     }]);
     let (service, _handle) = service_on(storage).await;

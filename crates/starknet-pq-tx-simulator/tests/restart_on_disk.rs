@@ -279,9 +279,17 @@ async fn a_restarted_producer_continues_from_its_stored_head_and_state() {
     let Err(error) = launch(&adjusted).await else {
         panic!("a data directory of a fixed difficulty was accepted by a run that adjusts it");
     };
-    assert!(error.to_string().contains("other parameters"), "{error}");
+    let stored = PARAMS
+        .genesis_header(devnet_accounts.genesis_accounts())
+        .hash();
+    let expected = adjusted
+        .params
+        .genesis_header(devnet_accounts.genesis_accounts())
+        .hash();
     assert!(
-        error.to_string().contains("difficulty-half-life-secs=600"),
+        error.to_string().ends_with(&format!(
+            "holds the chain of another network (genesis {stored}, this network's is {expected})"
+        )),
         "{error}"
     );
     // None of the refusals changed what the directory is bound to.

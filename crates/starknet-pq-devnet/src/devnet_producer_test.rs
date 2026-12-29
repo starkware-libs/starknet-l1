@@ -63,40 +63,17 @@ async fn a_testnet_node_starts_from_the_preset_genesis() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_testnet_node_of_another_genesis_is_refused_before_it_opens_storage() {
+async fn a_testnet_node_refuses_other_parameters_before_deriving_rules_or_opening_storage() {
     let parent = TempDir::new().unwrap();
     let data_dir = parent.path().join("data");
-    let mut config = testnet_config();
-    // Twice the difficulty: a small change rounds to the same compact target.
-    config.params.difficulty *= 2;
-    config.data_dir = Some(data_dir.clone());
-    let actual = config
-        .params
-        .genesis_header(TESTNET_GENESIS_ACCOUNTS.to_vec())
-        .hash();
-
-    let Err(error) = launch(&config).await else {
-        panic!("a node of another genesis was launched");
-    };
-
-    assert_eq!(
-        error.to_string(),
-        format!(
-            "this build's testnet settings do not give the genesis it expects: {TESTNET_GENESIS_HASH} \
-             expected, {actual} from the settings"
-        )
-    );
-    assert!(!data_dir.exists());
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_testnet_node_of_other_parameters_is_refused_before_it_opens_storage() {
-    let parent = TempDir::new().unwrap();
-    let data_dir = parent.path().join("data");
-    // Neither is covered by the genesis hash.
-    let changes: [fn(&mut ChainParams); 2] = [
+    let changes: [fn(&mut ChainParams); 7] = [
+        |params| params.difficulty *= 2,
+        |params| params.difficulty += 1, // Rounds to the same compact target.
         |params| params.block_interval_secs += 1,
+        |params| params.block_interval_secs = 0,
         |params| params.difficulty_half_life_blocks = None,
+        |params| params.difficulty_half_life_blocks = Some(0),
+        |params| params.difficulty_half_life_blocks = Some(u64::MAX),
     ];
     for change in changes {
         let mut config = testnet_config();

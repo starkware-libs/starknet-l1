@@ -44,7 +44,7 @@ pub const TESTNET_PARAMS: ChainParams = ChainParams {
     // When the testnet starts. Every restart of the testnet renews it, with
     // [`TESTNET_GENESIS_HASH`]: the difficulty counts the blocks due since it, so a network that
     // starts on a time long past mines at almost no difficulty.
-    genesis_timestamp: 1_798_393_363,
+    genesis_timestamp: 1_798_549_689,
     // Expected hashes per block at the start. About 20 seconds for three miners of 600,000
     // SHA-256d hashes per second each, one thread on a cloud core. Producers do not hash, so
     // their number does not count.
@@ -94,8 +94,8 @@ pub const TESTNET_GENESIS_ACCOUNTS: [(Address, Amount); 3] = [
 
 /// The hash of the testnet's genesis header.
 pub const TESTNET_GENESIS_HASH: BlockHash = BlockHash(Digest([
-    0x5a, 0xa0, 0xd9, 0x95, 0x42, 0x49, 0x9e, 0x90, 0xf1, 0xe4, 0x53, 0xab, 0x70, 0x3c, 0x44, 0xa6,
-    0xb3, 0xfa, 0x95, 0x2a, 0x43, 0xfd, 0x12, 0xe4, 0x98, 0xdc, 0xe2, 0x97, 0xb4, 0x82, 0x43, 0x70,
+    0x64, 0x37, 0x9a, 0x37, 0x40, 0x80, 0x28, 0xd3, 0x8b, 0xec, 0xb2, 0x0f, 0xed, 0xdb, 0xc4, 0xe9,
+    0xf0, 0xd6, 0xbd, 0x71, 0x36, 0x7a, 0x28, 0x72, 0x4b, 0x34, 0x23, 0x99, 0xf0, 0x94, 0x2b, 0xc9,
 ]));
 
 /// Checks the genesis hash a node's settings give against the one it expects.
@@ -111,8 +111,7 @@ pub fn check_genesis_hash(expected: BlockHash, actual: BlockHash) -> Result<(), 
 }
 
 /// A node asked to join the testnet with parameters other than [`TESTNET_PARAMS`]. The genesis
-/// hash alone would not refuse them all: it does not cover the block interval, the difficulty
-/// adjustment or a later upgrade.
+/// hash covers the rounded target and leaves out later upgrades.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NotTestnetParams;
 

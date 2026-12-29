@@ -372,7 +372,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         // genesis gives no target here. There is then no block to build.
         let target = self
             .rules
-            .next_target(head_header, &|hash| self.chain.get(hash).copied())?;
+            .next_target(self.config.genesis, head_header, &|hash| {
+                self.chain.get(hash).copied()
+            })?;
         let mature_before = now.saturating_sub(maturity_secs);
         let candidates = self
             .pool

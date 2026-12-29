@@ -9,10 +9,10 @@ use starknet_pq_pow::work::Work;
 use starknet_pq_ledger_core::GasAmount;
 
 #[test]
-fn fixed_target_rules_keep_the_target() {
-    let rules = FixedTargetRules {
-        target: CompactTarget::from_bits(0x1d00_ffff).unwrap(),
-        ..rules()
+fn fixed_target_rules_keep_the_genesis_target() {
+    let genesis = GenesisParams {
+        timestamp: 0,
+        difficulty_target: CompactTarget::from_bits(0x1d00_ffff).unwrap(),
     };
     let parent = StoredHeader {
         header: header(BlockHash::default(), 0),
@@ -23,8 +23,8 @@ fn fixed_target_rules_keep_the_target() {
         validated_secs: Some(0),
     };
     assert_eq!(
-        rules.next_target(&parent, &|_| None),
-        Some(CompactTarget::from_bits(0x1d00_ffff).unwrap())
+        rules().next_target(genesis, &parent, &|_| None),
+        Some(genesis.difficulty_target)
     );
 }
 

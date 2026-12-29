@@ -422,8 +422,8 @@ through them (`Executor::apply_block`, item 34):
     covers it. Bitcoin's header has none and a node there counts it; Ethereum's has `number`. It is here so
     that a header given without its ancestors, as a light client or a reader of a chain proof is given one,
     says where it is in the chain, and so that a rule keyed on a height can be checked on one header. A
-    header at another height is refused (4.5 step 3). A node builds its
-    genesis header from its config at height 0 (6.6), so no config gives it another.
+    header at another height is refused (4.5 step 3). A node builds its genesis header from its
+    config and rules (6.6). Its height is always 0.
 38. **An upgrade changes the rules at a height, and every header names the upgrade it follows** (decided
     2026-12-22). A network's upgrades are a list in its code (`starknet_pq_p2p::upgrades::Upgrades`): each has
     an ID of four random bytes, the first height under its rules and `min_version`, the lowest protocol version
@@ -437,9 +437,10 @@ through them (`Executor::apply_block`, item 34):
 
     The genesis header carries the first ID. Neither it nor the genesis config digest names a later upgrade
     (6.6), so a release that adds one keeps the network and its data directories. A rule that an upgrade changes
-    moves into the list's entries with that upgrade. The difficulty target and the block reward stay in
-    `ConsensusRules`, whose methods read a header and its height. The proof format cannot follow the list, since
-    one chain proof spans many heights (8.11).
+    moves into the list's entries with that upgrade. `ConsensusRules` defines the difficulty and block
+    reward formulas and encodes their launch parameters for the genesis config digest. The genesis
+    header carries the starting target and timestamp, which `next_target` receives in `GenesisParams`.
+    The proof format cannot follow the list, since one chain proof spans many heights (8.11).
 
     A node refuses a peer whose version is below the `min_version` of the next block's upgrade (2.1), since the
     peer cannot give or take that block. A node further behind still accepts older peers and syncs from them.
@@ -2715,9 +2716,11 @@ newest first).
 1. Load the headers and scan `main_chain` once in height order. The entries must form a
    continuous chain from genesis to the height, hash and total work in `chain_meta.head`. A gap or
    mismatch stops startup before any genesis writes. Initialize genesis only when the head,
-   headers and height index are all absent. Every stored header, on a side branch too, must have the
-   `upgrade_id` of its height (item 38). One with another stops startup before anything is written, with the lowest
-   such height and both IDs. Recover proof progress using the loaded index.
+   headers and height index are all absent. Compare the stored genesis hash with the one computed from
+   the node's configuration and launch rules (6.6). A mismatch stops startup and reports both hashes.
+   Once they match, check every stored header, including those on side branches, for the `upgrade_id`
+   of its height (item 38). A mismatch stops startup before any writes and reports the lowest such
+   height and both IDs. Recover proof progress using the loaded index.
 2. **State:** nothing to rebuild. Table `accounts` is the state after the head, since E4 and E5 write both in one
    batch; a crash in the middle of a fork switch leaves the head and the state at the same intermediate block, and
    fork choice continues from there. The account cache starts empty and fills as blocks are connected or disconnected.
@@ -3212,14 +3215,25 @@ network (every block locator ends with it, section 3). It is never reverted: it 
 
 **The genesis config digest.** A genesis block pays no reward, so its `reward_address` holds instead
 `H("SNPQ/GENESIS-CONFIG/v0", config)` (`NodeConfig::genesis_config_digest`), and the node builds the whole header
-from its config (`NodeConfig::genesis_header`). The preimage is, in the canonical encoding: the chain ID, the
-genesis accounts as a `u32` count, then each address and its balance as a `u128`, in the configured order; the
-block gas limit, `min_price` and `max_price` as little-endian `u128` values, the block release gas limit,
-and the most transactions per block as a `u64`. Nodes that differ on any of those fields have
-different genesis hashes and no common block (3.3). The digest omits the upgrades (item 38), the difficulty
-adjustment rule and the schedule of block rewards. The genesis header binds the ID of the first upgrade, its timestamp and the
-starting target.
-A devnet also binds the difficulty adjustment to its data directory.
+from its config and rules (`NodeConfig::genesis_header`). In canonical order the preimage starts with the
+chain ID, the genesis accounts (a `u32` count followed by each address and its `u128` balance in the
+configured order), the block gas limit, the `u128` prices `min_price` and `max_price`, the block release
+gas limit and the maximum transaction count per block as a `u64`.
+
+`ConsensusRules::encode_genesis_rules` appends two launch rules in this order. Each tag is one byte and
+all integers are little-endian.
+
+1. **Issuance.** Testnet and devnet use tag 1 for the inverse square root schedule with the integer rounding
+   in 6.4, followed by `T` in base units (`u128`) and `K` in blocks (`u64`). The entire reward goes
+   to the header's reward address. The library also supports a
+   constant subsidy (`FixedTargetRules`), tag 0 followed by the per-block amount (`u128`).
+2. **Difficulty.** Tag 0 keeps the genesis target fixed. Tag 1 selects ASERT (6.3), followed by the
+   target block interval and the half-life, both in seconds (`u64`). With fixed difficulty the interval
+   only affects local policy.
+
+The header itself binds the starting target, timestamp and first upgrade ID. Production and validation
+use that same target and timestamp. Nodes that differ on any committed field have no common block (3.3).
+The data directory is bound to the resulting genesis hash. Later upgrades (item 38) leave it unchanged.
 
 **The testnet preset.** A node of `starknet-pq-devnet`, or of a process built on it, joins the testnet unless it
 is given `--devnet`. The testnet's rules are fixed (`testnet_preset::TESTNET_PARAMS`), and without `--devnet`
@@ -3227,8 +3241,8 @@ the command line takes no flag that sets one: the chain ID, genesis timestamp, s
 bounds, block interval or difficulty adjustment. Its genesis accounts, the faucet, the simulator source and the
 bridge's treasury with 1 billion STRK each, are literals in the node, which derives no key to fund them. Before
 it opens storage it refuses to start unless its parameters are the testnet's and its settings give the pinned
-genesis hash, which covers neither the block interval nor the difficulty adjustment. The keys of those accounts
-were made in secret, so `spq_getNetwork` answers a null `funded_accounts`. A node given `--devnet` starts from
+genesis hash. The parameter check also covers the unrounded difficulty and any later upgrades. The keys of
+those accounts were made in secret, so `spq_getNetwork` answers a null `funded_accounts`. A node given `--devnet` starts from
 `chain_params::DEVNET_PARAMS`, which those flags change, and derives its funded accounts from its parameters.
 Both presets use the same [gas limits and bid bounds](GAS_PRICING.md).
 Testnet uses `SNL1_TESTNET`. Devnets default to `SNL1_DEVNET` and can select another ID with

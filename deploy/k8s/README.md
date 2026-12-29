@@ -165,7 +165,15 @@ changing one starts a different chain:
   restart on another genesis block, which their volumes refuse. A first deployment by hand
   sets it to `date +%s`. Default 1762000000, which is long past: a network that starts on it
   makes a block a second at almost no difficulty for weeks, until it has made up the blocks due
-  since then. The testnet's is compiled into the node.
+  since then. The testnet's timestamp and genesis hash are compiled into the node. Keep both
+  values when resuming that chain.
+
+  For a fresh testnet, set `TESTNET_PARAMS.genesis_timestamp` to the planned start time in
+  [testnet_preset.rs](../../crates/starknet-pq-devnet/src/testnet_preset.rs). From the repository
+  root, run `cargo test --locked -p starknet-pq-devnet --lib the_preset_has_the_pinned_genesis_hash`.
+  With the old pin, the assertion fails. Its `left` value is the computed hash and `right` is the
+  old pin. Copy the 32 bytes from `left` into `TESTNET_GENESIS_HASH` in the same file, in order,
+  one pair of hex digits per byte. Rerun the test and check it passes before building the nodes.
 - `BLOCK_INTERVAL_SECS`: see "Tune" below. Default 20.
 - `MIN_PRICE` and `MAX_PRICE` bound bids in base units per gas. Defaults are
   `100000000000` and `1300000000000000`. The maximum excludes alerts.
@@ -802,15 +810,15 @@ kubectl delete -n <namespace> statefulset rpc-miner --ignore-not-found
   tx-simulator-0`) so it dials the new one. Blocks come faster until the difficulty has taken
   the new miner in, within an hour or two.
 - **Start over** with fresh volumes when changing `GENESIS_TIMESTAMP`, `BLOCK_INTERVAL_SECS`,
-  `DIFFICULTY`, `MIN_PRICE`, `MAX_PRICE`, `CHAIN_ID`, genesis accounts, delay parameters, block limits or
-  storage format. Also start over if a build changes circuit keys under the same proof
-  format tag. No pod detects that change (see "Deploy the prover"). The storage marker's version
+  `DIFFICULTY`, `MIN_PRICE`, `MAX_PRICE`, `CHAIN_ID`, genesis accounts, delay parameters, block limits,
+  launch issuance schedule, difficulty adjustment or storage format. Also start over if a build
+  changes circuit keys under the same proof format tag. No pod detects that change (see
+  "Deploy the prover"). The storage marker's version
   does not change before release, so it does not tell an older layout either: start over for a
   build that keeps one chain proof from one that kept checkpoints and authorization records,
   whose rows it cannot read.
   An incompatible volume puts a pod in a restart loop. A different genesis hash, including
-  a change to either price bound, gives "holds the chain of another network". A different
-  difficulty adjustment gives "holds the chain of a network with other parameters".
+  a change to either price bound or the launch difficulty rule, gives "holds the chain of another network".
   An invalid or missing storage marker gives "the storage has an incompatible format
   marker ..., this build reads version ...". The same goes for a `DATA_DIR` of `scripts/devnet.sh`
   written with other parameters: the processes exit at once, with the error in
@@ -847,11 +855,9 @@ kubectl delete -n <namespace> statefulset rpc-miner --ignore-not-found
   clients in front of it (a Cloud Armor policy with `api-ingress.yaml`, "The API").
 - The miner works on a simulated Bitcoin mining job inside the binary. No Bitcoin node or
   pool is involved.
-- Processes started with different block intervals, or one of them with a fixed difficulty,
-  can still connect. The genesis block binds the chain ID, its timestamp, starting target, both price bounds,
-  funded accounts, delay parameters and block limits. The difficulty
-  adjustment is separate. These processes agree on block 1, then each drops the other for a
-  wrong target, again at every redial. Every pod takes its parameters from the one ConfigMap, which is what keeps this from happening.
+- Processes with the same chain ID but different issuance schedules or difficulty rules can
+  still connect. Their genesis hashes differ, so header sync finds no common block and the
+  connection closes. Use the same build and ConfigMap for every pod.
 - The miner has no probe: its log and its metrics are the only view of it.
 - The liveness probe only checks that the metrics port accepts connections, so a pod whose
   `METRICS_PORT` is `0` is restarted for it. It is not on the P2P port: a node whose inbound

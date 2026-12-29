@@ -22,12 +22,18 @@ fn target(bits: u32) -> CompactTarget {
 
 fn rules(difficulty_adjustment: Option<DifficultyAdjustment>) -> DevnetRules {
     DevnetRules {
-        start_target: target(START_BITS),
         difficulty_adjustment,
         issuance_schedule: IssuanceSchedule {
             total_rewards: Amount(1_000_000),
             decay_blocks: NonZeroU64::new(1).unwrap(),
         },
+    }
+}
+
+fn genesis() -> GenesisParams {
+    GenesisParams {
+        timestamp: 1_000,
+        difficulty_target: target(START_BITS),
     }
 }
 
@@ -54,6 +60,27 @@ fn stored(height: u64, target: CompactTarget) -> StoredHeader {
 }
 
 #[test]
+fn genesis_encodes_the_schedule_then_the_optional_adjustment_in_seconds() {
+    let mut expected = vec![1]; // Inverse square root.
+    expected.extend(1_000_000_u128.to_le_bytes());
+    expected.extend(1_u64.to_le_bytes());
+    let mut fixed_bytes = Vec::new();
+    rules(None).encode_genesis_rules(&mut fixed_bytes);
+    assert_eq!(fixed_bytes, [expected.as_slice(), &[0]].concat());
+
+    let mut adjusted_bytes = Vec::new();
+    rules(Some(DifficultyAdjustment {
+        block_interval_secs: 60,
+        half_life_secs: NonZeroU64::new(3_600).unwrap(),
+    }))
+    .encode_genesis_rules(&mut adjusted_bytes);
+    expected.push(1);
+    expected.extend(60_u64.to_le_bytes());
+    expected.extend(3_600_u64.to_le_bytes());
+    assert_eq!(adjusted_bytes, expected);
+}
+
+#[test]
 fn a_fixed_difficulty_gives_every_block_the_start_target() {
     let fixed = rules(None);
     let no_ancestor = |_| None;
@@ -64,7 +91,7 @@ fn a_fixed_difficulty_gives_every_block_the_start_target() {
         stored(60, target(EASED_BITS)),
     ] {
         assert_eq!(
-            fixed.next_target(&parent, &no_ancestor),
+            fixed.next_target(genesis(), &parent, &no_ancestor),
             Some(target(START_BITS))
         );
     }
@@ -74,14 +101,13 @@ fn a_fixed_difficulty_gives_every_block_the_start_target() {
 fn an_adjusted_difficulty_moves_the_start_target_and_not_the_parents() {
     // `stored` puts a block every 60 seconds after second 1000, on this schedule.
     let adjusted = rules(Some(DifficultyAdjustment {
-        genesis_timestamp: 1_000,
         block_interval_secs: 60,
         half_life_secs: NonZeroU64::new(240).unwrap(),
     }));
     let no_ancestor = |_| None;
     for height in 0..=4 {
         assert_eq!(
-            adjusted.next_target(&stored(height, target(EASED_BITS)), &no_ancestor),
+            adjusted.next_target(genesis(), &stored(height, target(EASED_BITS)), &no_ancestor),
             Some(target(START_BITS)),
             "height {height}"
         );
@@ -96,7 +122,7 @@ fn an_adjusted_difficulty_moves_the_start_target_and_not_the_parents() {
         ..on_time
     };
     assert_eq!(
-        adjusted.next_target(&ahead, &no_ancestor),
+        adjusted.next_target(genesis(), &ahead, &no_ancestor),
         Some(target(TIGHTENED_BITS))
     );
 }

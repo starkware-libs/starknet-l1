@@ -1,19 +1,30 @@
 //! Difficulty and block subsidy.
 
 use crate::block::BlockHeader;
+use crate::config::GenesisParams;
 use crate::hash::BlockHash;
 use crate::storage::StoredHeader;
-use starknet_pq_ledger_core::Amount;
+use starknet_pq_ledger_core::{Amount, Encode};
 use starknet_pq_pow::compact_target::CompactTarget;
+
+/// Tags of the constant subsidy and fixed difficulty rules in the genesis config (design §6.6).
+const CONSTANT_SUBSIDY_TAG: u8 = 0;
+const FIXED_TARGET_TAG: u8 = 0;
 
 /// The consensus rules the peer protocol defers to.
 pub trait ConsensusRules {
-    /// The target a child of `parent` must carry (the Work rule). `ancestor` resolves the
-    /// parent's ancestors, for adjustments that look at several blocks. `None` when `ancestor`
-    /// does not know a header the rule reads: the target is then unknown, and a header cannot
-    /// be judged by it.
+    /// Appends the launch subsidy rule followed by the launch difficulty rule to `out`
+    /// in the canonical genesis encoding (design §6.6). Each rule starts with a one-byte
+    /// tag. The subsidy and difficulty tags are numbered independently. Omit later upgrades.
+    fn encode_genesis_rules(&self, out: &mut Vec<u8>);
+
+    /// The target a child of `parent` must carry (the Work rule). `genesis` supplies the
+    /// starting target and timestamp committed in the genesis header. For adjustments that
+    /// look at several blocks, `ancestor` resolves the parent's ancestors. Returns `None` if
+    /// `ancestor` lacks a header the rule needs to determine the target.
     fn next_target(
         &self,
+        genesis: GenesisParams,
         parent: &StoredHeader,
         ancestor: &dyn Fn(BlockHash) -> Option<StoredHeader>,
     ) -> Option<CompactTarget>;
@@ -26,18 +37,25 @@ pub trait ConsensusRules {
 /// Constant difficulty target and block subsidy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FixedTargetRules {
-    pub target: CompactTarget,
     /// The reward minted per block (design §6.4): constant.
     pub reward: Amount,
 }
 
 impl ConsensusRules for FixedTargetRules {
+    fn encode_genesis_rules(&self, out: &mut Vec<u8>) {
+        let Self { reward } = self;
+        out.push(CONSTANT_SUBSIDY_TAG);
+        reward.encode_to(out);
+        out.push(FIXED_TARGET_TAG);
+    }
+
     fn next_target(
         &self,
+        genesis: GenesisParams,
         _parent: &StoredHeader,
         _ancestor: &dyn Fn(BlockHash) -> Option<StoredHeader>,
     ) -> Option<CompactTarget> {
-        Some(self.target)
+        Some(genesis.difficulty_target)
     }
 
     fn block_reward(&self, _header: &BlockHeader) -> Amount {

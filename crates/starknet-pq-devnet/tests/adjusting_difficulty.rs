@@ -137,7 +137,7 @@ fn assert_every_target_follows_the_rule(params: &ChainParams, by_height: &[Store
         };
         assert_eq!(
             block.header.difficulty_target,
-            adjustment.next_target(params.target(), &parent.header),
+            adjustment.next_target(params.genesis_params(), &parent.header),
             "at height {}",
             block.height
         );
@@ -240,18 +240,19 @@ async fn the_difficulty_follows_the_rule_and_every_node_of_the_network_agrees() 
     assert!(joined.validated_secs.is_some());
     assert_eq!(joined.arrival.source, ArrivalSource::Synced);
 
-    // A node that takes the difficulty for fixed shares the genesis block and nothing else:
-    // the headers it is sent hold a target its rule does not give, so it drops the peer that
-    // sent them and stays at genesis.
+    // Fixed and adjusting nodes have no common block. Header sync disconnects them
+    // when it cannot find a fork point in the locator.
     let fixed_params = ChainParams {
         difficulty_half_life_blocks: None,
         ..params
     };
-    assert_eq!(
-        fixed_params.genesis_header(Vec::new()),
-        params.genesis_header(Vec::new())
-    );
     let fixed = launch(&config(fixed_params, vec![], false)).await.unwrap();
+    let fixed_genesis =
+        fixed_params.genesis_header(NetworkChoice::Devnet.genesis_accounts(&fixed_params));
+    assert_eq!(
+        fixed.handle().head().await.unwrap().hash,
+        fixed_genesis.hash()
+    );
     let mut events = fixed.handle().subscribe();
     fixed.handle().add_static_peer(producer_addr).await.unwrap();
     let dropped = async {
@@ -266,15 +267,15 @@ async fn the_difficulty_follows_the_rule_and_every_node_of_the_network_agrees() 
     };
     tokio::time::timeout(WAIT, dropped)
         .await
-        .expect("the fixed node drops the producer");
+        .expect("the nodes with different genesis hashes disconnect");
     assert_eq!(height(&fixed).await, Height::GENESIS);
-    assert!(
-        fixed
-            .handle()
-            .header(by_height[5].header.hash())
-            .await
-            .unwrap()
-            .is_none()
+    assert_eq!(
+        fixed.handle().head().await.unwrap().hash,
+        fixed_genesis.hash()
+    );
+    assert_eq!(
+        fixed.handle().header(first.header.hash()).await.unwrap(),
+        None
     );
 
     fixed.shutdown().await;

@@ -32,6 +32,11 @@ pub enum ChainRecoveryError {
     MissingHeight(Height),
     InvalidHeader(Height),
     HeadMismatch(Height),
+    /// The stored chain belongs to a different network.
+    OtherGenesis {
+        stored: BlockHash,
+        expected: BlockHash,
+    },
     /// The stored block at `height` follows another upgrade than this release has there, and
     /// none below it does. The node, or the release it runs, missed an upgrade.
     OtherUpgrade {
@@ -46,7 +51,10 @@ pub enum ChainRecoveryError {
 
 impl fmt::Display for ChainRecoveryError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if !matches!(self, Self::OtherUpgrade { .. } | Self::LeftDecidedBlock(_)) {
+        if !matches!(
+            self,
+            Self::OtherGenesis { .. } | Self::OtherUpgrade { .. } | Self::LeftDecidedBlock(_)
+        ) {
             formatter.write_str("inconsistent stored chain: ")?;
         }
         match self {
@@ -59,6 +67,10 @@ impl fmt::Display for ChainRecoveryError {
             Self::HeadMismatch(height) => write!(
                 formatter,
                 "main_chain does not match the stored head at height {height}"
+            ),
+            Self::OtherGenesis { stored, expected } => write!(
+                formatter,
+                "the stored chain has genesis {stored}, this network expects {expected}"
             ),
             Self::OtherUpgrade {
                 height,

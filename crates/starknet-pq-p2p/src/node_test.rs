@@ -22,8 +22,8 @@ use crate::block::test_support::{
 use crate::block::{HeaderWithAuxPow, RelayedBlock};
 use crate::candidate_book::{Candidate, CandidateCap};
 use crate::chain_proof::ChainProof;
-use crate::config::ProducerConfig;
 use crate::config::test_support::config;
+use crate::config::{GenesisParams, ProducerConfig};
 use crate::finality::{FinalityParams, FinalityState, FirstLock, LockReason, PendingPin};
 use crate::merkle::tx_list_root;
 use crate::message::{BlockTxHashes, BlockTxHashesReply, BodiesReply, GetHeaders, TxsReply};
@@ -6316,16 +6316,9 @@ fn one_warning_is_logged_once_more_than_half_of_the_dialed_peers_are_newer() {
 
 #[test]
 fn a_header_missing_its_target_disconnects_the_relayer() {
-    let mut node = Node::new(
-        funded(&[(1, FUNDS)]),
-        MemoryStorage::new(),
-        FixedTargetRules {
-            target: CompactTarget::HARDEST,
-            ..rules()
-        },
-        NOW,
-    )
-    .unwrap();
+    let mut config = funded(&[(1, FUNDS)]);
+    config.genesis.difficulty_target = CompactTarget::HARDEST;
+    let mut node = node_with(config);
     let peer = pool_peer(&mut node, 1);
     let mut block = block_on(node.head().hash, &[], 1);
     block.header.difficulty_target = CompactTarget::HARDEST;
@@ -6343,14 +6336,10 @@ fn a_header_that_fails_is_refused_before_the_hash_list_is_looked_at() {
     // The hash list of each block neither matches the header's commitment nor is free of
     // repeats. The header's own failure is the one reported: hashing a list of up to the
     // largest block is work a peer could otherwise have for a header that cost it nothing.
-    let unmet_target = FixedTargetRules {
-        target: CompactTarget::HARDEST,
-        ..rules()
-    };
     let repeated_hash = TxHash::from([7; 32]);
     let cases = [
         (
-            unmet_target,
+            CompactTarget::HARDEST,
             BlockHeader {
                 difficulty_target: CompactTarget::HARDEST,
                 ..block_on(BlockHash::default(), &[], 1).header
@@ -6358,7 +6347,7 @@ fn a_header_that_fails_is_refused_before_the_hash_list_is_looked_at() {
             DisconnectReason::InvalidProofOfWork,
         ),
         (
-            rules(),
+            CompactTarget::EASIEST,
             BlockHeader {
                 difficulty_target: CompactTarget::from_bits(0x1d00_ffff).unwrap(),
                 ..block_on(BlockHash::default(), &[], 1).header
@@ -6366,15 +6355,10 @@ fn a_header_that_fails_is_refused_before_the_hash_list_is_looked_at() {
             DisconnectReason::WrongTarget,
         ),
     ];
-    for (consensus_rules, header, reason) in cases {
-        let mut node = Node::new(
-            funded(&[(1, FUNDS)]),
-            MemoryStorage::new(),
-            consensus_rules,
-            NOW,
-        )
-        .unwrap();
-        node.drain_actions();
+    for (target, header, reason) in cases {
+        let mut config = funded(&[(1, FUNDS)]);
+        config.genesis.difficulty_target = target;
+        let mut node = node_with(config);
         let peer = pool_peer(&mut node, 1);
         let header = BlockHeader {
             parent_hash: node.head().hash,
@@ -9892,7 +9876,7 @@ fn a_side_branch_of_another_upgrade_is_refused_before_anything_is_written() {
 #[test]
 fn test_new_node_stores_the_genesis_header_of_its_config() {
     let config = funded(&[(1, 500)]);
-    let genesis = config.genesis_header();
+    let genesis = config.genesis_header(&rules());
     let node = node_with(config);
     assert_eq!(node.head().hash, genesis.hash());
     assert_eq!(node.head().height, Height::GENESIS);
@@ -9909,11 +9893,32 @@ fn genesis_accounts_are_written_once() {
     let node = node_with(funded(&[(1, 500)]));
     assert_eq!(balance(&node, 1), 500);
     assert_eq!(*node.storage().account(address(1)).balance, 500);
-    // A restart with another genesis list keeps the stored state.
-    let restarted: TestNode =
-        Node::new(funded(&[(1, 9), (2, 9)]), node.into_storage(), rules(), NOW).unwrap();
-    assert_eq!(balance(&restarted, 1), 500);
-    assert_eq!(balance(&restarted, 2), 0);
+    // A restart reads the accounts without writing them again.
+    let storage = CountingStorage {
+        inner: node.into_storage(),
+        read_only: true,
+        ..CountingStorage::default()
+    };
+    let restarted = Node::new(funded(&[(1, 500)]), storage, rules(), NOW).unwrap();
+    assert_eq!(restarted.account(address(1)).balance, Amount(500));
+    assert_eq!(restarted.account(address(2)).balance, Amount(0));
+}
+
+#[test]
+fn a_restart_rejects_another_launch_reward_before_writing_anything() {
+    let node = node_with(config());
+    let stored = node.head().hash;
+    let storage = CountingStorage {
+        inner: node.into_storage(),
+        read_only: true,
+        ..CountingStorage::default()
+    };
+    let other_rules = FixedTargetRules { reward: Amount(7) };
+    let expected = config().genesis_header(&other_rules).hash();
+    assert_eq!(
+        Node::new(config(), storage, other_rules, NOW).err(),
+        Some(ChainRecoveryError::OtherGenesis { stored, expected })
+    );
 }
 
 #[test]
@@ -10901,8 +10906,13 @@ fn a_header_whose_target_is_unknown_is_still_refused_for_its_aux_pow() {
 struct KnowsNoTarget(FixedTargetRules);
 
 impl ConsensusRules for KnowsNoTarget {
+    fn encode_genesis_rules(&self, out: &mut Vec<u8>) {
+        self.0.encode_genesis_rules(out);
+    }
+
     fn next_target(
         &self,
+        _genesis: GenesisParams,
         _parent: &StoredHeader,
         _ancestor: &dyn Fn(BlockHash) -> Option<StoredHeader>,
     ) -> Option<CompactTarget> {
@@ -11416,7 +11426,6 @@ fn a_node_with_no_template_refuses_a_candidate() {
 fn a_candidate_whose_income_passes_the_largest_amount_is_refused() {
     let rules = FixedTargetRules {
         reward: Amount(u128::MAX),
-        ..rules()
     };
     let mut node = Node::new(
         with_producer(funded(&[(1, FUNDS)])),
@@ -11787,16 +11796,9 @@ fn a_proof_that_names_another_slot_fails_the_check_and_the_candidate_stays() {
 
 #[test]
 fn a_proof_whose_header_lacks_the_work_fails_the_check() {
-    let mut node = Node::new(
-        with_producer(config()),
-        MemoryStorage::new(),
-        FixedTargetRules {
-            target: CompactTarget::HARDEST,
-            ..rules()
-        },
-        NOW,
-    )
-    .unwrap();
+    let mut config = with_producer(config());
+    config.genesis.difficulty_target = CompactTarget::HARDEST;
+    let mut node = node_with(config);
     let genesis = node.head().hash;
     let candidate = node.request_candidate(address(50), NOW).unwrap();
     assert_eq!(candidate.header.difficulty_target, CompactTarget::HARDEST);

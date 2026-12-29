@@ -173,7 +173,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         parent: &StoredHeader,
         ancestor: &dyn Fn(BlockHash) -> Option<StoredHeader>,
     ) -> Result<(), HeaderRefusal> {
-        let Some(target) = self.rules.next_target(parent, ancestor) else {
+        let Some(target) = self
+            .rules
+            .next_target(self.config.genesis, parent, ancestor)
+        else {
             return Err(HeaderRefusal::UnknownAncestor);
         };
         if header.difficulty_target != target {

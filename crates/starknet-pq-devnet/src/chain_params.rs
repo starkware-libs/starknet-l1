@@ -202,11 +202,18 @@ impl ChainParams {
     /// The genesis header of this network when its genesis funds `genesis_accounts`: no
     /// parent, no transactions, no reward, and the digest of the network's config in place of a
     /// reward address ([`NodeConfig::genesis_header`]), so that networks that differ in their
-    /// id, funded accounts, fee or delay parameters have different genesis hashes.
+    /// ID, funded accounts, limits, fees, delays, issuance or difficulty adjustment have
+    /// different hashes.
     /// The header also binds the timestamp and the starting target directly.
+    ///
+    /// # Panics
+    ///
+    /// When `difficulty` is below [`MIN_DIFFICULTY`] or there are more than `u32::MAX` genesis
+    /// accounts. With ASERT enabled, also when `block_interval_secs` times
+    /// `difficulty_half_life_blocks` is zero or exceeds `u64::MAX`.
     pub fn genesis_header(&self, genesis_accounts: Vec<(Address, Amount)>) -> BlockHeader {
         self.node_config(genesis_accounts, false, None)
-            .genesis_header()
+            .genesis_header(&self.rules())
     }
 
     /// The worker key for this network, stable instance and index, its seed from `seeds`. Its
@@ -235,7 +242,6 @@ impl ChainParams {
             .and_then(NonZeroU64::new)
             .expect("a half-life of 1 or more intervals of 1 second to a day");
         Some(DifficultyAdjustment {
-            genesis_timestamp: self.genesis_timestamp,
             block_interval_secs: self.block_interval_secs,
             half_life_secs,
         })
@@ -253,7 +259,6 @@ impl ChainParams {
 
     pub fn rules(&self) -> DevnetRules {
         DevnetRules {
-            start_target: self.target(),
             difficulty_adjustment: self.difficulty_adjustment(),
             issuance_schedule: ISSUANCE_SCHEDULE,
         }
@@ -509,28 +514,6 @@ pub fn reward_address(producer_id: u64) -> Address {
     let mut bytes = [0; 32];
     bytes[24..].copy_from_slice(&producer_id.to_be_bytes());
     Address::from(bytes)
-}
-
-/// What a stored chain of `config`'s network depends on, as one line: the genesis hash, which
-/// covers the chain ID, the accounts the genesis state funds, the price bounds, the delay
-/// parameters and the block limits ([`NodeConfig::genesis_header`]), and
-/// `difficulty_adjustment`, the rule the targets of its blocks follow, if it has one, which the
-/// genesis hash does not cover. A data directory is bound to it, so a later run with other
-/// parameters is refused instead of continuing a chain it cannot extend. The upgrades after the
-/// first are left out, so a release that adds one continues the chain.
-pub fn network_params(
-    config: &NodeConfig,
-    difficulty_adjustment: Option<DifficultyAdjustment>,
-) -> String {
-    let mut params = format!("genesis={}", config.genesis_header().hash());
-    // A chain of a fixed difficulty is bound by its genesis hash alone.
-    if let Some(difficulty_adjustment) = difficulty_adjustment {
-        params.push_str(&format!(
-            " block-interval-secs={} difficulty-half-life-secs={}",
-            difficulty_adjustment.block_interval_secs, difficulty_adjustment.half_life_secs,
-        ));
-    }
-    params
 }
 
 #[cfg(test)]

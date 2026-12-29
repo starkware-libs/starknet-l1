@@ -31,7 +31,9 @@ storage format and network settings when opening its database. Start each new
 chain with a fresh directory on every node. The run that starts a chain stamps the genesis
 block with its own time (`--genesis-timestamp`), which `DATA_DIR` keeps in the file
 `genesis-timestamp` for the runs that continue it.
-Use matching node and wallet builds. Block limits and price bounds are part of genesis.
+Use matching node and wallet builds. Genesis binds the block limits, price bounds, issuance
+schedule and difficulty rule. Changing the ASERT interval or half-life starts a different chain.
+With `--fixed-difficulty`, the interval only affects local policy, including timeouts and pruning.
 
 If startup reports `inconsistent stored chain`, stop the affected node and preserve its
 data directory for diagnosis. Restart only that node with an empty `--data-dir`, the same
