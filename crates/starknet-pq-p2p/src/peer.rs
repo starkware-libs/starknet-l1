@@ -5,6 +5,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 
+use crate::block::BlockHeader;
 use crate::hash::{BlockHash, Digest, TxHash};
 use crate::message::Message;
 use crate::recent::RecentSet;
@@ -146,6 +147,15 @@ pub struct Peer {
     /// lacked a list it was asked for, which a peer that relayed the header may still be
     /// fetching itself (design §3.5 step 4). Zero while no request waits.
     pub tx_lists_retry_at: u64,
+    /// The last header of the chain the peer last listed as its own, one it validated (design
+    /// §3.3): not of a listing asked up to a block, which may be of headers alone. `None`
+    /// until it listed one.
+    pub listed_tip: Option<BlockHash>,
+    /// The timestamp, in seconds since the Unix epoch, of the highest block the peer pruned, by
+    /// the lists it lacked (design §3.5 step 4): it is asked for no list of a block stamped then
+    /// or earlier. Timestamps grow along a chain, so these are the blocks up to that one, and
+    /// not the newer blocks of a fork from below it. `None` until it lacked one.
+    pub pruned_through_timestamp: Option<u64>,
     /// Pending blocks from this peer's sync whose transactions are still to be requested, in
     /// chain order.
     pub sync_queue: VecDeque<BlockHash>,
@@ -222,6 +232,8 @@ impl Peer {
             tx_hashes_in_flight: VecDeque::new(),
             tx_hashes_deadline: 0,
             tx_lists_retry_at: 0,
+            listed_tip: None,
+            pruned_through_timestamp: None,
             sync_queue: VecDeque::new(),
             sync_in_flight: BTreeSet::new(),
             announced_during_interval: false,
@@ -284,6 +296,34 @@ impl Peer {
             || !self.tx_hashes_in_flight.is_empty()
             || !self.sync_queue.is_empty()
             || !self.sync_in_flight.is_empty()
+    }
+
+    /// Whether the peer pruned the block of `header`, by the lists it lacked.
+    pub(crate) fn has_pruned(&self, header: &BlockHeader) -> bool {
+        Some(header.timestamp) <= self.pruned_through_timestamp
+    }
+
+    /// Whether the peer pruned the block of the first header queued for its list: the queue
+    /// waits until another peer gives that block.
+    pub(crate) fn pruned_first_queued(&self) -> bool {
+        self.header_queue
+            .front()
+            .is_some_and(|queued| self.has_pruned(&queued.header))
+    }
+
+    /// Whether the blocks still to be fetched from this peer wait for one the peer pruned: it is
+    /// asked for none, though a `GetHeaders` may be in flight.
+    pub(crate) fn waits_for_a_pruned_block(&self) -> bool {
+        self.pruned_first_queued()
+            && self.tx_hashes_in_flight.is_empty()
+            && self.sync_queue.is_empty()
+            && self.sync_in_flight.is_empty()
+    }
+
+    /// Whether a sync from this peer is under way ([`Self::is_syncing`]) that the peer itself
+    /// can move on: not one that only waits for a block the peer pruned.
+    pub(crate) fn is_sync_moving(&self) -> bool {
+        self.headers_in_flight || (self.has_blocks_to_fetch() && !self.waits_for_a_pruned_block())
     }
 
     /// The first header queued for its list, the one a wait before the next request is for.

@@ -114,7 +114,7 @@ fn feed(node: &mut TestNode, peer: PeerId, blocks: &[FedBlock]) {
 
 /// Writes a range of the proven chain for each block of `node`'s current chain past its proven
 /// chain's end, then ticks `node` at `now`.
-fn tick_proven(node: &mut TestNode, now: u64) {
+pub(crate) fn tick_proven(node: &mut TestNode, now: u64) {
     prove_through(node, node.head().height);
     node.tick(now);
 }

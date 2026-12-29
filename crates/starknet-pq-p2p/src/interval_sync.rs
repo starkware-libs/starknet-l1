@@ -421,7 +421,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             return;
         }
         // An interval starts at the head, which a sync by signatures under way would move.
-        let syncs_by_signatures = self.peers.values().any(Peer::is_syncing);
+        // One that waits for a block its peer pruned moves nothing, and goes on waiting until
+        // the interval ends (`drop_queued_headers_given_by_others`).
+        let syncs_by_signatures = self.peers.values().any(Peer::is_sync_moving);
         let may_sync_an_interval = self.proof_verifier.is_some()
             && self.chain.head().hash == self.proven_head().end
             && !syncs_by_signatures
@@ -468,7 +470,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// Whether a peer other than `peer` holds more work, or announced a block while an
     /// interval synced, and has not declined an interval at the head: one the node may still
-    /// sync an interval from before it syncs by signatures.
+    /// sync an interval from before it syncs by signatures. Not one whose sync waits for a
+    /// block it pruned: it is asked for no interval ([`Self::start_deferred_syncs`]).
     fn another_peer_may_list(&self, peer: PeerId) -> bool {
         let head_work = self.chain.head().total_work;
         self.peers.iter().any(|(other, state)| {
@@ -476,6 +479,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 && state.is_handshaken()
                 && (state.claimed_work > head_work || state.announced_during_interval)
                 && !self.declined_an_interval(*other)
+                && !state.waits_for_a_pruned_block()
         })
     }
 

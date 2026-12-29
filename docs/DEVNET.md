@@ -256,7 +256,9 @@ transactions as not included. `spq_getTransactionStatus` returns, as `txs_kept_f
 lowest height from which the node still holds the transactions of the current chain, so a client can
 tell that a transaction reported as not included may be in an older block of it. A peer that asks it
 for such a block is told it does not hold it, and one that asks for proven ranges over such blocks
-is told it has none, so a node cannot sync from genesis through pruned peers alone.
+is told it has none, so a node cannot sync from genesis through pruned peers alone. It stays
+connected to them, logs the first block none of them kept (`no peer that listed this block kept its
+transactions`), and syncs on once it has a peer that did.
 A node cannot revert a block whose undo record or transactions it deleted, so it stays
 on its chain when one with more work forks off below them, and logs an error that names the branch.
 It happens where the node synced from peers on a chain the rest of the network left: start such a
@@ -545,6 +547,7 @@ mining RPC" above:
 | `asking a seed for addresses seed=…` / `a seed answered … num_addresses=N num_added=M` | the node asked a `--dns-seed` name, with an empty address book or fewer than 2 peers from it; of the `N` addresses the name has, at most 32 counted, `M` went into the book |
 | `seed not resolved …` / `seed not resolved in time` (warning) | a `--dns-seed` name has no address, or its lookup took over 30 s; it is not asked again until a restart |
 | `most peers this node dials run a newer version: update your node` (warning, once per run) | at a handshake, more than half of the connected peers this node dialed announced a newer protocol version than its own |
+| `no peer that listed this block kept its transactions: the node waits for one that did height=H block=…` (warning, when the block the node waits for changes) | every connected peer that listed block `H` as its own pruned it. If the head stays below `H`, give the node a `--peer` that is an archive node. |
 | `configured peer unreachable … attempts=N` (warning) | a `--peer` address refuses connections; it is dialed again every 5 s |
 | `no peer: payments paused` (warning) / `connected: payments running` | the transaction simulator lost or regained its producers |
 | `discarding signing result: …` | The simulator paused, the node was not ready, too few accounts were ready, the sender became inactive, or the refreshed wallet no longer accepted the order or its signing keys. |

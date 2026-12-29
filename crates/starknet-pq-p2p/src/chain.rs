@@ -596,6 +596,19 @@ impl ChainIndex {
         self.joins_main_chain_from(block_hash, self.decided_floor)
     }
 
+    /// The headers at `lowest` and above of the chain that ends at the header `tip`.
+    pub(crate) fn chain_down_to(&self, tip: BlockHash, lowest: Height) -> HashSet<BlockHash> {
+        let mut chain = HashSet::new();
+        let mut current = tip;
+        while let Some(stored) = self.blocks.get(&current)
+            && stored.height >= lowest
+        {
+            chain.insert(current);
+            current = stored.header.parent_hash;
+        }
+        chain
+    }
+
     /// The first header off the current chain on the way up from it to the header
     /// `block_hash`; `None` for a header on the current chain or one not held.
     pub(crate) fn branch_start(&self, block_hash: BlockHash) -> Option<BlockHash> {

@@ -96,4 +96,4 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
 #[cfg(test)]
 #[path = "depth_pruning_test.rs"]
-mod depth_pruning_test;
+pub(super) mod depth_pruning_test;

@@ -756,6 +756,8 @@ pub struct Node<S, R> {
     /// The last decided block for which [`Self::may_follow`] has logged that a chain with more
     /// work leaves it.
     heavier_chain_logged_at: Option<BlockHash>,
+    /// The last block [`Self::warn_of_a_block_no_peer_gives`] warned of.
+    block_no_peer_gives: Option<BlockHash>,
 }
 
 impl<S: Storage, R: ConsensusRules> Node<S, R> {
@@ -904,6 +906,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             replaced_signatures_to: genesis,
             outdated_warning_logged: false,
             heavier_chain_logged_at: None,
+            block_no_peer_gives: None,
         };
         node.activate_best_chain(None, now);
         Ok(node)
@@ -1102,21 +1105,27 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// block is still to be fetched in a peer's sync, or is one of an interval synced from
     /// proofs (design §8.5), fetched or not, which is written whole once its proof verifies.
     /// Unlike a sync that has only asked ([`Self::is_synced`]), which the work a `Handshake`
-    /// claims starts, this takes headers that carry their work.
+    /// claims starts, this takes headers that carry their work. A sync that waits for a block
+    /// its peer pruned does not count: only another peer can move it on.
     pub fn has_header_backed_sync(&self) -> bool {
         self.interval_sync
             .as_ref()
             .is_some_and(IntervalSync::holds_a_header)
-            || self.peers.values().any(Peer::has_blocks_to_fetch)
+            || self
+                .peers
+                .values()
+                .any(|peer| peer.has_blocks_to_fetch() && !peer.waits_for_a_pruned_block())
     }
 
     /// Whether a sync with `peer` is under way: a header sync or a block-by-block download
     /// from it, or the sync of an interval from proofs (design §8.5), which is with one peer.
+    /// One that waits for a block the peer pruned is under way only while a `GetHeaders` to the
+    /// peer is in flight.
     pub fn is_syncing_with(&self, peer: PeerId) -> bool {
         self.interval_sync
             .as_ref()
             .is_some_and(|sync| sync.peer == peer)
-            || self.peers.get(&peer).is_some_and(Peer::is_syncing)
+            || self.peers.get(&peer).is_some_and(Peer::is_sync_moving)
     }
 
     /// Takes the actions emitted since the last call, in order.
@@ -1376,6 +1385,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         for peer in syncing_peers {
             self.advance_sync(peer, now);
         }
+        self.warn_of_a_block_no_peer_gives();
 
         self.age_out(now);
         self.interval_sync_tick(now);

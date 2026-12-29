@@ -649,7 +649,8 @@ Contents:
   change. As in Bitcoin Core, a service checks its node's tip every 10 minutes: the tip is stale if it has been
   the same block for more than 3 block intervals and the node holds no header it checked (3.5 step 1) whose
   block it has not stored: one whose block is still to be fetched in a peer's sync, or one of an interval synced
-  from proofs (8.5), whose blocks, fetched or not, are written once its proof verifies. A sync that has only
+  from proofs (8.5), whose blocks, fetched or not, are written once its proof verifies. A block that its sync's
+  peer pruned (3.5 step 4) does not count: only another peer can give it. A sync that has only
   asked for headers or for an interval does not count: any peer starts one with the work its `Handshake`
   claims, which nothing has checked, and could put the check off with it. While the tip is stale, the node has
   one outbound slot that carries everything beyond its 8, filled as the others are: a given peer that waits
@@ -1294,7 +1295,7 @@ space for eight missing hashes require 41,157,161 bytes, within the 40 MiB frame
    chain** and passes through the last block the finality windows decided (4.10) and the highest block the node can no longer revert (5.6); a block of a fork with less work stays a header (4.5 step 6). A fork that reaches the chain's work
    from below has the lists of its headers asked of the announcer of the block that got it there, lowest
    block first (3.5 step 4). That announcer may hold those headers alone and be fetching the lists itself: a
-   list it lacks is asked for again (3.5 step 4).
+   list it lacks of a young block is asked for again, and one of an old block has its own chain asked for (3.5 step 4).
 8. The block is validated, **state included**, when it joins our current chain (it extends the head, or we
    switch to its branch; 4.5 step 10, 4.6). Nothing is relayed then: step 6 did it.
 9. Invalid → the header stays, marked invalid with what descends from it. **No ban**: the peer relayed it
@@ -1645,7 +1646,27 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
    to it (4.6). While the lists and transactions of a peer's headers are as many as its cap
    (`max_pending_headers_per_peer`), its next page of headers waits: the headers stay no more than a page ahead
    of the blocks being fetched.
-   - **A list the peer lacks.** A peer relays a header before it fetches the block (2.5 step 6), so it may
+   - **A list the peer pruned.** A pruned node keeps every header and lists it, and lacks the lists of its old
+     blocks (5.6). A list missing from a reply is taken for pruned, which is no fault, when both hold:
+     - the block is stamped at least the time finality takes (`D + 2L`, 4.10) before our clock. A pruned node
+       keeps the blocks of twice that time, so it still holds a younger one unless blocks came at twice their pace;
+     - the peer listed the block in its own chain, one it validated: in a listing not asked up to a block (3.3).
+
+     We ask that peer for no list of a block stamped at or before the highest it lacks so, for the rest of the
+     connection: timestamps grow along a chain, so these are the blocks up to that one, and a newer block of a fork
+     from below it is still asked for. Its queued headers stay and wait: once we hold the blocks at their head,
+     from other peers, it is asked for the ones after. Blocks that old of a chain it did not list are not queued
+     with it. While they wait we are not synced (3.7), but the wait holds back neither an interval (8.5) nor the check for a stale tip, and the peer's connection may be the one
+     closed for an extra one (1.1). When no peer that listed the block is left to ask for it, the log names it,
+     and names another only once we wait for another.
+
+     An old block the peer did not list so may be one it has yet to fetch, as a peer that is syncing itself and
+     relayed the headers above. It costs nothing either: the peer's queue is dropped and its own chain asked
+     for. If that holds the block, the list is asked for again, and is pruned if missing; if not, the
+     peer's next announcement starts over. While another listing of the peer is under way its chain cannot be asked
+     for, so the queue stays and the list is asked for again 30 s later. A node with no finality windows takes no
+     list for pruned.
+   - **A list the peer lacks.** A younger block's missing list is a fault. A peer relays a header before it fetches the block (2.5 step 6), so it may
      hold a header whose list it is still fetching itself. A `BlockTxHashes` reply that lacks a list asked for
      leaves that header and those after it queued, and they are asked for again 30 s later: the time a
      relay needs to fetch the block. Each such reply is a minor fault of the peer (one bad point, 4.8). With
@@ -2308,7 +2329,7 @@ The actions:
 | A send queue the peer does not read | 3 | *policy* |
 | Announced transaction not delivered within `request_timeout`, or answered `NotFound`: once per tick or reply | 1 | *policy* |
 | A reply to no request: each request message is owed one reply, also after the node gave up on it | 1 | *policy* |
-| A `BlockTxHashes` reply that lacks the list of a header the peer announced or listed, while its chain still has the work (3.5 step 4): once per reply | 1 | *policy* |
+| A `BlockTxHashes` reply that lacks the list of a header the peer announced or listed, of a block too young to be pruned, while its chain still has the work (3.5 step 4): once per reply | 1 | *policy* |
 | `Headers` asked up to a block the peer announced without its parent, ending without that block's header: at the peer's head, at a full reply of headers held already, or at a header below the header floor (3.8) | 1 | *policy* (2.5 step 2) |
 
 The events that add no points:
@@ -2958,10 +2979,8 @@ may be in one below it. It is 1 on a node that deleted no body of the current ch
 
 **Known limits.**
 
-- A new node whose peers are all pruned cannot sync: none of them holds the first blocks. None lists a range
-  from genesis (8.5, "Serving"), so the node syncs by signatures, is told by each peer that it does not hold
-  the blocks, asks again, at a bad point for the peer each time, and in the end disconnects it (3.5, 4.8). It
-  needs a peer that kept the bodies.
+- A node that lacks blocks every peer it has pruned waits for a peer that kept them (3.5 step 4). It cannot
+  tell such a peer before it asks: no message says what a node keeps.
 - A node that holds the blocks, but whose proven chain ends below what its peers pruned, extends that chain
   only from a node that kept the bodies (8.5, "Serving"). Until it meets one, it keeps every signature and body
   above that end.
@@ -4018,7 +4037,8 @@ In the code:
   either, and is asked then too, whatever work it claimed: a sync started now would move the head the interval
   starts at, and the interval, fetched for minutes on a long chain, would be discarded at its verdict.
   No interval starts while a sync by signatures is under way with any peer, since that sync moves the head the
-  interval would start at; such a peer is synced from by signatures too. The interval's peer is asked for no
+  interval would start at; such a peer is synced from by signatures too. A sync that waits for a block its peer
+  pruned (3.5 step 4) moves nothing: an interval starts beside it, and it goes on waiting until the interval ends. The interval's peer is asked for no
   headers but the interval's. After an interval the same
   peer is asked for the next while it holds more work than the node, or announced a block meanwhile.
 - **Another peer before signatures.** A peer that gives no interval starting at the head declines it, with no
