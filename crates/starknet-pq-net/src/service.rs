@@ -53,6 +53,7 @@ use crate::address_exchange::{
     AddressExchange, RELAYED_ADDRESS_PENALTY_SECS, forward_delay, is_fresh_to_forward,
 };
 use crate::anchors_file::{self, MAX_ANCHORS};
+use crate::connection_summary::{ConnectionKind, ConnectionSummary};
 use crate::discovery_stats::{DialKind, DiscoveryCounts, DiscoverySizes, DiscoveryStats};
 use crate::encrypted_stream::SessionValue;
 use crate::framing::{FrameError, encode_frame, read_message, write_frame};
@@ -430,6 +431,7 @@ enum Command {
     Forks(Option<ForkRange>, oneshot::Sender<Forks>),
     Metrics(oneshot::Sender<NodeMetrics>),
     NumPeers(oneshot::Sender<usize>),
+    Connections(oneshot::Sender<Vec<ConnectionSummary>>),
     PeerCounts(oneshot::Sender<PeerCounts>),
     HasTx(TxHash, oneshot::Sender<bool>),
     Account(Address, oneshot::Sender<AccountRecord>),
@@ -625,6 +627,12 @@ impl NodeHandle {
 
     pub async fn num_peers(&self) -> Result<usize, ServiceStopped> {
         self.ask(Command::NumPeers).await
+    }
+
+    /// The node's connections at one moment, in the order they were made: the feeler's, and
+    /// those accepted whose preamble is awaited, included.
+    pub async fn connections(&self) -> Result<Vec<ConnectionSummary>, ServiceStopped> {
+        self.ask(Command::Connections).await
     }
 
     /// The connected peers by who opened the connection, both counts of one moment.
@@ -1348,6 +1356,42 @@ where
         info!(target: "net::service", "stopped");
     }
 
+    /// The node's connections, in the order they were made. Those whose preamble is awaited
+    /// are among them, since they hold inbound slots.
+    fn connections(&self) -> Vec<ConnectionSummary> {
+        let mut connections: Vec<(Instant, ConnectionSummary)> = self
+            .peers
+            .iter()
+            .map(|(peer, connected)| {
+                let kind = match connected.direction {
+                    Direction::Inbound => ConnectionKind::Inbound,
+                    Direction::Outbound => {
+                        ConnectionKind::Outbound(self.manager.dial_kind(connected.addr))
+                    }
+                };
+                let summary = ConnectionSummary {
+                    addr: connected.addr,
+                    kind,
+                    is_handshaken: self.node.peer(*peer).is_some_and(Peer::is_handshaken),
+                };
+                (connected.connected_at, summary)
+            })
+            .chain(self.awaited_inbound.iter().map(|(addr, awaited)| {
+                let summary = ConnectionSummary {
+                    addr: *addr,
+                    kind: ConnectionKind::Inbound,
+                    is_handshaken: false,
+                };
+                (awaited.accepted_at, summary)
+            }))
+            .collect();
+        connections.sort_unstable_by_key(|(made_at, summary)| (*made_at, summary.addr));
+        connections
+            .into_iter()
+            .map(|(_, summary)| summary)
+            .collect()
+    }
+
     /// Tells whoever reports the service's figures what its address book and its connections
     /// hold now.
     fn report_discovery_sizes(&self) {
@@ -1588,6 +1632,9 @@ where
             }
             Command::NumPeers(reply) => {
                 let _ = reply.send(self.node.num_peers());
+            }
+            Command::Connections(reply) => {
+                let _ = reply.send(self.connections());
             }
             Command::PeerCounts(reply) => {
                 let _ = reply.send(self.node.peer_counts());

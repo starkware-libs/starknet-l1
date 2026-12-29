@@ -17,14 +17,15 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use starknet_pq_discovery::{AddressPolicy, PeerAddress, SeenAddress};
-use starknet_pq_net::discovery_stats::DiscoverySizes;
+use starknet_pq_net::connection_summary::{ConnectionKind, ConnectionSummary};
+use starknet_pq_net::discovery_stats::{DialKind, DiscoverySizes};
 use starknet_pq_net::framing::{read_message, write_message};
 use starknet_pq_net::service::NodeHandle;
 use starknet_pq_net::transport::accept_peer;
 use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::message::Message;
 use starknet_pq_p2p::units::PingNonce;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 
 use crate::discovery_figures::counts_once;
 use crate::test_config::NETWORK;
@@ -225,6 +226,35 @@ async fn node_counts_an_address_told_by_many_peers_as_added_once() {
     assert_eq!(counts.num_addresses_added, 1);
 }
 
+/// A connection that says nothing holds an inbound slot, so the node lists it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn node_lists_an_accepted_connection_that_has_sent_nothing() {
+    let node = spawn_private_node(0).await;
+    let silent_connection = TcpStream::connect(node.local_addr().unwrap())
+        .await
+        .unwrap();
+    let deadline = Instant::now() + WAIT;
+    let connections = loop {
+        let connections = node.connections().await.unwrap();
+        if !connections.is_empty() {
+            break connections;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the node did not list the connection in time"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(
+        connections,
+        [ConnectionSummary {
+            addr: silent_connection.local_addr().unwrap(),
+            kind: ConnectionKind::Inbound,
+            is_handshaken: false,
+        }]
+    );
+}
+
 /// A node whose only free outbound slot is one for blocks alone dials an address it hears of
 /// into it: its handshake asks for no transaction announcements, it asks the peer for no
 /// addresses, and it takes none the peer tells, so a peer that asks the node for addresses
@@ -272,6 +302,22 @@ async fn node_dials_an_address_for_blocks_alone_and_exchanges_no_addresses_with_
         .await
         .unwrap();
     assert_eq!(next_message(&mut from_node).await, Message::Pong(nonce));
+
+    // The node lists both connections, in the order they were made, each for what it is.
+    let connections = node.connections().await.unwrap();
+    let [teller_connection, dialed_connection] = connections[..] else {
+        panic!("not two connections: {connections:?}");
+    };
+    assert_eq!(teller_connection.kind, ConnectionKind::Inbound);
+    assert!(teller_connection.is_handshaken);
+    assert_eq!(
+        dialed_connection,
+        ConnectionSummary {
+            addr: heard_of.socket_addr(),
+            kind: ConnectionKind::Outbound(DialKind::BlocksOnly),
+            is_handshaken: true,
+        }
+    );
 
     let (mut from_node_to_asker, mut asker_to_node) = dialing_peer(&node).await;
     write_message(&mut asker_to_node, &Message::GetAddr)

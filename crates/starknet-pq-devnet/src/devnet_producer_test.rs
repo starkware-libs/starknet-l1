@@ -4,6 +4,8 @@ use serde_json::{Value, json};
 use starknet_pq_discovery::AddressPolicy;
 use starknet_pq_json_rpc_client::json_rpc_client::{LEAST_MAX_RESPONSE_BYTES, exchange};
 use starknet_pq_json_rpc_client::json_rpc_endpoint::JsonRpcEndpoint;
+use starknet_pq_net::connection_summary::ConnectionKind;
+use starknet_pq_net::discovery_stats::DialKind;
 use starknet_pq_p2p::storage::WriteOp;
 use tempfile::TempDir;
 
@@ -258,6 +260,27 @@ async fn a_node_on_disk_gives_the_durations_of_its_database_s_connect_writes() {
     // A start on an empty directory connects genesis: one write that connects a block.
     assert_eq!(snapshot.storage_connect_writes.unwrap().count(), 1);
     producer.shutdown().await;
+}
+
+#[test]
+fn the_connections_line_lists_each_connection_or_says_there_is_none() {
+    assert_eq!(connections_line(&[]), "connections: none");
+    let connections = [
+        ConnectionSummary {
+            addr: SocketAddr::from(([10, 0, 0, 7], 51_000)),
+            kind: ConnectionKind::Inbound,
+            is_handshaken: true,
+        },
+        ConnectionSummary {
+            addr: SocketAddr::from(([10, 0, 0, 8], 9000)),
+            kind: ConnectionKind::Outbound(DialKind::BlocksOnly),
+            is_handshaken: false,
+        },
+    ];
+    assert_eq!(
+        connections_line(&connections),
+        "connections: 10.0.0.7:51000 inbound, 10.0.0.8:9000 outbound blocks_only no-handshake"
+    );
 }
 
 /// A node that takes private addresses records the one its peer announces, on localhost here,

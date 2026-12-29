@@ -43,6 +43,7 @@ fn config(produce_blocks: bool, peer_names: Vec<String>) -> DevnetConfig {
         replace_proven_signatures: false,
         inbound_tx_wait_secs: 1,
         discovery: Default::default(),
+        log_connections: false,
         retention: Retention::unpruned(),
         prune_batch_txs: PruneBatchTxs::DEFAULT,
     }

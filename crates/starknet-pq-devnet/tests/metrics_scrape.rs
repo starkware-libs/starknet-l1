@@ -104,6 +104,7 @@ fn relay_config() -> DevnetConfig {
         replace_proven_signatures: false,
         inbound_tx_wait_secs: 1,
         discovery: Default::default(),
+        log_connections: false,
         retention: Retention::unpruned(),
         prune_batch_txs: PruneBatchTxs::DEFAULT,
     }
@@ -344,6 +345,37 @@ async fn a_process_built_on_the_devnet_adds_its_role_its_lines_its_status_and_it
     while Arc::strong_count(&alive) > 1 {
         assert!(started.elapsed() < WAIT, "the task outlived the process");
         tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A node alone writes `connections: none` after each status line, the last one included,
+/// when it is asked to, and no such line when it is not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_process_writes_its_connections_after_each_status_line_only_when_asked() {
+    for log_connections in [true, false] {
+        let config = DevnetConfig {
+            run_for: Some(Duration::from_secs(3)),
+            log_connections,
+            ..relay_config()
+        };
+        let mut out = Vec::new();
+        run(&config, &mut out).await.unwrap();
+        let printed = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = printed.lines().collect();
+        // At least one of the status interval, and the last one.
+        let num_status_lines = lines.iter().filter(|line| line.starts_with("h=")).count();
+        assert!(num_status_lines >= 2, "{printed}");
+        let num_followed = lines
+            .windows(2)
+            .filter(|pair| pair[0].starts_with("h=") && pair[1] == "connections: none")
+            .count();
+        let num_connections_lines = lines
+            .iter()
+            .filter(|line| line.starts_with("connections:"))
+            .count();
+        let num_expected = if log_connections { num_status_lines } else { 0 };
+        assert_eq!(num_followed, num_expected, "{printed}");
+        assert_eq!(num_connections_lines, num_expected, "{printed}");
     }
 }
 

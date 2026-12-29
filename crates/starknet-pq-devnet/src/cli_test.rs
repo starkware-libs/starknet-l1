@@ -334,6 +334,7 @@ fn every_flag_applies() {
             replace_proven_signatures: false,
             inbound_tx_wait_secs: 9,
             discovery: Default::default(),
+            log_connections: false,
             retention: Retention::archive(180),
             prune_batch_txs: PruneBatchTxs::DEFAULT,
         })))
@@ -1044,6 +1045,13 @@ fn the_wait_of_a_new_inbound_peer_is_settable() {
             value: "3601".to_string(),
         })
     );
+}
+
+#[test]
+fn a_node_of_either_network_logs_its_connections_when_asked() {
+    assert!(!config_of(&["run"]).log_connections);
+    assert!(config_of(&["run", "--log-connections"]).log_connections);
+    assert!(config_of(&["non-producer", "--devnet", "--log-connections"]).log_connections);
 }
 
 #[test]

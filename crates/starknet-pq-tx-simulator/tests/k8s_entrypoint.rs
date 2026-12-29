@@ -537,6 +537,15 @@ fn a_devnet_value_other_than_true_or_false_is_refused() {
 }
 
 #[test]
+fn a_log_connections_value_other_than_true_or_false_is_refused() {
+    let refused = entrypoint(&[("ROLE", "sync"), ("LOG_CONNECTIONS", "1")]);
+    assert_eq!(
+        refused.unwrap_err(),
+        "LOG_CONNECTIONS must be true or false, got 1\n"
+    );
+}
+
+#[test]
 fn test_the_settings_of_discovery_reach_a_devnet_s_pods_and_are_the_node_s_own_when_unset() {
     let unset = parsed(&[
         ("ROLE", "producer"),
@@ -544,6 +553,15 @@ fn test_the_settings_of_discovery_reach_a_devnet_s_pods_and_are_the_node_s_own_w
         ("DEVNET", "true"),
     ]);
     assert_eq!(unset.discovery, DiscoveryOverrides::default());
+    assert!(!unset.log_connections);
+    // A node of the testnet logs its connections too, when asked.
+    let logging = parsed(&[
+        ("ROLE", "producer"),
+        ("POD_NAME", "producer-1"),
+        ("LOG_CONNECTIONS", "true"),
+    ]);
+    assert!(logging.log_connections);
+    assert_eq!(logging.network, NetworkChoice::Testnet);
 
     let settings = [
         ("DEVNET", "true"),

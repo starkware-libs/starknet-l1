@@ -38,6 +38,9 @@
 #                     (Unix seconds), block interval, starting difficulty, and minimum bid and
 #                     maximum transfer and policy bid in base units per gas, the same in every
 #                     process. Unset: a development network's default
+#   LOG_CONNECTIONS   (every node) true to write the node's connections after each status
+#                     line: each one's address, who opened it and what it is for (default
+#                     false)
 #   ADDRESS_POLICY, ADDRESS_FORWARD_SECS, SELF_ANNOUNCEMENT_SECS, FEELER_SECS
 #                     (every node, with DEVNET=true only) for testing peer discovery: which
 #                     addresses a node keeps, tells and dials (internet, the default, or
@@ -135,6 +138,16 @@ true) args+=(--devnet) ;;
 false) ;;
 *)
     echo "DEVNET must be true or false, got $devnet" >&2
+    exit 1
+    ;;
+esac
+# The node's connections after each status line, for whoever tests peer discovery.
+log_connections=${LOG_CONNECTIONS:-false}
+case "$log_connections" in
+true) args+=(--log-connections) ;;
+false) ;;
+*)
+    echo "LOG_CONNECTIONS must be true or false, got $log_connections" >&2
     exit 1
     ;;
 esac

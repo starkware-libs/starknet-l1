@@ -17,6 +17,7 @@ use starknet_pq_api::mining_server::{MiningLimits, MiningServer, serve_mining};
 use starknet_pq_api::network_info::{API_VERSION, NetworkInfo};
 use starknet_pq_api::node_build::NodeBuild;
 use starknet_pq_ledger_core::{Address, Amount, TransactionVersion};
+use starknet_pq_net::connection_summary::ConnectionSummary;
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::config::NodeConfig;
@@ -100,6 +101,9 @@ pub struct DevnetConfig {
     /// How long [`run`] runs; `None` until interrupted.
     pub run_for: Option<Duration>,
     pub verbose: bool,
+    /// Whether [`run`] writes the node's connections after each status line: each one's
+    /// address, who opened it and what it is for.
+    pub log_connections: bool,
     /// The proof format of the network (design §8.1): the node is given the verifier of its
     /// proofs (design §8.8), and asks its peers for proven ranges. `None` for a node with no
     /// verifier, which accepts no proof and asks for none.
@@ -573,6 +577,16 @@ pub struct RunExtras {
     pub on_launch: Option<OnLaunch>,
 }
 
+/// The line of a node's connections that follows a status line: `connections: none`, or each
+/// connection as [`ConnectionSummary`] shows it, in the order they were made.
+fn connections_line(connections: &[ConnectionSummary]) -> String {
+    if connections.is_empty() {
+        return "connections: none".to_string();
+    }
+    let shown: Vec<String> = connections.iter().map(ToString::to_string).collect();
+    format!("connections: {}", shown.join(", "))
+}
+
 /// Launches the producer, writes a status line to `out` every `config.status_interval` for
 /// `config.run_for` (or until Ctrl-C or SIGTERM), and returns the last status. With
 /// `config.metrics_listen`, answers scrapes of the metrics there meanwhile, each with the
@@ -722,6 +736,10 @@ pub async fn run_with(
                 _ = ticker.tick() => {
                     let status = producer.status().await?;
                     writeln!(out, "{}", status_line(&status))?;
+                    if config.log_connections {
+                        let connections = producer.handle().connections().await?;
+                        writeln!(out, "{}", connections_line(&connections))?;
+                    }
                 }
                 scrape = next_scrape(metrics_listener.as_ref()) => match scrape {
                     Ok(stream) => {
@@ -760,6 +778,10 @@ pub async fn run_with(
         }
         let status = producer.status().await?;
         writeln!(out, "{}", status_line(&status))?;
+        if config.log_connections {
+            let connections = producer.handle().connections().await?;
+            writeln!(out, "{}", connections_line(&connections))?;
+        }
         Ok::<Status, RunError>(status)
     }
     .await;

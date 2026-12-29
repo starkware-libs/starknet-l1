@@ -97,6 +97,7 @@ fn config(peers: Vec<SocketAddr>, produce_blocks: bool) -> DevnetConfig {
         metrics_listen: None,
         inbound_tx_wait_secs: 1,
         discovery: Default::default(),
+        log_connections: false,
         api_listen: None,
         mining_rpc: None,
         verbose: false,

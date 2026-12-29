@@ -18,6 +18,8 @@
 //!   preamble of an accepted connection, each with the key exchange that follows.
 //! - [`peer_manager`]: the connection manager after reth's design: slot refill, backoff
 //!   and caps on inbound connections (all, and per IP).
+//! - [`connection_summary`]: one connection as an operator reads it: its address, who opened
+//!   it and what it is for.
 //! - [`discovery_stats`]: the dials of peer discovery and how they ended, the addresses
 //!   exchanged, and the sizes of the address book and of the connections by kind.
 //! - [`message_stats`]: what the connections carried and what handling it cost, per kind of
@@ -41,6 +43,7 @@ mod address_answer_cache;
 mod address_book_file;
 mod address_exchange;
 mod anchors_file;
+pub mod connection_summary;
 pub mod discovery_stats;
 pub mod encrypted_stream;
 pub mod framing;

@@ -154,6 +154,9 @@ macro_rules! run_and_proof_flags {
         "  --status-secs N       seconds between status lines, 1 to 3600 (default 5)
   --run-secs N          stop after N seconds; 0 runs until Ctrl-C (default 0)
   --verbose             log at debug level
+  --log-connections     after each status line, write the node's connections: each one's
+                        address, inbound or outbound, and what an outbound one is for (given,
+                        full_relay, blocks_only or feeler)
   --no-proofs           give the node no proof verifier: it accepts no proof and asks its
                         peers for none. By default a node that keeps every body (--archive,
                         --full-archive) verifies proofs of the standard format and asks its
@@ -224,7 +227,8 @@ usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--dns-seed ADDR]... [--d
                       [--mining-listen ADDR] [--mining-user USER --mining-password PW]
                       [--mining-auth ENTRY]... [--mining-cookie-file PATH] [--mining-no-auth]
                       [--mining-target-name NAME]
-                      [--run-secs N] [--verbose] [--no-proofs] [--keep-signatures]
+                      [--run-secs N] [--verbose] [--log-connections] [--no-proofs]
+                      [--keep-signatures]
                       [--pruned | --archive | --full-archive] [--keep-signature-blocks N|all]
                       [--keep-undo-blocks N|all] [--keep-body-blocks N|all] [--wait-for-proof]
                       [--finality-depth N] [--prune-batch-txs N]
@@ -468,6 +472,7 @@ pub fn default_config() -> DevnetConfig {
         replace_proven_signatures: false,
         inbound_tx_wait_secs: INBOUND_TX_WAIT_SECS,
         discovery: DiscoveryOverrides::default(),
+        log_connections: false,
         retention: Retention::pruned(FINALITY_DEPTH_BLOCKS),
         prune_batch_txs: PruneBatchTxs::DEFAULT,
     }
@@ -565,6 +570,10 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
         }
         if flag == "--verbose" {
             config.verbose = true;
+            continue;
+        }
+        if flag == "--log-connections" {
+            config.log_connections = true;
             continue;
         }
         if flag == "--no-proofs" {
