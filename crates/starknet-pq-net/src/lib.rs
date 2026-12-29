@@ -1,5 +1,7 @@
 //! Starknet L1 networking: the peer protocol of `starknet-pq-p2p` on real sockets.
 //!
+//! - `address_answer_cache`, private to the crate: the answer a node keeps for the peers
+//!   that ask it for addresses.
 //! - `address_book_file` and `anchors_file`, private to the crate: the files a node keeps
 //!   its address book and its anchors in over a restart, written through [`private_file`].
 //! - `address_exchange`, private to the crate: what a node asks one peer about addresses,
@@ -33,6 +35,7 @@
 //! does not depend on it, since everything relayed is self-verifying; liveness against an
 //! attacker on the path does.
 
+mod address_answer_cache;
 mod address_book_file;
 mod address_exchange;
 mod anchors_file;

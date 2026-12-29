@@ -37,6 +37,20 @@ impl AddressPolicy {
         }
     }
 
+    /// Whether a node keeps the answer it gives a peer that asks for addresses, and gives
+    /// the peers that ask later the same one, for about a day (Bitcoin Core's cache of its
+    /// `addr` responses). On the internet it does: a peer that asked again and again, over
+    /// as many connections as it liked, would otherwise read the whole book, and tell from
+    /// the last-seen times that change which addresses the node is connected to. A private
+    /// network has no book worth hiding from its own nodes, and too few addresses for its
+    /// nodes to do without the ones a peer heard of since it was first asked.
+    pub const fn keeps_address_answer(self) -> bool {
+        match self {
+            Self::Internet => true,
+            Self::PrivateNetwork => false,
+        }
+    }
+
     /// Whether a connection to `connected_address`, in either direction, stands for one to
     /// `address`, so that a node does not dial `address` while it has that connection. On the
     /// internet it does if the two are of one host, as in Bitcoin Core: a peer that dialed

@@ -47,6 +47,7 @@ use tokio::task::{JoinError, JoinHandle, JoinSet};
 use tracing::{debug, error, info, warn};
 use zeroize::Zeroizing;
 
+use crate::address_answer_cache::AddressAnswerCache;
 use crate::address_book_file;
 use crate::address_exchange::{
     AddressExchange, RELAYED_ADDRESS_PENALTY_SECS, forward_delay, is_fresh_to_forward,
@@ -1176,6 +1177,7 @@ where
         proof_checks: JoinSet::new(),
         listing_replies: HashMap::new(),
         address_book,
+        address_answer_cache: AddressAnswerCache::default(),
         listen_address: local_addr.map(PeerAddress::new),
         next_feeler_at,
         next_book_save_at,
@@ -1230,6 +1232,9 @@ struct Service<S, R> {
     /// The addresses of nodes the service heard of from its peers (design §1.5): the book of
     /// its file, if it has one and the file is there, and else an empty one with a new key.
     address_book: AddressBook,
+    /// The answer the service gives the peers that ask it for addresses, while it keeps one
+    /// (design §1.5).
+    address_answer_cache: AddressAnswerCache,
     /// The address the service listens at, or `None` if it takes no connections.
     listen_address: Option<PeerAddress>,
     /// When the next feeler connection is due.
@@ -2404,27 +2409,20 @@ where
         match message {
             Message::GetAddr => {
                 if connected.address_exchange.take_answer() {
-                    // The choice is told only if every number of it came from the system: a
-                    // zero stands for one that did not, and the choice made with it is dropped.
-                    let mut random_error = None;
-                    let addresses = self.address_book.addresses_to_share(
-                        MAX_ADDRESSES_PER_MESSAGE,
-                        now_secs(),
-                        &mut || {
-                            getrandom::u64().unwrap_or_else(|error| {
-                                random_error = Some(error);
-                                0
-                            })
-                        },
+                    let answer = Self::address_answer(
+                        &self.address_book,
+                        &mut self.address_answer_cache,
+                        self.config.address_policy,
+                        Instant::now(),
                     );
-                    match random_error {
-                        None => {
+                    match answer {
+                        Ok(addresses) => {
                             connected
                                 .address_exchange
                                 .note_addresses_answered(&addresses);
                             self.queue_or_drop(peer, &Message::Addr(addresses));
                         }
-                        Some(error) => {
+                        Err(error) => {
                             error!(target: "net::service", %peer, %error, "no random numbers to choose addresses with: none told");
                         }
                     }
@@ -2469,6 +2467,39 @@ where
             }
             _ => false,
         }
+    }
+
+    /// The addresses to answer a peer's `GetAddr` with at `now` (design §1.5): the answer
+    /// `cache` keeps, or, if it keeps none, a new choice among the addresses of `book`,
+    /// which `cache` keeps from then on if `policy` has answers kept
+    /// ([`AddressPolicy::keeps_address_answer`]) and the choice is not empty: after an
+    /// empty one the next peer to ask has a new choice made. An error if the system gave no
+    /// random number: nothing is told then, and nothing kept.
+    fn address_answer(
+        book: &AddressBook,
+        cache: &mut AddressAnswerCache,
+        policy: AddressPolicy,
+        now: Instant,
+    ) -> Result<Vec<SeenAddress>, getrandom::Error> {
+        if let Some(kept_addresses) = cache.answer_at(now) {
+            return Ok(kept_addresses.to_vec());
+        }
+        // The choice is told only if every number of it came from the system: a zero stands
+        // for one that did not, and the choice made with it is dropped.
+        let mut random_error = None;
+        let addresses = book.addresses_to_share(MAX_ADDRESSES_PER_MESSAGE, now_secs(), &mut || {
+            getrandom::u64().unwrap_or_else(|error| {
+                random_error = Some(error);
+                0
+            })
+        });
+        if let Some(error) = random_error {
+            return Err(error);
+        }
+        if policy.keeps_address_answer() {
+            cache.keep(addresses.clone(), now, getrandom::u64()?);
+        }
+        Ok(addresses)
     }
 
     /// Queues the fresh ones of `addresses`, which `source_peer` told the node unasked at

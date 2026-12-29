@@ -97,6 +97,12 @@ fn internet_shares_23_percent_of_a_book_and_a_private_network_all_of_it() {
 }
 
 #[test]
+fn internet_keeps_the_answer_to_a_request_for_addresses_and_a_private_network_does_not() {
+    assert!(AddressPolicy::Internet.keeps_address_answer());
+    assert!(!AddressPolicy::PrivateNetwork.keeps_address_answer());
+}
+
+#[test]
 fn internet_takes_two_addresses_of_one_host_for_one_peer() {
     let policy = AddressPolicy::Internet;
     assert!(policy.is_same_peer(address("8.8.8.8:9000"), address("8.8.8.8:9000")));

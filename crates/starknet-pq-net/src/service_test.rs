@@ -1071,6 +1071,126 @@ fn report_to_book(service: &mut Service<MemoryStorage, FixedTargetRules>, addr: 
     assert!(service.address_book.add(report, now, 0));
 }
 
+/// Makes `addr` an inbound peer of `service`, numbered `peer`, whose handshake the node
+/// took, and returns the queue of what the service sends it.
+fn connect_inbound_peer(
+    service: &mut Service<MemoryStorage, FixedTargetRules>,
+    peer: PeerId,
+    addr: SocketAddr,
+) -> mpsc::Receiver<Outgoing> {
+    let (send_queue, queued) = mpsc::channel(4);
+    service.peers.insert(peer, connected_peer(addr, send_queue));
+    let now = now_secs();
+    service
+        .node
+        .peer_connected(peer, addr, Direction::Inbound, ConnectionNonce(7), now);
+    let head = service.node.head();
+    let handshake = Handshake {
+        version: ProtocolVersion::V1,
+        chain_id: test_config::NETWORK,
+        relay_txs: true,
+        head: head.hash,
+        work: head.total_work,
+        nonce: ConnectionNonce(8),
+        observed_address: PeerAddress::new(SocketAddr::from(([127, 0, 0, 9], 9))),
+    };
+    service
+        .node
+        .handle_message(peer, Message::Handshake(handshake), now);
+    queued
+}
+
+/// The addresses of the `Addr` that is the one message queued to a peer.
+async fn addresses_queued(queued: &mut mpsc::Receiver<Outgoing>) -> Vec<SeenAddress> {
+    let outgoing = queued.try_recv().unwrap();
+    assert!(queued.try_recv().is_err());
+    match read_message(&mut outgoing.frame.as_slice()).await.unwrap() {
+        (Message::Addr(addresses), _) => addresses,
+        (message, _) => panic!("expected an `Addr`, not {message:?}"),
+    }
+}
+
+/// A service whose book, of `policy`, has a key that is not random, so that which slots its
+/// addresses take is no matter of chance, and holds the 10 addresses of [`routable`] from
+/// 20 on.
+async fn service_with_ten_addresses(
+    policy: AddressPolicy,
+) -> Service<MemoryStorage, FixedTargetRules> {
+    let (mut service, _handle) = service_with(MemoryStorage::new(), |config| {
+        config.address_policy = policy;
+    })
+    .await;
+    service.address_book = AddressBook::new(BookKey::new([1; 32]), policy);
+    for first_octet in 20..30 {
+        report_to_book(&mut service, routable(first_octet));
+    }
+    service
+}
+
+/// An address the internet routes, in a network group of its own for each `first_octet`.
+fn routable(first_octet: u8) -> SocketAddr {
+    SocketAddr::from(([first_octet, 1, 1, 1], 1))
+}
+
+/// On the internet the answer to the first peer that asks for addresses is kept: a peer
+/// that asks later, over another connection, is told the same addresses, whatever the book
+/// has taken since. A new choice would be of 4 of its 20 addresses.
+#[tokio::test]
+async fn on_the_internet_a_peer_that_asks_for_addresses_is_told_those_the_first_was_told() {
+    let mut service = service_with_ten_addresses(AddressPolicy::Internet).await;
+    let mut first_queue = connect_inbound_peer(
+        &mut service,
+        PeerId(1),
+        SocketAddr::from(([127, 0, 0, 1], 1)),
+    );
+    assert!(service.handle_address_message(PeerId(1), &Message::GetAddr));
+    let first_answer = addresses_queued(&mut first_queue).await;
+    // 23% of 10 addresses.
+    assert_eq!(first_answer.len(), 2);
+
+    for first_octet in 30..40 {
+        report_to_book(&mut service, routable(first_octet));
+    }
+    let mut second_queue = connect_inbound_peer(
+        &mut service,
+        PeerId(2),
+        SocketAddr::from(([127, 0, 0, 2], 1)),
+    );
+    assert!(service.handle_address_message(PeerId(2), &Message::GetAddr));
+    assert_eq!(addresses_queued(&mut second_queue).await, first_answer);
+}
+
+/// On a private network no answer is kept: each peer that asks is told of the addresses the
+/// book holds then, here all of them.
+#[tokio::test]
+async fn on_a_private_network_a_peer_that_asks_for_addresses_is_told_of_the_book_as_it_is() {
+    let mut service = service_with_ten_addresses(AddressPolicy::PrivateNetwork).await;
+    let mut first_queue = connect_inbound_peer(
+        &mut service,
+        PeerId(1),
+        SocketAddr::from(([127, 0, 0, 1], 1)),
+    );
+    assert!(service.handle_address_message(PeerId(1), &Message::GetAddr));
+    assert_eq!(addresses_queued(&mut first_queue).await.len(), 10);
+
+    for first_octet in 30..40 {
+        report_to_book(&mut service, routable(first_octet));
+    }
+    let mut second_queue = connect_inbound_peer(
+        &mut service,
+        PeerId(2),
+        SocketAddr::from(([127, 0, 0, 2], 1)),
+    );
+    assert!(service.handle_address_message(PeerId(2), &Message::GetAddr));
+    let mut second_answer: Vec<SocketAddr> = addresses_queued(&mut second_queue)
+        .await
+        .iter()
+        .map(|seen| seen.address.socket_addr())
+        .collect();
+    second_answer.sort_unstable();
+    assert_eq!(second_answer, (20..40).map(routable).collect::<Vec<_>>());
+}
+
 #[tokio::test]
 async fn an_address_the_book_chooses_is_dialed() {
     let addr = SocketAddr::from(([127, 0, 0, 1], 1));

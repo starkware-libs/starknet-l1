@@ -950,7 +950,14 @@ the node disconnects the peer.
   share, at most 1,000, which may be none. It answers no later `GetAddr` on that connection, so that a peer
   does not read the book through many requests, and none from a peer it dialed, which could tell the node
   addresses of its own making and know the node again by them in an answer. An unanswered `GetAddr` costs the
-  peer nothing.
+  peer nothing. On the internet the answer is kept, as Bitcoin Core keeps its `addr` response: every peer that
+  asks within 21 hours of the choice, and a time under 6 hours chosen at random with it, is told the same
+  addresses with the same last-seen times, and the next to ask has a new choice made. A peer that connects
+  again and again so reads one answer and not the book, a share at a time, and does not tell from last-seen
+  times that change which addresses the node is connected to. Unlike Core, a node keeps no empty answer: it
+  tells nothing of the book, and a node asked before its book could share an address would tell none for a
+  day. The answer is held in memory, so a restart ends it. A private network keeps no answer (1.1, "Addresses
+  to share"): each peer is told of the book as it is.
 - **Recording.** Every address of an `Addr` the node takes is reported to the book with the peer as its source
   and aged by 2 hours, so that a relayed address never looks fresher than one heard of directly; the peer's own
   address, the one the connection is with, is not aged. The node takes
