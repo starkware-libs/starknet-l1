@@ -191,9 +191,13 @@ async fn the_difficulty_follows_the_rule_and_every_node_of_the_network_agrees() 
         .unwrap();
     let stored_head = producer.handle().head().await.unwrap();
     assert!(stored_head.height >= head.height);
+    // The header is as it was, but that the start made it a synced one: no finality window had
+    // decided it.
+    let mut restarted_from = *by_height.last().expect("the chain has a head");
+    restarted_from.arrival.source = ArrivalSource::Synced;
     assert_eq!(
         producer.handle().header(head.hash).await.unwrap(),
-        by_height.last().copied()
+        Some(restarted_from)
     );
     let continued_height = Height(stored_head.height.0 + NUM_BLOCKS);
     wait_for("the blocks after the restart", || async {

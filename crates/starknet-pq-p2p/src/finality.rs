@@ -6,6 +6,13 @@
 //! live header whose parent is in `F`. With `a` the time the first child of `F` arrived, the
 //! window starts at `s = a + D`, pins at `m = s + L` and ends at `e = m + L`. A window that
 //! starts with no child of `F` whose block the node validated halts the windows.
+//!
+//! A node that was stopped did not hear what competed with its blocks meanwhile. So at a start
+//! the headers above the last final block become synced ones, and the pins that were pending
+//! are dropped. Their blocks stay decided, and are final or locked with the block the next
+//! window pins, which only a block heard live after the start opens: that window counts every
+//! chain from the last final block. A halted node opens no window, so there they stay pending,
+//! or locked if a block was locked before.
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -93,7 +100,10 @@ impl FinalityParams {
 /// A pinned block whose window has not ended: it is pending.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PendingPin {
-    /// `B` when the window pinned: the decided block the window was of.
+    /// The block the window counts the chains against `pinned` from: `B` when it pinned if a
+    /// pin was pending then, and the last final block if none was. With no pin pending the
+    /// last final block is `B`, except in two cases: after a start that dropped the pins up
+    /// to `B`, and once a block is locked, where no root is read.
     pub root: BlockHash,
     /// The block the window pinned.
     pub pinned: BlockHash,
@@ -118,7 +128,7 @@ pub enum LockReason {
     SyncedRivalWork,
 }
 
-/// The lowest locked block and why its window locked it.
+/// The pinned block of the first window that locked, and why it locked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FirstLock {
     pub block: BlockHash,
@@ -134,10 +144,15 @@ pub struct FinalityState {
     pub decided: BlockHash,
     /// The highest final block. Every block of the current chain up to it is final.
     pub last_final: BlockHash,
-    /// The lowest locked block, if a window locked one. No block above it becomes final: the
-    /// decided blocks above the last final one are locked, but for the pending ones.
+    /// The pinned block of the first window that locked, if one did. From then on no block
+    /// becomes final: every decided block above the last final one is locked, but for the
+    /// pending ones. That holds of the blocks below this one, which its window decided with
+    /// it, and of the blocks whose pins a start dropped after it locked (design §4.10 step
+    /// 5).
     pub first_locked: Option<FirstLock>,
-    /// The pending pins, lowest first.
+    /// The pending pins, lowest first. A start of a node with finality windows drops them.
+    /// While it is empty and no block is locked, the decided blocks above the last final one
+    /// are pending all the same: the next window that pins decides them too.
     pub pending_pins: VecDeque<PendingPin>,
     /// `s` of the window of `decided`, if the node had validated no child of `F` by then: the
     /// windows are halted. Nothing more is pinned, until a person looks into it.
@@ -157,10 +172,10 @@ impl FinalityState {
     }
 }
 
-/// The most windows one call of [`Finality::advance`] decides. A node that was stopped has
-/// as many to decide as ended meanwhile, and each decision walks the headers held on top of
-/// its window's root: the rest wait for the next call. A decision made late is made with the
-/// window's own times, so it is the same.
+/// The most windows one call of [`Finality::advance`] decides. A node whose process was
+/// suspended has as many to decide as ended meanwhile, and each decision walks the headers
+/// held on top of its window's root: the rest wait for the next call. A decision made late is
+/// made with the window's own times, so it is the same.
 pub(crate) const MAX_DECISIONS_PER_ADVANCE: usize = 32;
 
 /// A node's finality windows: what they decided and the one that is open.
@@ -185,7 +200,9 @@ pub(crate) struct Finality {
 }
 
 impl Finality {
-    /// The windows of a node that stored `state`, on the headers `chain` holds.
+    /// The windows of a node that starts from `state`, on the headers `chain` holds. The caller
+    /// dropped the pending pins of a stored state, and made the headers above its last final
+    /// block synced ([`ChainIndex::make_synced_above`]).
     pub(crate) fn new(params: FinalityParams, state: FinalityState, chain: &ChainIndex) -> Self {
         let (synced_in_f, first_child_secs) = f_and_least_child_arrival_secs(chain, state.decided);
         Self {
@@ -232,7 +249,9 @@ impl Finality {
     /// Does what is due at `now`: halts at an `s` reached with no validated child of `F`,
     /// pins at each `m` reached, and decides the windows whose `e` is reached, at most
     /// [`MAX_DECISIONS_PER_ADVANCE`] of them. Once halted it pins no more, and still decides
-    /// the windows that pinned before. Every pin that is due is
+    /// the windows that pinned before, while the node runs: a start drops their pins, and
+    /// with no window to pin their blocks stay pending, or locked if a block was locked
+    /// before. Every pin that is due is
     /// made: a pin keeps the node on its chain, and one left for later would let the node
     /// leave a block it was to pin. Returns whether the state changed, for the caller to
     /// store it and to move the floor of `chain` to the last decided block.
@@ -267,8 +286,16 @@ impl Finality {
             let Some(pinned) = self.first_live_block_above_decided(chain) else {
                 break;
             };
+            // With no pin pending the decided block is the last final one, but after a start
+            // that dropped pins: their blocks are decided with this one, so the chains that
+            // leave them count too. Once a block is locked no root is read.
+            let root = if self.state.pending_pins.is_empty() {
+                self.state.last_final
+            } else {
+                self.state.decided
+            };
             self.state.pending_pins.push_back(PendingPin {
-                root: self.state.decided,
+                root,
                 pinned,
                 start_secs,
             });

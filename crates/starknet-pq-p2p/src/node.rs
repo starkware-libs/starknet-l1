@@ -753,6 +753,9 @@ pub struct Node<S, R> {
     replaced_signatures_to: (BlockHash, Height),
     /// Whether [`Self::warn_if_outdated`] has logged its warning.
     outdated_warning_logged: bool,
+    /// The last decided block for which [`Self::may_follow`] has logged that a chain with more
+    /// work leaves it.
+    heavier_chain_logged_at: Option<BlockHash>,
 }
 
 impl<S: Storage, R: ConsensusRules> Node<S, R> {
@@ -816,26 +819,41 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 chain
             }
         };
-        let finality = config.finality.map(|params| {
-            let state = storage
-                .finality_state()
-                .unwrap_or_else(|| FinalityState::at_genesis(chain.genesis_hash()));
-            Finality::new(params, state, &chain)
-        });
-        if let Some(finality) = &finality {
-            let decided = finality.state().decided;
-            // A halt is said again at each start: it waits for a person.
-            if finality.state().halted_start_secs.is_some() {
-                error!(target: "finality", %decided, "{FINALITY_HALTED}");
+        let finality = match config.finality {
+            None => None,
+            Some(params) => {
+                let mut state = storage
+                    .finality_state()
+                    .unwrap_or_else(|| FinalityState::at_genesis(chain.genesis_hash()));
+                let decided = state.decided;
+                // A halt is said again at each start: it waits for a person.
+                if state.halted_start_secs.is_some() {
+                    error!(target: "finality", %decided, "{FINALITY_HALTED}");
+                }
+                // A run without `finality` keeps the row and follows the work wherever it goes.
+                if !chain.is_on_main_chain(decided) {
+                    return Err(ChainRecoveryError::LeftDecidedBlock(decided));
+                }
+                chain.set_decided_floor(decided);
+                // An ancestor of the decided block, so on the current chain as that one is.
+                chain.set_header_floor(state.last_final);
+                // The node did not hear what competed with these headers while it was
+                // stopped: the next window that pins decides them all (design §4.10 step 5).
+                let mut ops: Vec<WriteOp> = chain
+                    .make_synced_above(state.last_final)
+                    .into_iter()
+                    .map(|block_hash| WriteOp::SetArrivalSynced { block_hash })
+                    .collect();
+                if !state.pending_pins.is_empty() {
+                    state.pending_pins.clear();
+                    ops.push(WriteOp::PutFinalityState(state.clone()));
+                }
+                if !ops.is_empty() {
+                    storage.write(ops);
+                }
+                Some(Finality::new(params, state, &chain))
             }
-            // A run without `finality` keeps the row and follows the work wherever it goes.
-            if !chain.is_on_main_chain(decided) {
-                return Err(ChainRecoveryError::LeftDecidedBlock(decided));
-            }
-            chain.set_decided_floor(decided);
-            // An ancestor of the decided block, so on the current chain as that one is.
-            chain.set_header_floor(finality.state().last_final);
-        }
+        };
         // Time spent down halves nothing: the table keeps no time.
         let scores = PeerScores::new(storage.peer_scores(), now);
         let proven_head = ProvenHead::from_storage(&storage, &chain);
@@ -885,6 +903,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             interval_attempts: IntervalAttempts::at(genesis.0),
             replaced_signatures_to: genesis,
             outdated_warning_logged: false,
+            heavier_chain_logged_at: None,
         };
         node.activate_best_chain(None, now);
         Ok(node)

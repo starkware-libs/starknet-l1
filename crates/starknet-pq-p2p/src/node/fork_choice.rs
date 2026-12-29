@@ -22,6 +22,10 @@ pub(super) const FINALITY_HALTED: &str = "finality halted: a live header came on
 /// it needs.
 const HEAVIER_CHAIN_REFUSED: &str = "a chain with more work leaves the current one below what this node pruned, so the node cannot follow it and stays where it is; if the network is on that chain, start the node on an empty data directory";
 
+/// What the node logs when it is asked whether it may follow a chain with more work than its
+/// own that leaves the last decided block ([`Node::may_follow`]).
+const HEAVIER_CHAIN_LEAVES_DECIDED: &str = "a chain with more work than this node's leaves the last block its finality windows decided: the node stays on its own chain, and a person has to look into it if the network follows the other";
+
 impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// Moves the node to the stored chain with the most work that holds no invalid block,
     /// validating the state of every block it connects (design §4.6). A block that fails is
@@ -146,10 +150,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// Whether the node may follow the chain that ends at the header `tip`
     /// ([`ChainIndex::passes_follow_floor`](crate::chain::ChainIndex::passes_follow_floor)).
-    /// A chain with more work than the current one that the finality windows would let it
-    /// follow, but that leaves a block it pruned, is logged as an error, once for each branch
-    /// while the node remembers it (`REFUSED_BRANCHES_REMEMBERED`): other nodes may be on it,
-    /// and this one needs new data to join them.
+    /// A chain with more work than the current one that it may not follow may be the network's,
+    /// so it is logged as an error. One that leaves the last decided block (design §4.10) is
+    /// logged once for each decided block: the node cannot join it. One that the finality
+    /// windows would let it follow, but that leaves a block it pruned, is logged once for each
+    /// branch while the node remembers it (`REFUSED_BRANCHES_REMEMBERED`): this node needs new
+    /// data to join it.
     pub(super) fn may_follow(&mut self, tip: BlockHash) -> bool {
         if self.chain.passes_follow_floor(tip) {
             return true;
@@ -158,9 +164,18 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .chain
             .get(tip)
             .is_some_and(|stored| stored.total_work > self.chain.head().total_work);
-        if has_more_work
-            && self.chain.passes_decided_floor(tip)
-            && let Some(branch) = self.chain.branch_start(tip)
+        if !has_more_work {
+            return false;
+        }
+        if !self.chain.passes_decided_floor(tip) {
+            if let Some(finality) = &self.finality
+                && self.heavier_chain_logged_at != Some(finality.state().decided)
+            {
+                let decided = finality.state().decided;
+                self.heavier_chain_logged_at = Some(decided);
+                error!(target: "finality", %decided, %tip, "{HEAVIER_CHAIN_LEAVES_DECIDED}");
+            }
+        } else if let Some(branch) = self.chain.branch_start(tip)
             && self.refused_branches.insert(branch)
         {
             let head = self.chain.head().hash;

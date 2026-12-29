@@ -33,7 +33,7 @@ use starknet_pq_p2p::release_outcome::{
 };
 use starknet_pq_p2p::retention::{BlocksKept, Retention};
 use starknet_pq_p2p::rules::FixedTargetRules;
-use starknet_pq_p2p::storage::{Arrival, BlockStatus, BlockTx, MemoryStorage};
+use starknet_pq_p2p::storage::{Arrival, ArrivalSource, BlockStatus, BlockTx, MemoryStorage};
 use starknet_pq_p2p::transfer_status::{TransferEffect, TransferStatusEntry};
 use starknet_pq_p2p::tx_execution::{ExecutionParams, Signers, TxFailure};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
@@ -406,7 +406,13 @@ pub(crate) fn writes() -> Vec<Vec<WriteOp>> {
                 block_hash: side_hash,
                 status: BlockStatus::StateInvalid,
             },
-            // A status for a block that is not stored changes nothing.
+            WriteOp::SetArrivalSynced {
+                block_hash: side_hash,
+            },
+            // A source or a status for a block that is not stored changes nothing.
+            WriteOp::SetArrivalSynced {
+                block_hash: BlockHash::from([0xee; 32]),
+            },
             WriteOp::SetBlockStatus {
                 block_hash: BlockHash::from([0xee; 32]),
                 status: BlockStatus::StateInvalid,
@@ -1245,6 +1251,46 @@ fn an_aux_pow_is_stored_with_its_block_and_outlives_a_reopen() {
     check(&storage);
     drop(storage);
     check(&open(&directory));
+}
+
+#[test]
+fn a_live_header_made_synced_keeps_its_arrival_time_and_outlives_a_reopen() {
+    let directory = TempDir::new().unwrap();
+    let (genesis_hash, genesis) = block(BlockHash::default(), 0, 0);
+    let (first_hash, mut first) = block(genesis_hash, 1, 0);
+    first.arrival = Arrival {
+        time_secs: 7,
+        source: ArrivalSource::Live,
+    };
+    let mut storage = open(&directory);
+    storage.write(vec![
+        WriteOp::PutBlock {
+            block_hash: genesis_hash,
+            stored: genesis,
+            aux_pow: None,
+            transactions: vec![],
+        },
+        WriteOp::PutBlock {
+            block_hash: first_hash,
+            stored: first,
+            aux_pow: Some(Box::new(aux_pow_of(&first))),
+            transactions: vec![],
+        },
+    ]);
+    assert_eq!(storage.header(first_hash), Some(first));
+    storage.write(vec![WriteOp::SetArrivalSynced {
+        block_hash: first_hash,
+    }]);
+    let made_synced = StoredHeader {
+        arrival: Arrival {
+            time_secs: 7,
+            source: ArrivalSource::Synced,
+        },
+        ..first
+    };
+    assert_eq!(storage.header(first_hash), Some(made_synced));
+    drop(storage);
+    assert_eq!(open(&directory).header(first_hash), Some(made_synced));
 }
 
 #[test]
@@ -2865,6 +2911,12 @@ fn ops_on_one_entry(sender: u8, nonce: u64) -> Vec<(&'static str, WriteOp)> {
         (
             "block with a mark then a copy",
             put_block(6, vec![proven(5), signed_tx(first_copy)]),
+        ),
+        (
+            "source of the first block",
+            WriteOp::SetArrivalSynced {
+                block_hash: block(parent_hash, 1, 1).0,
+            },
         ),
         (
             "status of the first block",

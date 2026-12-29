@@ -7861,14 +7861,6 @@ fn a_node_pins_and_finalizes_the_chain_it_follows_and_stores_what_it_decided() {
     assert_eq!(node.finality_state(), Some(&pinned));
     assert_eq!(node.storage().finality_state(), Some(pinned));
 
-    // A restart resumes the window: its end makes the block final.
-    let mut node: TestNode = Node::new(
-        node.config().clone(),
-        node.into_storage(),
-        rules(),
-        NOW + 125,
-    )
-    .unwrap();
     node.tick(NOW + 130);
     let decided = FinalityState {
         decided: first.hash(),
@@ -8212,7 +8204,7 @@ fn a_pin_that_is_due_is_made_before_a_block_can_move_the_node_off_it_with_no_tic
 }
 
 #[test]
-fn a_node_started_after_a_pin_was_due_pins_before_it_follows_any_chain() {
+fn a_node_started_after_a_pin_was_due_follows_the_chain_of_its_peers_and_finalizes_it() {
     let mut node = node_with_finality_windows();
     let peer = pool_peer(&mut node, 1);
     let genesis = node.head().hash;
@@ -8222,20 +8214,129 @@ fn a_node_started_after_a_pin_was_due_pins_before_it_follows_any_chain() {
     node.handle_message(peer, Message::BlockAnnounce(second.clone()), NOW + 25);
     assert_eq!(node.storage().finality_state(), None);
 
-    // Stopped before the pin's time, with a fork of more work stored that no fork choice
-    // ran on yet, and started after it: the start makes the pin before it picks a chain.
+    // Stopped before the pin's time and started long after the window would have ended: the
+    // start decides nothing, nor does any time that passes with no new block.
     let config = node.config().clone();
-    let mut storage = node.into_storage();
-    let mut fork_head = genesis;
-    for nonce in 11..=13 {
-        let block = block_on(fork_head, &[], nonce);
-        store_unconnected(&mut storage, &block);
-        fork_head = block.hash();
+    let start = NOW + 1_000;
+    let mut node: TestNode = Node::new(config, node.into_storage(), rules(), start).unwrap();
+    node.tick(start + 500);
+    assert_eq!(
+        node.finality_state(),
+        Some(&FinalityState::at_genesis(genesis))
+    );
+    for block in [&first, &second] {
+        assert_eq!(
+            arrival_of(&node, block.hash()).source,
+            ArrivalSource::Synced
+        );
+        let stored = node.storage().header(block.hash()).unwrap();
+        assert_eq!(stored.arrival.source, ArrivalSource::Synced);
     }
-    let node: TestNode = Node::new(config, storage, rules(), NOW + 125).unwrap();
-    assert_eq!(node.finality_state().unwrap().decided, first.hash());
-    assert!(node.chain().get(fork_head).unwrap().total_work > node.head().total_work);
-    assert_eq!(node.head().hash, second.hash());
+
+    // The network left the node's blocks meanwhile. The node follows it, and the first window
+    // since the start ends with the network's block final, not locked.
+    let peer = pool_peer(&mut node, 1);
+    let fork_head = announce_empty_fork_at(&mut node, peer, genesis, 11..=13, start + 500);
+    assert_eq!(node.head().hash, fork_head);
+    node.tick(start + 630);
+    let state = node.finality_state().unwrap();
+    assert_eq!(state.first_locked, None);
+    assert_eq!(state.last_final, fork_head);
+}
+
+/// `node` stopped and started again at `now` on what it stored, with its peer 1 connected.
+fn restarted_with_a_peer(node: TestNode, now: u64) -> (TestNode, PeerId) {
+    let config = node.config().clone();
+    let mut node: TestNode = Node::new(config, node.into_storage(), rules(), now).unwrap();
+    let peer = pool_peer(&mut node, 1);
+    (node, peer)
+}
+
+#[test]
+fn a_block_pinned_before_two_stops_is_final_with_the_first_block_whose_window_ends() {
+    let mut node = node_with_finality_windows();
+    let peer = pool_peer(&mut node, 1);
+    let genesis = node.head().hash;
+    let first = block_on(genesis, &[], 1);
+    node.handle_message(peer, Message::BlockAnnounce(first.clone()), NOW + 10);
+    node.tick(NOW + 120);
+    assert_eq!(node.finality_state().unwrap().pending_pins.len(), 1);
+
+    // Each start drops the pending pin, in storage too, and keeps the block decided. The
+    // window of the block heard since counts chains from the last final block.
+    let mut parent = first;
+    let mut node = node;
+    for (salt, start) in [(2, NOW + 125), (3, NOW + 1_000)] {
+        let peer;
+        (node, peer) = restarted_with_a_peer(node, start);
+        let dropped = FinalityState {
+            decided: parent.hash(),
+            ..FinalityState::at_genesis(genesis)
+        };
+        node.tick(start + 500);
+        assert_eq!(node.finality_state(), Some(&dropped));
+        assert_eq!(node.storage().finality_state(), Some(dropped));
+
+        let block = block_on(parent.hash(), &[], salt);
+        node.handle_message(peer, Message::BlockAnnounce(block.clone()), start + 500);
+        node.tick(start + 610);
+        assert_eq!(
+            node.finality_state().unwrap().pending_pins,
+            VecDeque::from([PendingPin {
+                root: genesis,
+                pinned: block.hash(),
+                start_secs: start + 600,
+            }])
+        );
+        parent = block;
+    }
+    node.tick(NOW + 1_620);
+    let state = node.finality_state().unwrap();
+    assert_eq!(state.first_locked, None);
+    assert_eq!(state.last_final, parent.hash());
+}
+
+#[test]
+fn a_node_that_pinned_a_block_the_network_left_logs_it_once_and_locks_the_next_block() {
+    let mut node = node_with_finality_windows();
+    let peer = pool_peer(&mut node, 1);
+    let genesis = node.head().hash;
+    let first = block_on(genesis, &[], 1);
+    node.handle_message(peer, Message::BlockAnnounce(first.clone()), NOW + 10);
+    node.tick(NOW + 120);
+    let start = NOW + 1_000;
+    let (mut node, peer) = restarted_with_a_peer(node, start);
+
+    // The chain with as much work as the node's own logs nothing. The two blocks after it make
+    // it heavier, and log one error.
+    let errors = LogCounter::new(Level::ERROR, "finality");
+    let fork = with_default(errors.clone(), || {
+        let tie = announce_empty_fork_at(&mut node, peer, genesis, [11], start + 10);
+        assert_eq!(errors.num_lines(), 0);
+        announce_empty_fork_at(&mut node, peer, tie, 12..=13, start + 10)
+    });
+    assert_eq!(errors.num_lines(), 1);
+    assert_eq!(node.head().hash, first.hash());
+    assert!(node.chain().get(fork).unwrap().total_work > node.head().total_work);
+
+    // With no live block on it the pinned block stays pending. The window of one that comes
+    // counts the chain that leaves the pinned block, and locks.
+    node.tick(start + 500);
+    assert_eq!(node.finality_state().unwrap().first_locked, None);
+    let second = block_on(first.hash(), &[], 2);
+    node.handle_message(peer, Message::BlockAnnounce(second.clone()), start + 500);
+    node.tick(start + 620);
+    let state = node.finality_state().unwrap();
+    assert_eq!(
+        state.first_locked,
+        Some(FirstLock {
+            block: second.hash(),
+            reason: LockReason::RivalWork {
+                rival: block_on(genesis, &[], 11).hash()
+            },
+        })
+    );
+    assert_eq!(state.last_final, genesis);
 }
 
 #[test]

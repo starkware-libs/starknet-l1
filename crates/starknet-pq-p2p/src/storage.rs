@@ -91,8 +91,10 @@ pub struct StoredHeader {
     pub validated_secs: Option<u64>,
 }
 
-/// When and how this node came to hold a header (design §5.1). It is set once, when the
-/// header is stored, and the block's transactions arriving later do not change it.
+/// When and how this node came to hold a header (design §5.1). It is set when the header is
+/// stored, and the block's transactions arriving later do not change it. A start of a node
+/// with finality windows makes the source of a header above the last final block synced
+/// ([`WriteOp::SetArrivalSynced`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Arrival {
     /// The block's time on this node's clock, in seconds since the Unix epoch: when the header
@@ -131,7 +133,9 @@ pub enum ArrivalSource {
     Live,
     /// In reply to a request of this node's: a header sync, the filling of a gap, or an
     /// interval synced from proofs. Genesis, which a node holds from its configuration,
-    /// counts as synced.
+    /// counts as synced, and so does a header above the last final block that a node with
+    /// finality windows held when it started: what competed with it meanwhile, the node did
+    /// not hear.
     Synced,
 }
 
@@ -321,6 +325,9 @@ pub enum WriteOp {
         stored: StoredHeader,
         aux_pow: Box<AuxPow>,
     },
+    /// `headers[block_hash].arrival.source = synced`, for a header above the last final block
+    /// that a node with finality windows held when it started (design §4.10).
+    SetArrivalSynced { block_hash: BlockHash },
     /// `headers[block_hash].status = status` (design §5.3 E8).
     SetBlockStatus {
         block_hash: BlockHash,
@@ -845,6 +852,11 @@ impl Storage for MemoryStorage {
                 } => {
                     self.headers.insert(block_hash, stored);
                     self.aux_pows.insert(block_hash, *aux_pow);
+                }
+                WriteOp::SetArrivalSynced { block_hash } => {
+                    if let Some(stored) = self.headers.get_mut(&block_hash) {
+                        stored.arrival.source = ArrivalSource::Synced;
+                    }
                 }
                 WriteOp::SetBlockStatus { block_hash, status } => {
                     if let Some(stored) = self.headers.get_mut(&block_hash) {

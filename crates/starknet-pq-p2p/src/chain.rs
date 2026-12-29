@@ -9,7 +9,9 @@ use std::ops::Bound::{Excluded, Unbounded};
 
 use crate::block::BlockHeader;
 use crate::hash::{BlockHash, DIGEST_BYTES};
-use crate::storage::{Arrival, BlockStatus, ChainHead, PruneFloors, Storage, StoredHeader};
+use crate::storage::{
+    Arrival, ArrivalSource, BlockStatus, ChainHead, PruneFloors, Storage, StoredHeader,
+};
 use crate::units::Height;
 use crate::upgrades::{UpgradeId, Upgrades};
 
@@ -366,6 +368,25 @@ impl ChainIndex {
                     .insert((stored.height, block_hash));
             }
         }
+    }
+
+    /// Makes every live header on top of `root` a synced one, on side branches too, and
+    /// returns them. Their arrival times stay.
+    pub(crate) fn make_synced_above(&mut self, root: BlockHash) -> Vec<BlockHash> {
+        let mut made_synced = Vec::new();
+        let mut to_visit = self.children(root).to_vec();
+        while let Some(block_hash) = to_visit.pop() {
+            to_visit.extend_from_slice(self.children(block_hash));
+            let stored = self
+                .blocks
+                .get_mut(&block_hash)
+                .expect("a child is a header held");
+            if stored.arrival.source == ArrivalSource::Live {
+                stored.arrival.source = ArrivalSource::Synced;
+                made_synced.push(block_hash);
+            }
+        }
+        made_synced
     }
 
     /// With no range, return the most recent 20 heights including taller competing

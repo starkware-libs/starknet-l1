@@ -426,19 +426,55 @@ fn a_pin_that_waits_over_synced_blocks_finds_the_live_block_the_chain_comes_to_h
 }
 
 #[test]
-fn windows_resume_from_a_stored_state() {
-    let mut chain = new_chain();
-    let genesis = chain.genesis_hash();
-    let first = add(&mut chain, genesis, 1, BLOCK_WORK, live(10), true);
-    add(&mut chain, first, 2, BLOCK_WORK, live(25), true);
-    let mut windows = finality(&chain);
-    assert!(windows.advance(&chain, 120));
-    let stored = windows.state().clone();
+fn the_first_block_pinned_after_a_start_decides_the_blocks_whose_pins_the_start_dropped() {
+    // A rival of the pinned blocks the node hears of after the start. As much work as was
+    // validated on them before the stop does not lock them. As much as the chain has once the
+    // window of the block heard since starts does.
+    for (rival_work, is_final) in [(2 * BLOCK_WORK, true), (3 * BLOCK_WORK, false)] {
+        let mut chain = new_chain();
+        let genesis = chain.genesis_hash();
+        let first = add(&mut chain, genesis, 1, BLOCK_WORK, live(10), true);
+        let second = add(&mut chain, first, 2, BLOCK_WORK, live(12), true);
+        let mut windows = finality(&chain);
+        assert!(windows.advance(&chain, 125));
+        let mut stored = windows.state().clone();
+        assert_eq!(stored.decided, second);
+        assert_eq!(stored.pending_pins.len(), 2);
 
-    let mut resumed = Finality::new(params(), stored, &chain);
-    assert!(resumed.advance(&chain, 135));
-    assert_eq!(resumed.state().last_final, first);
-    assert_eq!(resumed.state().decided, chain.head().hash);
+        // Stopped before the first window's end at 130, and started at 1,000.
+        stored.pending_pins.clear();
+        assert_eq!(chain.make_synced_above(genesis), vec![first, second]);
+        let mut resumed = Finality::new(params(), stored.clone(), &chain);
+        let rival = add(&mut chain, genesis, 11, rival_work, synced(1_010), false);
+        resumed.header_stored(&chain, rival);
+        assert!(!resumed.advance(&chain, 5_000));
+        assert_eq!(resumed.state(), &stored);
+
+        let third = add(&mut chain, second, 3, BLOCK_WORK, live(5_000), true);
+        resumed.header_stored(&chain, third);
+        assert!(resumed.advance(&chain, 5_110));
+        let pin = PendingPin {
+            root: genesis,
+            pinned: third,
+            start_secs: 5_100,
+        };
+        assert_eq!(resumed.state().pending_pins, VecDeque::from([pin]));
+        assert!(resumed.advance(&chain, 5_120));
+        assert_eq!(
+            resumed.state(),
+            &FinalityState {
+                decided: third,
+                last_final: if is_final { third } else { genesis },
+                first_locked: if is_final {
+                    None
+                } else {
+                    locked(third, LockReason::SyncedRivalWork)
+                },
+                pending_pins: VecDeque::new(),
+                halted_start_secs: None,
+            }
+        );
+    }
 }
 
 /// Makes the stored block `block_hash` a header held alone, as before its transactions came.

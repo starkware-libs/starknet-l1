@@ -2393,7 +2393,7 @@ again (4.5 step 5). The devnet sets `D` = 3,600 s and `L` = 60 s.
   is left then has it dropped, a paused listing that waited on pending blocks alone included, unless its listing of headers, judged by the last header it gave, still
   passes through `B`: that one goes on.
 - **`F`.** `B` with the synced headers held on top of it through synced headers alone. A *child of `F`* is a
-  live header whose parent is in `F`. A node that never synced has `F` = `B`, and the children of `F` are the
+  live header whose parent is in `F`. A node that never synced and was never started again has `F` = `B`, and the children of `F` are the
   children of `B`. After a sync the blocks it fetched are in `F`, and the first live block on each branch is
   a child of `F`: one window decides the whole synced stretch.
 - **One window at a time.** `a` is the least arrival time of a child of `F`: the time the first child's header
@@ -2432,11 +2432,11 @@ again (4.5 step 5). The devnet sets `D` = 3,600 s and `L` = 60 s.
    **final** if
    - no block is locked,
    - `C` is the pinned block, and
-   - at `e` no chain from the window's `B` that does not pass through `C` has work `W` or more by headers:
+   - at `e` no chain from the window's `B`, or after a start from the last final block (step 5), that does not pass through `C` has work `W` or more by headers:
      neither on another child of `F` nor on a branch of synced headers alone.
 
-   Otherwise it is **locked**, and so is every block decided after it. The node keeps why the lowest
-   locked block is locked, the first of these that holds: no child validated at `s` is held as valid any more, the one
+   Otherwise it is **locked**, and so is every block decided after it. The node keeps why the pinned block of the first window that
+   locked is locked, the first of these that holds: no child validated at `s` is held as valid any more, the one
    the window started on having been found invalid since; the pinned block is not `C` (with `C`);
    another child of `F` had the work (the one with the most, and of
    equals the one with the least hash); a branch of synced headers had it.
@@ -2452,21 +2452,41 @@ again (4.5 step 5). The devnet sets `D` = 3,600 s and `L` = 60 s.
    Equal work locks: fork choice stays where it is on a tie (4.5 step 10), so a node that saw the other
    chain first pinned that one. This departs from a rule that breaks ties by the block hash, which holds
    only where the pin is chosen by the hash too.
-3. What the windows decided is one row, `chain_meta.finality` (5.1): `B`, the highest final block, the lowest
-   locked block with the reason, the `s` of a halt and the pending pins with their `s`. It is written when it changes and read at a start,
-   where the open window's `a` is found again from the arrivals of the headers. A node run with
+3. What the windows decided is one row, `chain_meta.finality` (5.1): `B`, the highest final block, the pinned block of the
+   first window that locked with the reason, the `s` of a halt and the pending pins with their `s` and the block they count chains from. It is written when it changes and read at a start,
+   where the open window's `a` is found again from the arrivals of the headers (step 5). A node run with
    `finality` unset keeps the row and follows the work, which can take it off `B`; with `finality` set
    again it then refuses to start, since nothing it decided holds of the chain it is on.
 
-4. The windows are advanced with each tick, and before every fork choice (4.6), the one at a start included:
+4. The windows are advanced with each tick, and before every fork choice (4.6):
    a pin that is due is made on the chain the node is on before a block can move it to a chain that leaves
    the pinned block, whether or not a tick came since `m`. Every pin that is due is made at once; of the
    windows that ended, one call decides at most 32 and the following calls the rest, with the same outcome, so a node
-   that was stopped for long does not stall on its first step.
+   whose process was suspended for long does not stall on one step.
+5. **At a start** the node did not hear what competed with its blocks while it was stopped, so it pins and
+   decides nothing on what it held, and treats it as it treats the blocks of a sync. The decided blocks stay
+   decided: the node leaves none of them. The pending pins are dropped, and every header above the last final
+   block, on side branches too, becomes synced, in storage too. The headers above `B` are then in `F`, and the
+   first window opens with the first live header after the start, so the first pin is `D + L` after the start at
+   the earliest. By then the node is taken to have synced with its peers. That window's block is decided against
+   every chain from the last final block, not from `B` alone, and the blocks whose pins were dropped are final or
+   locked with it. If the node stops again before that, the last final block is still the same one and so is the rule.
+   - Had the headers stayed live, a node stopped on a block the network left would pin that block before it
+     hears from a peer; and were it only to wait for its peers, its old block would still be the candidate of the
+     open window, and the network's block would be locked.
+   - Had a dropped pin been decided by itself, its `W` would be the work before the stop. A miner with a small
+     part of the network's work could reach it in the time the node was stopped, and lock the node's blocks
+     for good. The work on a block heard after the start is that of the whole chain.
+   - A node that pinned a block the network left stays on it, and with no live block above `B` its pending
+     blocks stay pending. It logs an error, once for each `B`, when a chain that leaves `B` has more work than
+     its own and a header or a block of that chain comes, a pin stops the fetching of it, or the heaviest
+     header held at a start is of it.
+   - A halted node opens no window, so after a start the blocks whose pins were dropped stay pending until a
+     person looks into the halt, or locked if a block was locked before.
+   - This is so at every start, however short the stop: each one puts off the next final block by `D + 2L` or more.
 
-Not done: lifting a lock or a halt, which is a person's decision; a pin or a decision that the node reaches late
-because it was stopped is made with the window's own times, as if on time; nothing reports the decided blocks
-outside the node.
+Not done: lifting a lock or a halt, which is a person's decision; nothing reports the decided blocks outside the
+node.
 
 ## 5. Transaction pool and storage
 
@@ -2507,7 +2527,7 @@ populated database is opened.
 |---|---|---|---|
 | `tx_bodies` | `tx_hash` → encoded body | One body shared by all copies on every fork. | Block storage (E3, 8.5) |
 | `txs` | `tx_hash ‖ signer_keys_hash` → encoded authorization or proven mark | The two 32-byte hashes form a 64-byte key (item 35). A mark is `0xff` followed by the hash of the block the proven range starts after. An authorization starts with the sender count, always below `0xff`. | Block storage (E3, 8.5), signature replacement (8.7) and verified signatures after a reorg (E1) |
-| `headers` | `block_hash` → `(header, height, total_work, status, arrival, validated time)` | Every header that passed the header checks and whose chain passed through the last final block when it came (3.8), current chain and side chains. `status`: header only (its block's transactions are not held), stored (the block passed stateless validation), or invalid (it or an ancestor failed stateless or state validation). `arrival`: the block's time on this node's clock and how the header came. The time is when the header was stored, and never before its parent's time: a block is stored only once its parent is held, so a block that came before its parent has the time the gap was filled. A header of an interval from proofs is stored only when the interval is committed (8.5): its time is when its page of headers came, and never before its parent's. The source is live (announced by a peer unasked with its parent held, or mined here) or synced (in reply to a request: a header sync, the filling of a gap, an interval from proofs; genesis). Both are set once, when the header is stored, and the block's transactions arriving later change neither, whether they come by a block's own fetch or with an interval from proofs. The validated time is when the node held the block's transactions and the block passed stateless validation, on the same clock and never before the arrival; for a block of an interval from proofs it is when the interval is committed, and a header whose block never did has none. The finality windows read them (4.10). | A header stored before its block (4.5 step 6, 3.5 step 2); E3, E8 |
+| `headers` | `block_hash` → `(header, height, total_work, status, arrival, validated time)` | Every header that passed the header checks and whose chain passed through the last final block when it came (3.8), current chain and side chains. `status`: header only (its block's transactions are not held), stored (the block passed stateless validation), or invalid (it or an ancestor failed stateless or state validation). `arrival`: the block's time on this node's clock and how the header came. The time is when the header was stored, and never before its parent's time: a block is stored only once its parent is held, so a block that came before its parent has the time the gap was filled. A header of an interval from proofs is stored only when the interval is committed (8.5): its time is when its page of headers came, and never before its parent's. The source is live (announced by a peer unasked with its parent held, or mined here) or synced (in reply to a request: a header sync, the filling of a gap, an interval from proofs; genesis). Both are set when the header is stored, and the block's transactions arriving later change neither, whether they come by a block's own fetch or with an interval from proofs. A start of a node with finality windows makes the source of every header above the last final block synced (4.10 step 5). The validated time is when the node held the block's transactions and the block passed stateless validation, on the same clock and never before the arrival; for a block of an interval from proofs it is when the interval is committed, and a header whose block never did has none. The finality windows read them (4.10). | A header stored before its block (4.5 step 6, 3.5 step 2); E3, E8, E9 |
 | `aux_pows` | `block_hash` → `aux_pow` | The AuxPoW each block or header arrived with, in its one encoding (6.1), for relaying the block and serving its header. Genesis has none. | A header stored before its block (4.5 step 6, 3.5 step 2); E3 |
 | `block_txs` | `block_hash` → `List[tx_entry]` | Ordered hashes and public keys for the block's copies (item 35). The node can recompute and serve the commitment after replacing signatures. | E3 |
 | `tx_blocks` | `tx_hash ‖ block_hash ‖ position` → empty | Reverse index of `block_txs` with the zero-based `u32` position on each fork. | E3 |
@@ -2730,7 +2750,9 @@ newest first).
    The node can learn the transactions again from submissions, announcements or blocks.
 4. Load `peer_scores`; the first halving is one minute after the start. Whether an IP is banned is read from them
    at each dial and each accepted connection, so a banned address is not dialed after a restart either (4.8).
-5. Run fork choice (4.5 step 10) from the stored head before serving requests. Search all stored branches
+5. With finality windows, drop the pending pins and make the headers above the last final block synced (4.10
+   step 5).
+   Run fork choice (4.5 step 10) from the stored head before serving requests. Search all stored branches
    again after each failed switch. Run E6 once for the final head, even if it did not change, so the node
    publishes its head and builds its template without waiting for another block.
 6. Other maps in 5.2 start empty. Pending blocks and their holds were in memory.

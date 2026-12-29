@@ -206,10 +206,11 @@ times that do not go together and names the rule, which it checks on the blocks:
 signatures are kept for at least the finality depth, the blocks of 7,440 seconds, and bodies for
 at least as long as undo records and signatures.
 
-Whatever the times are, the node deletes nothing of a block that came while it ran and that its
-finality windows have not decided, nor of any block above it: where blocks come fast it keeps more,
-and a local run deletes nothing it mined before the windows decide it. Blocks synced from peers
-go by their number alone: those below the first such block, or all of them while there is none.
+Whatever the times are, the node deletes nothing of a block that came since it last started and
+that its finality windows have not decided, nor of any block above it: where blocks come fast it
+keeps more, and a local run deletes nothing it mined before the windows decide it. Blocks synced
+from peers, and those the node held when it started, go by their number alone: those below the
+first such block, or all of them while there is none.
 
 A proof covers a range of blocks, and a node checks later proofs, and replaces
 signatures, from the lists of a whole range. So the bodies of a range go together, with their

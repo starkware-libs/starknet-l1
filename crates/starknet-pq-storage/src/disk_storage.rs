@@ -30,8 +30,8 @@ use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::proven_range::ProvenRange;
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::storage::{
-    BlockBody, BlockUndo, ChainHead, PruneFloors, PruneLeftover, StateRow, StateStorage, Storage,
-    StoredAuthorization, StoredHeader, WriteOp,
+    ArrivalSource, BlockBody, BlockUndo, ChainHead, PruneFloors, PruneLeftover, StateRow,
+    StateStorage, Storage, StoredAuthorization, StoredHeader, WriteOp,
 };
 use starknet_pq_p2p::transfer_status::TransferStatusEntry;
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
@@ -207,6 +207,20 @@ impl<D: Database> DiskStorage<D> {
                         block_hash.as_bytes(),
                         encode_stored_header(&stored),
                     );
+                }
+                WriteOp::SetArrivalSynced { block_hash } => {
+                    let stored =
+                        self.read_after(&changes, HEADERS, block_hash.as_bytes(), |row| {
+                            decoded(HEADERS, row, decode_stored_header)
+                        })?;
+                    if let Some(mut stored) = stored {
+                        stored.arrival.source = ArrivalSource::Synced;
+                        changes.insert(
+                            HEADERS,
+                            block_hash.as_bytes(),
+                            encode_stored_header(&stored),
+                        );
+                    }
                 }
                 WriteOp::SetBlockStatus { block_hash, status } => {
                     let stored =
