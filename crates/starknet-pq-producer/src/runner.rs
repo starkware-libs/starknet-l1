@@ -421,9 +421,10 @@ where
                 peer,
                 addr,
                 direction,
+                session_value,
             }) => {
                 let peers = num_peers().await?;
-                info!(target: "producer::peers", %peer, %addr, ?direction, peers, "peer connected");
+                info!(target: "producer::peers", %peer, %addr, ?direction, session = %session_value, peers, "peer connected");
             }
             Ok(NodeEvent::PeerDisconnected { peer, addr }) => {
                 let peers = num_peers().await?;

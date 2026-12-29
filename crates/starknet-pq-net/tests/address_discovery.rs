@@ -104,7 +104,7 @@ async fn node_tests_an_address_it_heard_of_and_closes_the_connection() {
         .expect("the node did not dial the address it heard of in time")
         .unwrap();
     let link = accept_peer(stream, addr, NETWORK, WAIT).await.unwrap();
-    let (from_node, to_node) = link.stream.into_split();
+    let (from_node, to_node) = tokio::io::split(link.stream);
     let (mut from_node, _to_node) = exchange_handshakes(from_node, to_node, node_address).await;
     let closed = tokio::time::timeout(WAIT, async {
         while let Ok((message, _)) = read_message(&mut from_node).await {
@@ -158,7 +158,7 @@ async fn node_dials_an_address_for_blocks_alone_and_exchanges_no_addresses_with_
         .expect("the node did not dial the address it heard of in time")
         .unwrap();
     let link = accept_peer(stream, addr, NETWORK, WAIT).await.unwrap();
-    let (from_node, to_node) = link.stream.into_split();
+    let (from_node, to_node) = tokio::io::split(link.stream);
     let (node_handshake, mut from_node, mut to_node) =
         answer_handshake(from_node, to_node, node_address).await;
     assert!(

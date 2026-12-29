@@ -29,12 +29,12 @@ use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::message::Message;
 use starknet_pq_p2p::units::PingNonce;
 use tokio::net::TcpListener;
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::task::JoinHandle;
 
 use crate::test_config::NETWORK;
 use crate::test_peer::{
-    NOT_WITHIN_A_TEST, WAIT, answer_handshake, dialing_peer, next_message, spawn_node_with_task,
+    FromNode, NOT_WITHIN_A_TEST, ToNode, WAIT, answer_handshake, dialing_peer, next_message,
+    spawn_node_with_task,
 };
 
 /// The configuration of a node of a private network that keeps its anchors in `file` and
@@ -57,13 +57,13 @@ fn keeps_anchors_in(file: &Path) -> impl FnOnce(&mut ServiceConfig) {
 async fn accept_blocks_only_dial(
     listener: &TcpListener,
     node_address: SocketAddr,
-) -> (OwnedReadHalf, OwnedWriteHalf) {
+) -> (FromNode, ToNode) {
     let (stream, addr) = tokio::time::timeout(WAIT, listener.accept())
         .await
         .expect("the node did not dial the listener in time")
         .unwrap();
     let link = accept_peer(stream, addr, NETWORK, WAIT).await.unwrap();
-    let (from_node, to_node) = link.stream.into_split();
+    let (from_node, to_node) = tokio::io::split(link.stream);
     let (node_handshake, mut from_node, mut to_node) =
         answer_handshake(from_node, to_node, node_address).await;
     assert!(
@@ -153,7 +153,7 @@ async fn blocks_only_peer_the_caller_then_names_is_not_stored_as_an_anchor() {
 async fn have_dialed_for_blocks_alone(
     node: &NodeHandle,
     listener: &TcpListener,
-) -> (OwnedReadHalf, OwnedWriteHalf) {
+) -> (FromNode, ToNode) {
     let (_from_node_to_teller, mut teller_to_node) = dialing_peer(node).await;
     let told = Message::Addr(vec![SeenAddress {
         address: PeerAddress::new(listener.local_addr().unwrap()),

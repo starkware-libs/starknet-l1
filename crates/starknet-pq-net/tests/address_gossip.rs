@@ -23,11 +23,11 @@ use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::message::Message;
 use starknet_pq_p2p::units::PingNonce;
 use tokio::net::TcpListener;
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
 use crate::test_config::NETWORK;
 use crate::test_peer::{
-    NOT_WITHIN_A_TEST, WAIT, dialing_peer, exchange_handshakes, next_message, spawn_node,
+    FromNode, NOT_WITHIN_A_TEST, ToNode, WAIT, dialing_peer, exchange_handshakes, next_message,
+    spawn_node,
 };
 
 /// How long the node ages an address a peer relays to it (design §1.5).
@@ -413,8 +413,8 @@ async fn node_s_handshake_tells_a_peer_the_address_the_node_sees_it_at() {
     let link = dial(node.local_addr().unwrap(), NETWORK, WAIT)
         .await
         .unwrap();
-    let dialed_from = link.stream.local_addr().unwrap();
-    let (mut from_node, _to_node) = link.stream.into_split();
+    let dialed_from = link.stream.get_ref().0.local_addr().unwrap();
+    let (mut from_node, _to_node) = tokio::io::split(link.stream);
     let Message::Handshake(handshake) = next_message(&mut from_node).await else {
         panic!("the node's first message to a peer that dialed it is not its handshake");
     };
@@ -428,7 +428,7 @@ async fn node_s_handshake_tells_a_peer_the_address_the_node_sees_it_at() {
         .expect("the node did not dial in time")
         .unwrap();
     let link = accept_peer(stream, addr, NETWORK, WAIT).await.unwrap();
-    let (mut from_node, _to_node) = link.stream.into_split();
+    let (mut from_node, _to_node) = tokio::io::split(link.stream);
     let Message::Handshake(handshake) = next_message(&mut from_node).await else {
         panic!("the node's first message to a peer it dialed is not its handshake");
     };
@@ -475,7 +475,7 @@ async fn node_with_no_address_to_announce_keeps_what_the_peer_knows() {
 }
 
 /// The one address of the node's next message, which is an `Addr`.
-async fn next_single_address(from_node: &mut OwnedReadHalf) -> SeenAddress {
+async fn next_single_address(from_node: &mut FromNode) -> SeenAddress {
     let Message::Addr(addresses) = next_message(from_node).await else {
         panic!("the node's next message is not addresses");
     };
@@ -490,7 +490,7 @@ async fn next_single_address(from_node: &mut OwnedReadHalf) -> SeenAddress {
 /// draws is 65 times the natural logarithm of 2, about 45 times its mean of
 /// [`FORWARD_INTERVAL`], and the node sends within one tick of it, which a test's node has
 /// every 20 ms.
-async fn assert_nothing_forwarded(from_node: &mut OwnedReadHalf) {
+async fn assert_nothing_forwarded(from_node: &mut FromNode) {
     let read_in_silence =
         tokio::time::timeout(FORWARD_INTERVAL * 50, read_message(from_node)).await;
     assert!(
@@ -501,10 +501,7 @@ async fn assert_nothing_forwarded(from_node: &mut OwnedReadHalf) {
 
 /// Sends the node a `Ping` and asserts that its `Pong` is the next message from the node: the
 /// node handled what the peer sent before the `Ping`, and answered none of it.
-async fn assert_nothing_before_the_pong(
-    from_node: &mut OwnedReadHalf,
-    to_node: &mut OwnedWriteHalf,
-) {
+async fn assert_nothing_before_the_pong(from_node: &mut FromNode, to_node: &mut ToNode) {
     let nonce = PingNonce(0x5eed);
     write_message(to_node, &Message::Ping(nonce)).await.unwrap();
     assert_eq!(next_message(from_node).await, Message::Pong(nonce));
@@ -540,10 +537,7 @@ async fn spawn_forwarding_node() -> NodeHandle {
 }
 
 /// A peer that `node` dials, which has answered the node's `GetAddr` with `answer`.
-async fn answering_dialed_peer(
-    node: &NodeHandle,
-    answer: Vec<SeenAddress>,
-) -> (OwnedReadHalf, OwnedWriteHalf) {
+async fn answering_dialed_peer(node: &NodeHandle, answer: Vec<SeenAddress>) -> (FromNode, ToNode) {
     let (mut from_node, mut to_node) = dialed_peer(node).await;
     assert_eq!(next_message(&mut from_node).await, Message::GetAddr);
     write_message(&mut to_node, &Message::Addr(answer))
@@ -554,26 +548,23 @@ async fn answering_dialed_peer(
 
 /// A peer that dials `node` and tells it no address to announce, with the handshakes
 /// exchanged.
-async fn quiet_dialing_peer(node: &NodeHandle) -> (OwnedReadHalf, OwnedWriteHalf) {
+async fn quiet_dialing_peer(node: &NodeHandle) -> (FromNode, ToNode) {
     let link = dial(node.local_addr().unwrap(), NETWORK, WAIT)
         .await
         .unwrap();
-    let (from_node, to_node) = link.stream.into_split();
+    let (from_node, to_node) = tokio::io::split(link.stream);
     exchange_handshakes(from_node, to_node, NO_ADDRESS).await
 }
 
 /// A peer that `node` dials and that tells it no address to announce, with the handshakes
 /// exchanged.
-async fn dialed_peer(node: &NodeHandle) -> (OwnedReadHalf, OwnedWriteHalf) {
+async fn dialed_peer(node: &NodeHandle) -> (FromNode, ToNode) {
     dialed_peer_that_sees(node, NO_ADDRESS).await
 }
 
 /// A peer that `node` dials and that says it sees the node at `node_address`, with the
 /// handshakes exchanged.
-async fn dialed_peer_that_sees(
-    node: &NodeHandle,
-    node_address: SocketAddr,
-) -> (OwnedReadHalf, OwnedWriteHalf) {
+async fn dialed_peer_that_sees(node: &NodeHandle, node_address: SocketAddr) -> (FromNode, ToNode) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     node.add_static_peer(listener.local_addr().unwrap())
         .await
@@ -583,6 +574,6 @@ async fn dialed_peer_that_sees(
         .expect("the node did not dial in time")
         .unwrap();
     let link = accept_peer(stream, addr, NETWORK, WAIT).await.unwrap();
-    let (from_node, to_node) = link.stream.into_split();
+    let (from_node, to_node) = tokio::io::split(link.stream);
     exchange_handshakes(from_node, to_node, node_address).await
 }

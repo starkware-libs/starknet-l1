@@ -19,10 +19,9 @@ use starknet_pq_net::service::NodeHandle;
 use starknet_pq_net::transport::dial;
 use starknet_pq_p2p::message::Message;
 use starknet_pq_p2p::units::PingNonce;
-use tokio::net::tcp::OwnedReadHalf;
 
 use crate::test_config::NETWORK;
-use crate::test_peer::{NOT_WITHIN_A_TEST, WAIT, dialing_peer, next_message, spawn_node};
+use crate::test_peer::{FromNode, NOT_WITHIN_A_TEST, WAIT, dialing_peer, next_message, spawn_node};
 
 /// Ping times short enough for a test to wait out.
 const PING_INTERVAL: Duration = Duration::from_millis(200);
@@ -133,7 +132,7 @@ async fn node_disconnects_a_peer_that_pings_or_pongs_before_its_handshake() {
         let link = dial(node.local_addr().unwrap(), NETWORK, WAIT)
             .await
             .unwrap();
-        let (mut from_node, mut to_node) = link.stream.into_split();
+        let (mut from_node, mut to_node) = tokio::io::split(link.stream);
         assert!(matches!(
             next_message(&mut from_node).await,
             Message::Handshake(_)
@@ -155,7 +154,7 @@ async fn node_disconnects_a_peer_that_pings_or_pongs_before_its_handshake() {
 /// Reads the node's first `Ping` on a connection dialed after `dialed_at`, and asserts that
 /// it came no sooner than [`PING_INTERVAL`] after that. Returns its number and when the test
 /// read it.
-async fn first_ping(from_node: &mut OwnedReadHalf, dialed_at: Instant) -> (PingNonce, Instant) {
+async fn first_ping(from_node: &mut FromNode, dialed_at: Instant) -> (PingNonce, Instant) {
     let Message::Ping(nonce) = next_message(from_node).await else {
         panic!("the node's first message after its handshake is not a ping");
     };
@@ -173,7 +172,7 @@ async fn first_ping(from_node: &mut OwnedReadHalf, dialed_at: Instant) -> (PingN
 /// [`PING_INTERVAL`] after `dialed_at`, which is before the connection. No later than
 /// [`DELAY_ALLOWED`] past the timeout, from `pinged_at`, when the test read the `Ping`.
 async fn assert_closed_at_the_timeout(
-    from_node: &mut OwnedReadHalf,
+    from_node: &mut FromNode,
     dialed_at: Instant,
     pinged_at: Instant,
 ) {
@@ -191,7 +190,7 @@ async fn assert_closed_at_the_timeout(
 }
 
 /// Asserts that the node sends nothing more and closes the connection.
-async fn assert_closed(from_node: &mut OwnedReadHalf) {
+async fn assert_closed(from_node: &mut FromNode) {
     let end = tokio::time::timeout(WAIT, read_message(from_node))
         .await
         .expect("the node did not close the connection");

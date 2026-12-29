@@ -1,9 +1,11 @@
 //! Each peer uses one TCP connection. The dialer identifies its network in a [`Preamble`].
-//! The acceptor enforces a timeout. Messages arrive in queue order (see [`crate::framing`]).
+//! The two then exchange keys, and everything after that is encrypted (see
+//! [`crate::encrypted_stream`]). The acceptor enforces a timeout over both steps. Messages arrive
+//! in queue order (see [`crate::framing`]).
 //! Linux also limits unsent socket data to reduce delays on slow links.
 //!
-//! The protocol handshake follows the preamble. Nothing authenticates the session yet (design
-//! §1.2): a peer is whoever holds the connection.
+//! The protocol handshake follows the key exchange. Nothing authenticates the session, since
+//! a node has no identity (design §1.2): a peer is whoever holds the connection.
 
 use core::fmt;
 use std::future::Future;
@@ -16,6 +18,7 @@ use starknet_pq_p2p::units::ChainId;
 use tokio::net::{TcpListener, TcpStream};
 use tracing::warn;
 
+use crate::encrypted_stream::{EncryptedStream, SessionValue, encrypt_accepted, encrypt_dialed};
 use crate::framing::{FrameError, Preamble, read_preamble, write_preamble};
 
 /// How much data the kernel may hold unsent on a connection, in bytes. It is the delay a
@@ -27,7 +30,8 @@ pub const SEND_QUEUE_LOW_WATER: u32 = 16 << 10;
 /// A peer's connection.
 #[derive(Debug)]
 pub struct PeerLink {
-    pub stream: TcpStream,
+    pub stream: EncryptedStream,
+    pub session_value: SessionValue,
     /// The remote address: the dialed address for an outbound peer, the ephemeral source port
     /// for an inbound one.
     pub addr: SocketAddr,
@@ -42,6 +46,8 @@ pub enum TransportError {
     Frame(FrameError),
     /// The preamble named another network.
     OtherNetwork(ChainId),
+    /// The key exchange failed, or the peer does not offer the protocol's.
+    KeyExchange(io::Error),
 }
 
 impl fmt::Display for TransportError {
@@ -51,6 +57,7 @@ impl fmt::Display for TransportError {
             Self::Timeout => write!(formatter, "timed out"),
             Self::Frame(error) => write!(formatter, "{error}"),
             Self::OtherNetwork(chain_id) => write!(formatter, "chain {chain_id}"),
+            Self::KeyExchange(error) => write!(formatter, "key exchange: {error}"),
         }
     }
 }
@@ -69,7 +76,7 @@ impl From<FrameError> for TransportError {
     }
 }
 
-/// Opens the connection to `addr` and sends the preamble, within `timeout` in all.
+/// Opens the connection to `addr`, sends the preamble and exchanges keys, within `timeout` in all.
 pub async fn dial(
     addr: SocketAddr,
     chain_id: ChainId,
@@ -88,8 +95,13 @@ async fn dial_with(
         let mut stream = connection.await?;
         tune(&stream)?;
         write_preamble(&mut stream, &Preamble { chain_id }).await?;
+        let stream = encrypt_dialed(stream, addr)
+            .await
+            .map_err(TransportError::KeyExchange)?;
+        let session_value = SessionValue::of(&stream).map_err(TransportError::KeyExchange)?;
         Ok::<PeerLink, TransportError>(PeerLink {
             stream,
+            session_value,
             addr,
             direction: Direction::Outbound,
         })
@@ -113,27 +125,36 @@ pub async fn accept_stream(listener: &TcpListener) -> (TcpStream, SocketAddr) {
     }
 }
 
-/// Reads the preamble of an accepted connection, within `timeout`: the connection of a peer on
-/// `chain_id`, or an error if it names another network, is not ours, or is silent. The caller
-/// has already decided that the address may connect.
+/// Reads the preamble of an accepted connection and exchanges keys, within `timeout` in all: the
+/// connection of a peer on `chain_id`, or an error if it names another network, is not ours, does
+/// not complete the key exchange, or is silent. Another network is refused before any key is
+/// made. The caller has already decided that the address may connect.
 pub async fn accept_peer(
     mut stream: TcpStream,
     addr: SocketAddr,
     chain_id: ChainId,
     timeout: Duration,
 ) -> Result<PeerLink, TransportError> {
-    let preamble = tokio::time::timeout(timeout, read_preamble(&mut stream))
+    let establish = async {
+        let preamble = read_preamble(&mut stream).await?;
+        if preamble.chain_id != chain_id {
+            return Err(TransportError::OtherNetwork(preamble.chain_id));
+        }
+        tune(&stream)?;
+        let stream = encrypt_accepted(stream)
+            .await
+            .map_err(TransportError::KeyExchange)?;
+        let session_value = SessionValue::of(&stream).map_err(TransportError::KeyExchange)?;
+        Ok(PeerLink {
+            stream,
+            session_value,
+            addr,
+            direction: Direction::Inbound,
+        })
+    };
+    tokio::time::timeout(timeout, establish)
         .await
-        .map_err(|_| TransportError::Timeout)??;
-    if preamble.chain_id != chain_id {
-        return Err(TransportError::OtherNetwork(preamble.chain_id));
-    }
-    tune(&stream)?;
-    Ok(PeerLink {
-        stream,
-        addr,
-        direction: Direction::Inbound,
-    })
+        .map_err(|_| TransportError::Timeout)?
 }
 
 /// Sets the socket options of a peer connection: no Nagle delay, and a limit on the unsent data

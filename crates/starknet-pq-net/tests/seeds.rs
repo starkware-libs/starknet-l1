@@ -44,7 +44,7 @@ async fn node_with_an_empty_book_dials_the_address_its_seed_has() {
         .expect("the node did not dial the address of its seed in time")
         .unwrap();
     let link = accept_peer(stream, addr, NETWORK, WAIT).await.unwrap();
-    let (from_node, to_node) = link.stream.into_split();
+    let (from_node, to_node) = tokio::io::split(link.stream);
     let (node_handshake, mut from_node, _to_node) =
         answer_handshake(from_node, to_node, node.local_addr().unwrap()).await;
     assert!(node_handshake.relay_txs);

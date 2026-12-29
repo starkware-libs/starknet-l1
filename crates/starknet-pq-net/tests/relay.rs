@@ -484,7 +484,7 @@ async fn a_burst_of_requests_larger_than_the_send_queue_is_answered_in_full() {
     let link = dial(node.local_addr().unwrap(), NETWORK, WAIT)
         .await
         .unwrap();
-    let (mut replies, mut control) = link.stream.into_split();
+    let (mut replies, mut control) = tokio::io::split(link.stream);
     let genesis_hash = genesis().hash();
     let handshake = Message::Handshake(Handshake {
         version: ProtocolVersion::V1,

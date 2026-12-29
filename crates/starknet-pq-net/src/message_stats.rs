@@ -21,11 +21,11 @@ pub const NUM_SEND_WAIT_BUCKETS: usize = SEND_WAIT_BOUNDS_MS.len() + 1;
 pub struct MessageKindStats {
     /// Messages read from peers.
     pub num_received: u64,
-    /// Bytes the messages read took on the wire, the length before each included.
+    /// Bytes of the frames of the messages read, before encryption, the length included.
     pub received_bytes: u64,
     /// Messages written to peers.
     pub num_sent: u64,
-    /// Bytes the messages written took on the wire, the length before each included.
+    /// Bytes of the frames of the messages written, before encryption, the length included.
     pub sent_bytes: u64,
     /// Time the messages written took from being queued to a peer to being written whole to
     /// its connection, in nanoseconds: the wait behind the messages queued before, and the
@@ -59,31 +59,31 @@ pub struct MessageStats {
 }
 
 impl MessageStats {
-    /// A message of `kind` was read, in a frame that took `wire_bytes` bytes.
+    /// A message of `kind` was read, in a frame that took `frame_bytes` bytes.
     ///
     /// # Panics
     ///
     /// If `kind` is not a [`Message::kind`].
-    pub fn record_received(&self, kind: usize, wire_bytes: usize) {
+    pub fn record_received(&self, kind: usize, frame_bytes: usize) {
         let counters = &self.kinds[kind];
         counters.num_received.fetch_add(1, Ordering::Relaxed);
         counters
             .received_bytes
-            .fetch_add(bytes_u64(wire_bytes), Ordering::Relaxed);
+            .fetch_add(bytes_u64(frame_bytes), Ordering::Relaxed);
     }
 
-    /// A message of `kind` was written, in a frame that took `wire_bytes` bytes, `waited`
+    /// A message of `kind` was written, in a frame that took `frame_bytes` bytes, `waited`
     /// after it was queued.
     ///
     /// # Panics
     ///
     /// If `kind` is not a [`Message::kind`].
-    pub fn record_sent(&self, kind: usize, wire_bytes: usize, waited: Duration) {
+    pub fn record_sent(&self, kind: usize, frame_bytes: usize, waited: Duration) {
         let counters = &self.kinds[kind];
         counters.num_sent.fetch_add(1, Ordering::Relaxed);
         counters
             .sent_bytes
-            .fetch_add(bytes_u64(wire_bytes), Ordering::Relaxed);
+            .fetch_add(bytes_u64(frame_bytes), Ordering::Relaxed);
         counters.send_wait_nanos.fetch_add(
             u64::try_from(waited.as_nanos()).unwrap_or(u64::MAX),
             Ordering::Relaxed,

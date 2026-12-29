@@ -14,7 +14,7 @@ use starknet_pq_p2p::units::ProtocolVersion;
 use starknet_pq_p2p::upgrades::Upgrade;
 use starknet_pq_pow::compact_target::CompactTarget;
 use starknet_pq_pow::work::Work;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncWriteExt, BufWriter};
 
 use super::*;
 use crate::framing::write_message;
@@ -283,18 +283,18 @@ async fn the_writer_keeps_the_order_queued_frees_the_load_and_counts_what_it_wro
         Arc::clone(&stats),
     ));
 
-    let mut wire_bytes = 0;
+    let mut frame_bytes = 0;
     for expected in &messages {
         let (message, bytes) = read_message(&mut far).await.unwrap();
         assert_eq!(&message, expected);
-        wire_bytes += bytes;
+        frame_bytes += bytes;
     }
-    assert_eq!(wire_bytes, queued_bytes);
+    assert_eq!(frame_bytes, queued_bytes);
     // Counted when a message is out, which can be after it is read.
     tokio::time::timeout(WAIT, async {
         loop {
             let sent: u64 = stats.snapshot().iter().map(|kind| kind.sent_bytes).sum();
-            if sent == u64::try_from(wire_bytes).unwrap() {
+            if sent == u64::try_from(frame_bytes).unwrap() {
                 return;
             }
             tokio::task::yield_now().await;
@@ -333,6 +333,30 @@ async fn a_message_waits_for_the_whole_of_the_one_queued_before_it() {
     send_queue.send(Outgoing::new(&announce)).await.unwrap();
     assert_eq!(read_message(&mut far).await.unwrap().0, big_reply());
     assert_eq!(read_message(&mut far).await.unwrap().0, announce);
+    writer.abort();
+}
+
+/// An encrypted connection may hold bytes it was given until it is flushed, as the buffer here
+/// does: a message is sent whole though nothing is queued after it.
+#[tokio::test]
+async fn the_writer_flushes_a_message_that_nothing_follows() {
+    let (near, mut far) = tokio::io::duplex(1 << 20);
+    let (send_queue, queued) = mpsc::channel(8);
+    let (gate_tx, _gate_rx) = mpsc::unbounded_channel();
+    let writer = tokio::spawn(writer_task(
+        PEER,
+        BufWriter::new(near),
+        queued,
+        Arc::new(SendLoad::default()),
+        gate_tx,
+        Arc::new(MessageStats::default()),
+    ));
+    send_queue.send(Outgoing::new(&request())).await.unwrap();
+    let (received, _) = tokio::time::timeout(WAIT, read_message(&mut far))
+        .await
+        .expect("the writer kept the message in its buffer")
+        .unwrap();
+    assert_eq!(received, request());
     writer.abort();
 }
 
@@ -1259,6 +1283,19 @@ fn the_backlog_admits_one_message_of_any_size_and_then_stops_at_its_limits() {
     assert!(backlog.try_add(1));
 }
 
+/// The two ends of a connection made to `listener`: the one that dialed, then the other.
+async fn connected_links(listener: &TcpListener) -> (PeerLink, PeerLink) {
+    let accept = async {
+        let (stream, addr) = accept_stream(listener).await;
+        accept_peer(stream, addr, test_config::NETWORK, WAIT).await
+    };
+    let (dialed, accepted) = tokio::join!(
+        dial(listener.local_addr().unwrap(), test_config::NETWORK, WAIT),
+        accept
+    );
+    (dialed.unwrap(), accepted.unwrap())
+}
+
 /// An inbound connection is as old as when the node accepted it, not as when its preamble
 /// came: the wait for the preamble makes no connection younger to the choice of the one to
 /// close for a new one.
@@ -1266,10 +1303,8 @@ fn the_backlog_admits_one_message_of_any_size_and_then_stops_at_its_limits() {
 async fn inbound_peer_is_as_old_as_when_its_connection_was_accepted() {
     let (mut service, _handle) = service_on(MemoryStorage::new()).await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let _dialing_end = TcpStream::connect(listener.local_addr().unwrap())
-        .await
-        .unwrap();
-    let (stream, addr) = listener.accept().await.unwrap();
+    let (_dialing_end, accepted) = connected_links(&listener).await;
+    let addr = accepted.addr;
     assert!(service.manager.accept_inbound(addr));
     let accepted_at = Instant::now() - Duration::from_secs(60);
     service.awaited_inbound.insert(
@@ -1280,11 +1315,7 @@ async fn inbound_peer_is_as_old_as_when_its_connection_was_accepted() {
         },
     );
 
-    service.handle_link_event(LinkEvent::Ready(PeerLink {
-        stream,
-        addr,
-        direction: Direction::Inbound,
-    }));
+    service.handle_link_event(LinkEvent::Ready(Box::new(accepted)));
     let connected_ats: Vec<Instant> = service
         .peers
         .values()

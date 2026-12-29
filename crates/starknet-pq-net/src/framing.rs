@@ -1,7 +1,7 @@
-//! What one connection carries (design §1.4): a [`Preamble`] that names the network, then the
-//! messages, each in a frame: a `u32` little-endian length, then the message's encoding. A
-//! message is written whole, so the messages of a connection arrive in the order they were
-//! queued.
+//! What one connection carries (design §1.4): a [`Preamble`] that names the network, in the clear,
+//! then, once keys are exchanged ([`crate::encrypted_stream`]), the messages, encrypted. Each is in
+//! a frame: a `u32` little-endian length, then the message's encoding. A message is written whole,
+//! so the messages of a connection arrive in the order they were queued.
 
 use core::fmt;
 use std::io;
@@ -125,21 +125,31 @@ pub fn encode_frame(message: &Message) -> Vec<u8> {
     frame
 }
 
-/// Writes one message as a frame. Returns the bytes it took on the wire, the length included.
+/// Writes a message's frame. When it returns, all of the frame is out of the writer's own
+/// buffer: an encrypted stream takes bytes before it can send them, and would keep the end of a
+/// message until the next one.
+pub(crate) async fn write_frame<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    frame: &[u8],
+) -> io::Result<()> {
+    writer.write_all(frame).await?;
+    writer.flush().await
+}
+
+/// Writes one message as a frame. Returns the bytes of the frame, the length included.
 pub async fn write_message<W: AsyncWrite + Unpin>(
     writer: &mut W,
     message: &Message,
 ) -> io::Result<usize> {
     let frame = encode_frame(message);
-    writer.write_all(&frame).await?;
-    writer.flush().await?;
+    write_frame(writer, &frame).await?;
     Ok(frame.len())
 }
 
-/// Reads one message. Returns it with the bytes its frame took on the wire, the length
-/// included. A frame longer than [`MAX_MESSAGE_BYTES`] is refused before any of it is read,
-/// and the buffer of one within it grows as its bytes arrive, so a peer does not make the
-/// node hold more than it has sent. Not cancel-safe: a read that is dropped half done loses the frame it was in.
+/// Reads one message. Returns it with the bytes of its frame, the length included. A frame
+/// longer than [`MAX_MESSAGE_BYTES`] is refused before any of it is read, and the buffer of one
+/// within it grows as its bytes arrive, so a peer does not make the node hold more than it has
+/// sent. Not cancel-safe: a read that is dropped half done loses the frame it was in.
 pub async fn read_message<R: AsyncRead + Unpin>(
     reader: &mut R,
 ) -> Result<(Message, usize), FrameError> {

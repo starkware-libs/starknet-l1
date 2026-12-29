@@ -550,7 +550,7 @@ stored head with at least one connected pool peer (§2.1). Direct RPC calls rema
 without peers.
 
 The node still lacks a separate slot
-class for wallet connections (1.2); TLS and session authentication, and discovery (section 1), so a
+class for wallet connections (1.2); discovery (section 1), so a
 node dials only a configured list of addresses or names; a miner on real Bitcoin mining software: the miner
 (`starknet-pq-miner`, item 24) works on a simulated Bitcoin mining job that commits to this chain alone, and an
 AuxPoW as merged-mining software makes it is checked only against recorded blocks (one of Dogecoin and three of Namecoin, one of them with its work); a difficulty adjustment in the protocol crates (it is the devnet's:
@@ -735,56 +735,82 @@ Contents:
 | Item | What |
 |---|---|
 | Connection manager (small) | Keep ~8 outbound connections to the addresses given + an inbound cap; backoff after reth's design |
-| Session authentication | Planned, with TLS; neither is built yet. After the TLS handshake: hybrid signature (SLH-DSA + a classical signature) over the TLS session exporter. Open: what a peer's keys are checked against, since a node publishes no record |
+| No node identity | A node has no node key and no node ID. A connection is encrypted, with new keys each time, and not authenticated (1.3, 1.4) |
 | Bans | The node's policy, not a protocol rule (4.8): a bad-point score per IP, halved every minute; never for relaying a block that turns out invalid |
 
 There is no DNS seeder of our own: a node asks the seeds it is given (1.1), whose records their operators
 keep. The address book and the `GetAddr`/`Addr` messages are Bitcoin's design (1.1,
 1.5).
 
+**Departure: no session authentication.** The earlier plan had each side sign the TLS session with a hybrid of SLH-DSA
+and a classical signature. The peer protocol does not, and the signature is no longer planned. A node publishes nothing
+that such a signature could be checked against, and without an identity it has nothing to prove, as in Bitcoin. Nothing
+long-lived means no key to steal and no signature for a quantum computer to forge.
+
 Open:
 
 - Transport: **decided: one TCP connection per peer**, its messages written whole in the order queued, with a
   limit on what a node queues to a peer (1.4).
-- Post-quantum scope of the network (1.3), including session authentication: its design. Its post-quantum
-  signature is SLH-DSA (hash-only, like the rest of Starknet L1).
+- Post-quantum scope of the network: 1.3, "Status".
 - Inbound cap: **decided: `max_inbound` connections in all and `max_inbound_per_ip` from one IP, and a full node
   closes one inbound connection for a new one** (1.4).
-- **Wallet connections.** A wallet is a full peer today: the preamble (1.4), then a `Handshake` with head and
-  work. TLS and session authentication are planned, not built. Each wallet takes an inbound slot, so many
+- **Wallet connections.** A wallet is a full peer today: the preamble and the key exchange (1.4), then a
+  `Handshake` with head and work. Each wallet takes an inbound slot, so many
   wallets (or one party posing as many) can fill the slots that producers need: a DoS risk, and an eclipse
   risk against the inbound cap. To decide: a separate slot class for peers with
   `relay_txs` not set (its own cap, evicted first, no header sync served beyond what they ask), or a separate
   submission endpoint outside the peer protocol. The second exists: the JSON-RPC API (`starknet-pq-api`),
   whose clients are not peers and take no slot. Still open: whether the peers without a pool that remain
   (explorers, observers, a wallet that runs its own node) get a slot class of their own.
-- **What a ban is keyed by.** Bans are by IP (4.8): that hits everyone behind a carrier-grade NAT, and is cheap to
-  dodge with many addresses. The alternative is banning by the hash of the PQ key, which costs a new
-  identity to dodge; or both.
+- What a ban is keyed by: **decided: the IP** (4.8), since a node has no identity. That hits everyone behind a
+  carrier-grade NAT, and is cheap to dodge with many addresses.
 
 ### 1.3 Disclaimer: post-quantum networking
 
-- **It is outside the post-quantum scope so far.** That scope is proofs, consensus, signatures, accounts and the
-  hash function, not the network layer.
+- **Of the network layer, only the key exchange is in the post-quantum scope so far.** The rest of that scope is
+  proofs, consensus, signatures, accounts and the hash function.
 - **Safety doesn't depend on the network.** Everything relayed is checked by the receiver: block headers by PoW, transactions by their signatures, nonces and balances by the node's own execution.
   A peer can't make a node accept anything false, and all relayed data is public.
-- **What we plan to make post-quantum** (not built yet: a connection is plain TCP, 1.4):
-  - key exchange: hybrid `X25519MLKEM768` (rustls with aws-lc-rs);
-  - peer session authentication: our own hybrid PQ signature step (rustls offers no SLH-DSA signature).
+- **What is post-quantum:** the key exchange of every peer connection, hybrid `X25519MLKEM768` (rustls with
+  aws-lc-rs, 1.4). A session stays secret while either X25519 or ML-KEM-768 holds, so what is recorded today does
+  not open to a quantum computer later.
+- **What the encryption is for.** It hides from whoever sees the traffic which address a transaction first came
+  from, and it makes tampering cost a full active attack on each connection.
+- **What the encryption does not do.** It stops a passive eavesdropper, and not an active one in the middle: a node
+  has no identity and no peer is authenticated (1.2), so someone who sits on the path can exchange keys with
+  each side and read, change or drop what passes. An eavesdropper still sees the preamble, which names the network,
+  and, from the connection itself, the two addresses and the sizes and times of what is sent.
 - **Worst case for an attacker on the network:** surround a node (eclipse), i.e. a
   **liveness** attack: delay or hide blocks. **Not** forging blocks or transactions, or stealing funds.
-- **Status:** accepted for testnet. Before mainnet, decide whether the P2P layer stays out of the
+- **Status:** accepted for testnet. Before mainnet, decide whether the rest of the P2P layer stays out of the
   post-quantum scope.
 
 ### 1.4 Transport: one connection per peer
 
 **On the wire.**
 
-- The dialer opens one TCP connection and sends the preamble: the magic `SNPQ` and its 32-byte chain ID, 36 bytes in total. The
-  acceptor reads it within `preamble_timeout` (5 s). Another network, another protocol, or silence closes the
-  connection without a reply.
-- After the preamble, in both directions, each frame contains a little-endian `u32` length followed by one encoded
-  message. The writer sends whole frames in queue order. If the length exceeds `MAX_MESSAGE_BYTES` (40 MiB), the
+- The dialer opens one TCP connection and sends the preamble: the magic `SNPQ` and its 32-byte chain ID, 36 bytes
+  in total, in the clear. Another network or another protocol closes the connection without a reply, before the
+  acceptor makes any key.
+- The two then exchange keys: a TLS 1.3 handshake, the dialer as the client, with `X25519MLKEM768` as the
+  only key exchange and `TLS_AES_256_GCM_SHA384` as the only cipher suite. A peer that does not offer both, or
+  that sends its messages in the clear, is refused; there is no plain connection to fall back to. Each connection
+  makes its keys anew: no resumption, no tickets, no early data.
+- TLS has the acceptor sign the handshake. It signs with an Ed25519 key it makes for that one connection, sent as a raw
+  public key (RFC 7250), without a certificate. The dialer checks the signature and takes any key, so the key says
+  nothing about the node and authenticates nobody (1.3).
+- Both ends derive one *session value* from the session: 16 bytes of the TLS exporter (RFC 8446, section 7.5) under the label
+  `EXPORTER-starknet-l1-session-value`, with no context. The producer's process logs it in `peer connected`
+  (`docs/DEVNET.md`). Two operators who want to be sure of a link between their nodes compare it by hand: someone in
+  the middle has a session with each, and those have different values. The nodes do nothing with it.
+- The acceptor allows 5 s for the preamble and the key exchange together (`accept_timeout`), and the dialer 5 s for the
+  connection, the preamble and the key exchange (`dial_timeout`). TLS refuses a handshake message over 64 KiB. A key
+  exchange costs the acceptor about 0.2 ms of CPU (measured on localhost, a release build), and a peer that connects
+  again and again can ask for one each time: the inbound caps limit those in progress, not their rate.
+- A dial succeeds once the key exchange has: a dial to a node of another network, to one that refuses the connection, or
+  to one that does not encrypt, fails.
+- After the key exchange, in both directions and encrypted, each frame contains a little-endian `u32` length followed by
+  one encoded message. The writer sends whole frames in queue order. If the length exceeds `MAX_MESSAGE_BYTES` (40 MiB), the
   reader closes the connection without reading the payload. Otherwise it grows the buffer as bytes arrive, so a peer
   does not make a node hold more than it has sent, and decodes the complete payload. A decoding error also closes the
   connection.
@@ -792,7 +818,10 @@ Open:
   lists and proofs, *control* for the rest. It is not on the wire and not a priority: it says how the receiver
   treats the message ("Reading").
 
-**Writing.** One writer task per peer writes one queue, first in, first out. A message therefore waits for the bytes
+**Writing.** One writer task per peer writes one queue, first in, first out. It flushes each message to the kernel
+before it counts it as written and takes the next: TLS buffers up to 64 KiB, which would otherwise keep the end of a
+message, uncounted, until something else is sent. So TLS holds no bytes but those of the message being written. A
+message therefore waits for the bytes
 queued before it, so the node bounds them: while 1 MiB or more (`SEND_QUEUE_BUSY_BYTES`), or 64 messages or more, are
 queued to a peer and not yet written, the peer's send queue is *busy*, and the node does not handle that peer's next
 request ("Reading"). The requests a peer sent wait as requests, which are small, and not as replies. A megabyte is
@@ -820,7 +849,7 @@ in answer, and the peer's send queue is not busy (2.0, "Replies wait for the pee
 makes the limit hold: the reply to a request is counted before the next request is looked at. The reader never
 waits for the send queue. That matters because the connection is shared: our reader must keep reading the peer's
 replies to us while our own send queue to it is busy, or two nodes that each waited for the other's replies would
-stop. What waits for the gate is bounded: at most 4,096 control messages or 8 MiB on the wire (a single message may
+stop. What waits for the gate is bounded: at most 4,096 control messages or 8 MiB of frames (a single message may
 exceed the bytes when it is alone), and a peer further ahead than that is disconnected. An honest peer's requests
 are a few hundred of about a kilobyte each (`max_sync_txs_per_pass` at 32 hashes a request).
 
@@ -851,13 +880,13 @@ new one (below).
 **Accepting.** A connection is let in or refused when it is accepted, before a byte is read from it: not an
 IP that is banned, at most `max_inbound` (32) connections in all, at most `max_inbound_per_ip` (10) from one IP, and no
 limit per IP for a loopback address, so a development network on one machine is not held to it. An accepted connection
-holds its place from then until it closes, whether or not it completes its preamble, so the tasks that wait on strangers
-are at most the cap. A connection that fails its preamble frees the place at once; it is not scored, since there is no
+holds its place from then until it closes, whether or not it completes its preamble and key exchange,
+so the tasks that wait on strangers are at most the cap. A connection that fails either frees the place at once; it is not scored, since there is no
 peer yet (4.8).
 
 **A full node takes a new connection by closing another.** When `max_inbound` alone refuses a connection, the node
 closes one inbound connection for it, chosen as Bitcoin Core's `SelectNodeToEvict` does, so that whoever fills the
-slots first cannot shut the node off from honest peers. The inbound connections, those whose preamble is awaited
+slots first cannot shut the node off from honest peers. The inbound connections, those whose preamble or key exchange is awaited
 included, are the candidates. The node protects, in this order: the 4 whose network groups a secret hash places highest
 (the address book's key, 1.1), so no peer knows which groups are safe; the 8 that answered a `Ping` fastest; the 4 that
 last sent a transaction the node took into its pool; up to 8 peers that asked for no transactions, by the last block
@@ -990,8 +1019,7 @@ validation, execution) is section 4.
 
 **Connection side**, ours, on our transport (one TCP connection, 1.4), once per peer:
 
-- `Handshake(version, chain_id, relay_txs, head, work, nonce, observed_address)`. Session authentication (1.2)
-  is to follow it, once it is built.
+- `Handshake(version, chain_id, relay_txs, head, work, nonce, observed_address)`:
   - `version`: the version of the peer protocol the node speaks, 1 today. It tells which upgrades the node knows
     (item 38). A peer older than the next block's upgrade needs is disconnected (2.1); a newer one is accepted.
   - `chain_id`: the same 32-byte chain ID as the preamble. A mismatch → disconnect.
@@ -1278,9 +1306,10 @@ Who sends what to whom in common situations. Notation:
 #### Connection setup
 
 ```
+P1 ── preamble: magic, chain ID (in the clear) ──▶ P2
+P1 ⇄ P2  TLS 1.3 with the X25519MLKEM768 key exchange (1.4); all that follows is encrypted
 P1 ── Handshake(version, chain_id, relay_txs, head, work, nonce, observed_address) ──▶ P2
 P2 ── Handshake(version, chain_id, relay_txs, head, work, nonce, observed_address) ──▶ P1
-P1 ⇄ P2  session authentication (hybrid PQ signature, 1.2; not built yet)
 [both: a version older than the next block's upgrade needs → disconnect (item 38)]
 [if P2's total work > ours → start sync, section 3]
 ```
@@ -2263,6 +2292,7 @@ The events that add no points:
 | A body not asked for, in a `Bodies` that was | Ignore | 8.7 |
 | A `Handshake` with a `nonce` the node sent on a connection it opened, or one on such a connection with a `nonce` the node sent on any | Disconnect both connections, no points: the address is the node's own | 2.1 |
 | A `Handshake` with a `version` older than the next block's upgrade needs | Disconnect, no points: they would refuse every node of an address where one is outdated | 2.1 |
+| Bytes after the key exchange that are no TLS record, or a record that does not decrypt | Disconnect, no points: anyone on the path can garble a record, and would have the node ban an honest peer | 1.4 |
 
 ### 4.9 Open questions from this section
 

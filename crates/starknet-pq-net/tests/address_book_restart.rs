@@ -29,12 +29,11 @@ use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::message::Message;
 use starknet_pq_p2p::units::PingNonce;
 use tokio::net::TcpListener;
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
 use crate::test_config::NETWORK;
 use crate::test_peer::{
-    NOT_WITHIN_A_TEST, WAIT, dialing_peer, exchange_handshakes, next_message, spawn_node_with_task,
-    try_spawn_node,
+    FromNode, NOT_WITHIN_A_TEST, ToNode, WAIT, dialing_peer, exchange_handshakes, next_message,
+    spawn_node_with_task, try_spawn_node,
 };
 
 /// The address a peer tells the node, at which nothing listens.
@@ -72,7 +71,7 @@ async fn tell_the_address(node: &NodeHandle) {
 /// Sends the node a `Ping` and asserts that it answers with the `Pong`: the node handles a
 /// peer's messages in order, so it has handled what the peer sent before. An `Addr` may come
 /// first, the node's announcement of its own address, which it sends at a time it draws.
-async fn expect_pong(from_node: &mut OwnedReadHalf, to_node: &mut OwnedWriteHalf) {
+async fn expect_pong(from_node: &mut FromNode, to_node: &mut ToNode) {
     let nonce = PingNonce(0x5eed);
     write_message(to_node, &Message::Ping(nonce)).await.unwrap();
     let mut answer = next_message(from_node).await;
@@ -132,7 +131,7 @@ async fn address_of_a_dialed_peer_that_answered_is_stored_as_tried() {
         .expect("the node did not dial the address it heard of in time")
         .unwrap();
     let link = accept_peer(stream, addr, NETWORK, WAIT).await.unwrap();
-    let (from_node, to_node) = link.stream.into_split();
+    let (from_node, to_node) = tokio::io::split(link.stream);
     let (mut from_node, mut to_node) =
         exchange_handshakes(from_node, to_node, node.local_addr().unwrap()).await;
     // The node has taken the handshake once it answers a `Ping` sent after it.

@@ -30,7 +30,12 @@ async fn dial_and_accept_make_one_connection_that_carries_both_ways() {
     assert_eq!(accepted.direction, Direction::Inbound);
     assert_eq!(dialed.addr, addr);
     assert_eq!(accepted.addr.ip(), addr.ip());
-    assert_eq!(accepted.addr, dialed.stream.local_addr().unwrap());
+    assert_eq!(
+        accepted.addr,
+        dialed.stream.get_ref().0.local_addr().unwrap()
+    );
+
+    assert_eq!(dialed.session_value, accepted.session_value);
 
     let there = Message::TxAnnounce(vec![TxHash::from([1; 32])]);
     let back = Message::TxAnnounce(vec![TxHash::from([2; 32])]);
@@ -64,7 +69,8 @@ async fn another_network_and_silence_are_refused() {
         dial(addr, ChainId::TESTNET, TIMEOUT),
         accept(&listener, TIMEOUT)
     );
-    other.unwrap();
+    // The acceptor closes the connection in place of its half of the key exchange.
+    assert!(matches!(other, Err(TransportError::KeyExchange(_))));
     assert!(matches!(
         accepted,
         Err(TransportError::OtherNetwork(ChainId::TESTNET))
@@ -73,6 +79,60 @@ async fn another_network_and_silence_are_refused() {
     let _silent = TcpStream::connect(addr).await.unwrap();
     assert!(matches!(
         accept(&listener, Duration::from_millis(100)).await,
+        Err(TransportError::Timeout)
+    ));
+}
+
+/// A node that sends its messages in the clear after the preamble, as nodes did before
+/// connections were encrypted.
+#[tokio::test]
+async fn a_peer_that_does_not_encrypt_is_refused_by_either_end() {
+    let listener = listener().await;
+    let addr = listener.local_addr().unwrap();
+    let message = Message::TxAnnounce(vec![TxHash::from([1; 32])]);
+
+    let mut plain_dialer = TcpStream::connect(addr).await.unwrap();
+    write_preamble(&mut plain_dialer, &Preamble { chain_id: NETWORK })
+        .await
+        .unwrap();
+    write_message(&mut plain_dialer, &message).await.unwrap();
+    assert!(matches!(
+        accept(&listener, TIMEOUT).await,
+        Err(TransportError::KeyExchange(error)) if error.kind() == io::ErrorKind::InvalidData
+    ));
+
+    let plain_acceptor = async {
+        let (mut stream, _) = accept_stream(&listener).await;
+        read_preamble(&mut stream).await.unwrap();
+        write_message(&mut stream, &message).await.unwrap();
+        stream
+    };
+    let (dialed, _open) = tokio::join!(dial(addr, NETWORK, TIMEOUT), plain_acceptor);
+    assert!(matches!(
+        dialed,
+        Err(TransportError::KeyExchange(error)) if error.kind() == io::ErrorKind::InvalidData
+    ));
+}
+
+/// The timeouts cover the key exchange, not the preamble alone.
+#[tokio::test]
+async fn a_peer_silent_after_the_preamble_times_out_at_either_end() {
+    let short = Duration::from_millis(100);
+    let listener = listener().await;
+    let addr = listener.local_addr().unwrap();
+
+    let mut silent_dialer = TcpStream::connect(addr).await.unwrap();
+    write_preamble(&mut silent_dialer, &Preamble { chain_id: NETWORK })
+        .await
+        .unwrap();
+    assert!(matches!(
+        accept(&listener, short).await,
+        Err(TransportError::Timeout)
+    ));
+
+    // The kernel completes the connection, and nobody answers on it.
+    assert!(matches!(
+        dial(addr, NETWORK, short).await,
         Err(TransportError::Timeout)
     ));
 }
@@ -104,11 +164,11 @@ async fn both_ends_limit_the_unsent_data_in_the_kernel() {
     let (dialed, accepted) = tokio::join!(dial(addr, NETWORK, TIMEOUT), accept(&listener, TIMEOUT));
     for link in [dialed.unwrap(), accepted.unwrap()] {
         assert_eq!(
-            socket2::SockRef::from(&link.stream)
+            socket2::SockRef::from(link.stream.get_ref().0)
                 .tcp_notsent_lowat()
                 .unwrap(),
             SEND_QUEUE_LOW_WATER
         );
-        assert!(link.stream.nodelay().unwrap());
+        assert!(link.stream.get_ref().0.nodelay().unwrap());
     }
 }

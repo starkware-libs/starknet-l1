@@ -21,14 +21,15 @@ use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::message::Message;
 use starknet_pq_p2p::units::PingNonce;
 use tokio::net::TcpListener;
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
 use crate::test_config::NETWORK;
-use crate::test_peer::{NOT_WITHIN_A_TEST, WAIT, dialing_peer, exchange_handshakes, spawn_node};
+use crate::test_peer::{
+    FromNode, NOT_WITHIN_A_TEST, ToNode, WAIT, dialing_peer, exchange_handshakes, spawn_node,
+};
 
 /// A peer that dials `node` tells it of the address `listener` is at, and the node dials it:
 /// the two ends of the connection the node made, with the handshakes exchanged.
-async fn have_dialed(node: &NodeHandle, listener: &TcpListener) -> (OwnedReadHalf, OwnedWriteHalf) {
+async fn have_dialed(node: &NodeHandle, listener: &TcpListener) -> (FromNode, ToNode) {
     let heard_of = SeenAddress {
         address: PeerAddress::new(listener.local_addr().unwrap()),
         last_seen: now_secs(),
@@ -45,7 +46,7 @@ async fn have_dialed(node: &NodeHandle, listener: &TcpListener) -> (OwnedReadHal
         .expect("the node did not dial the address it heard of in time")
         .unwrap();
     let link = accept_peer(stream, addr, NETWORK, WAIT).await.unwrap();
-    let (from_node, to_node) = link.stream.into_split();
+    let (from_node, to_node) = tokio::io::split(link.stream);
     exchange_handshakes(from_node, to_node, node.local_addr().unwrap()).await
 }
 

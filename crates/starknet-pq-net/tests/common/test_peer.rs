@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use starknet_pq_discovery::PeerAddress;
+use starknet_pq_net::encrypted_stream::EncryptedStream;
 use starknet_pq_net::framing::{read_message, write_message};
 use starknet_pq_net::service::{NodeHandle, ServiceConfig, start};
 use starknet_pq_net::transport::dial;
@@ -17,10 +18,14 @@ use starknet_pq_p2p::transaction::Amount;
 use starknet_pq_p2p::units::{ConnectionNonce, ProtocolVersion};
 use starknet_pq_pow::compact_target::CompactTarget;
 use starknet_pq_pow::work::Work;
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::io::{ReadHalf, WriteHalf};
 use tokio::task::JoinHandle;
 
 use crate::test_config::{NETWORK, default_node_config};
+
+/// The two ends of a peer's connection to the node, which carry the messages encrypted.
+pub(super) type FromNode = ReadHalf<EncryptedStream>;
+pub(super) type ToNode = WriteHalf<EncryptedStream>;
 
 /// How long a test waits for the node to do what it expects.
 pub(super) const WAIT: Duration = Duration::from_secs(20);
@@ -63,30 +68,30 @@ pub(super) async fn try_spawn_node(
 }
 
 /// A peer that dials `node`, with the handshakes exchanged.
-pub(super) async fn dialing_peer(node: &NodeHandle) -> (OwnedReadHalf, OwnedWriteHalf) {
+pub(super) async fn dialing_peer(node: &NodeHandle) -> (FromNode, ToNode) {
     let node_address = node.local_addr().unwrap();
     let link = dial(node_address, NETWORK, WAIT).await.unwrap();
-    let (from_node, to_node) = link.stream.into_split();
+    let (from_node, to_node) = tokio::io::split(link.stream);
     exchange_handshakes(from_node, to_node, node_address).await
 }
 
 /// Reads the node's handshake and answers it with one of the same head, which tells the node
 /// that the peer sees it at `node_address`.
 pub(super) async fn exchange_handshakes(
-    from_node: OwnedReadHalf,
-    to_node: OwnedWriteHalf,
+    from_node: FromNode,
+    to_node: ToNode,
     node_address: SocketAddr,
-) -> (OwnedReadHalf, OwnedWriteHalf) {
+) -> (FromNode, ToNode) {
     let (_, from_node, to_node) = answer_handshake(from_node, to_node, node_address).await;
     (from_node, to_node)
 }
 
 /// [`exchange_handshakes`], which also returns the node's handshake.
 pub(super) async fn answer_handshake(
-    mut from_node: OwnedReadHalf,
-    mut to_node: OwnedWriteHalf,
+    mut from_node: FromNode,
+    mut to_node: ToNode,
     node_address: SocketAddr,
-) -> (Handshake, OwnedReadHalf, OwnedWriteHalf) {
+) -> (Handshake, FromNode, ToNode) {
     let Message::Handshake(node_handshake) = next_message(&mut from_node).await else {
         panic!("the node's first message is not its handshake");
     };
@@ -104,7 +109,7 @@ pub(super) async fn answer_handshake(
 }
 
 /// The next message the node sends, within [`WAIT`].
-pub(super) async fn next_message(from_node: &mut OwnedReadHalf) -> Message {
+pub(super) async fn next_message(from_node: &mut FromNode) -> Message {
     let (message, _) = tokio::time::timeout(WAIT, read_message(from_node))
         .await
         .expect("no message from the node in time")

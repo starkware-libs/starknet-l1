@@ -9,9 +9,11 @@
 //! - `seed_schedule`, private to the crate: when a node asks its seeds for addresses.
 //! - `stale_tip_watch`, private to the crate: when the tip of a node's chain is stale, and
 //!   which outbound connection a node with one too many closes.
+//! - [`encrypted_stream`]: the encryption of a connection, TLS 1.3 with the hybrid
+//!   `X25519MLKEM768` key exchange (design §1.4).
 //! - [`framing`]: length-prefixed frames and the preamble that opens every connection.
 //! - [`transport`]: the one TCP connection per peer (design §1.4), dialing, and reading the
-//!   preamble of an accepted connection.
+//!   preamble of an accepted connection, each with the key exchange that follows.
 //! - [`peer_manager`]: the connection manager after reth's design: slot refill, backoff
 //!   and caps on inbound connections (all, and per IP).
 //! - [`message_stats`]: what the connections carried and what handling it cost, per kind of
@@ -26,14 +28,15 @@
 //! - The rules of design §1 for the inbound slots: a node dials the peers its caller names
 //!   and, into the outbound slots they leave free and those for blocks alone, addresses of
 //!   its address book, and tests addresses of the book with feeler connections.
-//! - TLS with the hybrid `X25519MLKEM768` key exchange and the post-quantum session signature
-//!   (design §1.2–1.3), whose scheme is still open. Connections are plain TCP, which the design
-//!   accepts for safety (everything relayed is self-verifying) but not for liveness against an
-//!   on-path attacker.
+//!
+//! A connection is encrypted and not authenticated: a node has no identity (design §1.2). Safety
+//! does not depend on it, since everything relayed is self-verifying; liveness against an
+//! attacker on the path does.
 
 mod address_book_file;
 mod address_exchange;
 mod anchors_file;
+pub mod encrypted_stream;
 pub mod framing;
 mod inbound_eviction;
 pub mod message_stats;

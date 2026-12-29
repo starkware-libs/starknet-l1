@@ -547,7 +547,7 @@ Queries a dashboard starts from, with `pod` as the label that tells the processe
 | Time to inclusion, 95th percentile | `histogram_quantile(0.95, sum by (le) (rate(spq_tx_simulator_inclusion_seconds_bucket[15m])))` |
 | Time to sign a payment, mean | `sum(rate(spq_tx_simulator_signing_seconds_sum[15m])) / sum(rate(spq_tx_simulator_signing_seconds_count[15m]))` |
 | Time to handle a received transaction on a node, mean (mostly its signature verification) | `(rate(spq_message_handling_seconds_total{message="Txs"}[5m]) / ignoring (message) rate(spq_signatures_verified_total[5m])) and on (pod) spq_info{role="node"}` |
-| Bytes on the wire by kind of message | `sum by (message) (rate(spq_message_bytes_total{direction="sent"}[5m]))` |
+| Bytes sent by kind of message, before encryption | `sum by (message) (rate(spq_message_bytes_total{direction="sent"}[5m]))` |
 | Database growth | `deriv(spq_storage_file_bytes[30m])` |
 
 ## The prover
@@ -827,7 +827,7 @@ kubectl delete -n <namespace> statefulset rpc-miner --ignore-not-found
 
 ## Limits
 
-- Connections are not encrypted or authenticated: anything that can reach port 9000 can
+- Peer connections are encrypted and not authenticated: anything that can reach port 9000 can
   connect as a peer. Keep the Service inside the cluster.
 - One cluster only. Producers in other clusters would need addresses reachable from outside.
 - Peers are the fixed names above; discovery is not wired in.

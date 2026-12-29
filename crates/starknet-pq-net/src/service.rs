@@ -40,7 +40,7 @@ use starknet_pq_p2p::transfer_status::{DelayedStatus, DelayedStatusError};
 use starknet_pq_p2p::tx_list_entry::{TxListEntry, listed_tx_hashes};
 use starknet_pq_p2p::units::{ChainId, ConnectionNonce, Height, PeerId, PingNonce};
 use starknet_pq_pow::aux_pow::AuxPow;
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast, mpsc, oneshot};
 use tokio::task::{JoinError, JoinHandle, JoinSet};
@@ -52,7 +52,8 @@ use crate::address_exchange::{
     AddressExchange, RELAYED_ADDRESS_PENALTY_SECS, forward_delay, is_fresh_to_forward,
 };
 use crate::anchors_file::{self, MAX_ANCHORS};
-use crate::framing::{FrameError, encode_frame, read_message};
+use crate::encrypted_stream::SessionValue;
+use crate::framing::{FrameError, encode_frame, read_message, write_frame};
 use crate::inbound_eviction::{EvictionCandidate, select_to_evict};
 use crate::message_stats::{MessageKindStats, MessageStats, NUM_MESSAGE_KINDS};
 use crate::peer_manager::{OutboundSlot, PeerManager, PeerManagerConfig};
@@ -77,7 +78,7 @@ const SEND_QUEUE: usize = 256;
 const SEND_QUEUE_BUSY_BYTES: usize = 1 << 20;
 const SEND_QUEUE_BUSY_MESSAGES: usize = 64;
 /// Control messages from a peer that wait for its send queue not to be busy, at most this many,
-/// holding at most [`BACKLOG_BYTES`] on the wire (a single message may exceed them when it is
+/// holding at most [`BACKLOG_BYTES`] of frames (a single message may exceed them when it is
 /// alone). A peer that is further ahead of what it reads is dropped. An honest peer asks for
 /// no more than a sync pass names, which is a few hundred requests of about a kilobyte.
 const BACKLOG_MESSAGES: usize = 4096;
@@ -92,8 +93,8 @@ pub struct ServiceConfig {
     pub chain_id: ChainId,
     pub peer_manager: PeerManagerConfig,
     pub dial_timeout: Duration,
-    /// How long an accepted connection has to send its preamble.
-    pub preamble_timeout: Duration,
+    /// How long an accepted connection has to send its preamble and exchange keys.
+    pub accept_timeout: Duration,
     /// How often the node's clock ticks and free outbound slots are refilled.
     pub tick_interval: Duration,
     /// How long after a `Ping` to a peer the next one is sent, once the first is answered.
@@ -151,7 +152,7 @@ impl ServiceConfig {
             chain_id,
             peer_manager: PeerManagerConfig::default(),
             dial_timeout: Duration::from_secs(5),
-            preamble_timeout: Duration::from_secs(5),
+            accept_timeout: Duration::from_secs(5),
             tick_interval: Duration::from_secs(1),
             // Bitcoin Core's: a ping every two minutes, and twenty minutes to answer one.
             ping_interval: Duration::from_secs(2 * 60),
@@ -187,6 +188,8 @@ pub enum NodeEvent {
         peer: PeerId,
         addr: SocketAddr,
         direction: Direction,
+        /// What the operator of the peer compares with what the peer shows.
+        session_value: SessionValue,
     },
     PeerDisconnected {
         peer: PeerId,
@@ -791,7 +794,7 @@ enum Inbound {
 
 /// What a peer's reader hands its gate.
 enum Backlogged {
-    /// A control message and the bytes its frame took on the wire. Boxed: a message that
+    /// A control message and the bytes of its frame. Boxed: a message that
     /// carries a header is far larger than the other variant.
     Message(Box<Message>, usize),
     /// The connection ended, for its reader or for its writer. The gate reports it once it
@@ -802,7 +805,7 @@ enum Backlogged {
     Malformed,
 }
 
-/// What waits between a peer's reader and its gate: the count and the wire bytes of the control
+/// What waits between a peer's reader and its gate: the count and the frame bytes of the control
 /// messages, which the reader adds and the gate takes off.
 #[derive(Debug, Default)]
 struct Backlog {
@@ -812,22 +815,22 @@ struct Backlog {
 
 impl Backlog {
     /// Counts a message in, unless the backlog is over its limits with others in it.
-    fn try_add(&self, wire_bytes: usize) -> bool {
+    fn try_add(&self, frame_bytes: usize) -> bool {
         let num_messages = self.num_messages.load(Ordering::Relaxed);
         let num_bytes = self.num_bytes.load(Ordering::Relaxed);
         if num_messages > 0
-            && (num_messages >= BACKLOG_MESSAGES || num_bytes + wire_bytes > BACKLOG_BYTES)
+            && (num_messages >= BACKLOG_MESSAGES || num_bytes + frame_bytes > BACKLOG_BYTES)
         {
             return false;
         }
         self.num_messages.fetch_add(1, Ordering::Relaxed);
-        self.num_bytes.fetch_add(wire_bytes, Ordering::Relaxed);
+        self.num_bytes.fetch_add(frame_bytes, Ordering::Relaxed);
         true
     }
 
-    fn remove(&self, wire_bytes: usize) {
+    fn remove(&self, frame_bytes: usize) {
         self.num_messages.fetch_sub(1, Ordering::Relaxed);
-        self.num_bytes.fetch_sub(wire_bytes, Ordering::Relaxed);
+        self.num_bytes.fetch_sub(frame_bytes, Ordering::Relaxed);
     }
 }
 
@@ -835,7 +838,7 @@ impl Backlog {
 struct Outgoing {
     /// The message's [`Message::kind`].
     kind: usize,
-    /// The message's frame, as it goes on the wire.
+    /// The message's frame, before encryption.
     frame: Vec<u8>,
     queued_at: Instant,
 }
@@ -851,7 +854,7 @@ impl Outgoing {
 }
 
 /// What is queued to a peer and not yet written, the message being written included: the
-/// count and the wire bytes, which the service adds and the peer's writer takes off.
+/// count and the frame bytes, which the service adds and the peer's writer takes off.
 #[derive(Debug, Default)]
 struct SendLoad {
     num_messages: AtomicUsize,
@@ -864,14 +867,14 @@ struct SendLoad {
 }
 
 impl SendLoad {
-    fn add(&self, wire_bytes: usize) {
+    fn add(&self, frame_bytes: usize) {
         self.num_messages.fetch_add(1, Ordering::Relaxed);
-        self.num_bytes.fetch_add(wire_bytes, Ordering::Relaxed);
+        self.num_bytes.fetch_add(frame_bytes, Ordering::Relaxed);
     }
 
-    fn remove(&self, wire_bytes: usize) {
+    fn remove(&self, frame_bytes: usize) {
         self.num_messages.fetch_sub(1, Ordering::Relaxed);
-        self.num_bytes.fetch_sub(wire_bytes, Ordering::Relaxed);
+        self.num_bytes.fetch_sub(frame_bytes, Ordering::Relaxed);
         self.lighter.notify_one();
     }
 
@@ -914,8 +917,9 @@ impl SendLoad {
 }
 
 enum LinkEvent {
-    /// A peer whose connection is established.
-    Ready(PeerLink),
+    /// A peer whose connection is established. Boxed: it holds the state of the encryption, and
+    /// is far larger than the other variants.
+    Ready(Box<PeerLink>),
     DialFailed {
         addr: SocketAddr,
         failures: u32,
@@ -979,10 +983,10 @@ struct SeedAnswer {
     addresses: Vec<SocketAddr>,
 }
 
-/// An inbound connection whose preamble is awaited.
+/// An inbound connection whose preamble and key exchange are awaited.
 struct AwaitedInbound {
     accepted_at: Instant,
-    /// The task that reads the preamble.
+    /// The task that reads the preamble and exchanges keys.
     task: JoinHandle<()>,
 }
 
@@ -990,7 +994,7 @@ struct ConnectedPeer {
     addr: SocketAddr,
     direction: Direction,
     /// When the connection was made: for one the node accepted, when it accepted it, so that
-    /// the preamble makes no connection younger.
+    /// the preamble and the key exchange make no connection younger.
     connected_at: Instant,
     /// Whether the connection is the node's feeler, which it closes once the peer's handshake
     /// is taken (design §1.1).
@@ -1004,7 +1008,7 @@ struct ConnectedPeer {
     /// The number of the `Ping` the peer has yet to answer, which was sent at `last_ping`.
     ping_in_flight: Option<PingNonce>,
     /// When the last `Ping` was sent to the peer, or when the peer was registered if none
-    /// was: for a connection the node accepted, after its preamble.
+    /// was: for a connection the node accepted, after its key exchange.
     last_ping: Instant,
     /// The shortest time the peer took to answer a `Ping`, or `None` if it answered none.
     min_ping: Option<Duration>,
@@ -1235,8 +1239,8 @@ struct Service<S, R> {
     /// The anchors the node has yet to dial: the peers it was connected to for blocks alone
     /// when it last stopped (design §1.5).
     anchors: Vec<PeerAddress>,
-    /// The inbound connections whose preamble is awaited, which hold an inbound slot and
-    /// may be closed for a new connection like those of peers.
+    /// The inbound connections whose preamble and key exchange are awaited, which hold an
+    /// inbound slot and may be closed for a new connection like those of peers.
     awaited_inbound: HashMap<SocketAddr, AwaitedInbound>,
     /// The tip of the node's chain, and when it is next checked for being stale.
     stale_tip_watch: StaleTipWatch,
@@ -2038,7 +2042,7 @@ where
         let links_tx = self.links_tx.clone();
         tokio::spawn(async move {
             let event = match dial(addr, chain_id, timeout).await {
-                Ok(link) => LinkEvent::Ready(link),
+                Ok(link) => LinkEvent::Ready(Box::new(link)),
                 Err(error) => {
                     debug!(target: "net::service", %addr, %error, "dial failed");
                     LinkEvent::DialFailed {
@@ -2053,9 +2057,9 @@ where
 
     /// A connection was accepted. Whether it may stay (its IP is not banned, and the caps on
     /// connections leave room, if need be by closing another inbound connection) is decided
-    /// here, before a byte is read from it; only then does a task wait for its preamble. The
-    /// connection holds its place from here on, so the number of tasks waiting on strangers
-    /// is bounded by the caps.
+    /// here, before a byte is read from it; only then does a task wait for its preamble and
+    /// exchange keys with it. The connection holds its place from here on, so the number of
+    /// tasks waiting on strangers is bounded by the caps.
     fn on_inbound(&mut self, stream: TcpStream, addr: SocketAddr) {
         let now = now_secs();
         if self.node.is_banned(addr.ip(), now) {
@@ -2070,13 +2074,13 @@ where
             return;
         }
         let chain_id = self.config.chain_id;
-        let preamble_timeout = self.config.preamble_timeout;
+        let accept_timeout = self.config.accept_timeout;
         let links_tx = self.links_tx.clone();
         let task = tokio::spawn(async move {
-            let event = match accept_peer(stream, addr, chain_id, preamble_timeout).await {
-                Ok(link) => LinkEvent::Ready(link),
+            let event = match accept_peer(stream, addr, chain_id, accept_timeout).await {
+                Ok(link) => LinkEvent::Ready(Box::new(link)),
                 Err(error) => {
-                    debug!(target: "net::service", %addr, %error, "inbound refused at its preamble");
+                    debug!(target: "net::service", %addr, %error, "inbound refused at its preamble or key exchange");
                     LinkEvent::InboundFailed { addr }
                 }
             };
@@ -2092,7 +2096,7 @@ where
     }
 
     /// Closes one inbound connection to make room for a new one, if one may be closed
-    /// (design §1.4): of a peer, or one whose preamble is awaited.
+    /// (design §1.4): of a peer, or one whose preamble or key exchange is awaited.
     fn evict_inbound(&mut self) {
         let mut candidates: Vec<EvictionCandidate> = self
             .peers
@@ -2160,7 +2164,7 @@ where
                         None => return,
                     },
                 };
-                self.register(link, connected_at);
+                self.register(*link, connected_at);
             }
             LinkEvent::DialFailed { addr, failures } => {
                 // Once at the first failure, then once a minute at the static interval.
@@ -2184,7 +2188,7 @@ where
 
     /// Spawns the tasks of a connected peer (a reader, a gate and a writer) and tells the node.
     /// `connected_at` is when the connection was made: for one the node accepted, when it
-    /// accepted it, before the preamble.
+    /// accepted it, before the preamble and the key exchange.
     fn register(&mut self, link: PeerLink, connected_at: Instant) {
         // The handshake's number must be one no peer can guess, so without the system's
         // random numbers there is no connection.
@@ -2207,7 +2211,7 @@ where
         } else {
             AddressExchange::new(link.direction, registered_at)
         };
-        let (reader, writer) = link.stream.into_split();
+        let (reader, writer) = tokio::io::split(link.stream);
         let (send_queue_tx, send_queue_rx) = mpsc::channel(SEND_QUEUE);
         let send_load = Arc::new(SendLoad::default());
         let (backlog_tx, backlog_rx) = mpsc::unbounded_channel();
@@ -2265,6 +2269,7 @@ where
                 peer,
                 addr: link.addr,
                 direction: link.direction,
+                session_value: link.session_value,
             });
         }
         let now = now_secs();
@@ -2777,8 +2782,8 @@ async fn reader_task<R: AsyncRead + Unpin>(
     let mut bulk_permit = next_permit(&one_bulk_at_a_time).await;
     loop {
         match read_message(&mut reader).await {
-            Ok((message, wire_bytes)) => {
-                message_stats.record_received(message.kind(), wire_bytes);
+            Ok((message, frame_bytes)) => {
+                message_stats.record_received(message.kind(), frame_bytes);
                 match message.channel() {
                     Channel::Bulk => {
                         if inbound
@@ -2792,7 +2797,7 @@ async fn reader_task<R: AsyncRead + Unpin>(
                         bulk_permit = next_permit(&one_bulk_at_a_time).await;
                     }
                     Channel::Control => {
-                        if !backlog.try_add(wire_bytes) {
+                        if !backlog.try_add(frame_bytes) {
                             warn!(target: "net::service", %peer, "peer is too far ahead of what it reads, dropping it");
                             let _ = inbound
                                 .send(Inbound::Faulted(peer, DisconnectReason::SendQueueStalled))
@@ -2800,7 +2805,7 @@ async fn reader_task<R: AsyncRead + Unpin>(
                             return;
                         }
                         if gate
-                            .send(Backlogged::Message(Box::new(message), wire_bytes))
+                            .send(Backlogged::Message(Box::new(message), frame_bytes))
                             .is_err()
                         {
                             return;
@@ -2845,14 +2850,14 @@ async fn gate_task(
     let one_at_a_time = Arc::new(Semaphore::new(1));
     while let Some(item) = backlogged.recv().await {
         match item {
-            Backlogged::Message(message, wire_bytes) => {
+            Backlogged::Message(message, frame_bytes) => {
                 let being_handled = next_permit(&one_at_a_time).await;
                 if !send_load.wait_for_room().await {
                     // The messages left cannot be answered.
                     let _ = inbound.send(end_of_connection(peer, &mut backlogged)).await;
                     return;
                 }
-                backlog.remove(wire_bytes);
+                backlog.remove(frame_bytes);
                 if inbound
                     .send(Inbound::Message(peer, message, being_handled))
                     .await
@@ -2911,7 +2916,7 @@ async fn writer_task<W: AsyncWrite + Unpin>(
     message_stats: Arc<MessageStats>,
 ) {
     while let Some(outgoing) = send_queue.recv().await {
-        if let Err(error) = writer.write_all(&outgoing.frame).await {
+        if let Err(error) = write_frame(&mut writer, &outgoing.frame).await {
             debug!(target: "net::service", %peer, %error, "write ended");
             send_load.forget_queued();
             send_load.end();

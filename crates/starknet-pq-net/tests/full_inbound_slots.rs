@@ -11,16 +11,21 @@ mod test_config;
 #[path = "common/test_peer.rs"]
 mod test_peer;
 
+use std::io;
+use std::net::SocketAddr;
+
+use starknet_pq_net::encrypted_stream::{EncryptedStream, encrypt_dialed};
 use starknet_pq_net::framing::{FrameError, Preamble, read_message, write_message, write_preamble};
 use starknet_pq_net::service::NodeHandle;
-use starknet_pq_net::transport::dial;
+use starknet_pq_net::transport::{TransportError, dial};
 use starknet_pq_p2p::message::Message;
 use starknet_pq_p2p::units::PingNonce;
 use tokio::net::TcpStream;
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
 use crate::test_config::NETWORK;
-use crate::test_peer::{NOT_WITHIN_A_TEST, WAIT, dialing_peer, spawn_node};
+use crate::test_peer::{
+    FromNode, NOT_WITHIN_A_TEST, ToNode, WAIT, dialing_peer, next_message, spawn_node,
+};
 
 /// The most inbound connections that are all protected when none answered a `Ping` or sent
 /// a transaction or a block: 4 for their network groups, 8 for their pings, 4 for their
@@ -56,16 +61,13 @@ async fn node_refuses_a_new_connection_when_every_inbound_one_is_protected() {
         peers.push(dialing_peer(&node).await);
     }
 
-    let link = dial(node.local_addr().unwrap(), NETWORK, WAIT)
-        .await
-        .unwrap();
-    let (mut from_node, _to_node) = link.stream.into_split();
-    let end = tokio::time::timeout(WAIT, read_message(&mut from_node))
-        .await
-        .expect("the node did not close the connection it refused");
+    let refused = dial(node.local_addr().unwrap(), NETWORK, WAIT).await;
     assert!(
-        matches!(end, Err(FrameError::Io(_))),
-        "the node answered a connection past its cap: {end:?}"
+        matches!(
+            refused,
+            Err(TransportError::Io(_) | TransportError::KeyExchange(_))
+        ),
+        "the node answered a connection past its cap: {refused:?}"
     );
     for (from_node, to_node) in &mut peers {
         assert!(answers_a_ping(from_node, to_node).await);
@@ -74,7 +76,7 @@ async fn node_refuses_a_new_connection_when_every_inbound_one_is_protected() {
 
 /// A connection that has sent no preamble holds an inbound slot, and is closed for a new
 /// one like a peer's. The others are open: each gets the node's handshake once it sends
-/// its preamble.
+/// its preamble and exchanges keys.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn connection_whose_preamble_is_awaited_is_closed_for_a_new_one() {
     let node = spawn_node_with_inbound_slots(NUM_PROTECTED + 1).await;
@@ -87,19 +89,31 @@ async fn connection_whose_preamble_is_awaited_is_closed_for_a_new_one() {
     let (mut from_node, mut to_node) = dialing_peer(&node).await;
     assert!(answers_a_ping(&mut from_node, &mut to_node).await);
     let mut num_closed = 0;
-    for mut connection in silent_connections {
-        let sent = write_preamble(&mut connection, &Preamble { chain_id: NETWORK }).await;
-        let (mut from_node, _to_node) = connection.into_split();
-        let answer = tokio::time::timeout(WAIT, read_message(&mut from_node))
+    for connection in silent_connections {
+        let Ok(stream) = tokio::time::timeout(WAIT, open_session(connection, node_address))
             .await
-            .expect("neither a handshake nor the end of the connection in time");
-        match (sent, answer) {
-            (Ok(()), Ok((Message::Handshake(_), _))) => {}
-            (_, Err(FrameError::Io(_))) => num_closed += 1,
-            (sent, answer) => panic!("neither a handshake nor an end: {sent:?}, {answer:?}"),
-        }
+            .expect("neither a session nor the end of the connection in time")
+        else {
+            num_closed += 1;
+            continue;
+        };
+        let (mut from_node, _to_node) = tokio::io::split(stream);
+        let first_message = next_message(&mut from_node).await;
+        assert!(
+            matches!(first_message, Message::Handshake(_)),
+            "not the node's handshake: {first_message:?}"
+        );
     }
     assert_eq!(num_closed, 1);
+}
+
+/// Sends the preamble on `connection` and exchanges keys with the node at `node_address`.
+async fn open_session(
+    mut connection: TcpStream,
+    node_address: SocketAddr,
+) -> io::Result<EncryptedStream> {
+    write_preamble(&mut connection, &Preamble { chain_id: NETWORK }).await?;
+    encrypt_dialed(connection, node_address).await
 }
 
 /// A node that takes `max_inbound` inbound connections and waits for a preamble, and for
@@ -107,7 +121,7 @@ async fn connection_whose_preamble_is_awaited_is_closed_for_a_new_one() {
 async fn spawn_node_with_inbound_slots(max_inbound: usize) -> NodeHandle {
     spawn_node(|config| {
         config.peer_manager.max_inbound = max_inbound;
-        config.preamble_timeout = NOT_WITHIN_A_TEST;
+        config.accept_timeout = NOT_WITHIN_A_TEST;
         config.ping_interval = NOT_WITHIN_A_TEST;
     })
     .await
@@ -115,7 +129,7 @@ async fn spawn_node_with_inbound_slots(max_inbound: usize) -> NodeHandle {
 
 /// Whether the node answers a `Ping` on the connection, which it does while the connection
 /// is open; `false` if the node closed it.
-async fn answers_a_ping(from_node: &mut OwnedReadHalf, to_node: &mut OwnedWriteHalf) -> bool {
+async fn answers_a_ping(from_node: &mut FromNode, to_node: &mut ToNode) -> bool {
     let nonce = PingNonce(0x5eed);
     if write_message(to_node, &Message::Ping(nonce)).await.is_err() {
         return false;

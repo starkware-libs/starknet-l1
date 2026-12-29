@@ -22,11 +22,11 @@ use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::message::Message;
 use starknet_pq_p2p::units::PingNonce;
 use tokio::net::TcpListener;
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
 use crate::test_config::NETWORK;
 use crate::test_peer::{
-    NOT_WITHIN_A_TEST, WAIT, dialing_peer, exchange_handshakes, next_message, spawn_node,
+    FromNode, NOT_WITHIN_A_TEST, ToNode, WAIT, dialing_peer, exchange_handshakes, next_message,
+    spawn_node,
 };
 
 /// Many times the 20 ms after which a test's node refills its dials, when the book chooses
@@ -84,10 +84,7 @@ async fn spawn_dialing_node() -> NodeHandle {
 
 /// A peer dials `node` and tells it the address of `listener`, the one address of its book.
 /// The peer's connection is returned to be kept open.
-async fn tell_the_address_of(
-    node: &NodeHandle,
-    listener: &TcpListener,
-) -> (OwnedReadHalf, OwnedWriteHalf) {
+async fn tell_the_address_of(node: &NodeHandle, listener: &TcpListener) -> (FromNode, ToNode) {
     let (from_node, mut to_node) = dialing_peer(node).await;
     let told = Message::Addr(vec![SeenAddress {
         address: PeerAddress::new(listener.local_addr().unwrap()),
@@ -98,13 +95,13 @@ async fn tell_the_address_of(
 }
 
 /// The connection the node dials to `listener`, with its preamble taken.
-async fn accept_dial(listener: &TcpListener) -> (OwnedReadHalf, OwnedWriteHalf) {
+async fn accept_dial(listener: &TcpListener) -> (FromNode, ToNode) {
     let (stream, addr) = tokio::time::timeout(WAIT, listener.accept())
         .await
         .expect("the node did not dial the address it heard of in time")
         .unwrap();
     let link = accept_peer(stream, addr, NETWORK, WAIT).await.unwrap();
-    link.stream.into_split()
+    tokio::io::split(link.stream)
 }
 
 /// Asserts that the node does not dial `listener` within [`SEVERAL_REFILLS`]. A fixed wait,

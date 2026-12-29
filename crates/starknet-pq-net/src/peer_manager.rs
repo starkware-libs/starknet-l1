@@ -394,7 +394,8 @@ impl PeerManager {
 
     /// Accept an inbound connection if the inbound limits leave room and no connection or
     /// dial already uses the same IP and port.
-    /// The connection counts until [`Self::disconnected`], even during the preamble.
+    /// The connection counts until [`Self::disconnected`], even during the preamble and
+    /// the key exchange.
     pub fn accept_inbound(&mut self, addr: SocketAddr) -> bool {
         if self.is_in_use(addr)
             || self.inbound.len() >= self.config.max_inbound
