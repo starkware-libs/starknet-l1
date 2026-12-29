@@ -36,8 +36,8 @@ use crate::transfer_status::TransferStatusEntry;
 use crate::tx_execution::{ExecutionParams, Signers, TxFailure, TxOutcome, execute_tx};
 use crate::tx_list_entry::TxListEntry;
 
-/// Why a block failed state validation (design §4.1): the rule, and for a transaction's rule
-/// the index of the transaction that failed it.
+/// Why a block failed state validation (design §4.1), or why none could be built: the rule, and
+/// for a transaction's rule the transaction's index in the block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StateFailure {
     /// The header's `gas_used` is not the sum of the gas of its transactions, which is `found`.
@@ -54,6 +54,7 @@ pub enum StateFailure {
     /// producer's income or its balance once credited would.
     Overflow { index: usize },
     /// A transaction of the account design is invalid at its point ([`Executor::apply_block`]).
+    /// In a block being built, the transaction that would be next found the state broken.
     Tx { index: usize, failure: TxFailure },
     /// The release phase of the block found the state breaking one of its own rules
     /// ([`Executor::apply_block`]): no block is valid on such a state.
@@ -191,14 +192,15 @@ impl Executor {
 
     /// Builds a block at `now` (Unix seconds) without committing state. Runs releases first,
     /// then `candidates` in order at each one's signed price, and holds those that pass and
-    /// fit, up to `max_txs`. Skips failed ones, and ones whose gas does not fit until
-    /// [`MAX_MISFITS`] did not.
+    /// fit, up to `max_txs`. Skips ones that fail a rule of execution, and ones whose gas does
+    /// not fit until [`MAX_MISFITS`] did not.
     ///
     /// # Errors
     ///
     /// The state breaks a rule of its own: [`StateFailure::Release`] when the release phase
-    /// finds it so, and [`StateFailure::Overflow`] when the fees overflow their sum, since they
-    /// come out of balances and the total supply fits a `u128`.
+    /// finds it so, [`StateFailure::Tx`] when a candidate does, and [`StateFailure::Overflow`]
+    /// when the fees overflow their sum, since they come out of balances and the total supply
+    /// fits a `u128`.
     pub(crate) fn block_fields<'a>(
         &self,
         storage: &impl StateStorage,
@@ -220,10 +222,17 @@ impl Executor {
             if tx_list.len() == max_txs || num_misfits == MAX_MISFITS {
                 break;
             }
-            let Ok(outcome) = execute_tx(&mut state, params, now, body, &entry.keys) else {
-                // A failed transaction left the state as it was.
-                failed.push(entry.tx_hash);
-                continue;
+            let outcome = match execute_tx(&mut state, params, now, body, &entry.keys) {
+                Ok(outcome) => outcome,
+                Err(failure @ TxFailure::BrokenInvariant(_)) => {
+                    let index = tx_list.len();
+                    return Err(StateFailure::Tx { index, failure });
+                }
+                Err(_) => {
+                    // A failed transaction left the state as it was.
+                    failed.push(entry.tx_hash);
+                    continue;
+                }
             };
             let Some(gas_with_tx) = gas_used
                 .checked_add(outcome.gas)

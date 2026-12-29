@@ -16,7 +16,8 @@ use crate::test_world::{
 };
 use crate::transaction::test_support::configured;
 use crate::transfer_status::TransferStatusEntry;
-use crate::tx_execution::BrokenInvariant;
+use crate::tx_execution::{BrokenInvariant, DelayedQueueError};
+use crate::tx_list_entry::TxListEntry;
 
 /// A chain on which these have sent their first action: the guardian, an account it guards
 /// that names tower 1, and tower 1. Returns the guardian and the guarded account.
@@ -641,6 +642,38 @@ fn test_a_queue_row_whose_fee_is_above_its_senders_waiting_fees_fails_the_block(
         })
     );
     assert_eq!(world.storage.state_rows(), rows_before);
+}
+
+#[test]
+fn test_a_transfer_whose_queue_key_is_in_use_builds_no_block() {
+    let (mut world, guardian, alice) = guarded_world();
+    let [first, second] =
+        [1, 2].map(|nonce| transfer(&alice, nonce, &[(guardian.address, 5)]).by_both(&guardian));
+    world.apply(START, core::slice::from_ref(&first)).unwrap();
+    // A state seeded to break a rule of the queue: the next row takes the number of the first.
+    world.seed(vec![StateRow::DelayedSequence(0)]);
+    let entry = TxListEntry {
+        tx_hash: second.tx_hash(),
+        keys: second.signers.clone(),
+    };
+    let key_in_use = DelayedTransferKey {
+        release_time: DUE_TIME,
+        sequence_number: 0,
+    };
+    assert_eq!(
+        world.executor.block_fields(
+            &world.storage,
+            &world.params,
+            GasAmount(u64::MAX),
+            MAX_TXS_PER_BLOCK,
+            START,
+            [(&second.body, entry)]
+        ),
+        Err(StateFailure::Tx {
+            index: 0,
+            failure: BrokenInvariant::DelayedQueue(DelayedQueueError::KeyInUse(key_in_use)).into(),
+        })
+    );
 }
 
 /// A row of the queue as a generated state seeds it.

@@ -1,10 +1,10 @@
 //! Scenario tests for the node state machine, one per flow of the design.
 
 use starknet_pq_ledger_core::{
-    AccountPolicy, AccountPolicyState, BLOCK_GAS_LIMIT, BoundedVec, ChainId, DecodeError, Delay,
-    Encode as _, FeeParams, GasAmount, GasPrice, LogicalKey, MAX_TXS_PER_BLOCK, Metadata,
-    PreparationError, RoleLists, SignaturePosition, SignerError, SigningKey, TokenId, Triplet,
-    TripletIndex, TxBodyError, decode_exact,
+    AccountPolicy, AccountPolicyState, BLOCK_GAS_LIMIT, BoundedVec, CancelCount, ChainId,
+    DecodeError, Delay, Encode as _, FeeParams, GasAmount, GasPrice, LogicalKey, MAX_TXS_PER_BLOCK,
+    Metadata, PreparationError, RoleLists, SignaturePosition, SignerError, SigningKey, TokenId,
+    Triplet, TripletIndex, TxBodyError, decode_exact,
     inclusion_gas::{self, InclusionGasContext},
 };
 use starknet_pq_test_utils::{FAKE_NETWORK, FakeTxGenerator};
@@ -42,6 +42,7 @@ use crate::storage::{
     Arrival, ArrivalSource, BlockStatus, BlockTx, BlockUndo, DelayedTransfer, DelayedTransferKey,
     MemoryStorage, PruneFloors, PruneLeftover, StateStorage, WatcherState,
 };
+use crate::test_world::transfers;
 use crate::transaction::size_bytes;
 use crate::transaction::test_support::{
     TEST_NETWORK, TEST_SCHEME, address, body, forged, one_transfer_gas, one_transfer_gas_creating,
@@ -6239,16 +6240,34 @@ fn an_older_peer_is_synced_from_at_head_h_minus_2_and_refused_at_h_minus_1() {
     }
 }
 
-/// Counts the warnings logged about the node's peers.
-#[derive(Clone, Default)]
-struct PeerWarnings(Arc<AtomicUsize>);
+/// Counts the lines logged at `level` about `target`.
+#[derive(Clone)]
+struct LogCounter {
+    level: Level,
+    target: &'static str,
+    num_lines: Arc<AtomicUsize>,
+}
 
-impl Subscriber for PeerWarnings {
+impl LogCounter {
+    fn new(level: Level, target: &'static str) -> Self {
+        Self {
+            level,
+            target,
+            num_lines: Arc::default(),
+        }
+    }
+
+    fn num_lines(&self) -> usize {
+        self.num_lines.load(Ordering::Relaxed)
+    }
+}
+
+impl Subscriber for LogCounter {
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        *metadata.level() == Level::WARN && metadata.target() == "producer::peers"
+        *metadata.level() == self.level && metadata.target() == self.target
     }
     fn event(&self, _event: &Event<'_>) {
-        self.0.fetch_add(1, Ordering::Relaxed);
+        self.num_lines.fetch_add(1, Ordering::Relaxed);
     }
     fn new_span(&self, _span: &span::Attributes<'_>) -> span::Id {
         unreachable!("the node opens no span at this target")
@@ -6279,17 +6298,13 @@ fn one_warning_is_logged_once_more_than_half_of_the_dialed_peers_are_newer() {
     for (id, (direction, ..)) in (1..).zip(peers) {
         node.peer_connected(PeerId(id), peer_socket_addr(id), direction, OUR_NONCE, NOW);
     }
-    let warnings = PeerWarnings::default();
+    let warnings = LogCounter::new(Level::WARN, "producer::peers");
     for (id, (_, version, num_warnings)) in (1..).zip(peers) {
         let message = handshake_with_version(&node, version);
         with_default(warnings.clone(), || {
             node.handle_message(PeerId(id), message, NOW);
         });
-        assert_eq!(
-            warnings.0.load(Ordering::Relaxed),
-            num_warnings,
-            "after peer {id}"
-        );
+        assert_eq!(warnings.num_lines(), num_warnings, "after peer {id}");
     }
 }
 
@@ -12187,6 +12202,45 @@ fn producing_node() -> TestNode {
     node.request_template(NOW);
     node.drain_actions();
     node
+}
+
+#[test]
+fn a_node_on_a_broken_state_logs_that_it_builds_no_block_and_that_a_received_one_fails() {
+    let mut node = producing_node();
+    let peer = pool_peer(&mut node, 1);
+    // A due transfer whose sender has no policy row: no block is valid on such a state.
+    let key = DelayedTransferKey {
+        release_time: 0,
+        sequence_number: 0,
+    };
+    let due_transfer = DelayedTransfer::new(
+        TxHash::from([7; 32]),
+        address(1),
+        0,
+        CancelCount(0),
+        Amount(0),
+        0,
+        transfers(&[(address(2), 5)]),
+    )
+    .unwrap();
+    node.storage
+        .write(vec![WriteOp::PutStateRow(StateRow::DelayedTransfer(
+            key,
+            Some(due_transfer),
+        ))]);
+    let errors = LogCounter::new(Level::ERROR, "producer::chain");
+    with_default(errors.clone(), || {
+        assert!(node.request_template(NOW + 1).is_none());
+        assert_eq!(errors.num_lines(), 1);
+
+        let block = block_on(node.head().hash, &[], 1);
+        announce(&mut node, peer, &block);
+        assert_eq!(
+            node.storage().header(block.hash()).unwrap().status,
+            BlockStatus::StateInvalid
+        );
+        assert_eq!(errors.num_lines(), 2);
+    });
 }
 
 #[test]

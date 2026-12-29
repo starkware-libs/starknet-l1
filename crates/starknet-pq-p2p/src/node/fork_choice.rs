@@ -283,9 +283,21 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             &header,
             &signed_bodies,
         );
-        let Ok(applied) = applied else {
-            self.state_invalid(block_hash, now);
-            return false;
+        let applied = match applied {
+            Ok(applied) => applied,
+            Err(failure) => {
+                // The verdict is stored without its reason, which may be the node's own broken
+                // state.
+                error!(
+                    target: "producer::chain",
+                    height = %header.height,
+                    %block_hash,
+                    ?failure,
+                    "a block failed state validation"
+                );
+                self.state_invalid(block_hash, now);
+                return false;
+            }
         };
         let mut ops = applied.writes;
         // The accounts the block changes are those of the state rows it writes: its

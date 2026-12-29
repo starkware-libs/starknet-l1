@@ -310,7 +310,9 @@ through them (`Executor::apply_block`, item 34):
       commitment, and the transactions that failed. These leave the pool
       (`NodeMetrics::txs_dropped_in_template`), and those that did not fit stay.
       The producer keeps the signed copies needed by earlier mining candidates on the
-      same head (6.5, 6.8). A failed release phase yields no template.
+      same head (6.5, 6.8). A build that finds the state broken yields no template: its
+      release phase fails, a transaction it executes meets a broken invariant, or its fees
+      overflow their sum. The node logs the failure at each such build.
     - **Blocks.** `Executor::apply_block` executes each transaction under the keys
       its block lists (4.4 step 3), whether the corresponding entry holds verified
       signatures or a proven mark (8.7).
@@ -2687,6 +2689,8 @@ newest first).
    is permanent: it depends only on the block and its ancestors.
 2. Drop its pending descendants (4.5 step 8).
 3. Fork choice ignores marked blocks from now on. No peer is penalized.
+4. Log the block and the failure as an error: the DB does not keep the reason, which may be the node's own
+   broken state.
 
 **E9. Restart.**
 

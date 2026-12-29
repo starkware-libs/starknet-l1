@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use tracing::{debug, info};
+use tracing::{debug, error, info};
 
 use crate::candidate_book::{Candidate, CandidateBook};
 use crate::executor::BlockFields;
@@ -384,6 +384,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 (&transaction.body, TxListEntry { tx_hash, keys })
             });
         // A failure is the state's, which breaks a rule of its own: nothing is built on it.
+        // Each build that fails logs it: one for each mining call, while there is no template.
         let BlockFields {
             gas_used,
             release_commitment,
@@ -400,6 +401,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 timestamp,
                 candidates,
             )
+            .inspect_err(|failure| {
+                error!(
+                    target: "producer::chain",
+                    ?failure,
+                    "no block can be built on the node's state"
+                );
+            })
             .ok()?;
         let content = BlockContent {
             gas_used,
