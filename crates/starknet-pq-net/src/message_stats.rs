@@ -69,7 +69,7 @@ impl MessageStats {
         counters.num_received.fetch_add(1, Ordering::Relaxed);
         counters
             .received_bytes
-            .fetch_add(bytes_u64(frame_bytes), Ordering::Relaxed);
+            .fetch_add(count_u64(frame_bytes), Ordering::Relaxed);
     }
 
     /// A message of `kind` was written, in a frame that took `frame_bytes` bytes, `waited`
@@ -83,7 +83,7 @@ impl MessageStats {
         counters.num_sent.fetch_add(1, Ordering::Relaxed);
         counters
             .sent_bytes
-            .fetch_add(bytes_u64(frame_bytes), Ordering::Relaxed);
+            .fetch_add(count_u64(frame_bytes), Ordering::Relaxed);
         counters.send_wait_nanos.fetch_add(
             u64::try_from(waited.as_nanos()).unwrap_or(u64::MAX),
             Ordering::Relaxed,
@@ -127,9 +127,9 @@ impl MessageStats {
     }
 }
 
-/// `num_bytes` as a counter increment.
-fn bytes_u64(num_bytes: usize) -> u64 {
-    u64::try_from(num_bytes).unwrap_or(u64::MAX)
+/// `count` as a metric: one past the counter's range counts as its largest value.
+pub(crate) fn count_u64(count: usize) -> u64 {
+    u64::try_from(count).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]

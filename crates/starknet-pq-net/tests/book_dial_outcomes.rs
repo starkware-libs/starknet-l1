@@ -7,6 +7,8 @@
     reason = "a helper of a flow test fails the test by panicking"
 )]
 
+#[path = "common/discovery_figures.rs"]
+mod discovery_figures;
 #[path = "common/test_config.rs"]
 mod test_config;
 #[path = "common/test_peer.rs"]
@@ -23,6 +25,7 @@ use starknet_pq_p2p::message::Message;
 use starknet_pq_p2p::units::PingNonce;
 use tokio::net::TcpListener;
 
+use crate::discovery_figures::counts_once;
 use crate::test_config::NETWORK;
 use crate::test_peer::{
     FromNode, NOT_WITHIN_A_TEST, ToNode, WAIT, dialing_peer, exchange_handshakes, next_message,
@@ -41,7 +44,15 @@ async fn address_whose_peer_left_before_its_handshake_is_not_dialed_again_at_onc
 
     let connection = accept_dial(&listener).await;
     drop(connection);
+    // In the order of `DialKind::ALL`: given, full relay, blocks only, feeler.
+    counts_once(&node, "the dial failed", |counts| {
+        counts.dials_failed == [0, 1, 0, 0]
+    })
+    .await;
     assert_no_dial(&listener).await;
+    let counts = node.discovery_counts();
+    assert_eq!(counts.dials_started, [0, 1, 0, 0]);
+    assert_eq!(counts.dials_answered, [0, 0, 0, 0]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -825,6 +825,27 @@ async fn a_peer_is_stalled_when_its_send_queue_is_full_not_when_its_writer_has_e
     assert_eq!(ended.send_load.num_messages.load(Ordering::Relaxed), 1);
 }
 
+#[tokio::test]
+async fn addresses_count_as_sent_only_when_they_are_queued() {
+    let (mut service, _handle) = service_on(MemoryStorage::new()).await;
+    let addr = SocketAddr::from(([127, 0, 0, 1], 1));
+    let (send_queue, _queued) = mpsc::channel(1);
+    service
+        .peers
+        .insert(PeerId(1), connected_peer(addr, send_queue));
+    let addresses = vec![SeenAddress {
+        address: PeerAddress::new(addr),
+        last_seen: now_secs(),
+    }];
+
+    service.tell_addresses(PeerId(1), addresses.clone());
+    assert_eq!(service.discovery_stats.snapshot().num_addresses_sent, 1);
+    // The queue holds one message, so the second is dropped, and its peer with it.
+    service.tell_addresses(PeerId(1), addresses);
+    assert_eq!(service.discovery_stats.snapshot().num_addresses_sent, 1);
+    assert_eq!(peer_numbers(&service), []);
+}
+
 /// The service of a node started on `storage`, with no task running it.
 async fn service_on(
     storage: MemoryStorage,

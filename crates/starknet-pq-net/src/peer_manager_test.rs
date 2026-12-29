@@ -534,6 +534,38 @@ fn blocks_only_slots_are_counted_apart_from_those_that_carry_everything() {
 }
 
 #[test]
+fn dials_and_outbound_connections_are_told_apart_by_what_they_are_for() {
+    let mut manager = manager_with_blocks_only(2, 1);
+    let (given, full_relay, blocks_only, feeler) = (addr(1, 1), addr(2, 1), addr(3, 1), addr(4, 1));
+    manager.add_static_peer(given);
+    assert_eq!(dial_addrs(&mut manager, 0), vec![given]);
+    assert!(manager.start_book_dial(full_relay, OutboundSlot::FullRelay));
+    assert!(manager.start_book_dial(blocks_only, OutboundSlot::BlocksOnly));
+    assert!(manager.start_feeler(feeler));
+
+    assert_eq!(manager.dial_kind(given), DialKind::Given);
+    assert_eq!(manager.dial_kind(full_relay), DialKind::FullRelay);
+    assert_eq!(manager.dial_kind(blocks_only), DialKind::BlocksOnly);
+    assert_eq!(manager.dial_kind(feeler), DialKind::Feeler);
+    // A dial is no connection yet.
+    assert_eq!(manager.num_full_relay_outbound(), 0);
+    assert_eq!(manager.num_blocks_only_outbound(), 0);
+
+    for dialed in [given, full_relay, blocks_only, feeler] {
+        manager.dial_succeeded(dialed);
+    }
+    // The feeler's connection holds no slot and is in neither count.
+    assert_eq!(manager.num_full_relay_outbound(), 2);
+    assert_eq!(manager.num_blocks_only_outbound(), 1);
+    assert_eq!(manager.dial_kind(blocks_only), DialKind::BlocksOnly);
+    assert_eq!(manager.dial_kind(feeler), DialKind::Feeler);
+
+    manager.disconnected(blocks_only, 0);
+    assert_eq!(manager.num_full_relay_outbound(), 2);
+    assert_eq!(manager.num_blocks_only_outbound(), 0);
+}
+
+#[test]
 fn blocks_only_slot_is_freed_by_a_failed_dial_and_by_a_closed_connection() {
     let mut manager = manager_with_blocks_only(0, 1);
     assert!(manager.start_book_dial(addr(1, 1), OutboundSlot::BlocksOnly));

@@ -232,6 +232,12 @@ impl AddressBook {
         self.num_tried
     }
 
+    /// Addresses that wait for the occupant of a tried slot to be tested
+    /// ([`Self::resolve_collisions`]).
+    pub const fn num_waiting(&self) -> usize {
+        self.tried_collisions.len()
+    }
+
     pub fn contains(&self, address: PeerAddress) -> bool {
         self.entries.contains_key(&address)
     }

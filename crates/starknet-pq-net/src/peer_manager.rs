@@ -7,6 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
 
+use crate::discovery_stats::DialKind;
+
 /// How long to wait before dialing an address again after a failed dial, by number of
 /// failures: the first failure waits `low`, the second `medium`, the third `high`, then `max`.
 /// All in seconds.
@@ -153,6 +155,31 @@ impl PeerManager {
 
     pub fn num_inbound(&self) -> usize {
         self.inbound.len()
+    }
+
+    /// Connections the node dialed that carry everything.
+    pub fn num_full_relay_outbound(&self) -> usize {
+        self.outbound.difference(&self.blocks_only).count()
+    }
+
+    /// Connections the node dialed for blocks alone.
+    pub fn num_blocks_only_outbound(&self) -> usize {
+        self.outbound.intersection(&self.blocks_only).count()
+    }
+
+    /// What the dial of `addr`, or the connection the node dialed to it, is for. For a
+    /// metric and a log line: an address the manager neither dials nor is connected to, which
+    /// no caller asks about, counts as a given peer's.
+    pub fn dial_kind(&self, addr: SocketAddr) -> DialKind {
+        if self.is_feeler(addr) {
+            DialKind::Feeler
+        } else if self.blocks_only.contains(&addr) {
+            DialKind::BlocksOnly
+        } else if self.from_book.contains(&addr) {
+            DialKind::FullRelay
+        } else {
+            DialKind::Given
+        }
     }
 
     pub fn num_candidates(&self) -> usize {

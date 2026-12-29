@@ -69,6 +69,7 @@ async fn node_refuses_a_new_connection_when_every_inbound_one_is_protected() {
         ),
         "the node answered a connection past its cap: {refused:?}"
     );
+    assert_eq!(node.discovery_counts().num_inbound_refused, 1);
     for (from_node, to_node) in &mut peers {
         assert!(answers_a_ping(from_node, to_node).await);
     }

@@ -6,6 +6,8 @@
     reason = "a helper of a flow test fails the test by panicking"
 )]
 
+#[path = "common/discovery_figures.rs"]
+mod discovery_figures;
 #[path = "common/test_config.rs"]
 mod test_config;
 #[path = "common/test_peer.rs"]
@@ -15,6 +17,7 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use starknet_pq_discovery::{AddressPolicy, PeerAddress, SeenAddress};
+use starknet_pq_net::discovery_stats::DiscoverySizes;
 use starknet_pq_net::framing::{read_message, write_message};
 use starknet_pq_net::service::NodeHandle;
 use starknet_pq_net::transport::accept_peer;
@@ -23,6 +26,7 @@ use starknet_pq_p2p::message::Message;
 use starknet_pq_p2p::units::PingNonce;
 use tokio::net::TcpListener;
 
+use crate::discovery_figures::counts_once;
 use crate::test_config::NETWORK;
 use crate::test_peer::{
     NOT_WITHIN_A_TEST, WAIT, answer_handshake, dialing_peer, exchange_handshakes, next_message,
@@ -127,6 +131,98 @@ async fn node_tests_an_address_it_heard_of_and_closes_the_connection() {
         dialed_again.is_err(),
         "the node tested again an address that answered"
     );
+
+    // The node's figures say the same: one address heard of, taken and added, one feeler
+    // that answered, and the address in the tried table. The sizes are those of the last
+    // tick, and many ticks passed in the wait above.
+    let counts = node.discovery_counts();
+    assert_eq!(
+        (
+            counts.num_addresses_received,
+            counts.num_addresses_taken,
+            counts.num_addresses_added
+        ),
+        (1, 1, 1)
+    );
+    // In the order of `DialKind::ALL`: given, full relay, blocks only, feeler.
+    assert_eq!(counts.dials_started, [0, 0, 0, 1]);
+    assert_eq!(counts.dials_answered, [0, 0, 0, 1]);
+    assert_eq!(counts.dials_failed, [0, 0, 0, 0]);
+    assert_eq!(counts.num_inbound_refused, 0);
+    assert_eq!(
+        counts.sizes,
+        DiscoverySizes {
+            num_new_addresses: 0,
+            num_tried_addresses: 1,
+            num_waiting_addresses: 0,
+            // The peer that told the address.
+            num_inbound: 1,
+            num_full_relay_outbound: 0,
+            num_blocks_only_outbound: 0,
+        }
+    );
+}
+
+/// A node counts a dial of an address of its book that nothing answers at as started and as
+/// failed, and does not dial the address again at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn node_counts_a_dial_from_the_book_that_fails() {
+    let node = spawn_node(|config| {
+        config.ping_interval = NOT_WITHIN_A_TEST;
+        config.address_policy = AddressPolicy::PrivateNetwork;
+        config.peer_manager.max_outbound = 1;
+        config.peer_manager.max_blocks_only = 0;
+    })
+    .await;
+    // An address nothing listens at: the listener that had it is gone.
+    let unanswered = {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        listener.local_addr().unwrap()
+    };
+    let heard_of = SeenAddress {
+        address: PeerAddress::new(unanswered),
+        last_seen: now_secs(),
+    };
+    let (_from_node_to_teller, mut teller_to_node) = dialing_peer(&node).await;
+    write_message(&mut teller_to_node, &Message::Addr(vec![heard_of]))
+        .await
+        .unwrap();
+
+    // In the order of `DialKind::ALL`: given, full relay, blocks only, feeler.
+    let counts = counts_once(&node, "the dial failed", |counts| {
+        counts.dials_failed == [0, 1, 0, 0]
+    })
+    .await;
+    assert_eq!(counts.dials_started, [0, 1, 0, 0]);
+    assert_eq!(counts.dials_answered, [0, 0, 0, 0]);
+}
+
+/// An address told by one peer after another is added to the book once, though most reports
+/// give it one more slot there: each from a peer of another group does with a chance of one
+/// half or less.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn node_counts_an_address_told_by_many_peers_as_added_once() {
+    const NUM_TELLERS: u64 = 8;
+    let node = spawn_private_node(0).await;
+    let heard_of = SeenAddress {
+        address: PeerAddress::new(SocketAddr::from(([10, 0, 0, 1], 9000))),
+        last_seen: now_secs(),
+    };
+    let mut tellers = Vec::new();
+    for _ in 0..NUM_TELLERS {
+        let (from_node, mut to_node) = dialing_peer(&node).await;
+        write_message(&mut to_node, &Message::Addr(vec![heard_of]))
+            .await
+            .unwrap();
+        tellers.push((from_node, to_node));
+    }
+
+    let counts = counts_once(&node, "every teller's address came", |counts| {
+        counts.num_addresses_received == NUM_TELLERS
+    })
+    .await;
+    assert_eq!(counts.num_addresses_taken, NUM_TELLERS);
+    assert_eq!(counts.num_addresses_added, 1);
 }
 
 /// A node whose only free outbound slot is one for blocks alone dials an address it hears of

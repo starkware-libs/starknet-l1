@@ -1010,6 +1010,7 @@ fn mark_good_remembers_once_an_address_whose_tried_slot_is_taken() {
         GoodOutcome::TriedSlotTaken { occupant }
     );
     assert_waiting(&book, occupant, newcomer);
+    assert_eq!(book.num_waiting(), 1);
     assert_eq!(book.select_tried_collision(0), Some(occupant));
     assert_eq!(book.select_tried_collision(u64::MAX), Some(occupant));
     assert_eq!(book.awaited_occupants().collect::<Vec<_>>(), [occupant]);
@@ -1017,8 +1018,10 @@ fn mark_good_remembers_once_an_address_whose_tried_slot_is_taken() {
 
 #[test]
 fn select_tried_collision_gives_none_when_no_address_waits() {
-    assert_eq!(book().select_tried_collision(0), None);
-    assert_eq!(book().awaited_occupants().count(), 0);
+    let book = book();
+    assert_eq!(book.num_waiting(), 0);
+    assert_eq!(book.select_tried_collision(0), None);
+    assert_eq!(book.awaited_occupants().count(), 0);
 }
 
 #[test]

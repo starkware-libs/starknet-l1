@@ -407,14 +407,14 @@ fn announcement_to_a_peer_that_dialed_waits_until_it_is_forwarded_addresses() {
 fn announcements_after_the_first_forget_what_the_peer_knows() {
     let now = Instant::now();
     let mut exchange = AddressExchange::new(Direction::Outbound, now);
-    exchange.queue_to_forward(seen(1), 0);
+    assert!(exchange.queue_to_forward(seen(1), 0));
     assert_eq!(
         exchange.take_addresses_to_forward(now, DELAY),
         vec![seen(1)]
     );
 
     exchange.note_announcement(now, DELAY);
-    exchange.queue_to_forward(seen(1), 0);
+    assert!(!exchange.queue_to_forward(seen(1), 0));
     assert_eq!(exchange.take_addresses_to_forward(now, DELAY), vec![]);
 
     exchange.note_announcement(now, DELAY);

@@ -199,10 +199,10 @@ impl AddressExchange {
     /// Queues `seen` to forward to the peer, unless the peer is forwarded nothing or knows
     /// the address. An address already queued stays queued once, with the later of the two
     /// times: the peer forwards only what was seen lately. When the queue is full, `seen`
-    /// takes the place `random` chooses.
-    pub(crate) fn queue_to_forward(&mut self, seen: SeenAddress, random: u64) {
+    /// takes the place `random` chooses. Returns whether the address is queued.
+    pub(crate) fn queue_to_forward(&mut self, seen: SeenAddress, random: u64) -> bool {
         if !self.is_forwarded_to || self.known_addresses.contains(seen.address) {
-            return;
+            return false;
         }
         // A scan of at most `MAX_ADDRESSES_PER_MESSAGE` queued addresses: one queued twice
         // would take the place of another in a full queue, and go once.
@@ -212,17 +212,18 @@ impl AddressExchange {
             .find(|queued| queued.address == seen.address)
         {
             queued.last_seen = queued.last_seen.max(seen.last_seen);
-            return;
+            return true;
         }
         if self.addresses_to_forward.len() < MAX_ADDRESSES_PER_MESSAGE {
             self.addresses_to_forward.push(seen);
-            return;
+            return true;
         }
         let num_queued = u64::try_from(self.addresses_to_forward.len())
             .expect("a queue of at most MAX_ADDRESSES_PER_MESSAGE");
         let replacement_index =
             usize::try_from(random % num_queued).expect("below the queue's length");
         self.addresses_to_forward[replacement_index] = seen;
+        true
     }
 
     /// Whether the node is to announce its own address to the peer at `now`: the first time

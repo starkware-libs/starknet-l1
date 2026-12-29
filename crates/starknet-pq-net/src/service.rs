@@ -53,6 +53,7 @@ use crate::address_exchange::{
     AddressExchange, RELAYED_ADDRESS_PENALTY_SECS, forward_delay, is_fresh_to_forward,
 };
 use crate::anchors_file::{self, MAX_ANCHORS};
+use crate::discovery_stats::{DialKind, DiscoveryCounts, DiscoverySizes, DiscoveryStats};
 use crate::encrypted_stream::SessionValue;
 use crate::framing::{FrameError, encode_frame, read_message, write_frame};
 use crate::inbound_eviction::{EvictionCandidate, select_to_evict};
@@ -468,6 +469,7 @@ pub struct NodeHandle {
     commands: mpsc::Sender<Command>,
     events: broadcast::Sender<NodeEvent>,
     local_addr: Option<SocketAddr>,
+    discovery_stats: Arc<DiscoveryStats>,
     message_stats: Arc<MessageStats>,
     proof_check_stats: Arc<ProofCheckStats>,
     verification_stats: Arc<VerificationStats>,
@@ -483,6 +485,11 @@ impl NodeHandle {
     /// time that took.
     pub fn proof_check_counts(&self) -> ProofCheckCounts {
         self.proof_check_stats.snapshot()
+    }
+
+    /// What the service's peer discovery holds, as of its last tick, and did since it started.
+    pub fn discovery_counts(&self) -> DiscoveryCounts {
+        self.discovery_stats.snapshot()
     }
 
     /// What the service's connections carried and what handling it cost since it started, at
@@ -1095,6 +1102,7 @@ where
     let (events_tx, _) = broadcast::channel(EVENT_QUEUE);
     let (inbound_tx, inbound_rx) = mpsc::channel(1024);
     let (links_tx, links_rx) = mpsc::channel(64);
+    let discovery_stats = Arc::new(DiscoveryStats::default());
     let message_stats = Arc::new(MessageStats::default());
     let proof_check_stats = Arc::new(ProofCheckStats::default());
     let verification_stats = Arc::new(VerificationStats::default());
@@ -1170,6 +1178,7 @@ where
         links_tx,
         links_rx,
         listener,
+        discovery_stats: Arc::clone(&discovery_stats),
         message_stats: Arc::clone(&message_stats),
         delayed_tx_requests: BinaryHeap::new(),
         proof_check_stats: Arc::clone(&proof_check_stats),
@@ -1195,6 +1204,7 @@ where
         commands: commands_tx,
         events: events_tx,
         local_addr,
+        discovery_stats,
         message_stats,
         proof_check_stats,
         verification_stats,
@@ -1215,6 +1225,7 @@ struct Service<S, R> {
     links_tx: mpsc::Sender<LinkEvent>,
     links_rx: mpsc::Receiver<LinkEvent>,
     listener: Option<TcpListener>,
+    discovery_stats: Arc<DiscoveryStats>,
     message_stats: Arc<MessageStats>,
     /// The node's batches of delayed transaction requests, each with the time its delay ends,
     /// the earliest first.
@@ -1322,6 +1333,7 @@ where
                     self.announce_own_address();
                     self.send_forwarded_addresses();
                     self.save_address_book_when_due();
+                    self.report_discovery_sizes();
                     None
                 }
             };
@@ -1334,6 +1346,19 @@ where
         }
         self.save_address_book_at_stop().await;
         info!(target: "net::service", "stopped");
+    }
+
+    /// Tells whoever reports the service's figures what its address book and its connections
+    /// hold now.
+    fn report_discovery_sizes(&self) {
+        self.discovery_stats.set_sizes(DiscoverySizes {
+            num_new_addresses: self.address_book.num_new(),
+            num_tried_addresses: self.address_book.num_tried(),
+            num_waiting_addresses: self.address_book.num_waiting(),
+            num_inbound: self.manager.num_inbound(),
+            num_full_relay_outbound: self.manager.num_full_relay_outbound(),
+            num_blocks_only_outbound: self.manager.num_blocks_only_outbound(),
+        });
     }
 
     /// Writes the address book to its file when a write is due and none is under way
@@ -1439,6 +1464,8 @@ where
             // the node shows nothing of the address it listens at.
             if connected.direction == Direction::Outbound {
                 connected.is_marked_good = true;
+                self.discovery_stats
+                    .record_dial_answered(self.manager.dial_kind(connected.addr));
                 let outcome = self
                     .address_book
                     .mark_good(PeerAddress::new(connected.addr), now_secs());
@@ -1673,6 +1700,7 @@ where
             .manager
             .next_dials(|ip| self.node.is_banned(ip, now), now);
         for (addr, failures) in dials {
+            self.discovery_stats.record_dial_started(DialKind::Given);
             self.spawn_dial(addr, failures);
         }
         // The book first settles the addresses that wait for a slot of its tried table.
@@ -1937,6 +1965,8 @@ where
             return false;
         }
         debug!(target: "net::service", %addr, ?slot, "dialing an address of the book or an anchor");
+        self.discovery_stats
+            .record_dial_started(self.manager.dial_kind(addr));
         self.spawn_dial(addr, 0);
         true
     }
@@ -1998,6 +2028,7 @@ where
             }
             if self.manager.start_feeler(addr) {
                 debug!(target: "net::service", %addr, "testing an address of the book");
+                self.discovery_stats.record_dial_started(DialKind::Feeler);
                 self.spawn_dial(addr, 0);
                 return;
             }
@@ -2086,6 +2117,7 @@ where
         let now = now_secs();
         if self.node.is_banned(addr.ip(), now) {
             debug!(target: "net::service", %addr, "inbound refused");
+            self.discovery_stats.record_inbound_refused();
             return;
         }
         if self.manager.is_refused_by_inbound_cap_alone(addr) {
@@ -2093,6 +2125,7 @@ where
         }
         if !self.manager.accept_inbound(addr) {
             debug!(target: "net::service", %addr, "inbound refused");
+            self.discovery_stats.record_inbound_refused();
             return;
         }
         let chain_id = self.config.chain_id;
@@ -2195,6 +2228,8 @@ where
                 {
                     warn!(target: "net::service", %addr, attempts = failures, "configured peer unreachable");
                 }
+                self.discovery_stats
+                    .record_dial_failed(self.manager.dial_kind(addr));
                 self.address_book
                     .mark_attempt(PeerAddress::new(addr), AttemptOutcome::Failed, now);
                 self.manager.dial_failed(addr, now, failures)
@@ -2420,7 +2455,7 @@ where
                             connected
                                 .address_exchange
                                 .note_addresses_answered(&addresses);
-                            self.queue_or_drop(peer, &Message::Addr(addresses));
+                            self.tell_addresses(peer, addresses);
                         }
                         Err(error) => {
                             error!(target: "net::service", %peer, %error, "no random numbers to choose addresses with: none told");
@@ -2454,12 +2489,19 @@ where
                         source,
                         time_penalty_secs: RELAYED_ADDRESS_PENALTY_SECS,
                     };
-                    if self.address_book.add(report, now, random) {
-                        // A log field.
+                    // An address the book holds may take one more of its slots, and is not new.
+                    let is_new = !self.address_book.contains(seen.address);
+                    if self.address_book.add(report, now, random) && is_new {
+                        // A log field and a metric.
                         num_added += 1;
                     }
                 }
                 debug!(target: "net::service", %peer, num_received = addresses.len(), num_taken, num_added, is_news, "addresses from a peer");
+                self.discovery_stats.record_addresses_received(
+                    addresses.len(),
+                    num_taken,
+                    num_added,
+                );
                 if is_news {
                     self.queue_news_to_forward(peer, taken_addresses, now);
                 }
@@ -2580,9 +2622,12 @@ where
                 address,
                 last_seen: now_secs(),
             };
-            connected
+            if connected
                 .address_exchange
-                .queue_to_forward(announced, queue_random);
+                .queue_to_forward(announced, queue_random)
+            {
+                self.discovery_stats.record_self_announcement();
+            }
         }
     }
 
@@ -2641,21 +2686,33 @@ where
                 .address_exchange
                 .take_addresses_to_forward(now, delay_to_next);
             if !addresses.is_empty() {
-                self.queue_or_drop(peer, &Message::Addr(addresses));
+                self.tell_addresses(peer, addresses);
             }
         }
     }
 
+    /// Queues `addresses` to `peer` in an `Addr` message, and counts them as sent unless
+    /// [`Self::queue_or_drop`] finds the peer's queue full or the peer gone.
+    fn tell_addresses(&mut self, peer: PeerId, addresses: Vec<SeenAddress>) {
+        let num_addresses = addresses.len();
+        if self.queue_or_drop(peer, &Message::Addr(addresses)) {
+            self.discovery_stats.record_addresses_sent(num_addresses);
+        }
+    }
+
     /// Queues `message` to `peer`, and drops the peer as stalled, which the node scores, if
-    /// its send queue is full.
-    fn queue_or_drop(&mut self, peer: PeerId, message: &Message) {
+    /// its send queue is full. Returns `false` then, and for a peer that is gone. A queue whose
+    /// writer has ended drops the message and gives `true` ([`ConnectedPeer::queue`]).
+    fn queue_or_drop(&mut self, peer: PeerId, message: &Message) -> bool {
         let Some(connected) = self.peers.get(&peer) else {
-            return;
+            return false;
         };
-        if !connected.queue(message) {
+        let is_queued = connected.queue(message);
+        if !is_queued {
             warn!(target: "net::service", %peer, "send queue stalled, dropping peer");
             self.peer_faulted(peer, DisconnectReason::SendQueueStalled);
         }
+        is_queued
     }
 
     /// Closes the connection of a peer that is gone, and tells the node: a reader or writer
@@ -2680,10 +2737,13 @@ where
             return false;
         };
         let now = now_secs();
+        // Asked before the manager forgets the connection.
+        let dial_kind = self.manager.dial_kind(connected.addr);
         self.manager.disconnected(connected.addr, now);
         // A peer the node dialed that left before its handshake did not answer as a node of
         // this network does: the attempt failed.
         if connected.direction == Direction::Outbound && !connected.is_marked_good {
+            self.discovery_stats.record_dial_failed(dial_kind);
             self.address_book.mark_attempt(
                 PeerAddress::new(connected.addr),
                 AttemptOutcome::Failed,
@@ -2709,7 +2769,9 @@ where
             }
             for action in actions {
                 match action {
-                    Action::Send { peer, message } => self.queue_or_drop(peer, &message),
+                    Action::Send { peer, message } => {
+                        self.queue_or_drop(peer, &message);
+                    }
                     Action::Disconnect { peer, reason } => {
                         info!(target: "net::service", %peer, ?reason, "disconnecting");
                         self.close_peer(peer);

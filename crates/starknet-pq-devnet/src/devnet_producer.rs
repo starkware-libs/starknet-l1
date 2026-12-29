@@ -175,6 +175,7 @@ impl DevnetProducer {
             chain_gas: chain_watch.gas_used(),
             head_header,
             block_intervals: chain_watch.block_intervals().clone(),
+            discovery: handle.discovery_counts(),
             messages: handle.message_stats(),
             scheme_verifications: handle.scheme_verifications(),
             proof_checks: handle.proof_check_counts(),

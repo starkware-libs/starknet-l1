@@ -102,6 +102,25 @@ fn snapshot(head_header: Option<BlockHeader>) -> MetricsSnapshot {
         chain_gas: 987_654,
         head_header,
         block_intervals: block_intervals(),
+        discovery: DiscoveryCounts {
+            sizes: DiscoverySizes {
+                num_new_addresses: 601,
+                num_tried_addresses: 602,
+                num_waiting_addresses: 603,
+                num_inbound: 604,
+                num_full_relay_outbound: 605,
+                num_blocks_only_outbound: 606,
+            },
+            dials_started: [611, 612, 613, 614],
+            dials_answered: [621, 622, 623, 624],
+            dials_failed: [631, 632, 633, 634],
+            num_inbound_refused: 641,
+            num_addresses_received: 642,
+            num_addresses_taken: 643,
+            num_addresses_added: 644,
+            num_addresses_sent: 645,
+            num_self_announcements: 646,
+        },
         messages: messages(),
         scheme_verifications: array::from_fn(|index| {
             let index = u64::try_from(index).unwrap();
@@ -388,6 +407,30 @@ fn a_node_exposes_every_figure_under_its_own_name() {
         "spq_chain_reorg_max_depth 5",
         "spq_proven_height 24",
         "spq_peers 3",
+        "spq_connections{kind=\"inbound\"} 604",
+        "spq_connections{kind=\"full_relay\"} 605",
+        "spq_connections{kind=\"blocks_only\"} 606",
+        "spq_inbound_refused_total 641",
+        "spq_address_book_addresses{table=\"new\"} 601",
+        "spq_address_book_addresses{table=\"tried\"} 602",
+        "spq_address_book_waiting_addresses 603",
+        "spq_dials_started_total{kind=\"given\"} 611",
+        "spq_dials_started_total{kind=\"full_relay\"} 612",
+        "spq_dials_started_total{kind=\"blocks_only\"} 613",
+        "spq_dials_started_total{kind=\"feeler\"} 614",
+        "spq_dials_ended_total{kind=\"given\",result=\"answered\"} 621",
+        "spq_dials_ended_total{kind=\"full_relay\",result=\"answered\"} 622",
+        "spq_dials_ended_total{kind=\"blocks_only\",result=\"answered\"} 623",
+        "spq_dials_ended_total{kind=\"feeler\",result=\"answered\"} 624",
+        "spq_dials_ended_total{kind=\"given\",result=\"failed\"} 631",
+        "spq_dials_ended_total{kind=\"full_relay\",result=\"failed\"} 632",
+        "spq_dials_ended_total{kind=\"blocks_only\",result=\"failed\"} 633",
+        "spq_dials_ended_total{kind=\"feeler\",result=\"failed\"} 634",
+        "spq_addresses_received_total 642",
+        "spq_addresses_taken_total 643",
+        "spq_addresses_added_total 644",
+        "spq_addresses_sent_total 645",
+        "spq_self_announcements_total 646",
         "spq_pool_txs 4",
         "spq_pool_limit_txs 10000",
         "spq_pool_bytes 40",
@@ -617,8 +660,8 @@ fn every_metric_has_a_help_and_a_type_line_before_its_samples() {
         num_metrics += 1;
     }
     // 33 of every process, 10 new with the chain's and the messages', 4 of the proofs and
-    // the interval syncs, 5 of the pruning and 2 of the loop's timings.
-    assert_eq!(num_metrics, 33 + 10 + 4 + 5 + 2);
+    // the interval syncs, 5 of the pruning, 2 of the loop's timings and 11 of peer discovery.
+    assert_eq!(num_metrics, 33 + 10 + 4 + 5 + 2 + 11);
 }
 
 #[test]

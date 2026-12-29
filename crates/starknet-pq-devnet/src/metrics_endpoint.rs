@@ -15,6 +15,7 @@ use starknet_pq_api::mining_counters::{
 };
 use starknet_pq_ledger_core::{GasAmount, SignatureScheme};
 use starknet_pq_metrics::histogram::Histogram;
+use starknet_pq_net::discovery_stats::{DialKind, DiscoveryCounts, DiscoverySizes};
 use starknet_pq_net::message_stats::{MessageKindStats, NUM_MESSAGE_KINDS, SEND_WAIT_BOUNDS_MS};
 use starknet_pq_net::proof_check_stats::ProofCheckCounts;
 use starknet_pq_net::verification_stats::SchemeVerification;
@@ -108,6 +109,8 @@ pub struct MetricsSnapshot {
     pub head_header: Option<BlockHeader>,
     /// The time between each block that joined the main chain and its parent.
     pub block_intervals: Histogram,
+    /// What the node's peer discovery holds and did.
+    pub discovery: DiscoveryCounts,
     /// What the connections carried and what handling it cost, at each kind's
     /// [`Message::kind`].
     pub messages: [MessageKindStats; NUM_MESSAGE_KINDS],
@@ -314,6 +317,118 @@ impl Exposition {
             }
         }
     }
+}
+
+/// The figures of peer discovery: the connections by kind, the address book's sizes, the dials
+/// and how they ended, and the addresses exchanged with peers.
+fn discovery(out: &mut Exposition, counts: &DiscoveryCounts) {
+    let DiscoveryCounts {
+        sizes:
+            DiscoverySizes {
+                num_new_addresses,
+                num_tried_addresses,
+                num_waiting_addresses,
+                num_inbound,
+                num_full_relay_outbound,
+                num_blocks_only_outbound,
+            },
+        dials_started,
+        dials_answered,
+        dials_failed,
+        num_inbound_refused,
+        num_addresses_received,
+        num_addresses_taken,
+        num_addresses_added,
+        num_addresses_sent,
+        num_self_announcements,
+    } = counts;
+
+    let name = "spq_connections";
+    out.open(
+        name,
+        "gauge",
+        "Connections by kind: inbound (accepted), and those the node dialed, full_relay \
+         (blocks, transactions and addresses) and blocks_only.",
+    );
+    for (kind, num_connections) in [
+        ("inbound", num_inbound),
+        ("full_relay", num_full_relay_outbound),
+        ("blocks_only", num_blocks_only_outbound),
+    ] {
+        out.sample(name, &format!("kind=\"{kind}\""), num_connections);
+    }
+    out.counter(
+        "spq_inbound_refused_total",
+        "Connections refused when they were accepted: from a banned address, or past a cap.",
+        num_inbound_refused,
+    );
+
+    let name = "spq_address_book_addresses";
+    out.open(
+        name,
+        "gauge",
+        "Addresses in the address book, by table: new (heard of) and tried (connected to).",
+    );
+    for (table, num_addresses) in [("new", num_new_addresses), ("tried", num_tried_addresses)] {
+        out.sample(name, &format!("table=\"{table}\""), num_addresses);
+    }
+    out.gauge(
+        "spq_address_book_waiting_addresses",
+        "Addresses that wait for the occupant of a slot of the tried table to be tested.",
+        num_waiting_addresses,
+    );
+
+    let name = "spq_dials_started_total";
+    out.open(
+        name,
+        "counter",
+        "Dials started, by kind: given (a peer the node was given), full_relay and \
+         blocks_only (an address of the book, or for blocks_only an anchor, into a slot of \
+         that kind), feeler (a test of an address).",
+    );
+    for (kind, num_dials) in DialKind::ALL.into_iter().zip(dials_started) {
+        out.sample(name, &format!("kind=\"{}\"", kind.name()), num_dials);
+    }
+    let name = "spq_dials_ended_total";
+    out.open(
+        name,
+        "counter",
+        "Dials by kind and by how they ended: answered (the peer's handshake was taken) or \
+         failed (no connection, or the peer left before a handshake that was taken).",
+    );
+    for (result, dials) in [("answered", dials_answered), ("failed", dials_failed)] {
+        for (kind, num_dials) in DialKind::ALL.into_iter().zip(dials) {
+            let labels = format!("kind=\"{}\",result=\"{result}\"", kind.name());
+            out.sample(name, &labels, num_dials);
+        }
+    }
+
+    out.counter(
+        "spq_addresses_received_total",
+        "Addresses in the Addr messages of peers.",
+        num_addresses_received,
+    );
+    out.counter(
+        "spq_addresses_taken_total",
+        "Addresses received within the peer's allowance, which were reported to the address \
+         book.",
+        num_addresses_taken,
+    );
+    out.counter(
+        "spq_addresses_added_total",
+        "Addresses taken that the address book did not hold and added.",
+        num_addresses_added,
+    );
+    out.counter(
+        "spq_addresses_sent_total",
+        "Addresses told to peers: in answers to GetAddr, forwarded, and the node's own.",
+        num_addresses_sent,
+    );
+    out.counter(
+        "spq_self_announcements_total",
+        "Announcements of the node's own address queued to a peer.",
+        num_self_announcements,
+    );
 }
 
 /// The transactions, gas and fees of the blocks that joined the chain, by signature type.
@@ -573,6 +688,7 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
     );
 
     out.gauge("spq_peers", "Connected peers.", status.num_peers);
+    discovery(&mut out, &snapshot.discovery);
     out.gauge(
         "spq_pool_txs",
         "Transactions in the pool, waiting for a block.",

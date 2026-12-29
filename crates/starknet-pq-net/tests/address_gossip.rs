@@ -350,6 +350,9 @@ async fn node_announces_to_a_peer_only_the_address_that_peer_sees() {
         PeerAddress::new(node.local_addr().unwrap())
     );
     assert_nothing_forwarded(&mut from_node).await;
+    let counts = node.discovery_counts();
+    assert_eq!(counts.num_self_announcements, 2);
+    assert_eq!(counts.num_addresses_sent, 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
