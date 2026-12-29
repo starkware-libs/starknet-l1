@@ -26,7 +26,7 @@ use starknet_pq_p2p::storage::{MemoryStorage, PruneFloors, Storage};
 use starknet_pq_p2p::units::Height;
 use starknet_pq_producer::chain_watch::ChainWatch;
 use starknet_pq_producer::runner::{
-    RunConfig, RunError, RunningProducer, Status, launch_on_storage,
+    DiscoveryOverrides, RunConfig, RunError, RunningProducer, Status, launch_on_storage,
 };
 use starknet_pq_proof_verifier::{FormatVerifier, ProofFormat};
 use starknet_pq_storage::connect_write_durations::ConnectWriteDurations;
@@ -108,6 +108,9 @@ pub struct DevnetConfig {
     ///
     /// [`NodeConfig::replace_proven_signatures`]: starknet_pq_p2p::config::NodeConfig::replace_proven_signatures
     pub replace_proven_signatures: bool,
+    /// What a development network changes of the node's peer discovery. The testnet's nodes
+    /// change nothing.
+    pub discovery: DiscoveryOverrides,
     /// The node's [`NodeConfig::inbound_tx_wait_secs`].
     ///
     /// [`NodeConfig::inbound_tx_wait_secs`]: starknet_pq_p2p::config::NodeConfig::inbound_tx_wait_secs
@@ -430,6 +433,7 @@ async fn launch_node<S: Storage + Send + 'static>(
             .data_dir
             .as_ref()
             .map(|data_dir| data_dir.join(ANCHORS_FILE_NAME)),
+        discovery: config.discovery,
     };
     let verifier = config
         .proof_format

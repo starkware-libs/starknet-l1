@@ -998,9 +998,12 @@ the node disconnects the peer.
   but those its peers tell it, it announces itself while it still syncs, and it does not forget what a
   peer knows when it has no address to announce to it.
 - **Policy.** A service keeps the addresses the internet routes unless its caller sets the private network's
-  policy (1.1). The devnet's runner does not set it, so the nodes of a devnet whose addresses the internet
+  policy (1.1). The devnet's runner does not set it unless told to, so the nodes of a devnet whose addresses the internet
   does not route (one machine, one cluster) record no address, tell none and dial none but those they are
   given: discovery is off there. Nodes at addresses the internet routes exchange them and dial them.
+  To test discovery on such a devnet, its nodes are started with `--address-policy private`, which sets the
+  private network's policy, and `--address-forward-secs`, `--self-announcement-secs` and `--feeler-secs`
+  shorten those three waits. A node takes none of the four flags without `--devnet`.
 - **Stored.** A node given a file for its book (a devnet node with a data directory: `address_book` in it)
   reads the book from it when it starts, writes it every 15 minutes, as Bitcoin Core does, and when its
   service is stopped, in the book's stored form (1.1). The file holds the book's key: on Unix only its owner

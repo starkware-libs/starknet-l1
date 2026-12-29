@@ -30,6 +30,7 @@ tracing = { version = "0.1.0", default-features = false, features = ["std"] }
 zeroize.workspace = true
 
 [dev-dependencies]
+starknet-pq-discovery = { path = "../starknet-pq-discovery" }
 starknet-pq-pow = { path = "../starknet-pq-pow" }
 starknet-pq-proof-verifier = { path = "../starknet-pq-proof-verifier" }
 tempfile = "3.27.0"

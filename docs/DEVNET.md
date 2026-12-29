@@ -154,6 +154,19 @@ starts with 1,000 addresses or more in its book waits 5 minutes, not 11 seconds.
 records them as it records what peers tell it: so the addresses must be ones the internet
 routes. A seed is not dialed for being named; give a node `--peer` for that.
 
+To test peer discovery on a devnet, whose loopback or private addresses a node otherwise
+refuses, start every node with `--devnet --address-policy private`: a node then keeps every
+address that can be dialed, tells its peers of them and dials them into its free outbound
+slots. A book written under `private` may hold addresses that `internet` refuses, and a node
+does not start on one that does: move `address_book` away when changing the policy.
+`--address-forward-secs`, `--self-announcement-secs` and `--feeler-secs` shorten the waits of
+discovery (30 seconds, a day and two minutes by default), so that a test
+sees in minutes what otherwise takes a day. A node opens feelers only while its outbound slots
+are all taken, 8 that carry everything and 2 for blocks alone, so on a devnet of a few nodes
+`--feeler-secs` changes nothing. A node takes none of the four without `--devnet`:
+the testnet's nodes run discovery as it ships. Two nodes on one host that hear of each other
+may each dial the other and hold two connections.
+
 ## Pruning by depth
 
 A node is pruned unless told otherwise: it deletes signatures, bodies and undo records once
@@ -563,7 +576,7 @@ The others are gauges.
 | `spq_peers` | connected peers |
 | `spq_connections{kind}` | connections by kind, as of the node's last tick: `inbound` (accepted, those whose preamble is not read yet included), and those the node dialed, `full_relay` (blocks, transactions and addresses) and `blocks_only`; a feeler connection is none of them |
 | `spq_inbound_refused_total` | connections refused when they were accepted: from a banned address, or past a cap on inbound connections |
-| `spq_address_book_addresses{table}`, `spq_address_book_waiting_addresses` | addresses in the node's address book, `new` (heard of) and `tried` (connected to), and those that wait for the occupant of a tried slot to be tested; a devnet's nodes record no address, so all three stay 0 there |
+| `spq_address_book_addresses{table}`, `spq_address_book_waiting_addresses` | addresses in the node's address book, `new` (heard of) and `tried` (connected to), and those that wait for the occupant of a tried slot to be tested; nodes whose addresses the internet does not route record none from each other, so without a `--dns-seed` all three stay 0 there unless they run with `--address-policy private` |
 | `spq_dials_started_total{kind}`, `spq_dials_ended_total{kind, result}` | dials by what they are for: `given` (a peer the node was given), `full_relay` and `blocks_only` (an address the book chose, or for `blocks_only` an anchor, into a slot of that kind) and `feeler` (a test of an address); and how they ended, `answered` (the peer's handshake was taken) or `failed` (no connection, or the peer left before that). A dial under way is in neither result |
 | `spq_addresses_received_total`, `spq_addresses_taken_total`, `spq_addresses_added_total` | addresses in the `Addr` messages of peers; those within the peer's allowance, which the node reported to its book; and those the book did not hold and added |
 | `spq_addresses_sent_total`, `spq_self_announcements_total` | addresses the node told peers (in answers to `GetAddr`, forwarded, and its own), and announcements of its own address queued to a peer |

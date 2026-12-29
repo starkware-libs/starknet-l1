@@ -93,6 +93,7 @@ fn config(peers: Vec<SocketAddr>) -> DevnetConfig {
         proof_format: None,
         replace_proven_signatures: false,
         inbound_tx_wait_secs: 1,
+        discovery: Default::default(),
         retention: Retention::unpruned(),
         prune_batch_txs: PruneBatchTxs::DEFAULT,
     }

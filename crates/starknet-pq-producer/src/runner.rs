@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use starknet_pq_authorization_proof::ProofVerifier;
+use starknet_pq_discovery::AddressPolicy;
 use starknet_pq_net::service::{NodeEvent, NodeHandle, ServiceConfig, ServiceStopped, start};
 use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::config::NodeConfig;
@@ -47,6 +48,62 @@ pub struct RunConfig {
     /// The file the node keeps its anchors in over a restart (design §1.5). `None`: it keeps
     /// none.
     pub anchors_file: Option<PathBuf>,
+    /// What the caller changes of the node's peer discovery.
+    pub discovery: DiscoveryOverrides,
+}
+
+/// What a caller changes of its node's peer discovery (design §1.1, §1.5), for a network that
+/// is not on the internet or a test that cannot wait a day. The default changes nothing: the
+/// node keeps the addresses the internet routes, at the service's intervals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiscoveryOverrides {
+    /// Which addresses of other nodes the node keeps, tells its peers and dials.
+    pub address_policy: AddressPolicy,
+    /// The service's `address_forward_interval`; `None` for the service's own.
+    pub address_forward_interval: Option<Duration>,
+    /// The service's `self_announcement_interval`; `None` for the service's own.
+    pub self_announcement_interval: Option<Duration>,
+    /// The service's `feeler_interval`; `None` for the service's own.
+    pub feeler_interval: Option<Duration>,
+}
+
+impl Default for DiscoveryOverrides {
+    fn default() -> Self {
+        Self {
+            address_policy: AddressPolicy::Internet,
+            address_forward_interval: None,
+            self_announcement_interval: None,
+            feeler_interval: None,
+        }
+    }
+}
+
+impl DiscoveryOverrides {
+    /// Makes the changes to `service_config`.
+    fn apply_to(self, service_config: &mut ServiceConfig) {
+        let Self {
+            address_policy,
+            address_forward_interval,
+            self_announcement_interval,
+            feeler_interval,
+        } = self;
+        service_config.address_policy = address_policy;
+        for (interval, given_interval) in [
+            (
+                &mut service_config.address_forward_interval,
+                address_forward_interval,
+            ),
+            (
+                &mut service_config.self_announcement_interval,
+                self_announcement_interval,
+            ),
+            (&mut service_config.feeler_interval, feeler_interval),
+        ] {
+            if let Some(given_interval) = given_interval {
+                *interval = given_interval;
+            }
+        }
+    }
 }
 
 /// How often a peer's name is resolved again.
@@ -255,6 +312,7 @@ where
         .clone_from(&run.address_book_file);
     service_config.anchors_file.clone_from(&run.anchors_file);
     service_config.seeds.clone_from(&run.seeds);
+    run.discovery.apply_to(&mut service_config);
     let (handle, service_task) = start(node, service_config).await?;
     for peer in &run.peers {
         handle.add_static_peer(*peer).await?;

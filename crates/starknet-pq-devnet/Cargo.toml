@@ -24,6 +24,8 @@ starknet-pq-api = { path = "../starknet-pq-api" }
 starknet-pq-miner = { path = "../starknet-pq-miner" }
 starknet-pq-json-rpc-client = { path = "../starknet-pq-json-rpc-client" }
 starknet-pq-net = { path = "../starknet-pq-net" }
+# The address policy `--address-policy` names, and the address a test's handshake carries.
+starknet-pq-discovery = { path = "../starknet-pq-discovery" }
 starknet-pq-pow = { path = "../starknet-pq-pow" }
 starknet-pq-producer = { path = "../starknet-pq-producer" }
 starknet-pq-proof-verifier = { path = "../starknet-pq-proof-verifier" }
@@ -39,7 +41,5 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 
 [dev-dependencies]
 num-traits = { workspace = true }
-# The address a test's handshake carries.
-starknet-pq-discovery = { path = "../starknet-pq-discovery" }
 serde_json = { version = "1.0.140", default-features = false, features = ["std"] }
 tempfile = "3.27.0"

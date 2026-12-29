@@ -3290,6 +3290,7 @@ version = "0.1.0"
 dependencies = [
  "starknet-pq-api",
  "starknet-pq-devnet-accounts",
+ "starknet-pq-discovery",
  "starknet-pq-json-rpc-client",
  "starknet-pq-ledger-core",
  "starknet-pq-metrics",
@@ -3429,6 +3430,7 @@ name = "starknet-pq-producer"
 version = "0.1.0"
 dependencies = [
  "starknet-pq-authorization-proof",
+ "starknet-pq-discovery",
  "starknet-pq-metrics",
  "starknet-pq-net",
  "starknet-pq-p2p",

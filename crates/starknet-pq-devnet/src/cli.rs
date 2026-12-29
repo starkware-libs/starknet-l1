@@ -9,10 +9,12 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use starknet_pq_api::api_server::ApiLimits;
+use starknet_pq_discovery::AddressPolicy;
 use starknet_pq_ledger_core::{ChainId, InvalidChainIdError};
 use starknet_pq_ledger_core::{FeeParams, GasPrice, MAX_BLOCK_TIMESTAMP, PriceBoundsError};
 use starknet_pq_p2p::pruning::{PruneBatchError, PruneBatchTxs};
 use starknet_pq_p2p::retention::{BlocksKept, FINALITY_DEPTH_BLOCKS, Retention, RetentionError};
+use starknet_pq_producer::runner::DiscoveryOverrides;
 use starknet_pq_proof_verifier::ProofFormat;
 
 use crate::chain_params::{
@@ -44,6 +46,23 @@ const NETWORK_RULE_FLAGS: [&str; 7] = [
     "--min-price",
     "--max-price",
 ];
+
+/// The flags that change a node's peer discovery, for testing it on a development network: a
+/// command line takes them only with `--devnet`, so that no node of the testnet runs discovery
+/// other than as it ships.
+const DISCOVERY_TEST_FLAGS: [&str; 4] = [
+    "--address-policy",
+    "--address-forward-secs",
+    "--self-announcement-secs",
+    "--feeler-secs",
+];
+/// The value of `--address-policy` for the addresses the internet routes, the default.
+const INTERNET_ADDRESS_POLICY: &str = "internet";
+/// The value of `--address-policy` for every address that can be dialed.
+const PRIVATE_ADDRESS_POLICY: &str = "private";
+/// The longest interval `--address-forward-secs`, `--self-announcement-secs` and
+/// `--feeler-secs` take: a day, the service's own longest.
+const MAX_DISCOVERY_INTERVAL_SECS: u64 = 24 * 60 * 60;
 
 /// The flags every node takes first: where it listens and whom it dials.
 #[macro_export]
@@ -93,6 +112,19 @@ macro_rules! node_flags {
                         be set to it
   --chain-id ID         devnet ID, 1 to 32 uppercase letters, digits or underscores
                         (default SNL1_DEVNET)
+  --address-policy NAME with --devnet, which addresses of other nodes the node keeps, tells its
+                        peers and dials: internet (default), those the internet routes, so a
+                        network on loopback or private addresses discovers nothing; or private,
+                        every address that can be dialed, for testing discovery on such a
+                        network. A node does not start on a stored address book that holds an
+                        address its policy refuses
+  --address-forward-secs N, --self-announcement-secs N, --feeler-secs N
+                        with --devnet, the mean seconds, 1 to 86400, between two Addr messages
+                        of forwarded addresses to a peer (default 30), between two
+                        announcements of the node's own address to a peer (default 86400), and
+                        between two feeler connections (default 120), which a node opens only
+                        while its outbound slots are all taken: shorter ones let a test see in
+                        minutes what takes a day
   --inbound-tx-wait-secs N
                         seconds a new inbound peer waits before the node asks it for the
                         transactions it announces, 0 to 3600 (default 20); 0 for no wait
@@ -185,6 +217,8 @@ pub const USAGE: &str = concat!(
 usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--dns-seed ADDR]... [--data-dir DIR]
                       [--devnet] [--block-interval-secs N] [--difficulty N] [--fixed-difficulty]
                       [--min-price N] [--max-price N] [--chain-id ID] [--genesis-timestamp N]
+                      [--address-policy NAME] [--address-forward-secs N]
+                      [--self-announcement-secs N] [--feeler-secs N]
                       [--metrics-listen ADDR] [--api-listen ADDR] [--api-idle-timeout-secs N]
                       [--status-secs N]
                       [--mining-listen ADDR] [--mining-user USER --mining-password PW]
@@ -282,6 +316,11 @@ pub enum CliError {
     /// A flag that sets a rule of the network, on a command line without `--devnet`: a node
     /// without it joins the testnet, whose rules are fixed. `flag` is the first such flag.
     NeedsDevnet { flag: String },
+    /// A flag that changes the node's peer discovery, on a command line without `--devnet`.
+    /// `flag` is the first such flag.
+    DiscoveryFlagNeedsDevnet { flag: String },
+    /// The value of `--address-policy` is not a policy's name.
+    UnknownAddressPolicy(String),
     /// `--api-idle-timeout-secs` without `--api-listen`: the node would serve no API whose
     /// connections could be idle.
     ApiIdleTimeoutWithoutApi,
@@ -349,6 +388,16 @@ impl fmt::Display for CliError {
                 formatter,
                 "`{flag}` sets a rule of the network, which only a development network \
                  (--devnet) lets you choose"
+            ),
+            Self::DiscoveryFlagNeedsDevnet { flag } => write!(
+                formatter,
+                "`{flag}` changes the node's peer discovery, which only a development network \
+                 (--devnet) lets you do"
+            ),
+            Self::UnknownAddressPolicy(name) => write!(
+                formatter,
+                "unknown address policy `{name}`; the policies: {INTERNET_ADDRESS_POLICY} \
+                 {PRIVATE_ADDRESS_POLICY}"
             ),
             Self::ApiIdleTimeoutWithoutApi => write!(
                 formatter,
@@ -418,6 +467,7 @@ pub fn default_config() -> DevnetConfig {
         proof_format: None,
         replace_proven_signatures: false,
         inbound_tx_wait_secs: INBOUND_TX_WAIT_SECS,
+        discovery: DiscoveryOverrides::default(),
         retention: Retention::pruned(FINALITY_DEPTH_BLOCKS),
         prune_batch_txs: PruneBatchTxs::DEFAULT,
     }
@@ -482,6 +532,7 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
     let mut config = default_config();
     let mut is_devnet = false;
     let mut first_rule_flag = None;
+    let mut first_discovery_flag = None;
     // The rules of the network the command line asks for, if it is a development network's.
     let mut devnet_params = DEVNET_PARAMS;
     let mut min_price = devnet_params.fee_params.min_price();
@@ -504,6 +555,9 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
         }
         if NETWORK_RULE_FLAGS.contains(&flag.as_str()) {
             first_rule_flag.get_or_insert(flag);
+        }
+        if DISCOVERY_TEST_FLAGS.contains(&flag.as_str()) {
+            first_discovery_flag.get_or_insert(flag);
         }
         if flag == "--devnet" {
             is_devnet = true;
@@ -560,6 +614,10 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
             "--mining-cookie-file" if producer => RunFlag::MiningCookieFile,
             "--mining-target-name" if producer => RunFlag::MiningTargetName,
             "--inbound-tx-wait-secs" => RunFlag::InboundTxWaitSecs,
+            "--address-policy" => RunFlag::AddressPolicy,
+            "--address-forward-secs" => RunFlag::AddressForwardSecs,
+            "--self-announcement-secs" => RunFlag::SelfAnnouncementSecs,
+            "--feeler-secs" => RunFlag::FeelerSecs,
             "--keep-signature-blocks" => RunFlag::KeepSignatureBlocks,
             "--keep-undo-blocks" => RunFlag::KeepUndoBlocks,
             "--keep-body-blocks" => RunFlag::KeepBodyBlocks,
@@ -641,6 +699,24 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
                 config.inbound_tx_wait_secs =
                     parse_in_range(flag, value, 0, MAX_INBOUND_TX_WAIT_SECS)?;
             }
+            RunFlag::AddressPolicy => {
+                config.discovery.address_policy = match value.as_str() {
+                    INTERNET_ADDRESS_POLICY => AddressPolicy::Internet,
+                    PRIVATE_ADDRESS_POLICY => AddressPolicy::PrivateNetwork,
+                    _ => return Err(CliError::UnknownAddressPolicy(value.clone())),
+                };
+            }
+            RunFlag::AddressForwardSecs => {
+                config.discovery.address_forward_interval =
+                    Some(parse_discovery_interval(flag, value)?);
+            }
+            RunFlag::SelfAnnouncementSecs => {
+                config.discovery.self_announcement_interval =
+                    Some(parse_discovery_interval(flag, value)?);
+            }
+            RunFlag::FeelerSecs => {
+                config.discovery.feeler_interval = Some(parse_discovery_interval(flag, value)?);
+            }
             RunFlag::KeepSignatureBlocks => {
                 retention_flags.signatures = Some(parse_blocks_kept(flag, value)?);
             }
@@ -683,6 +759,8 @@ fn parse_flags(node_flags: NodeFlags, flags: &[String]) -> Result<Command, CliEr
         config.network = NetworkChoice::Devnet;
     } else if let Some(flag) = first_rule_flag {
         return Err(CliError::NeedsDevnet { flag: flag.clone() });
+    } else if let Some(flag) = first_discovery_flag {
+        return Err(CliError::DiscoveryFlagNeedsDevnet { flag: flag.clone() });
     }
     // After every flag: the data directory may follow on the command line. A node that
     // produces no blocks serves no mining calls, and takes none of their flags.
@@ -889,6 +967,10 @@ enum RunFlag {
     MiningCookieFile,
     MiningTargetName,
     InboundTxWaitSecs,
+    AddressPolicy,
+    AddressForwardSecs,
+    SelfAnnouncementSecs,
+    FeelerSecs,
     KeepSignatureBlocks,
     KeepUndoBlocks,
     KeepBodyBlocks,
@@ -896,6 +978,12 @@ enum RunFlag {
     PruneBatchTxs,
     StatusSecs,
     RunSecs,
+}
+
+/// The interval of peer discovery that `value` of `flag` gives, in seconds: a whole number
+/// from 1 to [`MAX_DISCOVERY_INTERVAL_SECS`].
+fn parse_discovery_interval(flag: &str, value: &str) -> Result<Duration, CliError> {
+    parse_in_range(flag, value, 1, MAX_DISCOVERY_INTERVAL_SECS).map(Duration::from_secs)
 }
 
 /// For how many of the newest blocks a node keeps a kind of data that `value` of `flag` gives:

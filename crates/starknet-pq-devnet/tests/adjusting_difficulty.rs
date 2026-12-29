@@ -78,6 +78,7 @@ fn config(params: ChainParams, peers: Vec<SocketAddr>, produce_blocks: bool) -> 
         proof_format: None,
         replace_proven_signatures: false,
         inbound_tx_wait_secs: 1,
+        discovery: Default::default(),
         retention: Retention::unpruned(),
         prune_batch_txs: PruneBatchTxs::DEFAULT,
     }

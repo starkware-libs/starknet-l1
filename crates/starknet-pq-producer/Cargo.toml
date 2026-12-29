@@ -12,6 +12,8 @@ workspace = true
 
 [dependencies]
 starknet-pq-authorization-proof = { path = "../starknet-pq-authorization-proof" }
+# The address policy a caller chooses for its node.
+starknet-pq-discovery = { path = "../starknet-pq-discovery" }
 starknet-pq-metrics = { path = "../starknet-pq-metrics" }
 starknet-pq-net = { path = "../starknet-pq-net" }
 starknet-pq-p2p = { path = "../starknet-pq-p2p" }

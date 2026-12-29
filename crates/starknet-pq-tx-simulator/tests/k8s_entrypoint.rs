@@ -28,9 +28,11 @@ use starknet_pq_devnet::rpc_miner_config::{
     DEFAULT_MINING_RPC, RpcMinerCommand, RpcMinerConfig, RpcMinerCredential, parse_rpc_miner_args,
 };
 use starknet_pq_devnet::testnet_preset::{NetworkChoice, TESTNET_PARAMS};
+use starknet_pq_discovery::AddressPolicy;
 use starknet_pq_p2p::pruning::{PruneBatchError, PruneBatchTxs, min_prune_batch_txs};
 use starknet_pq_p2p::retention::Retention;
 use starknet_pq_p2p::units::ChainId;
+use starknet_pq_producer::runner::DiscoveryOverrides;
 use starknet_pq_proof_verifier::ProofFormat;
 use starknet_pq_tx_simulator::simulator::SimulatorConfig;
 use starknet_pq_tx_simulator::tx_simulator::TxSimulatorConfig;
@@ -532,6 +534,43 @@ fn a_devnet_value_other_than_true_or_false_is_refused() {
         refused.unwrap_err(),
         "DEVNET must be true or false, got 1\n"
     );
+}
+
+#[test]
+fn test_the_settings_of_discovery_reach_a_devnet_s_pods_and_are_the_node_s_own_when_unset() {
+    let unset = parsed(&[
+        ("ROLE", "producer"),
+        ("POD_NAME", "producer-1"),
+        ("DEVNET", "true"),
+    ]);
+    assert_eq!(unset.discovery, DiscoveryOverrides::default());
+
+    let settings = [
+        ("DEVNET", "true"),
+        ("ADDRESS_POLICY", "private"),
+        ("ADDRESS_FORWARD_SECS", "2"),
+        ("SELF_ANNOUNCEMENT_SECS", "60"),
+        ("FEELER_SECS", "5"),
+    ];
+    let mut producer_env = vec![("ROLE", "producer"), ("POD_NAME", "producer-1")];
+    producer_env.extend(settings);
+    let mut tx_simulator_env = vec![("ROLE", "tx-simulator")];
+    tx_simulator_env.extend(settings);
+    for discovery in [
+        parsed(&producer_env).discovery,
+        parsed(&tx_simulator_env).discovery,
+    ] {
+        assert_eq!(discovery.address_policy, AddressPolicy::PrivateNetwork);
+        assert_eq!(
+            discovery.address_forward_interval,
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(
+            discovery.self_announcement_interval,
+            Some(Duration::from_secs(60))
+        );
+        assert_eq!(discovery.feeler_interval, Some(Duration::from_secs(5)));
+    }
 }
 
 #[test]

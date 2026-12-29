@@ -333,6 +333,7 @@ fn every_flag_applies() {
             proof_format: Some(ProofFormat::Standard),
             replace_proven_signatures: false,
             inbound_tx_wait_secs: 9,
+            discovery: Default::default(),
             retention: Retention::archive(180),
             prune_batch_txs: PruneBatchTxs::DEFAULT,
         })))
@@ -1043,6 +1044,99 @@ fn the_wait_of_a_new_inbound_peer_is_settable() {
             value: "3601".to_string(),
         })
     );
+}
+
+#[test]
+fn a_devnet_node_takes_an_address_policy_and_the_intervals_of_discovery() {
+    assert_eq!(config_of(&["run"]).discovery, DiscoveryOverrides::default());
+    assert_eq!(
+        config_of(&["run", "--devnet"]).discovery,
+        DiscoveryOverrides::default()
+    );
+    assert_eq!(
+        config_of(&["run", "--devnet", "--address-policy", "internet"]).discovery,
+        DiscoveryOverrides::default()
+    );
+    // `--devnet` may follow the flags it allows.
+    let given = config_of(&[
+        "run",
+        "--address-policy",
+        "private",
+        "--address-forward-secs",
+        "1",
+        "--self-announcement-secs",
+        "86400",
+        "--feeler-secs",
+        "5",
+        "--devnet",
+    ]);
+    assert_eq!(
+        given.discovery,
+        DiscoveryOverrides {
+            address_policy: AddressPolicy::PrivateNetwork,
+            address_forward_interval: Some(Duration::from_secs(1)),
+            self_announcement_interval: Some(Duration::from_secs(86_400)),
+            feeler_interval: Some(Duration::from_secs(5)),
+        }
+    );
+}
+
+#[test]
+fn a_flag_of_discovery_is_refused_without_devnet_and_out_of_range() {
+    let flags = [
+        &["--address-policy", "private"][..],
+        &["--address-policy", "internet"],
+        &["--address-forward-secs", "30"],
+        &["--self-announcement-secs", "30"],
+        &["--feeler-secs", "30"],
+    ];
+    for process in ["run", "non-producer"] {
+        for flag in flags {
+            assert_eq!(
+                parse(&[&[process], flag].concat()),
+                Err(CliError::DiscoveryFlagNeedsDevnet {
+                    flag: flag[0].to_string()
+                }),
+                "{flag:?}"
+            );
+        }
+    }
+    assert_eq!(
+        CliError::DiscoveryFlagNeedsDevnet {
+            flag: "--feeler-secs".to_string()
+        }
+        .to_string(),
+        "`--feeler-secs` changes the node's peer discovery, which only a development network \
+         (--devnet) lets you do"
+    );
+
+    let unknown = CliError::UnknownAddressPolicy("lan".to_string());
+    assert_eq!(
+        parse(&["run", "--devnet", "--address-policy", "lan"]),
+        Err(unknown.clone())
+    );
+    assert_eq!(
+        unknown.to_string(),
+        "unknown address policy `lan`; the policies: internet private"
+    );
+    for flag in [
+        "--address-forward-secs",
+        "--self-announcement-secs",
+        "--feeler-secs",
+    ] {
+        for value in ["0", "86401"] {
+            assert_eq!(
+                parse(&["run", "--devnet", flag, value]),
+                Err(CliError::OutOfRange {
+                    flag: flag.to_string(),
+                    min: 1,
+                    max: 86_400,
+                    value: value.to_string(),
+                }),
+                "{flag} {value}"
+            );
+        }
+    }
 }
 
 fn retention_of(args: &[&str]) -> Retention {

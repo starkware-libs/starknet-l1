@@ -30,14 +30,21 @@
 #                     place of the producers' names. Set but empty: none. Unset: the names
 #   PRODUCERS         number of producers in the network
 #   DEVNET            (every node) true: the network is a development network (`--devnet`),
-#                     whose settings are the six below. false (default): the node joins the
-#                     testnet, and does not start if one of them is set. The same in every
-#                     process
+#                     whose settings are those marked "with DEVNET=true only" below. false
+#                     (default): the node joins the testnet, and does not start if one of them
+#                     is set. The same in every process
 #   CHAIN_ID, GENESIS_TIMESTAMP, BLOCK_INTERVAL_SECS, DIFFICULTY, MIN_PRICE, MAX_PRICE
 #                     (every node, with DEVNET=true only) the chain ID, genesis timestamp
 #                     (Unix seconds), block interval, starting difficulty, and minimum bid and
 #                     maximum transfer and policy bid in base units per gas, the same in every
 #                     process. Unset: a development network's default
+#   ADDRESS_POLICY, ADDRESS_FORWARD_SECS, SELF_ANNOUNCEMENT_SECS, FEELER_SECS
+#                     (every node, with DEVNET=true only) for testing peer discovery: which
+#                     addresses a node keeps, tells and dials (internet, the default, or
+#                     private, every address that can be dialed, as a cluster's pods have),
+#                     and the mean seconds between two Addr messages of forwarded addresses
+#                     to a peer, two announcements of a node's own address and two feeler
+#                     connections. Unset: the node's own
 #   PRODUCER_PREFIX   the producers' StatefulSet name (default producer)
 #   PEER_DOMAIN       the producers' headless Service (default producers)
 #   PORT              the port every node listens on (default 9000)
@@ -137,6 +144,10 @@ optional_flag --block-interval-secs BLOCK_INTERVAL_SECS
 optional_flag --difficulty DIFFICULTY
 optional_flag --min-price MIN_PRICE
 optional_flag --max-price MAX_PRICE
+optional_flag --address-policy ADDRESS_POLICY
+optional_flag --address-forward-secs ADDRESS_FORWARD_SECS
+optional_flag --self-announcement-secs SELF_ANNOUNCEMENT_SECS
+optional_flag --feeler-secs FEELER_SECS
 metrics_port=${METRICS_PORT:-9464}
 if [ "$metrics_port" != 0 ]; then
     args+=(--metrics-listen "0.0.0.0:$metrics_port")

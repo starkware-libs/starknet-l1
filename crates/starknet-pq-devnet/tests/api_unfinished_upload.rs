@@ -35,6 +35,7 @@ fn config() -> DevnetConfig {
         data_dir: None,
         metrics_listen: None,
         inbound_tx_wait_secs: 1,
+        discovery: Default::default(),
         api_listen: None,
         mining_rpc: None,
         verbose: false,

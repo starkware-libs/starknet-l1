@@ -1,13 +1,15 @@
 use std::collections::BTreeSet;
 use std::future::ready;
 use std::net::SocketAddr;
+use std::time::Duration;
 
-use starknet_pq_net::service::NodeEvent;
+use starknet_pq_discovery::AddressPolicy;
+use starknet_pq_net::service::{NodeEvent, ServiceConfig};
 use starknet_pq_p2p::hash::BlockHash;
-use starknet_pq_p2p::units::{Height, PeerId};
+use starknet_pq_p2p::units::{ChainId, Height, PeerId};
 use tokio::sync::broadcast;
 
-use super::{PeerChanges, Status, log_events, refresh_peers};
+use super::{DiscoveryOverrides, PeerChanges, Status, log_events, refresh_peers};
 
 #[test]
 fn the_status_line_shows_every_figure_and_where_the_proven_chain_ends() {
@@ -91,4 +93,32 @@ async fn subscription_and_lag_each_refresh_the_head_without_another_block() {
     .await
     .unwrap();
     assert_eq!(num_refreshes, 2);
+}
+
+#[test]
+fn default_overrides_of_discovery_leave_the_service_s_configuration_as_it_is() {
+    let chain_id = ChainId::from_static("DEV_7");
+    let mut service_config = ServiceConfig::new(chain_id, None);
+    DiscoveryOverrides::default().apply_to(&mut service_config);
+    assert_eq!(service_config, ServiceConfig::new(chain_id, None));
+}
+
+#[test]
+fn overrides_of_discovery_set_the_policy_and_each_interval_that_is_given() {
+    let chain_id = ChainId::from_static("DEV_7");
+    let mut service_config = ServiceConfig::new(chain_id, None);
+    DiscoveryOverrides {
+        address_policy: AddressPolicy::PrivateNetwork,
+        address_forward_interval: Some(Duration::from_secs(1)),
+        self_announcement_interval: Some(Duration::from_secs(60)),
+        feeler_interval: Some(Duration::from_secs(5)),
+    }
+    .apply_to(&mut service_config);
+
+    let mut expected = ServiceConfig::new(chain_id, None);
+    expected.address_policy = AddressPolicy::PrivateNetwork;
+    expected.address_forward_interval = Duration::from_secs(1);
+    expected.self_announcement_interval = Duration::from_secs(60);
+    expected.feeler_interval = Duration::from_secs(5);
+    assert_eq!(service_config, expected);
 }

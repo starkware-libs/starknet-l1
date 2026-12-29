@@ -1,6 +1,7 @@
 use std::net::{Ipv4Addr, SocketAddr};
 
 use serde_json::{Value, json};
+use starknet_pq_discovery::AddressPolicy;
 use starknet_pq_json_rpc_client::json_rpc_client::{LEAST_MAX_RESPONSE_BYTES, exchange};
 use starknet_pq_json_rpc_client::json_rpc_endpoint::JsonRpcEndpoint;
 use starknet_pq_p2p::storage::WriteOp;
@@ -257,4 +258,31 @@ async fn a_node_on_disk_gives_the_durations_of_its_database_s_connect_writes() {
     // A start on an empty directory connects genesis: one write that connects a block.
     assert_eq!(snapshot.storage_connect_writes.unwrap().count(), 1);
     producer.shutdown().await;
+}
+
+/// A node that takes private addresses records the one its peer announces, on localhost here,
+/// which a node with the default policy refuses. A node announces itself to a peer it dialed
+/// as soon as the two exchanged handshakes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_launched_with_the_private_policy_records_its_peer_s_address() {
+    let mut config = testnet_config();
+    config.discovery = DiscoveryOverrides {
+        address_policy: AddressPolicy::PrivateNetwork,
+        ..DiscoveryOverrides::default()
+    };
+    let listener = launch(&config).await.unwrap();
+    config.peers = vec![listener.handle().local_addr().unwrap()];
+    let dialer = launch(&config).await.unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while listener.handle().discovery_counts().num_addresses_added == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the listener recorded no address in time: {:?}",
+            listener.handle().discovery_counts()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    dialer.shutdown().await;
+    listener.shutdown().await;
 }

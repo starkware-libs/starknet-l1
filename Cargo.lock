@@ -3097,6 +3097,7 @@ version = "0.1.0"
 dependencies = [
  "proptest",
  "starknet-pq-authorization-proof",
+ "starknet-pq-discovery",
  "starknet-pq-metrics",
  "starknet-pq-net",
  "starknet-pq-p2p",
@@ -3153,6 +3154,7 @@ dependencies = [
  "serde_json",
  "starknet-pq-devnet",
  "starknet-pq-devnet-accounts",
+ "starknet-pq-discovery",
  "starknet-pq-key-file",
  "starknet-pq-ledger-core",
  "starknet-pq-metrics",
