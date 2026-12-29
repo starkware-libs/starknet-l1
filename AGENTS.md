@@ -9,11 +9,11 @@ A change merges once the automated gates pass, so the gates and the tests have t
 wrong with it. `main` accepts changes only through
 PRs and the merge queue, gated by CI (`lint`, `test`, `deny`, `secrets`, and `prover` for the prover
 workspace), `pr-title`, the Bugbot gate, and `merge-gatekeeper`. Both Starky and Cursor Bugbot
-must finish reviewing the current PR head. Unresolved Medium+ Cursor findings and all unresolved
-Starky findings block merge unless their threads are outdated. If a bot skips or cancels, request a
-fresh review from that bot and rerun Bugbot Gate. Two skips count as the bot's review and need no
-fresh one: Starky's of a commit with no new changes, and Bugbot's of a commit that changes no file
-since its last review, as after a rebase.
+must finish reviewing the current PR head. Unresolved Cursor findings that do not read Low severity
+and all unresolved Starky findings block merge unless their threads are outdated. If a bot skips or
+cancels, request a fresh review from that bot and rerun Bugbot Gate. Two skips count as the bot's
+review and need no fresh one: Starky's of a commit with no new changes, and Bugbot's of a commit
+that changes no file since its last review, as after a rebase.
 
 Bugbot takes its instructions from `.cursor/BUGBOT.md`. Starky takes its from this file and
 from the `reliability-review` and `simplicity-review` skills (`.claude/skills/`), and reads

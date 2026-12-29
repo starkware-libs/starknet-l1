@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Fails (exit 1) if PR $PR_NUMBER has a review thread that is unresolved, not outdated (GitHub
 # marks a thread outdated once its anchored lines change), and opened by either
-#   - cursor[bot] at Medium severity or higher (Bugbot puts "**<Severity> Severity**" in every
-#     finding body), or
+#   - cursor[bot] at any severity but Low (Bugbot puts "**<Severity> Severity**" in every finding
+#     body; only a body with the Low marker and no other severity's passes, so one that quotes
+#     another finding's marker blocks, and so does a change of that wording), or
 #   - Starky, at any level: Starky findings carry no severity, so every one blocks. Threads by
 #     either of Starky's logins, starky-lib-bot[bot] and starky-bot[bot], count.
 #
@@ -60,14 +61,16 @@ blocking=$(echo "$threads" | jq --argjson starky "$starky" '
     | (.comments.nodes[0].author.login // "") as $login
     | (.comments.nodes[0].body // "") as $body
     | select(
-        ($login == "cursor" and ($body | test("\\*\\*(Critical|High|Medium) Severity\\*\\*")))
+        ($login == "cursor" and ($body
+          | test("\\*\\*(Critical|High|Medium) Severity\\*\\*")
+            or (test("\\*\\*Low Severity\\*\\*") | not)))
         or any($starky[]; . == $login)
       )
   ]')
 
 count=$(echo "$blocking" | jq 'length')
 if [ "$count" -gt 0 ]; then
-  echo "::error::$count unresolved blocking review finding(s) on PR #$PR_NUMBER (Medium+ Cursor Bugbot, or any Starky)."
+  echo "::error::$count unresolved blocking review finding(s) on PR #$PR_NUMBER (Cursor Bugbot not of Low severity, or any Starky)."
   {
     echo "PR #$PR_NUMBER: $count unresolved blocking review finding(s):"
     # Bugbot titles are "### <title>"; Starky's are a leading "**<title>**" line.
@@ -85,4 +88,4 @@ if [ "$count" -gt 0 ]; then
   exit 1
 fi
 
-echo "No unresolved Medium+ Cursor Bugbot or Starky findings on PR #$PR_NUMBER." >> "$GITHUB_STEP_SUMMARY"
+echo "No unresolved blocking review finding on PR #$PR_NUMBER (Cursor Bugbot not of Low severity, or any Starky)." >> "$GITHUB_STEP_SUMMARY"

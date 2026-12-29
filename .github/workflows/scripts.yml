@@ -1,8 +1,9 @@
 name: Scripts
 
-# Lints the shell scripts and the workflows, and tests the wait for the review bots. The merge
-# gates are among them (.github/scripts, bugbot-gate.yml), so a mistake there is a mistake in a
-# gate. It runs when a shell script or anything under .github changes.
+# Lints the shell scripts and the workflows, and tests the wait for the review bots and the check
+# of their findings. The merge gates are among them (.github/scripts, bugbot-gate.yml), so a
+# mistake there is a mistake in a gate. It runs when a shell script or anything under .github
+# changes.
 on:
   push:
     branches: [main]
@@ -36,6 +37,8 @@ jobs:
         run: git ls-files -z '*.sh' | xargs -0 shellcheck --severity=warning
       - name: The tests of the wait for the review bots
         run: python3 -m unittest discover -s .github/scripts -p 'wait_for_bot_reviews_test.py'
+      - name: The tests of the check of the review bots' findings
+        run: python3 -m unittest discover -s .github/scripts -p 'bugbot_gate_check_test.py'
       - name: Install actionlint
         run: |
           set -euo pipefail

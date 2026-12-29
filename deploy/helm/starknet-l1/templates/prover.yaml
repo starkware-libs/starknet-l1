@@ -53,8 +53,10 @@ spec:
             # This cluster's producer, then the producers of the other clusters.
             - name: PEERS
               value: {{ include "spq.nodePeers" . | quote }}
+            {{- /* Each of these that is unset or empty is the binary's default. A value that is
+            set is passed as it is, 0 included, which a bare `if` would drop. */}}
             {{- range $variable, $value := dict "RANGE_SIGNATURES" .Values.prover.rangeSignatures "RANGE_BLOCKS" .Values.prover.rangeBlocks "RANGE_DEPTH" .Values.prover.rangeDepth "RANGES_IN_FLIGHT" .Values.prover.rangesInFlight "REORG_DEPTH" .Values.prover.reorgDepth }}
-            {{- if $value }}
+            {{- if not (or (kindIs "invalid" $value) (eq (toString $value) "")) }}
             - name: {{ $variable }}
               value: {{ $value | quote }}
             {{- end }}

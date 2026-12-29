@@ -374,6 +374,21 @@ jobs:
             exit 1
           fi
           grep -F 'network.chainId sets a rule of the network' "$RUNNER_TEMP/refused.txt"
+      # The example values set none of the prover's range settings; a depth of 0 is a value,
+      # not an unset one.
+      - name: The prover's range settings reach it only when set
+        run: |
+          set -euo pipefail
+          if grep -E '^ +- name: (RANGE|RANGES|REORG)_' "$RUNNER_TEMP/rendered.yaml"; then
+            echo "the example values set no range setting, but the prover is given one" >&2
+            exit 1
+          fi
+          helm template spq "$CHART" -f "$CHART/values.example.yaml" \
+            --set prover.rangeDepth=0 --set prover.reorgDepth=0 >"$RUNNER_TEMP/depth-0.yaml"
+          for variable in RANGE_DEPTH REORG_DEPTH; do
+            grep -xF -A1 "            - name: $variable" "$RUNNER_TEMP/depth-0.yaml" |
+              grep -xF '              value: "0"'
+          done
       - name: The API is public only behind its firewall
         run: |
           set -euo pipefail
