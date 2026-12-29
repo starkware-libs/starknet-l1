@@ -125,6 +125,11 @@ pub struct Peer {
     pub headers_paused: bool,
     /// The last `Headers` reply was shorter than the maximum: its head is known.
     pub headers_synced: bool,
+    /// The total work at the last header of the last page of the listing under way that asked
+    /// for another. In a listing of the peer's chain, a full page of held headers must end at
+    /// more, or it ends the listing; one asked up to a block does not read it. Zero when a
+    /// listing starts.
+    pub headers_listed_work: Work,
     /// The most work any header received from this peer represents.
     pub best_header_work: Work,
     /// The last header received from this peer, with its height and work: where a header
@@ -225,6 +230,7 @@ impl Peer {
             headers_deadline: 0,
             headers_paused: false,
             headers_synced: false,
+            headers_listed_work: Work::ZERO,
             best_header_work: Work::ZERO,
             last_header: None,
             header_queue: VecDeque::new(),

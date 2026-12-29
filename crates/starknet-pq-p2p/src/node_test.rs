@@ -4590,7 +4590,8 @@ fn a_header_sync_asks_for_what_pending_blocks_lack_within_its_window_of_blocks_i
         "two blocks in flight, and the third waits"
     );
     // The same headers again queue nothing twice: the third block waits once, and the two in
-    // flight, whose requests are out, stay in the window.
+    // flight, whose requests are out, stay in the window. The page ends at no more work than
+    // the one before it, so the listing ends there.
     let waiting = |node: &TestNode| -> Vec<BlockHash> {
         node.peers[&second].sync_queue.iter().copied().collect()
     };
@@ -4605,11 +4606,14 @@ fn a_header_sync_asks_for_what_pending_blocks_lack_within_its_window_of_blocks_i
 
     // The peer does not hold the first two blocks' transactions after all, and no other peer
     // is a source of them: the requests are given up. When the peer lists the blocks again,
-    // they are asked for again, in chain order and ahead of the third, which still waits: they
-    // are not left in the window with nothing asked.
+    // here in a listing asked up to a block it announces with a gap under it, they are asked
+    // for again, in chain order and ahead of the third, which still waits: they are not left
+    // in the window with nothing asked.
     node.handle_message(second, not_found(&txs[1]), NOW);
     node.handle_message(second, not_found(&txs[0]), NOW);
     assert_eq!(tx_requests(&mut node), vec![]);
+    let orphan = block_on(BlockHash::from([7; 32]), &[], 4);
+    announce(&mut node, second, &orphan);
     node.handle_message(second, Message::Headers(headers), NOW);
     assert_eq!(
         tx_requests(&mut node),
@@ -4624,8 +4628,7 @@ fn a_header_sync_asks_for_what_pending_blocks_lack_within_its_window_of_blocks_i
     node.handle_message(second, txs_reply(&[&txs[1], &txs[2]]), NOW);
     assert_eq!(node.head().hash, blocks[2].hash());
     assert!(node.pending().is_empty());
-    // The peer has no more headers: the sync is over.
-    node.handle_message(second, Message::Headers(vec![]), NOW);
+    // Both listings ended at a full page of held headers: the sync is over.
     assert!(node.is_synced());
 }
 
@@ -9020,6 +9023,121 @@ fn a_full_page_of_held_headers_ends_a_listing_asked_up_to_a_block_at_a_point() {
     assert_eq!(messages_to(&actions, peer), vec![]);
     assert!(!node.peer(peer).unwrap().headers_in_flight);
     assert_eq!(node.score(ip(1), NOW), 1);
+}
+
+#[test]
+fn a_full_page_of_held_headers_that_ends_at_no_more_work_ends_a_listing_of_the_peers_chain() {
+    let mut config = funded(&[(1, FUNDS)]);
+    config.max_headers_per_reply = 1;
+    let mut node = node_with(config);
+    let source = pool_peer(&mut node, 1);
+    let genesis = node.head().hash;
+    let first = block_on(genesis, &[], 1);
+    announce(&mut node, source, &first);
+    node.drain_actions();
+    assert_eq!(node.head().hash, first.hash());
+    assert!(node.is_synced());
+
+    // A peer claims more work than the head. The first full page of its chain is a header
+    // the node holds: the next is asked for.
+    connect_with_work(&mut node, 2, true, Work::from(1_000));
+    let replayer = PeerId(2);
+    let page = || Message::Headers(vec![with_aux_pow(first.header)]);
+    node.handle_message(replayer, page(), NOW);
+    assert_eq!(
+        messages_to(&node.drain_actions(), replayer),
+        vec![Message::GetHeaders(GetHeaders {
+            locator: vec![first.hash(), genesis],
+            stop_hash: None,
+        })]
+    );
+    assert!(!node.is_synced());
+
+    // The same page again ends at the work the page before it ended at: the listing ends
+    // there, at no cost to the peer.
+    node.handle_message(replayer, page(), NOW);
+    let actions = node.drain_actions();
+    assert_eq!(disconnects(&actions), vec![]);
+    assert_eq!(messages_to(&actions, replayer), vec![]);
+    assert!(!node.peer(replayer).unwrap().headers_in_flight);
+    assert!(node.is_synced());
+    assert_eq!(node.score(ip(2), NOW), 0);
+}
+
+#[test]
+fn a_block_announced_after_a_listing_that_held_headers_ended_starts_a_listing_up_to_it() {
+    let mut config = funded(&[(1, FUNDS)]);
+    config.max_headers_per_reply = 1;
+    let mut node = node_with(config);
+    let source = pool_peer(&mut node, 1);
+    let genesis = node.head().hash;
+    let first = block_on(genesis, &[], 1);
+    announce(&mut node, source, &first);
+    connect_with_work(&mut node, 2, true, Work::from(1_000));
+    let lister = PeerId(2);
+    let page = || Message::Headers(vec![with_aux_pow(first.header)]);
+    node.handle_message(lister, page(), NOW);
+    node.drain_actions();
+
+    // A block the peer announces while its listing is open starts no second one, and the
+    // page that ends the listing asks for nothing.
+    let announced = block_on(BlockHash::from([7; 32]), &[], 4);
+    node.handle_message(lister, header_announce(&announced), NOW);
+    node.handle_message(lister, page(), NOW);
+    assert_eq!(messages_to(&node.drain_actions(), lister), vec![]);
+
+    // The peer's next block is asked for by a listing up to it, which the block before it is
+    // on the way of.
+    let next = block_on(announced.hash(), &[], 5);
+    node.handle_message(lister, header_announce(&next), NOW);
+    assert_eq!(
+        messages_to(&node.drain_actions(), lister),
+        vec![Message::GetHeaders(GetHeaders {
+            locator: vec![first.hash(), genesis],
+            stop_hash: Some(next.hash()),
+        })]
+    );
+    assert_eq!(node.score(ip(2), NOW), 0);
+}
+
+#[test]
+fn full_pages_of_held_headers_that_each_end_at_more_work_keep_a_listing_of_the_peers_chain_open() {
+    let mut config = funded(&[(1, FUNDS)]);
+    config.max_headers_per_reply = 1;
+    let mut node = node_with(config);
+    let source = pool_peer(&mut node, 1);
+    let genesis = node.head().hash;
+    let first = block_on(genesis, &[], 1);
+    let second = block_on(first.hash(), &[], 2);
+    let third = block_on(second.hash(), &[], 3);
+    announce(&mut node, source, &first);
+    announce(&mut node, source, &second);
+    node.drain_actions();
+    assert_eq!(node.head().hash, second.hash());
+
+    // A second peer, a block ahead, lists the chain the node holds, a header a page: each
+    // page ends at more work than the one before, so the next is asked for, up to the header
+    // the node lacks.
+    connect_with_work(&mut node, 2, true, Work::from(8));
+    let lister = PeerId(2);
+    for block in [&first, &second, &third] {
+        node.handle_message(
+            lister,
+            Message::Headers(vec![with_aux_pow(block.header)]),
+            NOW,
+        );
+        let next_page = Message::GetHeaders(GetHeaders {
+            locator: node.chain().locator_from(block.hash()),
+            stop_hash: None,
+        });
+        let listing_requests: Vec<Message> = messages_to(&node.drain_actions(), lister)
+            .into_iter()
+            .filter(|message| matches!(message, Message::GetHeaders(_)))
+            .collect();
+        assert_eq!(listing_requests, vec![next_page]);
+    }
+    assert_eq!(node.peer(lister).unwrap().best_header_work, Work::from(8));
+    assert_eq!(node.score(ip(2), NOW), 0);
 }
 
 #[test]

@@ -69,6 +69,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         state.headers_deadline = deadline;
         state.headers_synced = false;
         state.headers_stop_hash = stop_hash;
+        state.headers_listed_work = Work::ZERO;
         let locator = self.chain.locator();
         self.send(peer, Message::GetHeaders(GetHeaders { locator, stop_hash }));
         // A sync that begins before the node has caught up pauses production (design §3.7).
@@ -291,10 +292,17 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             }
             PageEnd::Taken
         };
-        // A listing asked up to a block goes on only while its pages bring headers: one of
-        // headers held already, which are not checked again and cost the peer no work, ends
-        // it, so pages of them cannot keep it open without end.
+        // Headers held already are not checked again and cost the peer no work, so pages of
+        // them cannot keep a listing open without end. One asked up to a block goes on only
+        // while its pages bring headers.
         let brings_nothing = stop_hash.is_some() && writes.is_empty();
+        // A listing of the peer's chain may list headers another peer gave first, so it goes
+        // on while each page of held headers ends at more work than the page before it, which
+        // the headers held bound.
+        let listed_work = self.peers[&peer].headers_listed_work;
+        let stalls = stop_hash.is_none()
+            && writes.is_empty()
+            && previous.is_some_and(|last| last.total_work <= listed_work);
         if !writes.is_empty() {
             self.storage.write(writes);
         }
@@ -343,10 +351,17 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             // it: the claim counts headers this node does not accept yet. They are listed
             // again when the peer next announces a block this node cannot link. The peer is
             // not `headers_synced`: it holds headers past the ones taken here.
+        } else if full && stalls {
+            // No further page is asked for. The work the peer claimed is not held against
+            // it: a peer whose chain changed under the listing answers from a block further
+            // down, with headers this node may hold. A block it announced while the listing
+            // was open started none, as at any end: its next announcement of a block this
+            // node cannot link asks for the headers up to that one.
         } else if full
             && !brings_nothing
             && let Some(last) = previous
         {
+            state.headers_listed_work = last.total_work;
             if backlog < cap {
                 let locator = self.chain.locator_from(last.header.hash());
                 let deadline = self.config.sync_reply_deadline(now);

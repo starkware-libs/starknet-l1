@@ -1633,6 +1633,13 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
    we did not hold: held headers are not checked again, so such pages would keep it open at no cost to the peer.
    It then costs the peer one bad point (4.8) if the block's header is still not held, as a listing that ends
    at the peer's head without it does.
+   A listing of the peer's chain may list headers another peer gave first, so it goes on through full replies
+   of held headers while each ends at more work than the reply before it. One that does not ends the listing:
+   the same held page sent again and again would otherwise keep the node syncing (3.7) at no cost to the peer.
+   No further page is asked for, the peer is not penalized, and the work-claim check of 3.8 does not hold it to
+   the work it claimed: a peer whose chain changed under the listing answers from further down. A block the
+   peer announced while the listing was open started none (2.5 step 2): its next announcement of a block we
+   cannot link asks for the headers up to it.
    A header stamped more than `F` ahead of the local clock (6.3) ends the listing where it stands, full reply or
    not: it and the headers after it are not taken, no further page is asked for, the peer is not penalized, and
    the work-claim check of 3.8 does not hold it to the work it claimed. The peer's next announcement of a block we cannot link
@@ -1721,7 +1728,8 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
 - Synced = the last `Headers` reply was shorter than the maximum, **and** every block up to that head is validated
   and applied to the state. A listing that ended at a header stamped more than `F` ahead of the local clock (3.5
   step 3) counts as ended too, at the last header taken: the node does not accept the rest yet, so it is synced
-  on what it took.
+  on what it took. So does a listing of the peer's chain that a full reply of held headers ended (3.5 step 3),
+  at the headers held.
 - **Production waits once, after a start, until the node has caught up.** It has caught up when its head is stamped
   within `RECENT_HEAD_INTERVALS` (144) block intervals of the clock, or when a peer has completed its handshake and no
   sync is under way. The node checks both before it handles a tick, a message from a peer, the end of a connection or a
@@ -1771,7 +1779,8 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
     would cover it: open, for mainnet (3.9).
 - A peer whose header chain ends with less work than it claimed in its `Handshake` is disconnected. A listing
   asked up to a block the peer announced (2.5 step 2) is not held to the claim: the block may be off the
-  peer's chain. Nor is a listing the header floor cut: this node ended it.
+  peer's chain. Nor is a listing the header floor cut, or one that a full reply of held headers ended at no
+  more work than the reply before it (3.5 step 3): this node ended it.
 
 ### 3.9 Open questions
 
