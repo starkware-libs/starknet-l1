@@ -1,0 +1,45 @@
+name: Seeder
+
+# The DNS seeder (`seeder/`) builds these crates of the root workspace by path, and its flow test
+# includes the test helpers of `starknet-pq-net`. It reads the root's toolchain, Clippy, format
+# and `deny.toml` settings.
+on:
+  push:
+    branches: [main]
+    paths: ["seeder/**", "crates/starknet-pq-authorization-proof/**", "crates/starknet-pq-discovery/**", "crates/starknet-pq-ledger-core/**", "crates/starknet-pq-net/**", "crates/starknet-pq-p2p/**", "crates/starknet-pq-pow/**", "crates/starknet-pq-primitives/**", "Cargo.toml", "clippy.toml", "deny.toml", "rust-toolchain.toml", "rustfmt.toml", ".github/workflows/seeder.yml", ".github/scripts/production_clippy.py"]
+  pull_request:
+    paths: ["seeder/**", "crates/starknet-pq-authorization-proof/**", "crates/starknet-pq-discovery/**", "crates/starknet-pq-ledger-core/**", "crates/starknet-pq-net/**", "crates/starknet-pq-p2p/**", "crates/starknet-pq-pow/**", "crates/starknet-pq-primitives/**", "Cargo.toml", "clippy.toml", "deny.toml", "rust-toolchain.toml", "rustfmt.toml", ".github/workflows/seeder.yml", ".github/scripts/production_clippy.py"]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'PR' || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+
+jobs:
+  seeder:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: seeder
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: seeder
+          cache-on-failure: true
+      - uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+        with:
+          tool: cargo-deny
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: python3 ../.github/scripts/production_clippy.py
+      - run: cargo test --locked
+      - run: cargo deny --config ../deny.toml --locked check

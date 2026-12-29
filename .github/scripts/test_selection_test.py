@@ -43,7 +43,7 @@ class SelectTest(unittest.TestCase):
         self.assertEqual(run("third_party/discv5/src/lib.rs")[:3], ("some", ["discv5"], False))
 
     def test_prose_and_the_demo_wallet_select_nothing(self):
-        self.assertEqual(run("README.md", "docs/agents/WORKING_DESIGN.md", "deploy/README.md", "devtools/x/app.ts")[:3], ("none", [], False))
+        self.assertEqual(run("README.md", "docs/agents/WORKING_DESIGN.md", "deploy/README.md", "devtools/x/app.ts", "seeder/src/main.rs")[:3], ("none", [], False))
 
     def test_an_unlisted_dockerfile_selects_everything(self):
         self.assertEqual(run("Dockerfile")[:3], ("all", sorted(PACKAGE_DIRS), True))
@@ -266,6 +266,8 @@ class CheckInputsTest(unittest.TestCase):
     def test_rust_outside_the_selected_workspaces_is_not_scanned(self):
         (self.root / "devtools/wallet/signer/src").mkdir(parents=True)
         self.write("devtools/wallet/signer/src/v_test.rs", 'include_str!("../../../../docs/v.json")\n')
+        (self.root / "seeder/tests").mkdir(parents=True)
+        self.write("seeder/tests/flow.rs", '#[path = "../../crates/net/tests/common/peer.rs"]\n')
         self.assertEqual(selection.check_inputs(self.root, set()), [])
 
     def test_build_output_is_not_scanned(self):

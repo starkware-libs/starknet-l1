@@ -37,6 +37,7 @@ def repository(files):
     defaults = {
         "Cargo.toml": ROOT_LINTS,
         "prover/Cargo.toml": ROOT_LINTS,
+        "seeder/Cargo.toml": PACKAGE_LINTS,
         "devtools/demo-wallet/signer/Cargo.toml": PACKAGE_LINTS,
         "clippy.toml": "allow-unwrap-in-tests = true\n",
         "prover/clippy.toml": "allow-unwrap-in-tests = true\n",
@@ -72,6 +73,7 @@ class FindingsTest(unittest.TestCase):
             findings({"Cargo.toml": without}),
             [
                 "clippy::map_unwrap_or is deny in prover/Cargo.toml and not set in Cargo.toml",
+                "clippy::map_unwrap_or is deny in seeder/Cargo.toml and not set in Cargo.toml",
                 "clippy::map_unwrap_or is deny in devtools/demo-wallet/signer/Cargo.toml and not set in Cargo.toml",
             ],
         )

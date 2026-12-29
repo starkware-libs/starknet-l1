@@ -1,4 +1,13 @@
 /target
 /prover/target
+/seeder/target
+# What a seeder run from its checkout leaves or is given: its state file, and settings or keys of
+# an operator, none of which belongs in this public repository.
+/seeder/*.json
+/seeder/*.json.new
+/seeder/*.key
+/seeder/*.pem
+/seeder/*.private
+/seeder/.env*
 devnet-logs/
 __pycache__/

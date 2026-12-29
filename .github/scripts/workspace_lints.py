@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Fails when the repository's Cargo workspaces do not lint and format alike.
 
-The prover (`prover/`) and the demo wallet's signer (`devtools/demo-wallet/signer/`) are Cargo
-workspaces of their own, and Cargo shares no lint table between workspaces, so each keeps a copy
-of the root's. A lint added to one copy alone is checked in part of the code only. The prover
-also keeps its own `clippy.toml` and `rustfmt.toml`; the signer has neither and reads the
-root's, the nearest above it.
+The prover (`prover/`), the DNS seeder (`seeder/`) and the demo wallet's signer
+(`devtools/demo-wallet/signer/`) are Cargo workspaces of their own, and Cargo shares no lint table
+between workspaces, so each keeps a copy of the root's. A lint added to one copy alone is checked
+in part of the code only. The prover also keeps its own `clippy.toml` and `rustfmt.toml`; the
+others have neither and read the root's, the nearest above them.
 
 Usage: workspace_lints.py [repository root, default the current directory]. Exits 1 and names
 each difference.
@@ -17,7 +17,7 @@ from pathlib import Path
 
 # The root workspace's manifest, which the others are compared with.
 ROOT_MANIFEST = "Cargo.toml"
-OTHER_MANIFESTS = ["prover/Cargo.toml", "devtools/demo-wallet/signer/Cargo.toml"]
+OTHER_MANIFESTS = ["prover/Cargo.toml", "seeder/Cargo.toml", "devtools/demo-wallet/signer/Cargo.toml"]
 # A settings file of the root, and the prover's copy of it. Their comments may differ.
 SETTINGS_COPIES = [("clippy.toml", "prover/clippy.toml"), ("rustfmt.toml", "prover/rustfmt.toml")]
 

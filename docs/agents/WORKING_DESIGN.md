@@ -683,9 +683,10 @@ Contents:
   of the new table than one peer can (Bitcoin Core derives the source from the seed's name). The book's
   addresses are then dialed as any others; a seed is not dialed for being named, and is trusted no further
   than a peer that reports addresses. A lookup has 30 seconds; a seed that does not resolve is not asked again
-  until a restart, so a node whose seeds all fail while its book is empty stays without addresses until then. Not built: a seeder, the program that crawls a network and answers a seed's name with
-  nodes it found reachable, so the records of a seed are kept by its operator; Bitcoin Core's addresses
-  compiled into the binary (fixed seeds); and a connection to a seed node that only fetches addresses
+  until a restart, so a node whose seeds all fail while its book is empty stays without addresses until then. `seeder/` holds a
+  program for a seed's operator, which crawls a network and answers the seed's name with nodes it found
+  reachable; it is no part of a node, and its design is `docs/agents/DNS_SEEDER_DESIGN.md`. Not built: Bitcoin
+  Core's addresses compiled into the binary (fixed seeds); and a connection to a seed node that only fetches addresses
   (`-seednode`).
 - **Reference for the connection manager:** reth's peer manager (`reth-network`, `PeersConfig`: slot refill,
   backoff, bans, persisted peers, reputation). MIT/Apache, but tied to reth types, so we copy the design
@@ -753,9 +754,9 @@ Contents:
 | No node identity | A node has no node key and no node ID. A connection is encrypted, with new keys each time, and not authenticated (1.3, 1.4) |
 | Bans | The node's policy, not a protocol rule (4.8): a bad-point score per IP, halved every minute; never for relaying a block that turns out invalid |
 
-There is no DNS seeder of our own: a node asks the seeds it is given (1.1), whose records their operators
-keep. The address book and the `GetAddr`/`Addr` messages are Bitcoin's design (1.1,
-1.5).
+A node asks the seeds it is given (1.1). Their operators keep the records by hand or run the DNS seeder in
+`seeder/`, which no node depends on. The address book and the `GetAddr`/`Addr` messages are Bitcoin's design
+(1.1, 1.5).
 
 **Departure: no session authentication.** The earlier plan had each side sign the TLS session with a hybrid of SLH-DSA
 and a classical signature. The peer protocol does not, and the signature is no longer planned. A node publishes nothing

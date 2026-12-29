@@ -1,0 +1,68 @@
+[package]
+name = "starknet-pq-seeder"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+publish = false
+license = "Apache-2.0"
+description = "The spq-seeder binary: a DNS seeder, which crawls a Starknet L1 network and answers DNS queries with nodes that are up"
+
+# A workspace of its own, as `prover/` is: the DNS library stays out of the node's lockfile, and a
+# seeder is deployed apart from the nodes. It uses the node's crates on the same commit, by path.
+[workspace]
+
+[[bin]]
+name = "spq-seeder"
+path = "src/main.rs"
+
+# A copy of the root workspace's lints, held to it by `.github/scripts/workspace_lints.py`.
+[lints.rust]
+unsafe_code = "forbid"
+# Groups that are not all on by default: lifetimes hidden in a type are written (`Table<'_>`),
+# and what a later compiler will refuse is refused now.
+rust_2018_idioms = { level = "deny", priority = -1 }
+future_incompatible = { level = "deny", priority = -1 }
+# `pub` means part of the crate's API: an item nothing outside the crate can reach is `pub(crate)`.
+unreachable_pub = "deny"
+
+# Tests may unwrap (`clippy.toml`); other code returns a typed error or names the guarantee in
+# an `expect`.
+[lints.clippy]
+cast_possible_truncation = "deny"
+cast_possible_wrap = "deny"
+cast_sign_loss = "deny"
+cast_precision_loss = "deny"
+cast_lossless = "deny"
+unwrap_used = "deny"
+map_unwrap_or = "deny"
+# A lint is silenced with `#[expect(.., reason = "..")]`, which fails once the lint no longer
+# fires, so no suppression outlives its cause.
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+uninlined_format_args = "deny"
+# Rules of `.claude/rules/code-style.md` and `.claude/rules/testing.md` that clippy can check.
+manual_let_else = "deny"
+ignore_without_reason = "deny"
+trivially_copy_pass_by_ref = "deny"
+implicit_clone = "deny"
+
+[dependencies]
+# DNS messages alone, without the crate's servers, clients and DNSSEC.
+domain = { version = "0.13.1", default-features = false, features = ["std"] }
+# Which addresses are answered with, and the number of each connection's handshake.
+rand = { version = "0.10.5", default-features = false, features = ["std", "std_rng", "thread_rng"] }
+serde = { version = "1.0.219", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "1.0.140", default-features = false, features = ["std"] }
+starknet-pq-discovery = { path = "../crates/starknet-pq-discovery" }
+starknet-pq-net = { path = "../crates/starknet-pq-net" }
+starknet-pq-p2p = { path = "../crates/starknet-pq-p2p" }
+starknet-pq-pow = { path = "../crates/starknet-pq-pow" }
+tokio = { version = "1.52.3", default-features = false, features = ["rt-multi-thread", "macros", "net", "io-util", "signal", "sync", "time"] }
+tracing = { version = "0.1.0", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
+
+[dev-dependencies]
+proptest = "1.6.0"
+# The flow test's network parameters, which are those of the tests of `starknet-pq-net`.
+starknet-pq-ledger-core = { path = "../crates/starknet-pq-ledger-core" }
+tempfile = "3.27.0"

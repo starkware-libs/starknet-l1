@@ -14,8 +14,8 @@ can only test too much, never too little.
 `.github/test-inputs.txt`, or a listed source no longer exists. A listed source's reads outside
 its crate are listed in the same file, so a change to one runs its tests; reviewers check that
 list, since no text search can follow every way code builds a path. Only files no test
-plausibly reads are exempt (Markdown, `docs/`, `devtools/`): any other file outside the packages
-runs everything unless listed, and the nightly run tests everything whatever changed.
+plausibly reads are exempt (Markdown, `docs/`, `devtools/`, `seeder/`): any other file outside the
+packages runs everything unless listed, and the nightly run tests everything whatever changed.
 """
 
 import argparse
@@ -42,10 +42,10 @@ GLOBAL_FILES = {
     ".rustfmt.toml",
 }
 GLOBAL_DIRS = (".github/", ".cargo/", ".config/")
-# No Rust test reads these: prose, and the demo wallet, which has its own workflow. A path a test
-# does read is listed in INPUTS_FILE, which is consulted first. Everything else outside the
-# packages (`deploy/`, `scripts/`, ...) runs every test unless INPUTS_FILE lists it.
-INERT_DIRS = ("docs/", "devtools/")
+# No Rust test of these workspaces reads these: prose, and the demo wallet and the DNS seeder,
+# which have their own workflows. A path a test does read is listed in INPUTS_FILE, which is
+# consulted first. Everything else outside the packages (`deploy/`, `scripts/`, ...) runs every test unless INPUTS_FILE lists it.
+INERT_DIRS = ("docs/", "devtools/", "seeder/")
 INERT_FILES = {"LICENSE", ".dockerignore", ".gitignore", "deny.toml"}
 INERT_SUFFIX = ".md"
 
@@ -243,9 +243,10 @@ def write_outputs(tests, packages, prover, reasons):
 BUILDS_PATH = re.compile(r'CARGO_MANIFEST_DIR|"\.\./')
 
 
-# Rust outside the workspaces this selection runs: the demo wallet's signer is a workspace of its
-# own, tested by `demo-wallet.yml`, whose `paths` filter lists the files it reads.
-UNSELECTED_RUST = ("devtools/",)
+# Rust outside the workspaces this selection runs: the demo wallet's signer and the DNS seeder are
+# workspaces of their own, tested by `demo-wallet.yml` and `seeder.yml`, whose `paths` filters
+# list the files they read.
+UNSELECTED_RUST = ("devtools/", "seeder/")
 
 
 def path_builders(root):

@@ -1,4 +1,5 @@
 .git
 target
 prover/target
+seeder/target
 devnet-logs

@@ -1,4 +1,4 @@
-"""Extra Clippy pass for production Rust. Run from the root, prover or signer workspace."""
+"""Extra Clippy pass for production Rust. Run from the root, prover, seeder or signer workspace."""
 
 import json
 import os
