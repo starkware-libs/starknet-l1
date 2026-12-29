@@ -1,0 +1,167 @@
+{{- if .Values.seeder.enabled }}
+{{- $name := include "spq.name" . -}}
+{{- $seeder := .Values.seeder -}}
+{{- $namespace := required "seeder.namespace is required with seeder.enabled" $seeder.namespace -}}
+{{- $ip := required "seeder.dnsIP is required with seeder.enabled: the reserved regional address of the DNS port" $seeder.dnsIP -}}
+{{- /* The producers of every cluster, by the addresses other nodes reach them at. */}}
+{{- $seeds := prepend (.Values.peers | default list) (printf "%s:9000" .Values.producer.p2pIP) -}}
+{{- /* The seeder does not start on a setting it cannot read, and the rollout has stopped the pod
+that answered by then: what the render can tell is refused here. */}}
+{{- /* Helm reads a large bare number as a float and would write it as 1e+15, so the work is a
+string. The seeder reads it into 128 bits. */}}
+{{- $minWork := $seeder.minWork -}}
+{{- $maxWork := "340282366920938463463374607431768211455" -}}
+{{- if not (and (kindIs "string" $minWork) (regexMatch "^(0|[1-9][0-9]{0,38})$" $minWork) (or (lt (len $minWork) (len $maxWork)) (le $minWork $maxWork))) -}}
+{{- fail (printf "seeder.minWork must be a whole number in quotes, from \"0\" to \"%s\", got %s" $maxWork (toJson $minWork)) -}}
+{{- end -}}
+{{- /* toJson writes a bare number in digits, where quote would write 1e+06. */}}
+{{- $maxPerGroup := toJson $seeder.maxPerGroup -}}
+{{- if not (regexMatch "^[1-9][0-9]{0,8}$" $maxPerGroup) -}}
+{{- fail (printf "seeder.maxPerGroup must be a whole number from 1 to 999999999, got %s" $maxPerGroup) -}}
+{{- end -}}
+{{- $seedName := required "seeder.seedName is required with seeder.enabled" $seeder.seedName -}}
+{{- $serverName := required "seeder.serverName is required with seeder.enabled" $seeder.serverName -}}
+{{- /* The seeder answers for the seed's name alone, so not for a server's name at or below it. */}}
+{{- if hasSuffix (printf ".%s" (trimSuffix "." $seedName | lower)) (printf ".%s" (trimSuffix "." $serverName | lower)) -}}
+{{- fail (printf "seeder.serverName must not be seeder.seedName or a name below it, got %s" (toJson $serverName)) -}}
+{{- end -}}
+{{- /* The pod's settings, which the ConfigMap holds and the checksum of the pod is taken of. */}}
+{{- $settings := dict "SEED_NAME" $seedName "SERVER_NAME" $serverName "CONTACT" (required "seeder.contact is required with seeder.enabled" $seeder.contact) "MAX_PER_GROUP" $maxPerGroup "MIN_WORK" $minWork -}}
+{{- if .Values.network.devnet -}}
+{{- /* Unset or empty, the chain ID is the node's default for a devnet, as the entrypoint gives a
+node no flag for an empty one. */}}
+{{- $chainId := .Values.network.chainId -}}
+{{- $_ := set $settings "CHAIN_ID" (or (kindIs "invalid" $chainId) (eq (toString $chainId) "") | ternary "SNL1_DEVNET" $chainId) -}}
+{{- end -}}
+{{- range $index, $seed := $seeds -}}
+{{- $_ := set $settings (printf "SEED_%d" $index) $seed -}}
+{{- end -}}
+# The DNS seeder (docs/agents/DNS_SEEDER_DESIGN.md), all of it in seeder.namespace. Its settings are
+# the environment of its pod, from which the pod's `args` make the command line.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-seeder
+  namespace: {{ $namespace | quote }}
+  labels:
+    {{- include "spq.labels" . | nindent 4 }}
+data:
+  {{- range $variable, $value := $settings }}
+  {{ $variable }}: {{ $value | quote }}
+  {{- end }}
+---
+# The nodes the seeder found, so that a restart keeps them.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}-seeder
+  namespace: {{ $namespace | quote }}
+  labels:
+    {{- include "spq.labels" . | nindent 4 }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with $seeder.storage.className }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $seeder.storage.size }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-seeder
+  namespace: {{ $namespace | quote }}
+  labels:
+    {{- include "spq.labels" . | nindent 4 }}
+spec:
+  # One pod at a time has the volume and writes its file.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "spq.selector" (dict "root" . "app" "spq-seeder") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "spq.selector" (dict "root" . "app" "spq-seeder") | nindent 8 }}
+      annotations:
+        # The seeder reads its settings only when it starts: a change to the ConfigMap restarts it.
+        checksum/settings: {{ toJson $settings | sha256sum }}
+    spec:
+      {{- include "spq.podSecurityContext" . | nindent 6 }}
+      {{- include "spq.affinity" (dict "families" (list "n4")) | nindent 6 }}
+      containers:
+        # No probes: the process exits when its crawler or its DNS server stops. A TCP probe would let
+        # clients that hold every TCP connection take the UDP port, which most lookups use, down too.
+        - name: seeder
+          image: {{ include "spq.image" (dict "image" .Values.images.seeder "name" "seeder") | quote }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          envFrom:
+            - configMapRef:
+                name: {{ $name }}-seeder
+          args:
+            {{- if .Values.network.devnet }}
+            - --chain-id
+            - $(CHAIN_ID)
+            {{- end }}
+            {{- range $index, $_ := $seeds }}
+            - --seed
+            - $(SEED_{{ $index }})
+            {{- end }}
+            - --max-per-group
+            - $(MAX_PER_GROUP)
+            - --min-work
+            - $(MIN_WORK)
+            - --state-file
+            - /data/nodes.json
+            - --dns-listen
+            - 0.0.0.0:5353
+            - --seed-name
+            - $(SEED_NAME)
+            - --server-name
+            - $(SERVER_NAME)
+            - --contact
+            - $(CONTACT)
+          ports:
+            - name: dns-udp
+              containerPort: 5353
+              protocol: UDP
+            - name: dns-tcp
+              containerPort: 5353
+              protocol: TCP
+          resources:
+            {{- toYaml $seeder.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ $name }}-seeder
+{{- /* A Service each, on one address: one Service with both protocols on a port needs a recent GKE,
+and a client-side apply drops one of the two ports. */}}
+{{- range $protocol := list "udp" "tcp" }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-seeder-{{ $protocol }}
+  namespace: {{ $namespace | quote }}
+  labels:
+    {{- include "spq.labels" $ | nindent 4 }}
+spec:
+  type: LoadBalancer
+  # The seeder sees each client's own address, not a node's: it limits the queries of each.
+  externalTrafficPolicy: Local
+  loadBalancerIP: {{ $ip }}
+  selector:
+    {{- include "spq.selector" (dict "root" $ "app" "spq-seeder") | nindent 4 }}
+  ports:
+    - name: dns-{{ $protocol }}
+      port: 53
+      protocol: {{ upper $protocol }}
+      targetPort: dns-{{ $protocol }}
+{{- end }}
+{{- end }}

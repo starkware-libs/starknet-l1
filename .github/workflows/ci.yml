@@ -349,10 +349,98 @@ jobs:
           VALUES
           helm template spq "$CHART" -f "$CHART/values.example.yaml" \
             -f "$RUNNER_TEMP/faucet-values.yaml" >"$RUNNER_TEMP/with-faucet.yaml"
+      - name: Render with a seeder
+        run: |
+          set -euo pipefail
+          cat >"$RUNNER_TEMP/seeder-values.yaml" <<'VALUES'
+          images:
+            seeder: {repository: REGISTRY/spq-seeder, tag: TAG}
+          seeder:
+            enabled: true
+            namespace: example-seeder
+            dnsIP: 203.0.113.53
+            seedName: seed.example.com
+            serverName: ns.example.com
+            contact: hostmaster.example.com
+          VALUES
+          render() {
+            helm template spq "$CHART" -f "$CHART/values.example.yaml" \
+              -f "$RUNNER_TEMP/seeder-values.yaml" "$@"
+          }
+          # Fails unless the render with the arguments after the message is refused with it.
+          refused() {
+            local message=$1
+            shift
+            if render "$@" >/dev/null 2>"$RUNNER_TEMP/seeder-error"; then
+              echo "the seeder rendered with $*" >&2
+              exit 1
+            fi
+            if ! grep -F "$message" "$RUNNER_TEMP/seeder-error"; then
+              echo "the render with $* was refused for another reason:" >&2
+              cat "$RUNNER_TEMP/seeder-error" >&2
+              exit 1
+            fi
+          }
+          render >"$RUNNER_TEMP/with-seeder.yaml"
+          # It crawls from the producers of every cluster: the pod is given each as a seed, from
+          # the ConfigMap. Without either the seeder crawls nothing, or does not start.
+          grep -x '  SEED_0: "203.0.113.11:9000"' "$RUNNER_TEMP/with-seeder.yaml"
+          grep -x '  SEED_2: "203.0.113.13:9000"' "$RUNNER_TEMP/with-seeder.yaml"
+          for index in 0 1 2; do
+            grep -xF -A1 '            - --seed' "$RUNNER_TEMP/with-seeder.yaml" |
+              grep -xF "            - \$(SEED_$index)"
+          done
+          grep -xF -A2 '          envFrom:' "$RUNNER_TEMP/with-seeder.yaml" |
+            grep -xF '                name: spq-seeder'
+          # On a devnet it is given the chain ID, and on the testnet it has the default.
+          if grep -F '(CHAIN_ID)' "$RUNNER_TEMP/with-seeder.yaml"; then
+            echo "the example values set no chain ID, but the seeder is given one" >&2
+            exit 1
+          fi
+          render -s templates/seeder.yaml --set network.devnet=true --set network.chainId=0 \
+            >"$RUNNER_TEMP/seeder-devnet.yaml"
+          grep -x '  CHAIN_ID: "0"' "$RUNNER_TEMP/seeder-devnet.yaml"
+          grep -F '(CHAIN_ID)' "$RUNNER_TEMP/seeder-devnet.yaml"
+          # A devnet's nodes take an empty chain ID as none, so the seeder does too.
+          render --set network.devnet=true | grep -x '  CHAIN_ID: "SNL1_DEVNET"'
+          render --set network.devnet=true --set-string network.chainId= |
+            grep -x '  CHAIN_ID: "SNL1_DEVNET"'
+          # A large work reaches it digit by digit, up to the largest the seeder reads, and one
+          # that Helm would round is refused.
+          max_work=340282366920938463463374607431768211455
+          render --set-string seeder.minWork="$max_work" | grep -x "  MIN_WORK: \"$max_work\""
+          refused 'seeder.minWork must be a whole number in quotes' \
+            --set-string seeder.minWork=340282366920938463463374607431768211456
+          refused 'seeder.minWork must be a whole number in quotes' --set seeder.minWork=1000000
+          # A count in a values file is a float to Helm, and reaches the seeder in digits.
+          printf 'seeder:\n  maxPerGroup: 1000000\n' >"$RUNNER_TEMP/seeder-group.yaml"
+          render -f "$RUNNER_TEMP/seeder-group.yaml" | grep -x '  MAX_PER_GROUP: "1000000"'
+          render --set seeder.maxPerGroup=999999999 | grep -x '  MAX_PER_GROUP: "999999999"'
+          refused 'seeder.maxPerGroup must be a whole number from 1' --set seeder.maxPerGroup=0
+          refused 'seeder.maxPerGroup must be a whole number from 1' \
+            --set seeder.maxPerGroup=1000000000
+          refused 'seeder.serverName must not be seeder.seedName or a name below it' \
+            --set seeder.serverName=ns.Seed.example.com
+          refused 'seeder.serverName must not be seeder.seedName or a name below it' \
+            --set seeder.serverName=seed.example.com.
+          # Only a change to what the pod reads restarts it, the one pod that answers.
+          checksum() { render "$@" | grep -F 'checksum/settings:'; }
+          settings=$(checksum)
+          elsewhere=$(checksum --set seeder.dnsIP=203.0.113.54 --set seeder.storage.size=2Gi)
+          renamed=$(checksum --set seeder.seedName=other.example.com)
+          if [[ "$elsewhere" != "$settings" ]]; then
+            echo "a new seeder.dnsIP or seeder.storage restarts the seeder's pod" >&2
+            exit 1
+          fi
+          if [[ "$renamed" == "$settings" ]]; then
+            echo "a new seeder.seedName does not restart the seeder's pod" >&2
+            exit 1
+          fi
       - run: >-
           kubeconform -strict -summary
           -skip BackendConfig,FrontendConfig,PodMonitoring,ExternalSecret
           "$RUNNER_TEMP/rendered.yaml" "$RUNNER_TEMP/devnet.yaml" "$RUNNER_TEMP/with-faucet.yaml"
+          "$RUNNER_TEMP/with-seeder.yaml"
       # The example values join the testnet, so the ConfigMap names no CHAIN_ID; one that is
       # set for a devnet is passed as it is, 0 included, and one set without network.devnet
       # fails the render.

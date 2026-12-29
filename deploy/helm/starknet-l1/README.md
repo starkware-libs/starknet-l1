@@ -11,10 +11,11 @@ installed once in each, with a values file per cluster. In one cluster it deploy
 | The transaction simulator (`simulator.enabled`) | A StatefulSet that funds and signs payments between its own workers. |
 | The prover, its workers and a syncer (`prover.enabled`, off by default) | As `deploy/k8s/prover`; `prover.workers.spot` puts the workers on spot machines. |
 | A faucet (`faucet.enabled`, off by default) | A Deployment of one pod, in a namespace of its own, that pays test STRK through this cluster's API, behind a GKE Ingress of its own over HTTPS only and a Cloud Armor policy. See "The faucet". |
+| A DNS seeder (`seeder.enabled`, off by default) | A Deployment of one pod with a volume, in a namespace of its own, that crawls the network and answers DNS queries on `seeder.dnsIP`, a reserved regional address. See "The DNS seeder". |
 | A PodMonitoring (`metrics.podMonitoring`) | Google Managed Prometheus scrapes every pod that serves metrics. |
 | The network's ConfigMap | From `network` and `ports`. |
 
-The pods, but for the faucet's, start from the same entrypoint as `deploy/k8s`
+The pods, but for the faucet's and the seeder's, start from the same entrypoint as `deploy/k8s`
 (`deploy/k8s/entrypoint.sh`). The chart gives the producer its number in `PRODUCER_NUMBER` and
 its peers in `PEERS`: the producers of the other clusters, `peers`. The other nodes get this
 cluster's producer and those same `peers`. The miner mines on the producer of its pod, at the
@@ -25,7 +26,8 @@ default address of the mining calls.
 Required, with no default. The render fails without them:
 
 - `images.<role>.repository` and `images.<role>.tag` for `producer`, and for `miner`,
-  `simulator`, `prover` and `faucet` when each is enabled. The syncer runs the `producer` image.
+  `simulator`, `prover`, `faucet` and `seeder` when each is enabled. The syncer runs the
+  `producer` image.
 - `producer.number`: 1 to `network.producers`, a different one in every cluster.
 - `producer.p2pIP`: the reserved regional address of this cluster's producer.
 - `api.globalStaticIPName` and `api.cloudArmorPolicy`, while `api.ingress.enabled` is on, and
@@ -35,6 +37,8 @@ Required, with no default. The render fails without them:
 - `faucet.namespace` and `faucet.keySecret`, with `faucet.enabled`; and, under `faucet.ingress`,
   `globalStaticIPName`, `cloudArmorPolicy`, `host` and `tlsSecretName`, unless
   `faucet.loadBalancer.enabled` is `true`.
+- `seeder.namespace`, `seeder.dnsIP`, `seeder.seedName`, `seeder.serverName` and `seeder.contact`,
+  with `seeder.enabled`.
 
 Usually set: `peers`, the `IPv4:port` P2P addresses of the other clusters' producers.
 
@@ -108,8 +112,8 @@ helm install <release> deploy/helm/starknet-l1 -n <namespace> -f <cluster values
 `helm upgrade` with the same arguments applies a change, but not one to a `storage` value:
 Kubernetes does not change a StatefulSet's volume claims, so that takes a new release, or the
 StatefulSet deleted with `--cascade=orphan` and the claims resized by hand. A change to the
-network ConfigMap restarts every pod but the faucet's, which does not read it. The resources are
-named after the release, so install one release per namespace.
+network ConfigMap restarts every pod but the faucet's and the seeder's, which do not read it. The
+resources are named after the release, so install one release per namespace.
 
 A release installed before the miner ran in the producer's pod keeps its API node's volume
 claim and the mining Secret it was given: delete them by hand after the upgrade. Its
@@ -217,6 +221,43 @@ Behind the Ingress the faucet takes a client's address from the load balancer's 
 which another client could forge, so a NetworkPolicy lets only Google's load balancer and health
 checks reach its pod. It holds only in a cluster that enforces network policies (GKE Dataplane V2 or Calico): in
 another, any pod can pass the firewall and the limit per client.
+
+## The DNS seeder
+
+`seeder.enabled` deploys [`spq-seeder`](../../../seeder/README.md), which a new node asks for its
+first peers (`--dns-seed <seedName>:9000`). Enable it in one cluster. Have these first:
+
+- The namespace `seeder.namespace`.
+- A reserved regional IPv4 address, `seeder.dnsIP`, in the cluster's region.
+- Two DNS records: `NS`, from `seeder.seedName` to `seeder.serverName`, in the zone above
+  `seeder.seedName`; and `A`, from `seeder.serverName` to `seeder.dnsIP`, in the zone that holds
+  `seeder.serverName`, which may be another one.
+
+Then set `images.seeder` and the `seeder` values, as `values.example.yaml` shows, and upgrade the
+release. `producer.p2pSourceRanges` of every cluster must admit the address the seeder dials from:
+the egress address of its cluster, and for the producer beside it perhaps its pod's own address.
+They must admit the new nodes too: the seeder lists every node it reaches itself, and behind such a
+rule others may not reach it.
+
+The settings are in the ConfigMap `<release>-seeder`. Change them in the values file: the upgrade
+restarts the seeder, which answers no query meanwhile and keeps the nodes it found. A seeder that
+does not start on its settings answers none until the next upgrade, since the old pod is stopped
+first. The render refuses such a `seeder.maxPerGroup`, `seeder.minWork` or `seeder.serverName`, and
+does not check the three names otherwise.
+
+The volume holds the nodes of one network, and the seeder does not start on those of another. When
+the chain ID changes (`network.chainId`, or `network.devnet`), upgrade once with `seeder.enabled:
+false`, which deletes the volume's claim, and enable it again in the next upgrade.
+
+The log line `chose the addresses to serve` counts the good nodes. To check the answers:
+
+```
+dig @<seeder.dnsIP> <seeder.seedName> A
+dig @<seeder.dnsIP> <seeder.seedName> A +tcp
+dig <seeder.seedName> A
+```
+
+The third goes through the DNS records. The seeder serves no metrics yet.
 
 ## The dashboard
 

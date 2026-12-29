@@ -16,6 +16,8 @@ images:
   prover: {repository: "", tag: ""}
   # Required only with faucet.enabled.
   faucet: {repository: "", tag: ""}
+  # The seeder image (seeder/Dockerfile). Required only with seeder.enabled.
+  seeder: {repository: "", tag: ""}
   pullPolicy: IfNotPresent
 
 # Private keys come from a secret store through the External Secrets Operator, which the cluster
@@ -242,6 +244,41 @@ faucet:
   resources:
     requests: {cpu: 100m, memory: 64Mi}
     limits: {memory: 256Mi}
+
+# The DNS seeder (seeder/README.md), which tells new nodes the addresses of nodes that are up. It
+# crawls from this cluster's producer (producer.p2pIP) and the other clusters' (peers), always
+# visits them, and lists them while they are up. A change to a setting restarts it.
+seeder:
+  enabled: false
+  # The namespace of everything of the seeder's, which you create. Required with seeder.enabled.
+  namespace: ""
+  # A reserved regional static IP address for the DNS port, 53 over UDP and TCP, another than the
+  # producer's. Required with seeder.enabled.
+  dnsIP: ""
+  # The name nodes look up. Required with seeder.enabled.
+  seedName: ""
+  # The name whose A record is dnsIP, and to which the NS record of seedName points. It must not be
+  # below seedName. Required with seeder.enabled.
+  serverName: ""
+  # The operator's mail address with a dot for its @, which the DNS zone publishes. Required with
+  # seeder.enabled.
+  contact: ""
+  # The most nodes of one network group (an IPv4 /16, an IPv6 /32) in the answers, a whole number
+  # from 1 to 999999999. More helps while most nodes are in few groups, and lets one party that
+  # runs many nodes be more of the answers.
+  maxPerGroup: 1
+  # Only nodes that claim a chain of at least this much work are listed, a whole number in quotes,
+  # below 2^128. "0" lists nodes that are far behind too. A network that starts over needs a lower
+  # one again.
+  minWork: "0"
+  storage:
+    size: 1Gi
+    # Empty: the cluster's default storage class.
+    className: ""
+  # It visits at most 64 nodes at once and reads at most 4 MiB from each.
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {memory: 1Gi}
 
 metrics:
   # A PodMonitoring for Google Managed Prometheus, which scrapes every pod that serves metrics.

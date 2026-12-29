@@ -1,9 +1,9 @@
 name: Publish images
 
 # Builds the node image and the devnet tools image (Dockerfile's targets `node` and
-# `devnet-tools`) and the prover image (prover/Dockerfile), and pushes them
-# to the project's Artifact Registry repository, on a version tag (v0.1.0, v0.2.0-rc.1) or by
-# hand from the Actions tab.
+# `devnet-tools`), the prover image (prover/Dockerfile) and the DNS seeder's (seeder/Dockerfile),
+# and pushes them to the project's Artifact Registry repository, on a version tag (v0.1.0,
+# v0.2.0-rc.1) or by hand from the Actions tab.
 #
 # A tag v0.1.0 pushes <image>:v0.1.0 and <image>:<short commit>; a run by hand pushes only
 # <image>:<short commit>. A version tag never moves once pushed, so there is no `latest`; the
@@ -59,6 +59,10 @@ jobs:
             commit_build_arg: true
           - image: spq-prover
             dockerfile: prover/Dockerfile
+            target: ""
+            commit_build_arg: false
+          - image: spq-seeder
+            dockerfile: seeder/Dockerfile
             target: ""
             commit_build_arg: false
     steps:

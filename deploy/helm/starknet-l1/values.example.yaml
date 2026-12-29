@@ -2,13 +2,15 @@
 # and registry here is a placeholder (203.0.113.0/24 is reserved for documentation); the real
 # values files live outside this repository. The other clusters' files differ only in
 # producer.number, producer.p2pIP, peers, api.globalStaticIPName, the simulator's accounts and
-# which one enables the prover and the faucet. network and ports must be the same in all of them.
+# which one enables the prover, the faucet and the seeder. network and ports must be the same in
+# all of them.
 images:
   producer: {repository: REGISTRY/spq-devnet, tag: TAG}
   miner: {repository: REGISTRY/spq-devnet-tools, tag: TAG}
   simulator: {repository: REGISTRY/spq-devnet-tools, tag: TAG}
   prover: {repository: REGISTRY/spq-prover, tag: TAG}
   # faucet: {repository: REGISTRY/spq-devnet-tools, tag: TAG}
+  # seeder: {repository: REGISTRY/spq-seeder, tag: TAG}
 
 # The store that holds the keys of the simulator and the faucet (below).
 externalSecrets:
@@ -58,3 +60,12 @@ prover:
 #     cloudArmorPolicy: example-faucet-policy
 #     host: faucet.example.com
 #     tlsSecretName: example-faucet-tls
+
+# In one cluster only, once what it needs exists (README.md, "The DNS seeder").
+# seeder:
+#   enabled: true
+#   namespace: example-seeder
+#   dnsIP: 203.0.113.53
+#   seedName: seed.example.com
+#   serverName: ns.example.com
+#   contact: hostmaster.example.com

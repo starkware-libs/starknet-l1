@@ -1,0 +1,28 @@
+name: Seeder image
+
+# Builds the DNS seeder's image, without pushing it, when a file changes that the build reads apart
+# from the crates' sources. Apart from `images.yml`, so that a change to the seeder's lockfile does
+# not build the node's and the prover's images too.
+on:
+  push:
+    branches: [main]
+    paths: [seeder/Dockerfile, seeder/Cargo.toml, seeder/Cargo.lock, .dockerignore, Cargo.toml, rust-toolchain.toml, .github/workflows/seeder-image.yml]
+  pull_request:
+    paths: [seeder/Dockerfile, seeder/Cargo.toml, seeder/Cargo.lock, .dockerignore, Cargo.toml, rust-toolchain.toml, .github/workflows/seeder-image.yml]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'PR' || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  seeder-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: docker build -f seeder/Dockerfile -t spq-seeder .
+      - name: The binary runs in the image
+        run: docker run --rm spq-seeder --help

@@ -55,6 +55,20 @@ DNS is served on port 53, UDP and TCP. Do not run the seeder as root for it: for
 grant the one capability (`AmbientCapabilities=CAP_NET_BIND_SERVICE` in a systemd unit). Listen on
 the host's own address, not on `0.0.0.0`, where another resolver may hold the port.
 
+## Run it in a container
+
+From the repository's root:
+
+```bash
+docker build -f seeder/Dockerfile -t spq-seeder .
+```
+
+The arguments after the image's name are the seeder's flags. It runs as user 10001, so listen on a
+high port and publish port 53 to it, and keep `--state-file` on a volume at `/data`. Here the
+address to listen on is `0.0.0.0` (`--dns-listen 0.0.0.0:5353`): a published port leads to the
+container's own address, not to its `127.0.0.1`, and no other resolver is in the container. The
+Helm chart runs it this way (`deploy/helm/starknet-l1/README.md`, "The DNS seeder").
+
 ## Nothing here is secret
 
 The seeder takes no key and no credential. Keep it so, since this repository is published: no real

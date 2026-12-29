@@ -167,8 +167,9 @@ it answers on.
 
 1. **Seeder (built).** Crawler, scores, DNS over UDP and TCP, state file, a workspace and a CI
    workflow of its own.
-2. **First real run.** Container image, deployment, metrics (nodes known, good
-   and served; visits; queries answered and refused, without clients), an alert when nothing is
+2. **First real run.** The container image (`seeder/Dockerfile`) and the deployment
+   (`deploy/helm/starknet-l1`, `seeder.enabled`) are built. To come: metrics (nodes known, good and
+   served; visits; queries answered and refused, without clients) and an alert when nothing is
    good. Run against the testnet, compare the answers with the nodes known to run.
 3. **Better judgment.** Ask a node for the header of a recent block that the operator pinned, as
    `bitcoin-seeder` now does, so that a claim of work counts for something. A node on `main` treats a
