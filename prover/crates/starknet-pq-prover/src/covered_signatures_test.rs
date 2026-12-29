@@ -6,6 +6,11 @@ use starknet_pq_test_utils::{FAKE_NETWORK, FakeAccount, FakeTxGenerator};
 
 use crate::covered_signatures::covered_signatures;
 
+/// What a format that proves every scheme but SLH-BLAKE2s-128f says.
+fn proves_all_but_blake2s_fast(scheme: SignatureScheme) -> bool {
+    scheme != SignatureScheme::SlhBlake2s128f
+}
+
 fn account(scheme: SignatureScheme, seed_byte: u8) -> FakeAccount {
     FakeAccount::from_seed(scheme, &vec![seed_byte; scheme.seed_bytes()]).unwrap()
 }
@@ -36,7 +41,8 @@ fn test_only_transactions_signed_wholly_under_the_proven_schemes_are_covered() {
 
     let owner_alone = blake2s.sign_action(generator.tx_body(&blake2s));
     let sha2_alone = sha2.sign_action(generator.tx_body(&sha2));
-    // A proven family at another parameter set is another scheme, which the proofs do not cover.
+    // A proven suite at another parameter set is another scheme, which this format does not
+    // cover.
     let other_parameter_set = blake2s_fast.sign_action(generator.tx_body(&blake2s_fast));
     // An owner of a proven scheme with a guardian of the other proven scheme: both signatures
     // are covered, each in its scheme's subtree.
@@ -57,7 +63,7 @@ fn test_only_transactions_signed_wholly_under_the_proven_schemes_are_covered() {
     // The covered transactions' signatures in block order, and within one the owner's, then
     // the custodian's, each under its own scheme.
     assert_eq!(
-        covered_signatures(FAKE_NETWORK, &transactions)
+        covered_signatures(FAKE_NETWORK, &transactions, proves_all_but_blake2s_fast)
             .iter()
             .map(TxSignature::entry)
             .collect::<Vec<_>>(),
@@ -106,10 +112,14 @@ fn test_every_signature_of_a_transaction_several_keys_sign_in_each_role_is_cover
     };
     // One signature per key: the owners' in list order, then the guardians'.
     assert_eq!(
-        covered_signatures(FAKE_NETWORK, std::slice::from_ref(&transaction))
-            .iter()
-            .map(TxSignature::entry)
-            .collect::<Vec<_>>(),
+        covered_signatures(
+            FAKE_NETWORK,
+            std::slice::from_ref(&transaction),
+            proves_all_but_blake2s_fast
+        )
+        .iter()
+        .map(TxSignature::entry)
+        .collect::<Vec<_>>(),
         owners
             .iter()
             .chain(&guardians)
@@ -121,8 +131,14 @@ fn test_every_signature_of_a_transaction_several_keys_sign_in_each_role_is_cover
 #[test]
 fn test_a_block_of_no_proven_signature_has_none_covered() {
     let mut generator = FakeTxGenerator::new(2);
-    let sha2_fast = account(SignatureScheme::SlhDsaSha2_128f, 5);
-    let transaction = sha2_fast.sign_action(generator.tx_body(&sha2_fast));
-    assert_eq!(covered_signatures(FAKE_NETWORK, &[transaction]), vec![]);
-    assert_eq!(covered_signatures(FAKE_NETWORK, &[]), vec![]);
+    let blake2s_fast = account(SignatureScheme::SlhBlake2s128f, 5);
+    let transaction = blake2s_fast.sign_action(generator.tx_body(&blake2s_fast));
+    assert_eq!(
+        covered_signatures(FAKE_NETWORK, &[transaction], proves_all_but_blake2s_fast),
+        vec![]
+    );
+    assert_eq!(
+        covered_signatures(FAKE_NETWORK, &[], proves_all_but_blake2s_fast),
+        vec![]
+    );
 }

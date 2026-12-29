@@ -21,19 +21,12 @@ fn test_the_standard_format_is_the_standard_config() {
 }
 
 #[test]
-fn test_every_format_proves_both_128s_schemes_and_keeps_the_leaves_invariant() {
+fn test_every_format_proves_every_scheme_and_keeps_the_leaves_invariant() {
     for format in ProofFormat::ALL {
         let config = format.config();
         assert_eq!(config.check_leaves(), Ok(()), "{format:?}");
         let schemes: Vec<SignatureScheme> = config.leaves.iter().map(|leaf| leaf.scheme).collect();
-        assert_eq!(
-            schemes,
-            [
-                SignatureScheme::SlhDsaSha2_128s,
-                SignatureScheme::SlhBlake2s128s
-            ],
-            "{format:?}"
-        );
+        assert_eq!(schemes, SignatureScheme::ALL, "{format:?}");
         let key_schemes: Vec<SignatureScheme> = format
             .circuit_keys()
             .leaves
@@ -41,44 +34,47 @@ fn test_every_format_proves_both_128s_schemes_and_keeps_the_leaves_invariant() {
             .map(|leaf| leaf.scheme)
             .collect();
         assert_eq!(key_schemes, schemes, "{format:?}");
-        // What a node takes a proof of the format to cover.
+        // What a node takes a proof of the format to cover: every transaction.
         let verifier = FormatVerifier::new(format);
-        for (scheme, is_proven) in [
-            (SignatureScheme::SlhDsaSha2_128s, true),
-            (SignatureScheme::SlhBlake2s128s, true),
-            (SignatureScheme::SlhDsaSha2_128f, false),
-            (SignatureScheme::SlhBlake2s128f, false),
-        ] {
-            assert_eq!(
-                verifier.proves_scheme(scheme),
-                is_proven,
-                "{format:?} {scheme:?}"
-            );
+        for scheme in SignatureScheme::ALL {
+            assert!(verifier.proves_scheme(scheme), "{format:?} {scheme:?}");
         }
     }
-    let [sha2_leaf, blake2s_leaf] = AuthorizationProofConfig::standard()
-        .leaves
-        .try_into()
-        .expect("two leaves");
+    let [sha2_leaf, blake2s_leaf, blake2s_fast_leaf, sha2_fast_leaf] =
+        AuthorizationProofConfig::standard()
+            .leaves
+            .try_into()
+            .expect("four leaves");
     assert_eq!(sha2_leaf.signatures, 65);
     assert_eq!(sha2_leaf.target_sizes.sha256_rounds, 1 << 22);
     assert_eq!(blake2s_leaf.signatures, 99);
     assert_eq!(blake2s_leaf.target_sizes.blake_g_gate, 1 << 25);
+    // The 128f leaves hold a third as many signatures, on their 128s counterpart's targets.
+    assert_eq!(blake2s_fast_leaf.signatures, 33);
+    assert_eq!(blake2s_fast_leaf.target_sizes, blake2s_leaf.target_sizes);
+    assert_eq!(sha2_fast_leaf.signatures, 21);
+    assert_eq!(sha2_fast_leaf.target_sizes, sha2_leaf.target_sizes);
 }
 
 #[test]
 fn test_the_insecure_test_format_is_one_signature_per_leaf_and_four_queries() {
     let config = ProofFormat::InsecureTest.config();
-    let [sha2_leaf, blake2s_leaf] = config.leaves.as_slice() else {
-        panic!("two leaves");
+    let [sha2_leaf, blake2s_leaf, blake2s_fast_leaf, sha2_fast_leaf] = config.leaves.as_slice()
+    else {
+        panic!("four leaves");
     };
-    assert_eq!([sha2_leaf.signatures, blake2s_leaf.signatures], [1, 1]);
+    for leaf in &config.leaves {
+        assert_eq!(leaf.signatures, 1, "{:?}", leaf.scheme);
+    }
     assert_eq!(config.fri_params.n_queries, 4);
     assert_eq!(config.fri_params.pow_bits, 10);
     assert_eq!(config.fri_params.log_blowup_factor, 1);
-    // The BLAKE2s leaf on a 2^19-row trace, the SHA2 leaf's rounds on 2^16, the folds on 2^18.
+    // The BLAKE2s leaves on 2^19 and 2^20 G-gate rows, the SHA2 leaves' rounds on 2^16 and
+    // 2^18, the folds on 2^18 G-gate rows.
     assert_eq!(blake2s_leaf.target_sizes.blake_g_gate, 1 << 19);
+    assert_eq!(blake2s_fast_leaf.target_sizes.blake_g_gate, 1 << 20);
     assert_eq!(sha2_leaf.target_sizes.sha256_rounds, 1 << 16);
+    assert_eq!(sha2_fast_leaf.target_sizes.sha256_rounds, 1 << 18);
     assert_eq!(config.fold_target_sizes.blake_g_gate, 1 << 18);
 }
 
@@ -116,6 +112,11 @@ fn test_each_format_pins_keys_of_its_own() {
             [0x01, 0x34],
             [0xe1, 0x12],
             [0x15, 0x8b],
+            // The 128f leaves share their 128s counterpart's leaf fold.
+            [0xa6, 0x8e],
+            [0x15, 0x8b],
+            [0xa9, 0x57],
+            [0x01, 0x34],
             [0x89, 0x40],
             [0xa4, 0x55]
         ]
@@ -127,6 +128,10 @@ fn test_each_format_pins_keys_of_its_own() {
             [0xee, 0x6d],
             [0x0e, 0x4d],
             [0xc3, 0x07],
+            [0x95, 0x95],
+            [0xa3, 0xaa],
+            [0x7b, 0x9d],
+            [0x45, 0xde],
             [0x56, 0x31],
             [0xab, 0x38]
         ]

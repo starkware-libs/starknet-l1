@@ -2332,9 +2332,9 @@ The events that add no points:
   trigger a check of every account that names it?
 - **The signature scheme** (to change later). Every network accepts four schemes: SLH-DSA over BLAKE2s
   or over SHA-2, each at the 128s and 128f parameters. A scheme added later is a new rule, so an
-  upgrade brings it (item 38). SLH-DSA-SHA2-128s and SLH-BLAKE2s-128s are the ones the
-  authorization proofs verify; they verify neither 128f scheme yet. An account's keys may
-  be of any scheme, so an account that adds a key of another scheme holds keys of several.
+  upgrade brings it (item 38). The authorization proofs verify all four (8.1). An account's
+  keys may be of any scheme, so an account that adds a key of another scheme holds keys of
+  several.
   All four rest on a hash function alone. Their tags in the encoding are 1 (SLH-DSA-SHA2-128s),
   2 (SLH-BLAKE2s-128s), 3 (SLH-BLAKE2s-128f) and 4 (SLH-DSA-SHA2-128f). Tag 0 is no scheme's, and bytes
   that carry it do not decode. Which of them the network keeps is open. For a
@@ -3573,7 +3573,7 @@ fold output   BLAKE2s(circuit_hash_left ‖ output_left ‖ circuit_hash_right �
 - **SHA-256 compression.** The proving repo's circuits crate constrains it with three
   components of its own (`u32_add`, `sha256_schedule`, `sha256_rounds`), present in a proof only
   when the circuit uses them: one compression is 6 schedule, 16 rounds and 8 add rows. The
-  SLH-DSA-SHA2-128s leaf uses them; the other circuits use none. The SLH-BLAKE2s-128s leaf's
+  two SHA2 leaves (128s and 128f) use them; the other circuits use none. The SLH-BLAKE2s-128s leaf's
   key did not move with them; the folds' did, with the fold layout, grown to hold the fold of
   two SHA2 leaf proofs.
 - **Format.** A one-byte tag fixes the circuit and its parameters, and a node accepts only its network's. Tag 0
@@ -3584,12 +3584,15 @@ fold output   BLAKE2s(circuit_hash_left ‖ output_left ‖ circuit_hash_right �
   fewer before each later one, down to none: six grinds on the 2^23-row trace of the root proof, 24, 20, 16,
   12, 8 and 4 bits, each round at least as sound as the first). A format proves the signatures of a set of
   schemes, each with a leaf and a leaf fold of its own (`AuthorizationProofConfig::leaves`, in the order of
-  the schemes' tags), under one fold; both formats prove SLH-DSA-SHA2-128s (tag 1) and
-  SLH-BLAKE2s-128s (tag 2). The standard SHA2 leaf verifies 65 signatures, the most a 2^22-row
-  `sha256_rounds` trace holds (3,999 compressions a signature), on a 2^24-row trace; the folds'
-  layout holds the fold of two of its proofs (7,893,440 G-gate rows of the 2^23). Tag 255
+  the schemes' tags), under one fold; both formats prove all four schemes (tags 1 to 4). The
+  standard SHA2 leaf verifies 65 signatures, the most a 2^22-row `sha256_rounds` trace holds
+  (3,999 compressions a signature), on a 2^24-row trace; the folds' layout holds the fold of two
+  of its proofs (7,893,440 G-gate rows of the 2^23). Each 128f leaf is on the targets of the
+  128s leaf of its suite, which it fits with a third as many signatures (21 SHA2-128f, 33
+  BLAKE2s-128f), so the two have one layout and share one leaf fold: the standard format has
+  seven circuits, four leaves, two leaf folds and the fold. Tag 255
   (`crates/starknet-pq-proof-verifier`) is an insecure test format (one signature per leaf of
-  either scheme, each leaf on a layout of its own, 4 queries) that proves in seconds on
+  each scheme, each leaf on a layout of its own, 4 queries) that proves in seconds on
   a laptop, for tests alone: no binary offers it.
 - **Signature circuit.** The library checks all four schemes, either hash suite at either
   parameter set, and has a leaf circuit for each (`LeafScheme`); which of them a format proves
@@ -3623,9 +3626,10 @@ fold output   BLAKE2s(circuit_hash_left ‖ output_left ‖ circuit_hash_right �
 ### 8.2 Which transactions a proof covers
 
 A transaction is **covered** when every key its block lists for it (item 35) is of a scheme the proof format
-proves (8.1): today SLH-DSA-SHA2-128s and SLH-BLAKE2s-128s (`proof_coverage::is_covered`, over
-`ProofVerifier::proves_scheme`). One key of another scheme leaves the whole transaction uncovered: a node
-fetches it whole and verifies all its signatures directly.
+proves (8.1): all four under both formats (`proof_coverage::is_covered`, over
+`ProofVerifier::proves_scheme`, which the prover follows too). One key of a scheme the format does not
+prove leaves the whole transaction uncovered: a node fetches it whole and verifies all its signatures
+directly.
 
 - **No peer says what is covered.** The header commits to the listed keys and the format fixes the schemes, so
   the prover and every node find the same covered transactions and the same entries. The policies in force
@@ -4134,7 +4138,7 @@ In the code (`starknet-pq-proof-verifier`):
   fold circuit, in the config's order of leaves, the fold circuit's hash and its preprocessed root. Only building the circuits gives them.
   `test_the_pinned_insecure_test_keys_are_those_of_its_circuits` and
   `test_the_pinned_standard_keys_are_those_of_its_circuits`, in the prover workspace, build each format's
-  circuits and compare. The standard one takes about 17 GB, more than a CI runner has, so it is ignored
+  circuits and compare. The standard one takes about 26 GiB, more than a CI runner has, so it is ignored
   by default. The optional full prover run in `README.md` includes it. Changing a circuit or config
   changes the keys. Changing the proving revision can also change them. The pinned-key tests detect
   these changes. Changed keys are a new format, unless no network runs the old one.
@@ -4142,8 +4146,8 @@ In the code (`starknet-pq-proof-verifier`):
   each in its `Cargo.toml`.
 - **A list with an entry of a scheme the format proves no leaf of** has no output and no proof
   (`VerifyError::UnprovenScheme`).
-- **A proof of the prover, checked on stable.** A proof of two signatures under the insecure test format is
-  committed with the crate. Its tests verify it with the pinned keys, and refuse it for other entries, for an
+- **A proof of the prover, checked on stable.** A proof of four signatures, one of each scheme, under the insecure
+  test format is committed with the crate. Its tests verify it with the pinned keys, and refuse it for other entries, for an
   entry under another scheme, with changed bytes and under the standard format; a test of the prover workspace checks that the prover still
   makes those bytes.
 
@@ -4153,7 +4157,7 @@ A prover is a node that does not mine. It follows the chain, proves ranges and k
 protocol role: it is trusted by no one, and any node may run one.
 
 - **Closing a range** (built: `range_policy`). The next range starts after the previous one's last block, or
-  after genesis. Only covered signatures count toward `RANGE_MAX_SIGNATURES`, those of either
+  after genesis. Only covered signatures count toward `RANGE_MAX_SIGNATURES`, those of every
   proven scheme alike. The prover adds
   blocks once they are `RANGE_DEPTH` deep: by default the finality depth of the testnet (5.6), twice
   the time finality takes, so that a block is final well before it is proven (8.6). The depth is a number of
@@ -4228,36 +4232,41 @@ protocol role: it is trusted by no one, and any node may run one.
     alone. It closes the open range if it contains signatures and reports
     where it stopped. An existing chain proof must match the prover's format
     for folding. A different format stops the prover with an error.
-  - **Coverage.** `spq-prover prove` requires the network to accept SLH-DSA-SHA2-128s or
-    SLH-BLAKE2s-128s, the schemes the proofs cover. A transaction is covered only if all its
-    signatures use those schemes (8.2). The prover sends no signature of any other to the workers: nodes
-    keep and serve the signed transaction and verify all its signatures directly.
+  - **Coverage.** The prover takes which transactions a proof covers from its format's verifier
+    (`ProofVerifier::proves_scheme`), as every node does (8.2): under both formats, every
+    transaction. It sends the workers no signature of a transaction that is not covered.
   - The process: `spq-prover prove --workers-listen ADDR`, with `spq-devnet run`'s flags for its node. It
     proves nothing itself, so without a worker nothing is proven.
 - **What a prover computes once** (built: `tree_circuits`, `stwo_backend`). Every proof of a circuit opens the
   same commitment to the circuit's fixed columns (its preprocessed trace: the wiring of its gates and the lookup
-  tables). A prover makes it once for each of the five circuits when it starts, with the FFT twiddles of the
-  largest one's trace size, which serve the smaller ones too, and each proof borrows them; the proofs are the
-  same bytes as when each made its own.
+  tables). A prover makes it once for each of its circuits when it starts (seven under the standard format,
+  since a 128f leaf shares its leaf fold with its 128s counterpart; nine under the test format), with the
+  FFT twiddles of the largest one's trace size, which serve the smaller ones too, and each proof borrows
+  them; the proofs are the same bytes as when each made its own.
   At the test format a proof takes 6 to 12% less time for it (on 4 cores: 2.45 s to 2.30 s
-  a proof built for AVX2, 4.7 s to 4.1 s built for no target CPU). The five commitments are held as long as
-  the prover: about 34 GiB at the standard format ("Memory" below).
+  a proof built for AVX2, 4.7 s to 4.1 s built for no target CPU). The commitments are held as long as
+  the prover: about 34 GiB at the standard format with the two 128s leaves alone, and about 21 GiB more
+  with the 128f leaves, by the peaks ("Memory" below).
 - **Building it for the machine's CPU.** The proving backend compiles its AVX2 and AVX-512 code only when the
   build's target has them. `prover/.cargo/config.toml` therefore builds x86-64 for `x86-64-v3` (AVX2): without a
   target CPU a proof takes 1.8 times as long (4.1 s against 2.30 s, same machine and format, both with the
   commitments kept). On a machine
   with AVX-512, `RUSTFLAGS="-C target-cpu=native"` takes a further fifth off (1.87 s), for a binary that runs
   only on such a CPU. An aarch64 build needs nothing.
-- **Memory.** About 105 GiB to prove a range at the standard format, whatever its schemes, so a worker needs
-  a machine of about 128 GB: 98.8 GiB at the peak for four SLH-DSA-SHA2-128s leaves, the same at every
-  leaf, and 105.4 GiB for two leaves of each scheme, on a 32-vCPU AMD machine. That is the circuits'
-  commitments, 34 GiB, and one proof's column buffers. The proving library keeps the buffers a proof gives
+- **Memory.** About 127 GiB to prove a range at the standard format, whatever its schemes, so a worker needs
+  a machine of about 256 GB: 126.4 GiB at the peak proving two SLH-BLAKE2s-128s leaves, and 119.1 GiB two
+  SLH-DSA-SHA2-128s ones, with the four leaves committed, on a 32-vCPU AMD machine (the cgroup, page cache
+  included, 126.7 GiB; on a machine of 128 GB, 116.5 GiB allocatable, the worker was killed at 124.3 GiB).
+  With the two 128s leaves alone it was 98.8 GiB for four SLH-DSA-SHA2-128s leaves, the same at every leaf,
+  and 105.4 GiB for two leaves of each scheme. That is the circuits' commitments, 34 GiB with the two 128s
+  leaves and about 21 GiB more with the four, and one proof's column buffers. The proving library keeps the
+  buffers a proof gives
   back in a pool shared by every circuit of the tree, by exact size; leaves and folds use mostly different
   sizes, so a pool kept across proofs holds the buffers of each circuit proven so far, and grew past 120 GiB.
   The prover clears it after each proof. Freed, the buffers would still stay in the process under glibc's
   defaults, which serve blocks below a threshold that rises to 32 MiB from arenas that keep freed memory:
-  with the pool cleared, four SLH-DSA-SHA2-128s leaves peaked at 116.8 GiB that way. So the prover's image
-  sets `GLIBC_TUNABLES` (`prover/Dockerfile`): the threshold fixed at 1 MiB, so
+  with the pool cleared and the two 128s leaves alone, four SLH-DSA-SHA2-128s leaves peaked at 116.8 GiB
+  that way. So the prover's image sets `GLIBC_TUNABLES` (`prover/Dockerfile`): the threshold fixed at 1 MiB, so
   each buffer is mapped alone and unmapped when freed, and `hugetlb=1`, so it is on transparent huge pages
   and the next proof maps it again at little cost. Four SLH-DSA-SHA2-128s leaves proved in 70 s, against
   82 to 111 s with the pool kept and glibc's defaults, and 111 s with the threshold fixed alone. The huge
@@ -4278,7 +4287,8 @@ RANGE_MAX_BLOCKS        blocks at which a range closes                          
 PROVER_REORG_DEPTH      blocks back for which the prover keeps every chain proof     RANGE_DEPTH + 100
                         (and the last one at or before them), of the proof it
                         last read from its node and those it made since (8.11)
-SIGNATURES_PER_LEAF     signatures one leaf of a scheme verifies; fixed per scheme   65 (SHA2), 99 (BLAKE2s)
+SIGNATURES_PER_LEAF     signatures one leaf of a scheme verifies; fixed per scheme   65 (SHA2-128s), 99 (BLAKE2s-128s),
+                                                                                    33 (BLAKE2s-128f), 21 (SHA2-128f)
                         by the format tag
 PROOF_REQUEST_TIMEOUT   how long a request for ranges over blocks the node holds     5 s
                         waits for its listing

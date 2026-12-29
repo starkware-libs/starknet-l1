@@ -48,9 +48,10 @@ COPY --chmod=0755 deploy/k8s/entrypoint.sh /usr/local/bin/spq-entrypoint
 # The glibc allocator, set so a proving worker returns each proof's memory to the system. A proof
 # drops its column buffers when it ends, but glibc raises its threshold for mapping a block on its
 # own as blocks are freed, up to 32 MiB, and serves the buffers below it, 8 to 32 MiB each, from
-# arenas that keep freed memory: four leaves then peaked at 116.8 GiB. With the threshold fixed at
-# 1 MiB every buffer is mapped alone and unmapped when freed, and `hugetlb=1` puts it on
-# transparent huge pages, so the next proof maps it again at little cost (design section 8.9).
+# arenas that keep freed memory: four SLH-DSA-SHA2-128s leaves, with the two 128s leaves alone
+# committed, then peaked at 116.8 GiB. With the threshold fixed at 1 MiB every buffer is mapped
+# alone and unmapped when freed, and `hugetlb=1` puts it on transparent huge pages, so the next
+# proof maps it again at little cost (design section 8.9).
 # The huge pages take effect only where the machine's transparent huge page mode
 # (`/sys/kernel/mm/transparent_hugepage/enabled`) is `madvise` or `always`; under `never` each
 # proof faults its buffers in again on 4 KiB pages and takes about half as long again.

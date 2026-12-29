@@ -92,9 +92,12 @@ impl CombinedSide {
 /// Makes authorization proofs under one config. Holds the provers of the tree's circuits, with
 /// their preprocessed traces and the commitments to them, which every proof borrows. Under
 /// [`AuthorizationProofConfig::standard`], in a process whose allocator returns freed memory
-/// (`spq-prover`'s image sets glibc's), a prover peaked at 98.8 GiB proving four
-/// SLH-DSA-SHA2-128s leaves and at 105.4 GiB proving two leaves of each scheme: the 34 GiB of
-/// commitments and one proof's column buffers, which each proof drops when it ends.
+/// (`spq-prover`'s image sets glibc's), a prover peaked at 126.4 GiB proving two
+/// SLH-BLAKE2s-128s leaves with the four leaves committed, and with the two 128s leaves
+/// alone at 98.8 GiB proving four SLH-DSA-SHA2-128s leaves and at 105.4 GiB proving two
+/// leaves of each 128s scheme: the commitments, 34 GiB with the two 128s leaves and about
+/// 21 GiB more with the four, and one proof's column buffers, which each proof drops when
+/// it ends.
 pub struct AuthorizationProver {
     provers: TreeProvers,
     keys: TreeKeys,
@@ -256,7 +259,7 @@ impl AuthorizationProver {
     ) -> Result<ProvenNode, ProveError> {
         let provers = &self.provers;
         let (children_shared_config, prover) = match fold {
-            TreeFold::LeafFold(leaf) => (&leaf.shared_config, &leaf.leaf_fold),
+            TreeFold::LeafFold(leaf) => (&leaf.shared_config, leaf.leaf_fold.as_ref()),
             TreeFold::Fold => (&provers.fold_shared_config, &provers.fold),
         };
         // Each child was proven here by the circuit `fold` takes its children from, or accepted

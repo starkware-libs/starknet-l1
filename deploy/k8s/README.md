@@ -596,9 +596,7 @@ fresh devnet, set `RANGE_DEPTH` to a few blocks in `config.yaml`.
 The syncer runs the devnet's image, which must have this entrypoint: an image built before
 it refuses `ROLE=sync`, and the syncer restarts in a loop. The prover dials every producer,
 like the transaction simulator, and its workers dial the prover. Both of their pods keep off N1
-machines, some of which lack AVX2. The proofs cover signatures of `SLH-DSA-SHA2-128s` and
-`SLH-BLAKE2s-128s`; a transaction signed under another scheme is not proven, and nodes keep and
-fetch it whole.
+machines, some of which lack AVX2. The proofs cover signatures of every scheme.
 Every node verifies the format the prover makes, `standard`. The producers are archive nodes,
 which a node is by default and `RETENTION` in `config.yaml` names, and so are the prover and the
 syncer. The transaction simulator is a pruned node: once a block is final it deletes its undo
@@ -622,8 +620,8 @@ blocks no proof covers yet. A change needs a restart of those pods (`--keep-sign
 false), not "Start over": a node goes through the blocks proven before as well, about 8,000
 transactions a second.
 
-**Workers.** The prover proves nothing itself. Each worker asks for 28 cores and 96 GiB, with a
-limit of 108 GiB, a machine of 32 vCPUs and 128 GB to itself, and can be on a spot machine:
+**Workers.** The prover proves nothing itself. Each worker asks for 28 cores and 120 GiB, with a
+limit of 132 GiB, a machine of 32 vCPUs and 256 GB to itself, and can be on a spot machine:
 a worker that goes away costs the range it was proving, which the prover gives to another. Add the node selector and toleration
 of the cluster's spot pool to the `prover-worker` Deployment. A worker serves no metrics and
 is not scraped; the dashboard's resource charts show the scraped pods alone. The workers' port is not
@@ -642,13 +640,14 @@ account's payment has two signatures, so a range is about eight blocks. A block 
 several intervals holds those intervals' payments, so a range of such blocks is fewer. A change
 needs only a restart of the prover pod.
 
-**What to expect** under the standard format. A worker's process peaks near 105 GiB whatever
-the schemes of its ranges (98.8 GiB proving four `SLH-DSA-SHA2-128s` leaves and 105.4 GiB
-proving two leaves of each scheme, on a 32-vCPU AMD machine, with the image's
-`GLIBC_TUNABLES`; the cgroup, page cache included, reached 105.6 GiB), so each worker needs a
-machine of 32 vCPUs and 128 GB to itself (an
-e2-standard-32 or an n2-standard-32,
-116.5 GiB allocatable; not a 32-vCPU machine of 64 GB or less). The image's huge pages need the
+**What to expect** under the standard format. A worker's process peaks near 127 GiB whatever
+the schemes of its ranges (126.4 GiB proving two `SLH-BLAKE2s-128s` leaves and 119.1 GiB two
+`SLH-DSA-SHA2-128s` ones, with the four leaves committed, on a 32-vCPU AMD machine, with the
+image's `GLIBC_TUNABLES`; the cgroup, page cache included, reached 126.7 GiB; with the
+two 128s leaves alone it was 105.4 GiB proving two leaves of each scheme and 98.8 GiB proving
+four `SLH-DSA-SHA2-128s` leaves), so each worker needs a machine of 32 vCPUs and 256 GB to
+itself (an n2-highmem-32 or an n2d-highmem-32; not one of 128 GB, 116.5 GiB allocatable, where a
+worker was killed for its memory). The image's huge pages need the
 machine's transparent huge page mode (`/sys/kernel/mm/transparent_hugepage/enabled`) to be
 `madvise` or `always`; under `never` a proof takes about half as long again. The cluster figure
 below, how many workers the transaction simulator kept busy, was measured over an hour
@@ -656,8 +655,9 @@ with 5 workers on n2-standard-32 spot machines (Intel at 2.8 GHz) at 22 signatur
 the leaf grew to 99: measure it again. The workers the shipped load needs are computed from the
 times of `authorization_proof_cost`.
 
-- **Proving.** A range's proof is a tree of leaves of 99 `SLH-BLAKE2s-128s` or 65
-  `SLH-DSA-SHA2-128s` signatures, their leaf folds and folds; the figures are for `SLH-BLAKE2s-128s`.
+- **Proving.** A range's proof is a tree of leaves of 99 `SLH-BLAKE2s-128s`, 65
+  `SLH-DSA-SHA2-128s`, 33 `SLH-BLAKE2s-128f` or 21 `SLH-DSA-SHA2-128f` signatures, their leaf
+  folds and folds; the figures are for `SLH-BLAKE2s-128s`.
   On an e2-standard-32 (Intel at 2.2 GHz), `authorization_proof_cost prove 99` (the example of
   `starknet-pq-circuit-proofs`) takes about 106 seconds and `prove 198` about 165, after a setup of
   about 33: a leaf takes about 59 seconds whatever it holds, and a tree of full leaves costs a

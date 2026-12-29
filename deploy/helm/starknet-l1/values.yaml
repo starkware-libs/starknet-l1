@@ -187,10 +187,10 @@ prover:
     # proving, which the prover gives to another; no block waits for a proof.
     spot: false
     resources:
-      # As deploy/k8s/prover: a worker peaks near 105 GiB under the standard format, whatever
-      # the schemes of its ranges, so it needs a machine of 32 vCPUs and 128 GB to itself.
-      requests: {cpu: "28", memory: 96Gi}
-      limits: {memory: 108Gi}
+      # As deploy/k8s/prover: a worker peaks near 127 GiB under the standard format, whatever
+      # the schemes of its ranges, so it needs a machine of 32 vCPUs and 256 GB to itself.
+      requests: {cpu: "28", memory: 120Gi}
+      limits: {memory: 132Gi}
   # Scaled to 0 until wanted; it keeps its chain in an emptyDir and syncs from genesis.
   syncer:
     replicas: 0

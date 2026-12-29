@@ -1,5 +1,5 @@
 //! Recursive authorization proofs end to end, under small configs so they prove in seconds on a
-//! laptop: one signature per leaf of either scheme, the SLH-BLAKE2s-128s leaf padded to 2^19
+//! laptop: one signature per leaf of each scheme, the SLH-BLAKE2s-128s leaf padded to 2^19
 //! G-gate rows, or four on a larger trace than the folds', folds padded to 2^18, and 4 FRI
 //! queries, which is no security at all but the same circuits, tree and checks as the standard
 //! config. CI skips the tests that generate proofs.
@@ -195,7 +195,11 @@ fn test_a_proof_pushed_as_transactions_arrive_is_the_same_proof_and_another_conf
     // Four signatures per leaf, on a 2^21-row trace, larger than the folds' 2^20: five
     // transactions make the leaves [a, b, c, d] and [e, e, e, e], so the last leaf is filled
     // with its last transaction.
-    let config = small_config(4, 1 << 21);
+    // Without the SLH-DSA-SHA2-128f leaf, so that a signature of that scheme is refused.
+    let mut config = small_config(4, 1 << 21);
+    config
+        .leaves
+        .retain(|leaf| leaf.scheme != SignatureScheme::SlhDsaSha2_128f);
     let prover = AuthorizationProver::new(&config).expect("the config fits");
     let verifier = verifier_of(&config);
     let signatures = signed(5);
@@ -433,11 +437,12 @@ fn signed_with(scheme: SignatureScheme, count: usize) -> Vec<TxSignature> {
         .collect()
 }
 
-/// The committed proof of two signatures under the insecure test format, which the stable
-/// workspace verifies with the keys it pins (`starknet-pq-proof-verifier`, `tests/pinned_proof.rs`).
+/// The committed proof of four signatures, one per scheme, under the insecure test format,
+/// which the stable workspace verifies with the keys it pins (`starknet-pq-proof-verifier`,
+/// `tests/pinned_proof.rs`).
 const VECTOR_PATH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../../crates/starknet-pq-proof-verifier/tests/vectors/insecure_test_two_signatures.proof"
+    "/../../../crates/starknet-pq-proof-verifier/tests/vectors/insecure_test_four_signatures.proof"
 );
 
 /// The committed vector is what this prover makes of its signatures today, byte for byte, so

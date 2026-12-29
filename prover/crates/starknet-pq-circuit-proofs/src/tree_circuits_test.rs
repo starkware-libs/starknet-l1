@@ -3,9 +3,11 @@
 //! leaves have layouts of their own, and a config whose circuits do not fit is refused
 //! with the circuit and the component at fault.
 //!
-//! Building the standard circuits takes about 12 GB and committing to them about
-//! 17 GB, over a CI runner's 7 GB, so only ignored tests build them. The optional
+//! Building the standard circuits takes about 17 GiB and committing to them about 26 GiB, over
+//! a CI runner's 7 GB, so only ignored tests build them. The optional
 //! full prover run includes these tests (`--run-ignored all`).
+
+use std::sync::Arc;
 
 use circuit_common::finalize::{ComponentSizes, raw_component_sizes};
 use circuit_verifier::multiverifier::shared_config;
@@ -24,6 +26,8 @@ use crate::tree_circuits::{SetupError, TreeCircuit, TreeProvers, check_fits, cir
 
 const SHA2: SignatureScheme = SignatureScheme::SlhDsaSha2_128s;
 const BLAKE2S: SignatureScheme = SignatureScheme::SlhBlake2s128s;
+const BLAKE2S_FAST: SignatureScheme = SignatureScheme::SlhBlake2s128f;
+const SHA2_FAST: SignatureScheme = SignatureScheme::SlhDsaSha2_128f;
 
 #[test]
 fn test_the_standard_leaves_are_on_2_24_and_2_25_row_traces_and_the_folds_on_2_23() {
@@ -34,48 +38,56 @@ fn test_the_standard_leaves_are_on_2_24_and_2_25_row_traces_and_the_folds_on_2_2
             .pcs_config()
             .trace_lifting_log_size
     };
-    // Lifted to the trace size times the blowup of 2.
+    // Lifted to the trace size times the blowup of 2; a 128f leaf is on its 128s counterpart's
+    // targets.
     assert_eq!(
         [
             lifting_log_size(&leaf_of(&config, SHA2).target_sizes),
             lifting_log_size(&leaf_of(&config, BLAKE2S).target_sizes),
+            lifting_log_size(&leaf_of(&config, BLAKE2S_FAST).target_sizes),
+            lifting_log_size(&leaf_of(&config, SHA2_FAST).target_sizes),
             lifting_log_size(&config.fold_target_sizes)
         ],
-        [25, 26, 24]
+        [25, 26, 26, 25, 24]
     );
 }
 
 #[test]
-#[ignore = "builds the standard circuits, about 12 GB, over a CI runner's 7 GB: run it with --run-ignored all"]
+#[ignore = "builds the standard circuits, about 17 GiB, over a CI runner's 7 GB: run it with --run-ignored all"]
 fn test_the_standard_circuits_have_their_targets_layouts() {
     let provers =
         TreeProvers::build(&AuthorizationProofConfig::standard()).expect("the config fits");
     assert_layouts_are_the_targets(&provers);
-    assert_eq!(trace_log_sizes(&provers), [24, 23, 25, 23, 23]);
+    assert_eq!(
+        trace_log_sizes(&provers),
+        [24, 23, 25, 23, 25, 23, 24, 23, 23]
+    );
 }
 
 #[test]
 fn test_the_insecure_test_leaves_have_layouts_of_their_own() {
     let provers = TreeProvers::build(&ProofFormat::InsecureTest.config()).expect("the config fits");
     assert_layouts_are_the_targets(&provers);
-    // A fixed column of 2^20 rows sets the trace size of all five.
-    assert_eq!(trace_log_sizes(&provers), [20, 20, 20, 20, 20]);
+    // A fixed column of 2^20 rows sets the trace size of all nine.
+    assert_eq!(trace_log_sizes(&provers), [20; 9]);
 }
 
 /// Each circuit of `provers`, padded, has the layout its target prescribes: a leaf its own, a
 /// leaf fold or the fold the folds'. The folds verify children of different layouts, so they are
-/// different circuits.
+/// different circuits, and leaves of one layout share their leaf fold.
 fn assert_layouts_are_the_targets(provers: &TreeProvers) {
     let fold_layout = provers
         .fold_shared_config
         .circuit_config()
         .preprocessed_column_log_sizes();
     assert_eq!(layout(&provers.fold), fold_layout);
-    let [sha2, blake2s] = provers.leaves.as_slice() else {
-        panic!("two leaves");
-    };
-    assert_eq!([sha2.config.scheme, blake2s.config.scheme], [SHA2, BLAKE2S]);
-    for leaf in [sha2, blake2s] {
+    let schemes: Vec<SignatureScheme> = provers
+        .leaves
+        .iter()
+        .map(|leaf| leaf.config.scheme)
+        .collect();
+    assert_eq!(schemes, SignatureScheme::ALL);
+    for leaf in &provers.leaves {
         let leaf_layout = leaf
             .shared_config
             .circuit_config()
@@ -89,20 +101,35 @@ fn assert_layouts_are_the_targets(provers: &TreeProvers) {
             leaf.config.scheme
         );
         assert!(leaf.leaf_fold.preprocessed_circuit() != provers.fold.preprocessed_circuit());
+        for other in &provers.leaves {
+            let same_layout = leaf.config.target_sizes == other.config.target_sizes;
+            assert_eq!(
+                Arc::ptr_eq(&leaf.leaf_fold, &other.leaf_fold),
+                same_layout,
+                "{:?} and {:?}",
+                leaf.config.scheme,
+                other.config.scheme
+            );
+            assert_eq!(
+                leaf.leaf_fold.preprocessed_circuit() == other.leaf_fold.preprocessed_circuit(),
+                same_layout,
+                "{:?} and {:?}",
+                leaf.config.scheme,
+                other.config.scheme
+            );
+        }
     }
-    assert!(sha2.leaf_fold.preprocessed_circuit() != blake2s.leaf_fold.preprocessed_circuit());
 }
 
 /// The trace sizes of each scheme's leaf and leaf fold, in the config's order, then the fold's.
-fn trace_log_sizes(provers: &TreeProvers) -> [u32; 5] {
-    let sizes: Vec<u32> = provers
+fn trace_log_sizes(provers: &TreeProvers) -> Vec<u32> {
+    provers
         .leaves
         .iter()
-        .flat_map(|leaf| [&leaf.leaf, &leaf.leaf_fold])
+        .flat_map(|leaf| [&leaf.leaf, leaf.leaf_fold.as_ref()])
         .chain([&provers.fold])
         .map(|prover| prover.preprocessed_circuit().trace_log_size())
-        .collect();
-    sizes.try_into().expect("five circuits")
+        .collect()
 }
 
 #[test]
@@ -134,7 +161,7 @@ fn test_a_leaf_on_a_larger_trace_than_its_folds_is_lifted_to_its_own_size() {
     assert_eq!(trace_log_sizes(&provers), [20, 20, 21, 20, 20]);
     // Lifted to the trace size times the blowup of 2.
     let [_, blake2s] = provers.leaves.as_slice() else {
-        panic!("a leaf per scheme, in tag order");
+        panic!("the two leaves, in tag order");
     };
     assert_eq!(
         [&blake2s.shared_config, &provers.fold_shared_config]
@@ -146,7 +173,7 @@ fn test_a_leaf_on_a_larger_trace_than_its_folds_is_lifted_to_its_own_size() {
 #[test]
 fn test_the_commitments_a_prover_keeps_give_the_pinned_keys() {
     // The commitments a prover makes once and opens in every proof are those the keys are of:
-    // under the test format, whose five fit a CI runner's memory together, they give the keys a
+    // under the test format, whose nine fit a CI runner's memory together, they give the keys a
     // node pins, the same as `circuit_keys`, which makes one commitment at a time.
     let format = ProofFormat::InsecureTest;
     let provers = TreeProvers::build(&format.config()).expect("the config fits");
@@ -154,7 +181,7 @@ fn test_the_commitments_a_prover_keeps_give_the_pinned_keys() {
     let roots: Vec<_> = provers
         .leaves
         .iter()
-        .flat_map(|leaf| [&leaf.leaf, &leaf.leaf_fold])
+        .flat_map(|leaf| [&leaf.leaf, leaf.leaf_fold.as_ref()])
         .chain([&provers.fold])
         .map(|prover| prover.preprocessed_root())
         .collect();
@@ -171,7 +198,10 @@ fn test_the_commitments_a_prover_keeps_give_the_pinned_keys() {
         .iter()
         .map(|leaf| (leaf.scheme, leaf.signatures))
         .collect();
-    assert_eq!(schemes, [(SHA2, 1), (BLAKE2S, 1)]);
+    assert_eq!(
+        schemes,
+        [(SHA2, 1), (BLAKE2S, 1), (BLAKE2S_FAST, 1), (SHA2_FAST, 1)]
+    );
     assert_eq!(keys.fold_root, provers.fold.preprocessed_root());
     assert_eq!(keys.circuit_keys(), format.circuit_keys());
 }
@@ -183,49 +213,57 @@ fn test_the_standard_folds_take_these_rows_to_verify_two_proofs() {
     // are the leaves': verifying two SHA2 leaf proofs at its FRI config takes 7,893,440 G-gate
     // rows, so the trace is 2^23, 7,437,587 `qm31_ops` rows, of the 2^23, 1,475,402 `m31_to_u32`
     // rows, so 2^21 of them, and 547,302 `eq` rows, so 2^20. Two BLAKE2s leaf proofs or two fold
-    // proofs take fewer of each.
+    // proofs take fewer of each. A 128f leaf proof has its 128s counterpart's layout, so it
+    // takes the same.
     let config = AuthorizationProofConfig::standard();
     let rows_to_verify = |child_target_sizes| {
         let circuit_config = CircuitConfig::padded_to(config.fri_params, child_target_sizes);
         raw_component_sizes(&fold_shape(&shared_config(circuit_config)))
     };
+    let two_sha2_leaves = ComponentSizes {
+        eq: 547_302,
+        qm31_ops: 7_437_587,
+        m31_to_u32: 1_475_402,
+        triple_xor: 789_344,
+        blake_g_gate: 7_893_440,
+        u32_add: 0,
+        sha256_schedule: 0,
+        sha256_rounds: 0,
+    };
+    let two_blake2s_leaves = ComponentSizes {
+        eq: 125_922,
+        qm31_ops: 4_061_835,
+        m31_to_u32: 1_087_622,
+        triple_xor: 600_080,
+        blake_g_gate: 6_000_800,
+        u32_add: 0,
+        sha256_schedule: 0,
+        sha256_rounds: 0,
+    };
+    let two_folds = ComponentSizes {
+        eq: 122_454,
+        qm31_ops: 3_705_249,
+        m31_to_u32: 977_430,
+        triple_xor: 533_952,
+        blake_g_gate: 5_339_520,
+        u32_add: 0,
+        sha256_schedule: 0,
+        sha256_rounds: 0,
+    };
     assert_eq!(
         [
             rows_to_verify(&leaf_of(&config, SHA2).target_sizes),
             rows_to_verify(&leaf_of(&config, BLAKE2S).target_sizes),
+            rows_to_verify(&leaf_of(&config, BLAKE2S_FAST).target_sizes),
+            rows_to_verify(&leaf_of(&config, SHA2_FAST).target_sizes),
             rows_to_verify(&config.fold_target_sizes),
         ],
         [
-            ComponentSizes {
-                eq: 547_302,
-                qm31_ops: 7_437_587,
-                m31_to_u32: 1_475_402,
-                triple_xor: 789_344,
-                blake_g_gate: 7_893_440,
-                u32_add: 0,
-                sha256_schedule: 0,
-                sha256_rounds: 0,
-            },
-            ComponentSizes {
-                eq: 125_922,
-                qm31_ops: 4_061_835,
-                m31_to_u32: 1_087_622,
-                triple_xor: 600_080,
-                blake_g_gate: 6_000_800,
-                u32_add: 0,
-                sha256_schedule: 0,
-                sha256_rounds: 0,
-            },
-            ComponentSizes {
-                eq: 122_454,
-                qm31_ops: 3_705_249,
-                m31_to_u32: 977_430,
-                triple_xor: 533_952,
-                blake_g_gate: 5_339_520,
-                u32_add: 0,
-                sha256_schedule: 0,
-                sha256_rounds: 0,
-            },
+            two_sha2_leaves.clone(),
+            two_blake2s_leaves.clone(),
+            two_blake2s_leaves,
+            two_sha2_leaves,
+            two_folds,
         ]
     );
 }
@@ -233,9 +271,9 @@ fn test_the_standard_folds_take_these_rows_to_verify_two_proofs() {
 #[test]
 fn test_the_insecure_test_folds_take_these_rows_to_verify_two_proofs() {
     // What the insecure test format's fold targets are sized from: at 4 queries, verifying two
-    // proofs of the SHA2 leaf's layout, of the BLAKE2s leaf's 2^19-row one, or of the folds'
-    // 2^18-row one, fits 2^18 G-gate rows, 2^19 `qm31_ops` rows, 2^16 `m31_to_u32` rows, 2^15
-    // `triple_xor` rows and 2^15 `eq` rows.
+    // proofs of the SHA2 leaf's layout, of the BLAKE2s leaf's 2^19-row one, of either 128f
+    // leaf's, or of the folds' 2^18-row one, fits 2^18 G-gate rows, 2^19 `qm31_ops` rows, 2^16
+    // `m31_to_u32` rows, 2^15 `triple_xor` rows and 2^15 `eq` rows.
     let config = ProofFormat::InsecureTest.config();
     let rows_to_verify = |child_target_sizes| {
         let circuit_config = CircuitConfig::padded_to(config.fri_params, child_target_sizes);
@@ -245,6 +283,8 @@ fn test_the_insecure_test_folds_take_these_rows_to_verify_two_proofs() {
         [
             rows_to_verify(&leaf_of(&config, SHA2).target_sizes),
             rows_to_verify(&leaf_of(&config, BLAKE2S).target_sizes),
+            rows_to_verify(&leaf_of(&config, BLAKE2S_FAST).target_sizes),
+            rows_to_verify(&leaf_of(&config, SHA2_FAST).target_sizes),
             rows_to_verify(&config.fold_target_sizes),
         ],
         [
@@ -264,6 +304,26 @@ fn test_the_insecure_test_folds_take_these_rows_to_verify_two_proofs() {
                 m31_to_u32: 24_976,
                 triple_xor: 14_016,
                 blake_g_gate: 140_160,
+                u32_add: 0,
+                sha256_schedule: 0,
+                sha256_rounds: 0,
+            },
+            ComponentSizes {
+                eq: 4_648,
+                qm31_ops: 113_579,
+                m31_to_u32: 24_976,
+                triple_xor: 14_016,
+                blake_g_gate: 140_160,
+                u32_add: 0,
+                sha256_schedule: 0,
+                sha256_rounds: 0,
+            },
+            ComponentSizes {
+                eq: 23_876,
+                qm31_ops: 356_410,
+                m31_to_u32: 47_720,
+                triple_xor: 25_408,
+                blake_g_gate: 254_080,
                 u32_add: 0,
                 sha256_schedule: 0,
                 sha256_rounds: 0,
@@ -324,12 +384,15 @@ fn test_a_leaf_over_the_target_is_refused() {
     // Each standard leaf holds the most that fit, and the component that fills first is named:
     // 100 BLAKE2s signatures need 33,840,080 G-gate rows, over 2^25, though every other component
     // fits; 66 SHA2 signatures need 2,111,472 `u32_add` rows, over 2^21, before `sha256_rounds`
-    // is checked. Components are checked in the order padding visits them, before any is padded.
-    // A config of the leaf under test alone, so that no other circuit is built before it.
+    // is checked; the 128f leaves fill the same components, at 34 and 22. Components are
+    // checked in the order padding visits them, before any is padded. A config of the leaf
+    // under test alone, so that no other circuit is built before it.
     let standard = AuthorizationProofConfig::standard();
     let cases = [
         (SHA2, 66, "u32_add", 2_111_472, 1 << 21),
         (BLAKE2S, 100, "blake_g_gate", 33_840_080, 1 << 25),
+        (BLAKE2S_FAST, 34, "blake_g_gate", 33_586_640, 1 << 25),
+        (SHA2_FAST, 22, "u32_add", 2_126_608, 1 << 21),
     ];
     for (scheme, signatures, component, rows, target) in cases {
         let config = AuthorizationProofConfig {
@@ -488,7 +551,7 @@ fn test_the_pinned_insecure_test_keys_are_those_of_its_circuits() {
 /// [`test_the_pinned_insecure_test_keys_are_those_of_its_circuits`] for the standard format, whose
 /// leaves take more memory to commit to than a CI runner has.
 #[test]
-#[ignore = "commits to the standard circuits, about 17 GB, over a CI runner's 7 GB: run it with --run-ignored all"]
+#[ignore = "commits to the standard circuits, about 26 GiB, over a CI runner's 7 GB: run it with --run-ignored all"]
 fn test_the_pinned_standard_keys_are_those_of_its_circuits() {
     assert_pinned_keys_are_built(ProofFormat::Standard);
 }

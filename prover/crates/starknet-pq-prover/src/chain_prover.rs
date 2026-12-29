@@ -17,7 +17,6 @@ use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::node::{ExtendProvenChainError, ProvenEndProof};
 use starknet_pq_p2p::proven_ranges_reply::RangeListing;
-use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{ChainId, Height};
 use starknet_pq_proof_verifier::{AuthorizationVerifier, ProofFormat};
 use tokio::sync::oneshot;
@@ -29,18 +28,6 @@ use crate::covered_signatures::covered_signatures;
 use crate::range_policy::{NextBlock, RangePolicy, TxsRoom, txs_room};
 use crate::worker_pool::{FinishedProof, WorkerPool};
 use crate::worker_protocol::{JobId, NotProvenReason, ProofToCombine};
-
-/// The schemes whose signatures the circuits verify (design §8.1), in tag order: a proof covers
-/// the transactions whose signatures are each of one of them.
-pub const PROVEN_SCHEMES: [SignatureScheme; 2] = [
-    SignatureScheme::SlhDsaSha2_128s,
-    SignatureScheme::SlhBlake2s128s,
-];
-
-/// Whether the proofs cover signatures of `scheme`.
-pub fn is_proven_scheme(scheme: SignatureScheme) -> bool {
-    PROVEN_SCHEMES.contains(&scheme)
-}
 
 /// How often a prover looks at its node's chain when it does not say.
 pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -205,6 +192,8 @@ impl ChainProver {
             None => OpenRange::starting_after(work.next_start(end)),
         };
         let deep_height = head.height.0.saturating_sub(self.policy.depth);
+        // Which transactions a proof covers is the format's to say (design §8.2).
+        let verifier = AuthorizationVerifier::of_format(self.format);
         loop {
             if work.closed.len() >= self.max_ranges_in_flight {
                 break;
@@ -242,7 +231,9 @@ impl ChainProver {
                 }
                 break;
             };
-            let block_signatures = covered_signatures(self.chain_id, &transactions);
+            let block_signatures = covered_signatures(self.chain_id, &transactions, |scheme| {
+                verifier.proves_scheme(scheme)
+            });
             let block_txs =
                 u64::try_from(transactions.len()).expect("a block's transactions fit a u64");
             match txs_room(range.num_txs, range.signatures.len(), block_txs) {

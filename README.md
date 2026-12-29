@@ -82,7 +82,7 @@ scripts/verify-devnet.sh
 ```
 
 The full local prover suite is optional. The command below includes ignored tests that
-can take several minutes or use about 17 GB of memory.
+can take several minutes or use about 26 GiB of memory.
 
 ```bash
 cd prover && cargo nextest run --workspace --all-targets --locked --run-ignored all

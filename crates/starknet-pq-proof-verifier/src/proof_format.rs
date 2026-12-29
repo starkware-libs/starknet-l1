@@ -17,13 +17,15 @@ pub const INSECURE_TEST_PROOF_FORMAT: u8 = 255;
 pub enum ProofFormat {
     /// [`AuthorizationProofConfig::standard`]: 103.5 bits in the query phase of FRI and 24 bits
     /// of grinding in its commit phase, a 1,185,700-byte proof, and about 105 GiB to prove a
-    /// range of either scheme or both (design section 8.9).
+    /// range of either 128s scheme or both (design section 8.9); with the 128f leaves, not
+    /// measured yet.
     Standard,
-    /// One signature per leaf of either scheme, the SLH-BLAKE2s-128s leaf padded to 2^19 G-gate
-    /// rows and the SLH-DSA-SHA2-128s one to 2^16 `sha256_rounds` rows, folds padded to 2^18
-    /// G-gate rows, and 4 FRI queries with 10 bits of grinding: **no security at all**. The same
-    /// circuits and tree, each leaf on a layout of its own, for tests alone: no binary offers
-    /// it. A prover holds the five circuits' commitments. Its proof is 33,032 bytes.
+    /// One signature per leaf of each scheme, the SLH-BLAKE2s leaves padded to 2^19 (128s) and
+    /// 2^20 (128f) G-gate rows and the SLH-DSA-SHA2 ones to 2^16 (128s) and 2^18 (128f)
+    /// `sha256_rounds` rows, folds padded to 2^18 G-gate rows, and 4 FRI queries with 10 bits
+    /// of grinding: **no security at all**. The same circuits and tree, each leaf on a layout
+    /// of its own, for tests alone: no binary offers it. A prover holds the nine circuits'
+    /// commitments. Its proof is 33,032 bytes.
     InsecureTest,
 }
 
@@ -73,6 +75,34 @@ impl ProofFormat {
                             sha256_rounds: 0,
                         },
                     },
+                    LeafConfig {
+                        scheme: SignatureScheme::SlhBlake2s128f,
+                        signatures: 1,
+                        target_sizes: ComponentSizes {
+                            eq: 1 << 12,
+                            qm31_ops: 1 << 18,
+                            m31_to_u32: 1 << 14,
+                            triple_xor: 1 << 17,
+                            blake_g_gate: 1 << 20,
+                            u32_add: 0,
+                            sha256_schedule: 0,
+                            sha256_rounds: 0,
+                        },
+                    },
+                    LeafConfig {
+                        scheme: SignatureScheme::SlhDsaSha2_128f,
+                        signatures: 1,
+                        target_sizes: ComponentSizes {
+                            eq: 1 << 12,
+                            qm31_ops: 1 << 20,
+                            m31_to_u32: 1 << 14,
+                            triple_xor: 1 << 5,
+                            blake_g_gate: 1 << 8,
+                            u32_add: 1 << 17,
+                            sha256_schedule: 1 << 17,
+                            sha256_rounds: 1 << 18,
+                        },
+                    },
                 ],
                 fri_params: FriParams {
                     pow_bits: 10,
@@ -82,10 +112,10 @@ impl ProofFormat {
                     fold_step: 4,
                     fold_pow_bits: 0,
                 },
-                // At 4 queries, verifying two SHA2 leaf proofs takes 254,080 G-gate rows,
-                // 356,409 of `qm31_ops`, 47,720 of `m31_to_u32`, 25,408 of `triple_xor` and
-                // 23,876 of `eq`; two BLAKE2s leaf proofs take 140,160 G-gate rows and fewer of
-                // each other component.
+                // At 4 queries, verifying two proofs of either SHA2 leaf takes 254,080 G-gate
+                // rows, up to 356,410 of `qm31_ops` (the 128f leaf's), 47,720 of `m31_to_u32`,
+                // 25,408 of `triple_xor` and 23,876 of `eq`; two proofs of either BLAKE2s leaf
+                // take 140,160 G-gate rows and fewer of each other component.
                 fold_target_sizes: ComponentSizes {
                     eq: 1 << 15,
                     qm31_ops: 1 << 19,
@@ -124,6 +154,26 @@ impl ProofFormat {
                             b"158b5f3a41fd1eb85e65e2095f80864f095ad897b0b3565d15329dd4267be9ec",
                         ),
                     },
+                    // The 128f leaves share their 128s counterpart's layout, and so its leaf
+                    // fold.
+                    LeafKeys {
+                        scheme: SignatureScheme::SlhBlake2s128f,
+                        leaf_circuit_hash: digest_of_hex(
+                            b"a68e2f46a2217911acab9a4cebacc50dded30192e677fda8b910a42d73e51104",
+                        ),
+                        leaf_fold_circuit_hash: digest_of_hex(
+                            b"158b5f3a41fd1eb85e65e2095f80864f095ad897b0b3565d15329dd4267be9ec",
+                        ),
+                    },
+                    LeafKeys {
+                        scheme: SignatureScheme::SlhDsaSha2_128f,
+                        leaf_circuit_hash: digest_of_hex(
+                            b"a95783dc198225217e3c33ec413f5a8bbe43c434cde093570a7803fc8306e67b",
+                        ),
+                        leaf_fold_circuit_hash: digest_of_hex(
+                            b"0134bd3671101d35d969c1c60ea9474dd16292265cd83cd282987bab6b7640a3",
+                        ),
+                    },
                 ],
                 fold_circuit_hash: digest_of_hex(
                     b"8940a7476f699c9191b25d4260913c6bec1dc7733fa6b728d08a43a4658bd02e",
@@ -150,6 +200,24 @@ impl ProofFormat {
                         ),
                         leaf_fold_circuit_hash: digest_of_hex(
                             b"c307e53b87cae0a128db57137c0f56012e1ac48757b7961f1989869e83f8825c",
+                        ),
+                    },
+                    LeafKeys {
+                        scheme: SignatureScheme::SlhBlake2s128f,
+                        leaf_circuit_hash: digest_of_hex(
+                            b"95958a90b0443d94f17aaa337347437fdbdb245b8002859d2002023f885b0b8d",
+                        ),
+                        leaf_fold_circuit_hash: digest_of_hex(
+                            b"a3aa8046da9260e1590da9052bf23033554c83d6fde04992914a335069c25a62",
+                        ),
+                    },
+                    LeafKeys {
+                        scheme: SignatureScheme::SlhDsaSha2_128f,
+                        leaf_circuit_hash: digest_of_hex(
+                            b"7b9d963d8eb9b7cacda20e218c28986f52cfeccf584c679b87767f3144c9dda5",
+                        ),
+                        leaf_fold_circuit_hash: digest_of_hex(
+                            b"45de3d76e4da176f1143ed87a69f1f2647e0d5d783b38f4f819e41161b1d1de3",
                         ),
                     },
                 ],

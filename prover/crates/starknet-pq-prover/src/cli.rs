@@ -32,17 +32,18 @@ usage: spq-prover prove --workers-listen ADDR [--range-signatures N] [--range-bl
 `prove` runs a prover of a Starknet L1 development network (design section 8.9): a node that
 does not mine. It follows the chain, has its proving workers prove ranges of it, folds each
 range's proof onto one chain proof, and serves the result to the nodes that ask. The proofs
-cover signatures of SLH-DSA-SHA2-128s and SLH-BLAKE2s-128s; a transaction with a signature of
-another scheme is not proven, and nodes fetch it whole. The prover's own process proves
-nothing: without a worker, nothing is proven.
+cover signatures of every scheme. The prover's own process proves nothing: without a worker,
+nothing is proven.
 A node is an archive node by default; a prover's keeps everything (--full-archive) unless
 given another preset, and deletes no body: it proves from the signatures and verifies its own
 proofs.
 
 `work` runs a proving worker: a process without a node that connects to a prover, proves the
 ranges it is given and sends the proofs back. It takes every core. Under the standard format,
-with the glibc settings of its image (`GLIBC_TUNABLES`), it peaked at 105.4 GiB of memory on two
-leaves of each scheme; under glibc's defaults, four SLH-DSA-SHA2-128s leaves took 116.8 GiB.
+with the glibc settings of its image (`GLIBC_TUNABLES`), it peaked at 126.4 GiB of memory on two
+SLH-BLAKE2s-128s leaves with the four leaves committed, and at 105.4 GiB on two leaves of each
+128s scheme with those two leaves alone; under glibc's defaults, with the two 128s leaves alone,
+four SLH-DSA-SHA2-128s leaves took 116.8 GiB.
 The connection is not authenticated or encrypted; the prover's node verifies every proof.
 
   --workers-listen ADDR  (prove) the address its proving workers connect to

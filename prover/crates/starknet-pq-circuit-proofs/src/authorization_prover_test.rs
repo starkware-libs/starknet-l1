@@ -11,9 +11,17 @@ use stwo::core::circle::M31_CIRCLE_LOG_ORDER;
 use crate::authorization_prover::{AuthorizationProver, ProveError, check_signatures};
 use crate::tx_signature::TxSignature;
 
-/// The leaves of the insecure test format: one of each scheme the formats prove.
+/// The leaves of the insecure test format: one of each scheme.
 fn leaves() -> Vec<LeafConfig> {
     ProofFormat::InsecureTest.config().leaves
+}
+
+/// The leaves of every scheme but `scheme`: a config that does not prove it.
+fn leaves_without(scheme: SignatureScheme) -> Vec<LeafConfig> {
+    leaves()
+        .into_iter()
+        .filter(|leaf| leaf.scheme != scheme)
+        .collect()
 }
 
 #[test]
@@ -22,9 +30,15 @@ fn test_empty_list_is_refused() {
 }
 
 #[test]
-fn test_valid_signatures_of_either_proven_scheme_pass() {
+fn test_valid_signatures_of_every_proven_scheme_pass() {
     let mut signatures = signed(SignatureScheme::SlhBlake2s128s, 2);
-    signatures.extend(signed(SignatureScheme::SlhDsaSha2_128s, 1));
+    for scheme in [
+        SignatureScheme::SlhDsaSha2_128s,
+        SignatureScheme::SlhBlake2s128f,
+        SignatureScheme::SlhDsaSha2_128f,
+    ] {
+        signatures.extend(signed(scheme, 1));
+    }
     assert_eq!(check_signatures(&leaves(), &signatures), Ok(()));
 }
 
@@ -32,12 +46,11 @@ fn test_valid_signatures_of_either_proven_scheme_pass() {
 fn test_a_signature_of_a_scheme_the_config_does_not_prove_is_refused() {
     let mut signatures = signed(SignatureScheme::SlhBlake2s128s, 1);
     signatures.extend(signed(SignatureScheme::SlhDsaSha2_128s, 1));
-    let blake2s_leaf: Vec<LeafConfig> = leaves()
-        .into_iter()
-        .filter(|leaf| leaf.scheme == SignatureScheme::SlhBlake2s128s)
-        .collect();
     assert_eq!(
-        check_signatures(&blake2s_leaf, &signatures),
+        check_signatures(
+            &leaves_without(SignatureScheme::SlhDsaSha2_128s),
+            &signatures
+        ),
         Err(ProveError::UnsupportedScheme {
             signature_index: 1,
             scheme: SignatureScheme::SlhDsaSha2_128s,
@@ -46,7 +59,10 @@ fn test_a_signature_of_a_scheme_the_config_does_not_prove_is_refused() {
     let mut signatures = signed(SignatureScheme::SlhDsaSha2_128s, 1);
     signatures.extend(signed(SignatureScheme::SlhDsaSha2_128f, 1));
     assert_eq!(
-        check_signatures(&leaves(), &signatures),
+        check_signatures(
+            &leaves_without(SignatureScheme::SlhDsaSha2_128f),
+            &signatures
+        ),
         Err(ProveError::UnsupportedScheme {
             signature_index: 1,
             scheme: SignatureScheme::SlhDsaSha2_128f,

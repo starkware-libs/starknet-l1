@@ -114,8 +114,8 @@ producer's pod runs a miner beside it, on its cookie ([`deploy/k8s`](../deploy/k
 
 ## Replacing signatures with proofs
 
-A node drops the 7.9 KB signature of each transaction its proven chain
-covers and keeps the body (design section 8.7), unless it is given
+A node drops the signatures (7.9 KB each at the 128s parameters, 17 KB at 128f) of each
+transaction its proven chain covers and keeps the body (design section 8.7), unless it is given
 `--keep-signatures`, as a node that others sync by signatures from is. It does so a range at a
 time, about 8,000 transactions a second, also for the blocks proven while it kept them, so a node
 restarted without the flag drops them. The prover's node keeps every signature, to prove from.

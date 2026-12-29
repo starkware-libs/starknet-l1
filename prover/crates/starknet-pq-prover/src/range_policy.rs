@@ -26,14 +26,15 @@ pub struct RangePolicy {
 }
 
 impl RangePolicy {
-    /// The policy of a prover that does not say: ranges of about five SLH-BLAKE2s-128s leaves
-    /// or eight SLH-DSA-SHA2-128s ones of the standard format (480 signatures, of either scheme
-    /// alike), at most 360 blocks, and the finality depth of the testnet, the blocks of
-    /// twice the time finality takes. The depth is in blocks: a network of another interval sets its own. Each range costs a
-    /// fold onto the chain proof, and those folds run one after another, so the chain proof
-    /// advances by at most a range per fold (design §8.11); each range also pads the last leaf
-    /// of each scheme it holds signatures of. Ranges of several leaves keep both small, against
-    /// a longer wait before a range closes.
+    /// The policy of a prover that does not say: ranges of about five SLH-BLAKE2s-128s leaves,
+    /// eight SLH-DSA-SHA2-128s ones, fifteen SLH-BLAKE2s-128f ones or twenty-three
+    /// SLH-DSA-SHA2-128f ones of the standard format (480 signatures, of any scheme alike), at
+    /// most 360 blocks, and the finality depth of the testnet, the blocks of twice the time
+    /// finality takes. The depth is in blocks: a network of another interval sets its own.
+    /// Each range costs a fold onto the chain proof, and those folds run one after another, so
+    /// the chain proof advances by at most a range per fold (design §8.11); each range also pads
+    /// the last leaf of each scheme it holds signatures of. Ranges of several leaves keep both
+    /// small, against a longer wait before a range closes.
     pub const DEFAULT: Self = Self {
         max_signatures: 480,
         max_blocks: 360,

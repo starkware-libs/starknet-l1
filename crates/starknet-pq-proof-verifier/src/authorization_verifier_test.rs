@@ -44,8 +44,9 @@ fn entry(byte: u8) -> TaggedAuthorizationEntry {
 fn test_a_config_whose_leaves_break_their_invariant_makes_no_verifier() {
     let keys = ProofFormat::Standard.circuit_keys();
     let standard = AuthorizationProofConfig::standard();
-    let [sha2_leaf, blake_leaf] = standard.leaves.as_slice() else {
-        panic!("two leaves");
+    let [sha2_leaf, blake_leaf, blake_fast_leaf, sha2_fast_leaf] = standard.leaves.as_slice()
+    else {
+        panic!("four leaves");
     };
     let with_leaves = |leaves: Vec<LeafConfig>| AuthorizationProofConfig {
         leaves,
@@ -82,14 +83,11 @@ fn test_a_config_whose_leaves_break_their_invariant_makes_no_verifier() {
             InvalidLeavesError::KeysNotOfTheLeaves,
         ),
         (
-            "more leaves than keys",
+            "leaves of other schemes than the keys",
             with_leaves(vec![
                 sha2_leaf.clone(),
                 blake_leaf.clone(),
-                LeafConfig {
-                    scheme: SignatureScheme::SlhDsaSha2_128f,
-                    ..blake_leaf.clone()
-                },
+                sha2_fast_leaf.clone(),
             ]),
             InvalidLeavesError::KeysNotOfTheLeaves,
         ),
@@ -102,21 +100,19 @@ fn test_a_config_whose_leaves_break_their_invariant_makes_no_verifier() {
         );
     }
     // One signature a leaf is the least that makes one.
-    let one_signature = with_leaves(vec![
-        LeafConfig {
-            signatures: 1,
-            ..sha2_leaf.clone()
-        },
-        LeafConfig {
-            signatures: 1,
-            ..blake_leaf.clone()
-        },
-    ]);
+    let one_signature = with_leaves(
+        [sha2_leaf, blake_leaf, blake_fast_leaf, sha2_fast_leaf]
+            .map(|leaf| LeafConfig {
+                signatures: 1,
+                ..leaf.clone()
+            })
+            .to_vec(),
+    );
     let verifier = AuthorizationVerifier::new(&one_signature, &keys).expect("one a leaf");
     assert_eq!(verifier.verify(&[0; 64], &[]), Err(VerifyError::Empty));
     // One leaf, with the keys of it alone, makes one; with the other leaf's keys, none.
-    let &[sha2_leaf_keys, blake_leaf_keys] = keys.leaves.as_slice() else {
-        panic!("two leaves");
+    let &[sha2_leaf_keys, blake_leaf_keys, _, _] = keys.leaves.as_slice() else {
+        panic!("four leaves");
     };
     let blake_keys = CircuitKeys {
         leaves: vec![blake_leaf_keys],
@@ -147,23 +143,43 @@ fn test_a_config_whose_leaves_break_their_invariant_makes_no_verifier() {
 
 #[test]
 fn test_an_entry_of_a_scheme_with_no_leaf_has_no_proof() {
-    for format in ProofFormat::ALL {
-        let verifier = AuthorizationVerifier::of_format(format);
-        for unproven_scheme in [
-            SignatureScheme::SlhBlake2s128f,
-            SignatureScheme::SlhDsaSha2_128f,
-        ] {
-            let unproven_entry = TaggedAuthorizationEntry {
-                scheme: unproven_scheme,
-                ..entry(2)
-            };
-            // Before any parsing: the bytes are no proof either.
-            assert_eq!(
-                verifier.verify(&[0; 64], &[entry(1), unproven_entry]),
-                Err(VerifyError::UnprovenScheme(unproven_scheme)),
-                "{format:?}, {unproven_scheme:?}"
-            );
-            assert_eq!(verifier.list_output(&[entry(1), unproven_entry]), None);
-        }
+    // Every format proves every scheme, so a tree of the standard format's SLH-BLAKE2s-128s leaf
+    // alone, with that leaf's keys, stands for a format that proves fewer.
+    let format = ProofFormat::Standard;
+    let (config, keys) = (format.config(), format.circuit_keys());
+    let blake_alone = AuthorizationProofConfig {
+        leaves: config
+            .leaves
+            .into_iter()
+            .filter(|leaf| leaf.scheme == SignatureScheme::SlhBlake2s128s)
+            .collect(),
+        ..config
+    };
+    let blake_keys = CircuitKeys {
+        leaves: keys
+            .leaves
+            .into_iter()
+            .filter(|leaf| leaf.scheme == SignatureScheme::SlhBlake2s128s)
+            .collect(),
+        ..keys
+    };
+    let verifier = AuthorizationVerifier::new(&blake_alone, &blake_keys).expect("one leaf");
+    for unproven_scheme in [
+        SignatureScheme::SlhDsaSha2_128s,
+        SignatureScheme::SlhBlake2s128f,
+        SignatureScheme::SlhDsaSha2_128f,
+    ] {
+        assert!(!verifier.proves_scheme(unproven_scheme));
+        let unproven_entry = TaggedAuthorizationEntry {
+            scheme: unproven_scheme,
+            ..entry(2)
+        };
+        // Before any parsing: the bytes are no proof either.
+        assert_eq!(
+            verifier.verify(&[0; 64], &[entry(1), unproven_entry]),
+            Err(VerifyError::UnprovenScheme(unproven_scheme)),
+            "{unproven_scheme:?}"
+        );
+        assert_eq!(verifier.list_output(&[entry(1), unproven_entry]), None);
     }
 }

@@ -1,8 +1,8 @@
 //! A node's verifier accepts a proof the prover workspace made, with nothing but the keys this
 //! crate pins: no circuit is built and no nightly toolchain is used.
 //!
-//! The proof is committed (`tests/vectors/insecure_test_two_signatures.proof`): the prover
-//! workspace made it of two fake signatures, one of each scheme the format proves, under the
+//! The proof is committed (`tests/vectors/insecure_test_four_signatures.proof`): the prover
+//! workspace made it of four fake signatures, one of each scheme the format proves, under the
 //! insecure test format, and a test there checks that it still makes the same bytes
 //! (`test_the_committed_proof_vector_is_the_proof_of_its_signatures`). Both workspaces use
 //! the same fixed hashes and fake accounts, independent of the current transaction encoding.
@@ -15,9 +15,9 @@ use starknet_pq_ledger_core::{Digest, KeyHash, SignatureScheme};
 use starknet_pq_proof_verifier::{AuthorizationVerifier, FormatVerifier, ProofFormat, VerifyError};
 use starknet_pq_test_utils::proof_vector_inputs;
 
-const VECTOR: &[u8] = include_bytes!("vectors/insecure_test_two_signatures.proof");
+const VECTOR: &[u8] = include_bytes!("vectors/insecure_test_four_signatures.proof");
 
-/// The vector's entries: an SLH-BLAKE2s-128s key's, then an SLH-DSA-SHA2-128s key's.
+/// The vector's entries: a key's of each scheme, in the order of `proof_vector_inputs`.
 fn vector_entries() -> Vec<TaggedAuthorizationEntry> {
     let entries: Vec<TaggedAuthorizationEntry> = proof_vector_inputs()
         .into_iter()
@@ -33,7 +33,9 @@ fn vector_entries() -> Vec<TaggedAuthorizationEntry> {
         entries.iter().map(|entry| entry.scheme).collect::<Vec<_>>(),
         [
             SignatureScheme::SlhBlake2s128s,
-            SignatureScheme::SlhDsaSha2_128s
+            SignatureScheme::SlhDsaSha2_128s,
+            SignatureScheme::SlhBlake2s128f,
+            SignatureScheme::SlhDsaSha2_128f,
         ]
     );
     entries
@@ -46,11 +48,13 @@ fn the_pinned_keys_verify_a_proof_of_the_prover_for_its_entries_only() {
     assert_eq!(VECTOR.len(), 33_032);
     assert_eq!(verifier.verify(VECTOR, &entries), Ok(()));
     // By its output, as a node checks a chain proof.
-    let output = verifier.list_output(&entries).expect("two entries");
+    let output = verifier.list_output(&entries).expect("four entries");
     assert_eq!(verifier.verify_output(VECTOR, &output), Ok(()));
     // The entries are of different schemes, so their order in the list does not change the
     // tree: each is in its scheme's subtree.
-    assert_eq!(verifier.verify(VECTOR, &[entries[1], entries[0]]), Ok(()));
+    let mut reversed = entries.clone();
+    reversed.reverse();
+    assert_eq!(verifier.verify(VECTOR, &reversed), Ok(()));
 
     // Other entries: one dropped, and a key that did not sign.
     let other_key = [
@@ -64,8 +68,8 @@ fn the_pinned_keys_verify_a_proof_of_the_prover_for_its_entries_only() {
         },
     ];
     for (name, other) in [
-        ("the SHA2 entry dropped", &entries[..1]),
-        ("the BLAKE2s entry dropped", &entries[1..]),
+        ("the last entry dropped", &entries[..3]),
+        ("the first entry dropped", &entries[1..]),
         ("another key hash", &other_key[..]),
     ] {
         assert_eq!(
@@ -74,8 +78,8 @@ fn the_pinned_keys_verify_a_proof_of_the_prover_for_its_entries_only() {
             "{name}"
         );
     }
-    // An entry under the other proven scheme falls in the other subtree, whose root no proof of
-    // it has; one under a scheme the format proves no leaf of has no proof at all.
+    // An entry under another proven scheme falls in another subtree, whose root no proof of
+    // it has.
     let schemes_swapped = [
         TaggedAuthorizationEntry {
             scheme: SignatureScheme::SlhDsaSha2_128s,
@@ -85,23 +89,12 @@ fn the_pinned_keys_verify_a_proof_of_the_prover_for_its_entries_only() {
             scheme: SignatureScheme::SlhBlake2s128s,
             ..entries[1]
         },
+        entries[2],
+        entries[3],
     ];
     assert_eq!(
         verifier.verify(VECTOR, &schemes_swapped),
         Err(VerifyError::Rejected)
-    );
-    let unproven_scheme = [
-        entries[0],
-        TaggedAuthorizationEntry {
-            scheme: SignatureScheme::SlhDsaSha2_128f,
-            ..entries[1]
-        },
-    ];
-    assert_eq!(
-        verifier.verify(VECTOR, &unproven_scheme),
-        Err(VerifyError::UnprovenScheme(
-            SignatureScheme::SlhDsaSha2_128f
-        ))
     );
 }
 

@@ -1,5 +1,5 @@
 use starknet_pq_p2p::interval_size::MAX_INTERVAL_TXS;
-use starknet_pq_proof_verifier::ProofFormat;
+use starknet_pq_proof_verifier::{LeafConfig, ProofFormat};
 
 use crate::range_policy::{
     MAX_RANGE_BLOCKS, MAX_RANGE_SIGNATURES, NextBlock, RangePolicy, TxsRoom, txs_room,
@@ -86,17 +86,15 @@ fn test_the_default_range_holds_several_standard_leaves() {
     // A range's proof pads its last leaf and costs a fold onto the chain proof, and those folds
     // run one after another: ranges of several leaves keep both small (design §8.11).
     let config = ProofFormat::Standard.config();
-    let [sha2_leaf, blake2s_leaf] = config.leaves.as_slice() else {
-        panic!("the standard config has two leaves");
+    let [sha2_leaf, blake2s_leaf, blake2s_fast_leaf, sha2_fast_leaf] = config.leaves.as_slice()
+    else {
+        panic!("the standard config has four leaves");
     };
     assert_eq!(RangePolicy::DEFAULT.max_signatures, 480);
+    let full_leaves = |leaf: &LeafConfig| RangePolicy::DEFAULT.max_signatures / leaf.signatures;
     assert_eq!(
-        RangePolicy::DEFAULT.max_signatures / blake2s_leaf.signatures,
-        4
-    );
-    assert_eq!(
-        RangePolicy::DEFAULT.max_signatures / sha2_leaf.signatures,
-        7
+        [sha2_leaf, blake2s_leaf, blake2s_fast_leaf, sha2_fast_leaf].map(full_leaves),
+        [7, 4, 14, 22]
     );
 }
 

@@ -162,17 +162,20 @@ spec:
             - configMapRef:
                 name: spq-network
           resources:
-            # A machine of 32 vCPUs and 128 GB to itself: under the standard format a worker's
-            # process peaks near 105 GiB whatever the schemes of its ranges (98.8 GiB proving four
-            # SLH-DSA-SHA2-128s leaves and 105.4 GiB proving two leaves of each scheme, on a
-            # 32-vCPU AMD machine, with the image's GLIBC_TUNABLES; the cgroup, page cache
-            # included, reached 105.6 GiB), so an e2-standard-32 or an n2-standard-32 (116.5 GiB
-            # allocatable) fits it, and a 32-vCPU machine of 64 GB or less does not. On dev-01,
+            # A machine of 32 vCPUs and 256 GB to itself: under the standard format a worker's
+            # process peaks near 127 GiB whatever the schemes of its ranges (126.4 GiB proving
+            # two SLH-BLAKE2s-128s leaves and 119.1 GiB two SLH-DSA-SHA2-128s ones, with the
+            # four leaves committed, on a 32-vCPU AMD machine, with the image's GLIBC_TUNABLES;
+            # the cgroup, page cache included, reached 126.7 GiB; with the two 128s leaves
+            # alone it was 105.4 GiB proving two leaves of each scheme and 98.8 GiB proving
+            # four SLH-DSA-SHA2-128s leaves), so an n2-highmem-32 or an n2d-highmem-32 fits it,
+            # and a 32-vCPU machine of 128 GB (116.5 GiB allocatable) does not: a worker was
+            # killed there for its memory. On dev-01,
             # ScaleOps rewrites a pod's requests from what it used (it set the workers' to 17.6
             # CPUs and 33 GB), and leaves the limit; a lower memory request can put a worker
             # beside other pods on a machine without room for its peak.
             requests:
               cpu: "28"
-              memory: 96Gi
+              memory: 120Gi
             limits:
-              memory: 108Gi
+              memory: 132Gi

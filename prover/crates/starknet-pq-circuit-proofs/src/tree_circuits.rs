@@ -6,12 +6,14 @@
 //! preprocessed layout its target prescribes, which is the layout the fold above it expects of
 //! its children. The folds share theirs, as in the proving repo's homogeneous recursion (its
 //! `CanonicalCircuit`); a leaf may have a larger one, since a fold's rows grow little with the
-//! size of the proofs it verifies.
+//! size of the proofs it verifies. A leaf fold depends on its leaf's layout alone, so leaves
+//! padded to the same targets share one.
 //!
 //! A prover commits to every circuit once ([`TreeProvers::commit`]): every proof of a circuit
 //! opens the same commitment to its preprocessed trace, so no proof makes it again.
 
 use core::fmt;
+use std::sync::Arc;
 
 use circuit_common::finalize::{ComponentSizes, raw_component_sizes};
 use circuit_verifier::multiverifier::{SharedConfig, shared_config};
@@ -87,7 +89,8 @@ pub(crate) struct LeafProvers {
     /// The config of a leaf proof, as the leaf fold verifies it.
     pub shared_config: SharedConfig,
     pub leaf: CircuitProver,
-    pub leaf_fold: CircuitProver,
+    /// Shared with every other leaf of the same targets, whose leaf fold is the same circuit.
+    pub leaf_fold: Arc<CircuitProver>,
 }
 
 /// The provers of the circuits of a tree, padded and preprocessed, and the twiddles and column
@@ -112,8 +115,9 @@ impl TreeProvers {
     /// [`SetupError::InvalidLeaves`] if `config.leaves` breaks its invariant, before any
     /// circuit is built; [`SetupError::CircuitExceedsTarget`] for the first component over its
     /// target, the circuits checked in the order built: each scheme's leaf then its leaf fold,
-    /// in the leaves' order, then the fold; [`SetupError::LayoutMismatch`] if a circuit padded
-    /// to its target does not have the layout the target prescribes.
+    /// in the leaves' order, a leaf fold once per layout, then the fold;
+    /// [`SetupError::LayoutMismatch`] if a circuit padded to its target does not have the
+    /// layout the target prescribes.
     pub(crate) fn build(config: &AuthorizationProofConfig) -> Result<Self, SetupError> {
         config.check_leaves().map_err(SetupError::InvalidLeaves)?;
         let fold_shared_config = shared_config_of(&config.fold_target_sizes, config.fri_params);
@@ -129,7 +133,7 @@ impl TreeProvers {
                     &caches,
                 )
             };
-        let mut leaves = Vec::with_capacity(config.leaves.len());
+        let mut leaves: Vec<LeafProvers> = Vec::with_capacity(config.leaves.len());
         for leaf_config in &config.leaves {
             let scheme = LeafScheme::of(leaf_config.scheme);
             let shared_config = shared_config_of(&leaf_config.target_sizes, config.fri_params);
@@ -139,12 +143,18 @@ impl TreeProvers {
                 &leaf_config.target_sizes,
                 &shared_config,
             )?;
-            let leaf_fold = prover(
-                TreeCircuit::LeafFold(leaf_config.scheme),
-                fold_shape(&shared_config),
-                &config.fold_target_sizes,
-                &fold_shared_config,
-            )?;
+            let same_layout = leaves
+                .iter()
+                .find(|built| built.config.target_sizes == leaf_config.target_sizes);
+            let leaf_fold = match same_layout {
+                Some(built) => Arc::clone(&built.leaf_fold),
+                None => Arc::new(prover(
+                    TreeCircuit::LeafFold(leaf_config.scheme),
+                    fold_shape(&shared_config),
+                    &config.fold_target_sizes,
+                    &fold_shared_config,
+                )?),
+            };
             leaves.push(LeafProvers {
                 config: leaf_config.clone(),
                 scheme,
@@ -167,11 +177,12 @@ impl TreeProvers {
         })
     }
 
-    /// Every prover: each scheme's leaf and leaf fold in the leaves' order, then the fold.
+    /// Every prover: each scheme's leaf and leaf fold in the leaves' order, a shared leaf fold
+    /// as often as it is shared, then the fold.
     fn provers(&self) -> impl Iterator<Item = &CircuitProver> {
         self.leaves
             .iter()
-            .flat_map(|leaf| [&leaf.leaf, &leaf.leaf_fold])
+            .flat_map(|leaf| [&leaf.leaf, leaf.leaf_fold.as_ref()])
             .chain([&self.fold])
     }
 
@@ -183,7 +194,8 @@ impl TreeProvers {
         provers.sort_by_key(|prover| {
             std::cmp::Reverse(prover.preprocessed_circuit().trace_log_size())
         });
-        // A prover makes its commitment on the first call for its root and keeps it.
+        // A prover makes its commitment on the first call for its root and keeps it, so a
+        // shared leaf fold, listed more than once, commits once.
         for prover in provers {
             prover.preprocessed_root();
         }
@@ -250,16 +262,26 @@ impl TreeKeys {
 pub fn circuit_keys(config: &AuthorizationProofConfig) -> Result<CircuitKeys, SetupError> {
     let TreeProvers { leaves, fold, .. } = TreeProvers::build(config)?;
     // One commitment at a time, each scheme's leaf then leaf fold in the leaves' order, then
-    // the fold: only the hashes are kept, so each prover is dropped before the next commits.
-    // Unlike `TreeProvers::commit`, this computes the twiddles of a larger trace after a
-    // smaller one again: seconds, of a run that takes minutes.
-    let circuit_hash = |prover: CircuitProver| prover.circuit_hash().0;
+    // the fold: only the hashes are kept, so each prover is dropped before the next commits,
+    // a shared leaf fold with the last leaf that shares it. Unlike `TreeProvers::commit`, this
+    // computes the twiddles of a larger trace after a smaller one again: seconds, of a run
+    // that takes minutes.
     let leaves = leaves
         .into_iter()
-        .map(|leaf| LeafKeys {
-            scheme: leaf.config.scheme,
-            leaf_circuit_hash: circuit_hash(leaf.leaf),
-            leaf_fold_circuit_hash: circuit_hash(leaf.leaf_fold),
+        .map(|leaf_provers| {
+            let LeafProvers {
+                config,
+                leaf,
+                leaf_fold,
+                ..
+            } = leaf_provers;
+            let leaf_circuit_hash = leaf.circuit_hash().0;
+            drop(leaf);
+            LeafKeys {
+                scheme: config.scheme,
+                leaf_circuit_hash,
+                leaf_fold_circuit_hash: leaf_fold.circuit_hash().0,
+            }
         })
         .collect();
     Ok(CircuitKeys {
