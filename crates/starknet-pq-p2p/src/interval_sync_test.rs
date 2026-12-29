@@ -3,8 +3,8 @@
 //! Every message one sends is handed to the other until neither has any left.
 
 use std::cell::Cell;
-use std::collections::HashMap;
-use std::iter::{once, successors};
+use std::collections::{BTreeMap, HashMap};
+use std::iter::{once, repeat_with, successors};
 
 use proptest::prelude::*;
 use starknet_pq_ledger_core::{
@@ -23,13 +23,15 @@ use crate::node::fast_sync::ProvenChainPart;
 use crate::node::fast_sync::fast_sync_test::{
     FORMAT, FUNDED_ACCOUNTS, HashingVerifier, actions_with_proofs_checked, assert_guarded_entries,
     config_with_a_guarded_account, config_with_a_two_key_account, config_with_an_uncovered_account,
-    digest, extend_by_one_range, fold, four_digests, guarded_account_digests, guarded_node,
-    listing, node_on_blocks_with_a_guarded_account, node_on_blocks_with_an_uncovered_transaction,
-    node_on_blocks_with_transactions, node_on_blocks_with_two_uncovered_transactions,
-    range_ends_at, replace_signatures_once_proven, stored_range, test_entry, two_key_node,
+    digest, dropping_signatures_once_proven, extend_by_one_range, fold, four_digests, four_outputs,
+    guarded_account_digests, guarded_node, listing, node_on_blocks_with_a_guarded_account,
+    node_on_blocks_with_an_uncovered_transaction, node_on_blocks_with_transactions,
+    node_on_blocks_with_two_uncovered_transactions, range_ends_at, replace_signatures_once_proven,
+    stored_range, test_entry, two_key_node,
 };
 use crate::node::interval_sync::{
-    INTERVAL_REPLY_TIMEOUT_SECS, IntervalState, MAX_INTERVAL_BLOCKS, MAX_INTERVAL_SYNCS_PER_HEAD,
+    EMPTY_LISTINGS_FREE_SECS, INTERVAL_REPLY_TIMEOUT_SECS, IntervalState, MAX_INTERVAL_BLOCKS,
+    MAX_INTERVAL_SYNCS_PER_HEAD,
 };
 use crate::node::node_test::{
     CountingStorage, FUNDS, NOW, TestNode, announce, announce_fork, backup_key_config, balance,
@@ -48,6 +50,7 @@ use crate::range_digests_reply::{DigestListing, RangeDigestsReply};
 use crate::release_outcome::{
     FinalRelease, ReleaseEffect, ReleaseListEntry, ReleaseOutcome, release_commitment,
 };
+use crate::retention::Retention;
 use crate::rules::test_support::rules;
 use crate::storage::{
     AccountPolicyState, AccountRecord, Arrival, ArrivalSource, BlockStatus, DelayedTransfer,
@@ -1259,11 +1262,13 @@ fn past_the_most_interval_syncs_at_one_head_every_peer_is_synced_from_by_signatu
     }
     let peers: Vec<PeerId> = once(LISTER).chain(others.iter().copied()).collect();
 
-    // Each peer asked lists nothing, and the next is asked, up to the last sync it may start.
+    // The peers take so long that empty listings count. Each peer asked lists nothing, and the
+    // next is asked, up to the last sync the node may start.
+    let now = NOW + EMPTY_LISTINGS_FREE_SECS;
     let mut asked = vec![LISTER];
     for _ in 1..MAX_INTERVAL_SYNCS_PER_HEAD {
         let last = asked[asked.len() - 1];
-        syncer.handle_message(last, Message::ProvenRanges(ProvenRangesReply::Nothing), NOW);
+        syncer.handle_message(last, Message::ProvenRanges(ProvenRangesReply::Nothing), now);
         let actions = syncer.drain_actions();
         let asked_now: Vec<PeerId> = peers
             .iter()
@@ -1281,7 +1286,7 @@ fn past_the_most_interval_syncs_at_one_head_every_peer_is_synced_from_by_signatu
     // The last one asked lists nothing too: the node starts no more at this head, and syncs from
     // every peer by signatures, the one it never asked included.
     let last = asked[asked.len() - 1];
-    syncer.handle_message(last, Message::ProvenRanges(ProvenRangesReply::Nothing), NOW);
+    syncer.handle_message(last, Message::ProvenRanges(ProvenRangesReply::Nothing), now);
     let actions = syncer.drain_actions();
     for peer in &peers {
         assert_eq!(
@@ -1295,6 +1300,173 @@ fn past_the_most_interval_syncs_at_one_head_every_peer_is_synced_from_by_signatu
         syncer.metrics().intervals_declined,
         u64::try_from(MAX_INTERVAL_SYNCS_PER_HEAD).unwrap()
     );
+}
+
+/// [`lister`] with its proven chain over all six blocks, which then replaced the signatures the
+/// chain covers and deleted what `retention` lets go.
+fn lister_keeping(retention: Retention) -> (TestNode, Vec<BlockHash>) {
+    let (mut lister, hashes, txs) = lister();
+    let [_, _, _, at_6] = four_outputs(&four_digests(&txs));
+    let listed = listing(&hashes, &[1, 3, 4, 6], at_6);
+    assert_eq!(lister.extend_proven_chain(hashes[0], &listed), Ok(()));
+    lister.config.replace_proven_signatures = true;
+    lister.config.retention = retention;
+    lister.tick(NOW);
+    lister.drain_actions();
+    (lister, hashes)
+}
+
+/// A node that keeps every body, and no signature a proof covers.
+fn archive_lister() -> (TestNode, Vec<BlockHash>) {
+    lister_keeping(dropping_signatures_once_proven())
+}
+
+/// [`exchange`] with several listers, each under the ID the syncing node knows it by. Returns
+/// the peers the syncing node asked for ranges, in order, and those it disconnected.
+fn exchange_with_listers(
+    syncer: &mut TestNode,
+    listers: &mut BTreeMap<PeerId, TestNode>,
+    first: Vec<Action>,
+) -> (Vec<PeerId>, Vec<(PeerId, DisconnectReason)>) {
+    let (mut asked_for_ranges, mut disconnected) = (Vec::new(), Vec::new());
+    let mut actions = first;
+    while !actions.is_empty() {
+        disconnected.extend(disconnects(&actions));
+        let mut next_actions = Vec::new();
+        for (peer, lister) in listers.iter_mut() {
+            for message in messages_to(&actions, *peer) {
+                match message {
+                    // The two nodes met when each was connected to its peer.
+                    Message::Handshake(_) => continue,
+                    Message::GetProvenRanges(_) => asked_for_ranges.push(*peer),
+                    _ => {}
+                }
+                lister.handle_message(SYNCER, message, NOW);
+                for reply in messages_to(&lister.drain_actions(), SYNCER) {
+                    syncer.handle_message(*peer, reply, NOW);
+                    next_actions.extend(actions_with_proofs_checked(syncer));
+                }
+            }
+        }
+        actions = next_actions;
+    }
+    (asked_for_ranges, disconnected)
+}
+
+#[test]
+fn a_new_node_syncs_from_the_archive_node_it_asks_after_pruned_ones() {
+    // One pruned peer, and as many as the syncs the node starts at one head.
+    for num_pruned in [1, MAX_INTERVAL_SYNCS_PER_HEAD] {
+        let (archive, hashes) = archive_lister();
+        let mut listers: BTreeMap<PeerId, TestNode> = (1..)
+            .map(PeerId)
+            .zip(
+                repeat_with(|| lister_keeping(Retention::pruned(2)).0)
+                    .take(num_pruned)
+                    .chain(once(archive)),
+            )
+            .collect();
+        let mut syncer = node_with(funded(&FUNDED_ACCOUNTS));
+        syncer.set_proof_verifier(Box::new(HashingVerifier));
+        let mut first = Vec::new();
+        for (peer, lister) in &listers {
+            first.extend(connect_with_work(
+                &mut syncer,
+                peer.0,
+                true,
+                lister.head().total_work,
+            ));
+        }
+
+        let (asked, disconnected) = exchange_with_listers(&mut syncer, &mut listers, first);
+        assert_eq!(
+            syncer.head().hash,
+            hashes[6],
+            "behind {num_pruned} pruned peers"
+        );
+        assert_eq!(syncer.proven_head().end, hashes[6]);
+        // Each pruned peer said at once that it has nothing, and none got a bad point for it.
+        assert_eq!(asked, listers.keys().copied().collect::<Vec<_>>());
+        assert_eq!(disconnected, vec![]);
+        for peer in listers.keys() {
+            assert_eq!(syncer.peer(*peer).unwrap().bad_points, 0, "{peer:?}");
+        }
+        assert_eq!(syncer.metrics().intervals_committed, 1);
+        assert_eq!(syncer.metrics().signatures_verified, 0);
+    }
+}
+
+#[test]
+fn a_node_that_holds_the_blocks_takes_from_an_archive_node_the_ranges_a_pruned_one_deleted() {
+    let (pruned, hashes) = lister_keeping(Retention::pruned(2));
+    let (archive, _) = archive_lister();
+    let mut listers = BTreeMap::from([(PeerId(1), pruned), (PeerId(2), archive)]);
+    // It synced its six blocks by their signatures, and its proven chain is at genesis.
+    let (mut asker, ..) = node_on_blocks_with_transactions();
+    pool_peer(&mut asker, 2);
+    asker.drain_actions();
+    for (now, asked, proven_height) in [(NOW, PeerId(1), 0), (NOW + 1, PeerId(2), 6)] {
+        asker.tick(now);
+        let actions = asker.drain_actions();
+        assert_eq!(
+            exchange_with_listers(&mut asker, &mut listers, actions),
+            (vec![asked], vec![])
+        );
+        assert_eq!(asker.proven_head().end, hashes[proven_height]);
+    }
+    assert_eq!(asker.peer(PeerId(1)).unwrap().bad_points, 0);
+}
+
+#[test]
+fn a_new_node_of_each_retention_syncs_from_an_archive_node_without_signatures_and_restarts() {
+    let (archive, hashes) = archive_lister();
+    // The archive node dropped its signatures, so the sync has the proofs alone to go by.
+    let (_, _, txs) = lister();
+    for tx in &txs {
+        assert_eq!(archive.storage.tx(tx.tx_hash(TEST_NETWORK)), None);
+    }
+    let mut listers = BTreeMap::from([(LISTER, archive)]);
+    // The first body each node keeps, under a head at 6 and with ranges that end at 1, 3, 4, 6.
+    for (retention, first_body) in [
+        (Retention::pruned(2), 5),
+        (Retention::archive(2, 20), 1),
+        (Retention::full_archive(), 1),
+    ] {
+        let mut config = funded(&FUNDED_ACCOUNTS);
+        config.replace_proven_signatures = true;
+        config.retention = retention;
+        let (mut syncer, first) = meet_lister(node_with(config.clone()), &listers[&LISTER]);
+        let (_, disconnected) = exchange_with_listers(&mut syncer, &mut listers, first);
+        assert_eq!(disconnected, vec![], "{retention:?}");
+        syncer.tick(NOW);
+
+        let mut restarted = TestNode::new(config, syncer.into_storage(), rules(), NOW).unwrap();
+        restarted.set_proof_verifier(Box::new(HashingVerifier));
+        restarted.tick(NOW);
+        let archive = &listers[&LISTER];
+        assert_eq!(restarted.head(), archive.head(), "{retention:?}");
+        assert_eq!(
+            restarted.proven_head(),
+            archive.proven_head(),
+            "{retention:?}"
+        );
+        assert_eq!(
+            restarted.storage.chain_proof(),
+            archive.storage.chain_proof()
+        );
+        assert_eq!(
+            restarted.storage.prune_floors().bodies,
+            Height(first_body),
+            "{retention:?}"
+        );
+        for (height, hash) in (0..).zip(&hashes).skip(1) {
+            assert_eq!(
+                restarted.storage.block_txs(*hash).is_some(),
+                height >= first_body,
+                "{retention:?} at {height}"
+            );
+        }
+    }
 }
 
 #[test]

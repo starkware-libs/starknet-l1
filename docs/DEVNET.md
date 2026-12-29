@@ -174,11 +174,13 @@ may each dial the other and hold two connections.
 ## Pruning by depth
 
 A node is an archive node unless told otherwise: it keeps every body of its chain, so that other
-nodes sync from it, verifies proofs, and deletes a signature once its block is final and a proof
-covers it.
+nodes sync from it, verifies proofs, and deletes a signature once its block is 7,440 seconds of
+blocks deep and a proof covers it.
 Without a prover on the network it therefore keeps every signature. A prover's node keeps
 everything. An archive node does not start on a data directory that a pruned node deleted bodies
 from, since it could not serve them: give it `--pruned` again, or start it on an empty directory.
+Nor does a full archive on one that a node deleted undo records from: give it `--archive`, or an
+empty directory. Signatures an earlier run deleted are not checked.
 
 What a node keeps of the blocks behind its head is three times: for how long it keeps
 signatures, undo records, and bodies with the indexes that point to them. Undo records go by
@@ -187,12 +189,12 @@ all three times, at most one of:
 
 | Flag | Signatures | Undo records | Bodies and indexes |
 |---|---|---|---|
-| `--pruned` | until final and proven | until final | until final and proven |
-| `--archive` | until final and proven | 30 days | all |
+| `--pruned` | 7,440 seconds, and until proven | 7,440 seconds | 7,440 seconds, and until proven |
+| `--archive` | 7,440 seconds, and until proven | 30 days | all |
 | `--full-archive` | all | all | all |
 
-A node takes a block as final after twice the time its finality windows take, 7,440 seconds. The
-windows' lengths are constants of the network, and no flag changes them.
+7,440 seconds are twice the time the finality windows take, a depth at which a block is normally
+final. The windows' lengths are constants of the network, and no flag changes them.
 `--keep-signature-secs N|all`, `--keep-undo-secs N|all` and `--keep-body-secs N|all` each
 replace one time of the preset, `--archive`'s where the command line names none. The flags come
 in any order. An archive node keeps undo records
@@ -213,9 +215,12 @@ at least as long as undo records and signatures.
 
 Whatever the times are, the node deletes nothing of a block that came since it last started and
 that its finality windows have not decided, nor of any block above it: where blocks come fast it
-keeps more, and a local run deletes nothing it mined before the windows decide it. Blocks synced
-from peers, and those the node held when it started, go by their number alone: those below the
-first such block, or all of them while there is none.
+keeps more, and a local run deletes nothing it mined before the windows decide it. A decided block
+is one the node never leaves, and it need not be final: it may still be pending, which a start
+prolongs, or be locked instead ([WORKING_DESIGN.md](agents/WORKING_DESIGN.md), 4.10). The node
+deletes the data of such a block as of a final one. Blocks synced from peers, and those the node
+held when it started, go by their number alone: those below the first undecided block that came
+since, or all of them while there is none.
 
 A proof covers a range of blocks, and a node checks later proofs, and replaces
 signatures, from the lists of a whole range. So the bodies of a range go together, with their
@@ -250,8 +255,9 @@ its API answers `spq_getBlock` with `BLOCK_PRUNED` (37), and it reports the bloc
 transactions as not included. `spq_getTransactionStatus` returns, as `txs_kept_from_height`, the
 lowest height from which the node still holds the transactions of the current chain, so a client can
 tell that a transaction reported as not included may be in an older block of it. A peer that asks it
-for such a block is told it does not hold it, so a node cannot sync from genesis through pruned
-peers alone. A node cannot revert a block whose undo record or transactions it deleted, so it stays
+for such a block is told it does not hold it, and one that asks for proven ranges over such blocks
+is told it has none, so a node cannot sync from genesis through pruned peers alone.
+A node cannot revert a block whose undo record or transactions it deleted, so it stays
 on its chain when one with more work forks off below them, and logs an error that names the branch.
 It happens where the node synced from peers on a chain the rest of the network left: start such a
 node on an empty data directory. A faucet follows each payout for 100 blocks and takes one the node

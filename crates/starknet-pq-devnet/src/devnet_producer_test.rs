@@ -103,8 +103,13 @@ fn on_disk_config(data_dir: &Path) -> DevnetConfig {
 }
 
 /// Puts an empty block on genesis, the head of the database in `data_dir`, and stores that the
-/// pruning pass deleted its bodies.
-fn store_pruned_bodies(data_dir: &Path) {
+/// pruning pass deleted its undo record, or its bodies.
+fn store_pruned_block(data_dir: &Path, deleted: DeletedEarlier) {
+    let (undo, list) = match deleted {
+        DeletedEarlier::Bodies => (false, true),
+        DeletedEarlier::UndoRecords => (true, false),
+    };
+    let floor_after = |is_deleted| if is_deleted { Height(2) } else { Height(1) };
     let path = data_dir.join(DATABASE_NAME);
     let mut storage = DiskStorage::<RocksDatabase>::open(path).unwrap();
     let genesis = storage.header(storage.head().unwrap().hash).unwrap();
@@ -137,14 +142,14 @@ fn store_pruned_bodies(data_dir: &Path) {
         },
         WriteOp::PruneBlock {
             block_hash,
-            undo: false,
-            list: true,
+            undo,
+            list,
         },
         WriteOp::SetPruneFloors {
             floors: PruneFloors {
-                undo: Height(1),
-                bodies: Height(2),
-                bodies_end: Height(2),
+                undo: floor_after(undo),
+                bodies: floor_after(list),
+                bodies_end: floor_after(list),
             },
         },
     ]);
@@ -157,20 +162,39 @@ async fn a_database_bodies_were_deleted_from_opens_for_a_pruned_node_alone() {
     config.replace_proven_signatures = true;
     config.retention = Retention::pruned(FINALITY_DEPTH);
     launch(&config).await.unwrap().shutdown().await;
-    store_pruned_bodies(data_dir.path());
+    store_pruned_block(data_dir.path(), DeletedEarlier::Bodies);
     launch(&config).await.unwrap().shutdown().await;
 
     config.retention = Retention::archive(FINALITY_DEPTH, DEVNET_PARAMS.block_interval_secs);
-    let Err(RunError::Io(error)) = launch(&config).await else {
-        panic!("an archive node was launched on pruned bodies");
-    };
+    assert_eq!(refusal_to_launch(&config).await, DeletedEarlier::Bodies);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_database_undo_records_were_deleted_from_opens_for_all_but_a_full_archive_node() {
+    let data_dir = TempDir::new().unwrap();
+    let mut config = on_disk_config(data_dir.path());
+    config.retention = Retention::archive(FINALITY_DEPTH, DEVNET_PARAMS.block_interval_secs);
+    launch(&config).await.unwrap().shutdown().await;
+    store_pruned_block(data_dir.path(), DeletedEarlier::UndoRecords);
+    launch(&config).await.unwrap().shutdown().await;
+
+    config.retention = Retention::full_archive();
     assert_eq!(
-        error
-            .get_ref()
-            .unwrap()
-            .downcast_ref::<BodiesDeletedEarlier>(),
-        Some(&BodiesDeletedEarlier)
+        refusal_to_launch(&config).await,
+        DeletedEarlier::UndoRecords
     );
+}
+
+/// Why the node of `config` is not launched on what an earlier run left of its database.
+async fn refusal_to_launch(config: &DevnetConfig) -> DeletedEarlier {
+    let Err(RunError::Io(error)) = launch(config).await else {
+        panic!("the node was launched, or refused for another reason");
+    };
+    *error
+        .into_inner()
+        .unwrap()
+        .downcast::<DeletedEarlier>()
+        .unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]

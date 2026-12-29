@@ -269,38 +269,53 @@ impl DevnetProducer {
     }
 }
 
-/// A database an earlier run deleted bodies from, for a node that keeps every body: it would not
-/// hold the blocks that other nodes sync from it, or that a prover proves again after a reorg.
+/// What an earlier run deleted from a database, for a node that is to keep all of it.
 #[derive(Debug, PartialEq, Eq)]
-pub struct BodiesDeletedEarlier;
+pub enum DeletedEarlier {
+    /// Bodies: the node would not hold the blocks that other nodes sync from it, or that a
+    /// prover proves again after a reorg.
+    Bodies,
+    /// Undo records, with the side-chain blocks at their heights: the node could not revert the
+    /// blocks they were of.
+    UndoRecords,
+}
 
-impl BodiesDeletedEarlier {
-    /// Checks that `storage` holds every body if `retention` keeps them all.
+impl DeletedEarlier {
+    /// Checks that `storage` holds every body if `retention` keeps them all, and every undo
+    /// record if it keeps those.
     ///
     /// # Errors
     ///
-    /// When `retention` keeps every body and the bodies' floor of `storage` is past its start.
+    /// When `retention` keeps all of a kind and the floor of that kind in `storage` is past its
+    /// start.
     fn check<S: Storage>(storage: &S, retention: &Retention) -> Result<(), Self> {
-        if retention.bodies() == BlocksKept::All
-            && storage.prune_floors().bodies != PruneFloors::default().bodies
-        {
-            return Err(Self);
+        let floors = storage.prune_floors();
+        let start = PruneFloors::default();
+        if retention.bodies() == BlocksKept::All && floors.bodies != start.bodies {
+            return Err(Self::Bodies);
+        }
+        if retention.undo() == BlocksKept::All && floors.undo != start.undo {
+            return Err(Self::UndoRecords);
         }
         Ok(())
     }
 }
 
-impl fmt::Display for BodiesDeletedEarlier {
+impl fmt::Display for DeletedEarlier {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (kind, other_preset) = match self {
+            Self::Bodies => ("body", "--pruned"),
+            Self::UndoRecords => ("undo record", "--archive"),
+        };
         write!(
             formatter,
-            "the node is to keep every body, and an earlier run deleted some from its database: \
-             start it from an empty data directory, or as a pruned node"
+            "the node is to keep every {kind}, and an earlier run deleted some from its \
+             database: start it from an empty data directory, or with {other_preset}"
         )
     }
 }
 
-impl std::error::Error for BodiesDeletedEarlier {}
+impl std::error::Error for DeletedEarlier {}
 
 /// Launches the real producer's node with the devnet's configuration and rules, and the genesis
 /// accounts of `config.network`: the preset's for [`NetworkChoice::Testnet`], deriving no key,
@@ -310,8 +325,8 @@ impl std::error::Error for BodiesDeletedEarlier {}
 ///
 /// A testnet node whose settings give another genesis hash than the preset's, or whose `params`
 /// are not [`TESTNET_PARAMS`] ([`NotTestnetParams`]), before any storage is opened; a data
-/// directory bound to another network, or one an earlier run deleted bodies from for a node that
-/// keeps them all ([`BodiesDeletedEarlier`]); or a node launch failure.
+/// directory bound to another network, or one an earlier run deleted bodies or undo records from
+/// for a node that keeps them all ([`DeletedEarlier`]); or a node launch failure.
 pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
     let (network, params) = (config.network, config.params);
     // Check the preset before deriving the target and ASERT half-life, which assume valid inputs.
@@ -387,8 +402,8 @@ pub fn devnet_build() -> NodeBuild {
 ///
 /// # Errors
 ///
-/// Those of [`open_storage`]; a database an earlier run deleted bodies from for a node that keeps
-/// them all ([`BodiesDeletedEarlier`]); or a node launch failure.
+/// Those of [`open_storage`]; a database an earlier run deleted bodies or undo records from for a
+/// node that keeps them all ([`DeletedEarlier`]); or a node launch failure.
 async fn launch_on_disk(
     config: &DevnetConfig,
     node_config: NodeConfig,
@@ -396,7 +411,7 @@ async fn launch_on_disk(
 ) -> Result<(RunningProducer, ConnectWriteDurations), RunError> {
     let genesis_hash = node_config.genesis_header(&config.params.rules()).hash();
     let storage = open_storage(data_dir, genesis_hash)?;
-    BodiesDeletedEarlier::check(&storage, &config.retention)
+    DeletedEarlier::check(&storage, &config.retention)
         .map_err(|error| RunError::Io(io::Error::other(error)))?;
     let connect_writes = storage.connect_write_durations();
     let producer = launch_node(config, node_config, storage).await?;

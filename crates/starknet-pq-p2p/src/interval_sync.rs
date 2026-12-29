@@ -71,11 +71,19 @@ pub const MAX_INTERVAL_BLOCKS: usize = 16_384;
 /// which the next peer serves again from its start.
 pub(super) const INTERVAL_REPLY_TIMEOUT_SECS: u64 = 30;
 
-/// Most syncs of an interval the node starts at one head, whatever ended them (design §8.5,
-/// "Another peer before signatures"). Past it the node syncs by signatures, so a peer that
-/// connects again and again, claiming more work, holds that sync back for at most this many
-/// syncs: about four minutes of replies that never come.
+/// Most syncs of an interval the node starts at one head (design §8.5, "Another peer before
+/// signatures"), but for those that end with an empty listing within
+/// [`EMPTY_LISTINGS_FREE_SECS`]. Past it the node syncs by signatures, so a peer that connects
+/// again and again, claiming more work, holds that sync back for at most that long and this many
+/// syncs after it, about four minutes of replies that never come.
 pub(super) const MAX_INTERVAL_SYNCS_PER_HEAD: usize = 8;
+
+/// For how long after the first sync of an interval at a head a peer that lists nothing does not
+/// count toward [`MAX_INTERVAL_SYNCS_PER_HEAD`], in seconds: as long as that many replies that
+/// never come take. A pruned node lists nothing, at once, and any number of them may be asked
+/// before the first node that holds the bodies.
+pub(super) const EMPTY_LISTINGS_FREE_SECS: u64 =
+    MAX_INTERVAL_SYNCS_PER_HEAD as u64 * INTERVAL_REPLY_TIMEOUT_SECS;
 
 /// Most transaction hashes the node waits for at once, bodies and whole transactions each: 16
 /// requests' worth.
@@ -147,10 +155,13 @@ struct DerivedInterval {
 pub(crate) struct IntervalAttempts {
     /// The head the syncs started at.
     head: BlockHash,
-    /// Syncs started at `head`, whatever ended them: at most [`MAX_INTERVAL_SYNCS_PER_HEAD`].
-    num_started: usize,
-    /// The peers that gave no interval starting at `head`: each listed nothing, not in time, or
-    /// an interval the node does not take. At most `num_started` of them.
+    /// When the first sync at `head` started, in seconds since the Unix epoch; `None` before it.
+    first_started_at: Option<u64>,
+    /// Syncs started at `head`, but for those an empty listing ended within
+    /// [`EMPTY_LISTINGS_FREE_SECS`]: at most [`MAX_INTERVAL_SYNCS_PER_HEAD`].
+    num_counted: usize,
+    /// The connected peers that gave no interval starting at `head`: each listed nothing, not in
+    /// time, or an interval the node does not take.
     declined: HashSet<PeerId>,
 }
 
@@ -159,8 +170,31 @@ impl IntervalAttempts {
     pub(crate) fn at(head: BlockHash) -> Self {
         Self {
             head,
-            num_started: 0,
+            first_started_at: None,
+            num_counted: 0,
             declined: HashSet::new(),
+        }
+    }
+
+    /// Counts a sync that starts at `now`.
+    fn count_start(&mut self, now: u64) {
+        self.first_started_at.get_or_insert(now);
+        // At most `MAX_INTERVAL_SYNCS_PER_HEAD`, which `interval_syncs_left` checked.
+        self.num_counted += 1;
+    }
+
+    /// Takes the sync that an empty listing ended at `now` out of the count, unless it came too
+    /// long after the first one at the head started.
+    fn uncount_empty_listing(&mut self, now: u64) {
+        let first_started_at = self
+            .first_started_at
+            .expect("the sync the listing ended was counted when it started");
+        // Saturating is the safe side of a local timer.
+        if now < first_started_at.saturating_add(EMPTY_LISTINGS_FREE_SECS) {
+            self.num_counted = self
+                .num_counted
+                .checked_sub(1)
+                .expect("the sync the listing ended was counted when it started");
         }
     }
 
@@ -256,8 +290,12 @@ impl IntervalSync {
 
 /// How the sync of an interval ended without the interval.
 enum IntervalEnd {
-    /// The node could not take the interval, by no fault it can lay on the peer: the peer
-    /// lists nothing, the interval is one this node does not sync from proofs, or a block
+    /// The peer lists nothing: it declined the interval as in [`Self::NotTaken`], and at no cost
+    /// to the node, which goes on to the next peer however many said so
+    /// ([`EMPTY_LISTINGS_FREE_SECS`]).
+    NothingListed,
+    /// The node could not take the interval, by no fault it can lay on the peer: the peer did not
+    /// list it in time, the interval is one this node does not sync from proofs, or a block
     /// of it is not valid, which the sync by signatures is left to judge. The peer declined
     /// the interval: another is asked, and once none is left every peer is synced from by
     /// signatures (design §8.5, "Another peer before signatures").
@@ -374,7 +412,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// §3, §8.5): of its next interval from proofs, if the node has a verifier and its proven
     /// chain ends at its head, and by signatures otherwise. A peer that declined an interval at
     /// the head waits while another peer may give one; once none may, or once
-    /// [`MAX_INTERVAL_SYNCS_PER_HEAD`] syncs started at the head, it is synced from by
+    /// [`MAX_INTERVAL_SYNCS_PER_HEAD`] syncs counted at the head, it is synced from by
     /// signatures. While an interval is being synced no other sync starts: those peers are
     /// asked when it ends. And no interval starts while a sync by signatures is under way with
     /// any peer.
@@ -402,18 +440,19 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    /// Whether `peer` gave no interval starting at the head ([`IntervalEnd::NotTaken`]).
+    /// Whether `peer` gave no interval starting at the head ([`IntervalEnd::NotTaken`],
+    /// [`IntervalEnd::NothingListed`]).
     fn declined_an_interval(&self, peer: PeerId) -> bool {
         let attempts = &self.interval_attempts;
         attempts.head == self.chain.head().hash && attempts.declined.contains(&peer)
     }
 
     /// Whether the node may start another sync of an interval at the head: fewer than
-    /// [`MAX_INTERVAL_SYNCS_PER_HEAD`] started there.
+    /// [`MAX_INTERVAL_SYNCS_PER_HEAD`] counted there.
     fn interval_syncs_left(&self) -> bool {
         let attempts = &self.interval_attempts;
         attempts.head != self.chain.head().hash
-            || attempts.num_started < MAX_INTERVAL_SYNCS_PER_HEAD
+            || attempts.num_counted < MAX_INTERVAL_SYNCS_PER_HEAD
     }
 
     /// Records that `peer` gave no interval starting at the head, if the sync that just ended
@@ -443,8 +482,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// Asks `peer` for the ranges after the node's head.
     fn start_interval_sync(&mut self, peer: PeerId, now: u64) {
         let after = self.chain.head().hash;
-        // At most `MAX_INTERVAL_SYNCS_PER_HEAD`, which `interval_syncs_left` checked.
-        self.interval_attempts.moved_to(after).num_started += 1;
+        self.interval_attempts.moved_to(after).count_start(now);
         self.interval_sync = Some(IntervalSync {
             peer,
             after,
@@ -512,6 +550,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         // holds of it.
         self.stall_proof_ahead_from(peer);
         match &end {
+            IntervalEnd::NothingListed => {
+                self.metrics.intervals_declined += 1;
+                self.interval_attempts.uncount_empty_listing(now);
+            }
             IntervalEnd::NotTaken => self.metrics.intervals_declined += 1,
             IntervalEnd::Fault(_) | IntervalEnd::InvalidAuthorization => {
                 self.metrics.intervals_faulted += 1;
@@ -519,7 +561,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
         if self.peers.contains_key(&peer) {
             match end {
-                IntervalEnd::NotTaken => self.decline_interval(peer),
+                IntervalEnd::NothingListed | IntervalEnd::NotTaken => self.decline_interval(peer),
                 IntervalEnd::Fault(reason) => self.disconnect(peer, reason, now),
                 IntervalEnd::InvalidAuthorization => self.ban(peer, now),
             }
@@ -606,7 +648,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             return false;
         };
         let result = match reply {
-            ProvenRangesReply::Nothing => Err(IntervalEnd::NotTaken),
+            ProvenRangesReply::Nothing => Err(IntervalEnd::NothingListed),
             ProvenRangesReply::Ranges(listing) => self.take_interval_ranges(
                 &mut sync,
                 listing.range_ends(),

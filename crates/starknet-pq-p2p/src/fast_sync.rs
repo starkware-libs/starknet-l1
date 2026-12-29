@@ -1510,11 +1510,15 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// The height of `after` and the chain proof the node serves the ranges after it under.
-    /// `None` if `after` is not a block of its current chain, or it holds no proof that ends
-    /// past it.
+    /// `None` if `after` is not a block of its current chain, if the pruning pass deleted the
+    /// bodies of the block after it or is to, being inside its range, or if it holds no proof
+    /// that ends past `after`. A node that asks for the ranges may lack their blocks, and
+    /// fetches those from the peer that listed them.
     fn chain_proof_past(&self, after: BlockHash) -> Option<(Height, ChainProof)> {
         let after_height = self.chain.get(after)?.height;
-        if !self.is_on_current_chain(after, after_height) {
+        if !self.is_on_current_chain(after, after_height)
+            || after_height < self.storage.prune_floors().last_of_pruned_ranges()
+        {
             return None;
         }
         let chain_proof = self

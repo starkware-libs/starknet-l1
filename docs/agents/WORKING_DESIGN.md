@@ -2860,7 +2860,8 @@ follow a deep reorg if a fault of finality ever forces one.
 The devnet node takes the presets, each value and the bound of a batch from its command line
 (`docs/DEVNET.md`). With no preset there it is an archive node, so that nodes started with no flag
 can sync from each other. It refuses to keep every body on a database an earlier run deleted some
-from (`BodiesDeletedEarlier`), since it could not serve them. A prover's node (`spq-prover prove`)
+from, since it could not serve them, and to keep every undo record on one that lost some, since it
+could not revert those blocks (`DeletedEarlier`). A prover's node (`spq-prover prove`)
 is a full archive unless given another preset, and refuses one that deletes bodies: its prover may
 go back to an earlier chain proof, or to genesis, and prove every block after it again (8.6).
 
@@ -2945,7 +2946,9 @@ whose last block is past the signatures' number and below the first undecided bl
 keeps signatures and bodies for the same number of blocks replaces none: they go together.
 
 **What a pruned node serves.** It keeps every header. Of a block whose bodies are gone it answers a
-peer's `GetBlockTxHashes` and `GetTxs` as for a block and transactions it does not hold, reports
+peer's `GetBlockTxHashes` and `GetTxs` as for a block and transactions it does not hold, and lists no
+proven range that starts below the last block of the ranges it deletes, one it is inside included
+(8.5, "Serving"). It reports
 the transactions as not included, and its API answers `spq_getBlock` with `BLOCK_PRUNED`. A block
 the pass is inside is such a block; of its transactions, those no batch got to yet are still served
 by hash and reported as included, until their batch. Each answer of `spq_getTransactionStatus`
@@ -2955,17 +2958,18 @@ may be in one below it. It is 1 on a node that deleted no body of the current ch
 
 **Known limits.**
 
-- A node that syncs blocks from a peer that pruned them is told the peer does not hold them,
-  and asks again without end. It needs a peer that kept them.
+- A new node whose peers are all pruned cannot sync: none of them holds the first blocks. None lists a range
+  from genesis (8.5, "Serving"), so the node syncs by signatures, is told by each peer that it does not hold
+  the blocks, asks again, at a bad point for the peer each time, and in the end disconnects it (3.5, 4.8). It
+  needs a peer that kept the bodies.
+- A node that holds the blocks, but whose proven chain ends below what its peers pruned, extends that chain
+  only from a node that kept the bodies (8.5, "Serving"). Until it meets one, it keeps every signature and body
+  above that end.
 - A node stays on its chain when one with more work forks off below what it pruned, and does not
   recover by itself. A pruned node that first synced a chain with less work, from peers that held no
   better one, and pruned past the fork is such a node: it needs an empty data directory.
 - While the finality windows are halted (4.10), a node deletes nothing from the first live block
   above the last decided one up, so what it keeps grows with the chain until a person acts.
-- A pruned node still lists the proven ranges whose blocks it deleted, and gives no block of them, so
-  it uses up one of the syncs of an interval a node starts at one head (8.5). A node whose first
-  `MAX_INTERVAL_SYNCS_PER_HEAD` syncs all go to such peers turns to a sync by signatures, for which
-  it needs a peer that kept the signatures.
 - The rows of `block_releases` and `transfer_status` are not deleted.
 
 ---
@@ -3841,6 +3845,10 @@ message.
 
 - `after` must be a block of its current chain. The listing ends where the node's chain proof
   ends, which must be past `after`.
+- The node must hold the bodies of the blocks after `after`: `after` is no lower than the last block of the
+  ranges the pruning pass deleted or is inside (`bodies_end`, 5.6). An asker that lacks those blocks
+  would fetch their bodies from this peer and find none. One that holds them needs no body, but the
+  request does not say so: it takes the ranges below that block from a node that kept the bodies.
 - It follows the ranges from the one keyed by `after` until one ends where that proof ends. Each must go
   forward on the current chain and none may pass the proof's end.
 - If any of that fails it answers nothing.
@@ -4019,9 +4027,12 @@ In the code:
   the order of the peer IDs, while the peers that declined wait. Only once every such peer has declined does
   the node sync by signatures, from all of them. A decline holds for the head the interval started at, while it is
   the head: one that moves forgets them all, and a sync that ends after the head moved off its start records none. A peer disconnected for a fault (the other rows) is gone, and the next is asked the same
-  way. So a node syncs by signatures only when no peer gives it an interval, or once it has started
-  `MAX_INTERVAL_SYNCS_PER_HEAD` syncs of an interval at one head, however each ended: a peer that connects
-  again and again, claiming more work, holds the sync by signatures back for that many syncs at most.
+  way. So a node syncs by signatures only when no peer gives it an interval, or once
+  `MAX_INTERVAL_SYNCS_PER_HEAD` syncs of an interval counted at one head. Every sync counts, however it ended, but
+  one that an empty listing ended within `EMPTY_LISTINGS_FREE_SECS` of the first at that head: a pruned node
+  lists nothing at once (5.6), and any number of them may be asked before a node that holds the bodies. So a
+  peer that connects again and again, claiming more work, holds the sync by signatures back for at most that long
+  and that many syncs after it.
 - **What ends it.**
 
   | What happens | The node |
@@ -4092,9 +4103,8 @@ holds the proof the prover last read from its node, and those it made since.
   A transfer to one recipient without metadata has a 113-byte body.
 - It serves the bodies it keeps, and the ranges and digests up to the end of the chain proof it holds, with
   that proof, within the caps of a reply (8.5). It lists no range past that end, and nothing without a chain
-  proof (8.6). A node that prunes bodies lists those ranges too, for peers that hold the blocks, and
-  answers `NotFound` for what it deleted of them (5.6): a node that syncs the interval then takes it from
-  another peer (8.5). A chain of more ranges than
+  proof (8.6). A node that prunes bodies lists no range over blocks whose bodies it deleted (8.5,
+  "Serving"): a node that asks for one takes it from another peer. A chain of more ranges than
   one reply of digests holds cannot be synced from genesis by proofs (8.11).
 - It cannot serve signatures it never held or has replaced. Uncovered transactions and the newest blocks need a
   peer that kept them.
@@ -4344,8 +4354,11 @@ MAX_RANGE_DIGESTS_PER_REPLY
                         between the end of its proven chain and that of a peer's proof
 MAX_INTERVAL_BLOCKS     most blocks of an interval a node syncs from proofs          16,384
 MAX_INTERVAL_SYNCS_PER_HEAD
-                        most syncs of an interval a node starts at one head, before   8
-                        it syncs by signatures
+                        most syncs of an interval that count at one head, before a    8
+                        node syncs by signatures
+EMPTY_LISTINGS_FREE_SECS
+                        how long after the first sync of an interval at a head one    240 s
+                        that an empty listing ends does not count
 ```
 
 The values are a starting point. `MAX_INTERVAL_ENTRIES` is a protocol value: a node refuses a reply with more.

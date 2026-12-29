@@ -722,7 +722,7 @@ pub struct Node<S, R> {
     proof_ahead: Option<ProofAhead>,
     /// The proofs ahead whose proofs are being verified (design §8.5): at most one the node
     /// asked a peer for over blocks it holds, since it asks for none while one waits here,
-    /// and one per interval it started to sync, of which a head has at most
+    /// and one per interval a peer listed, of which a head has at most
     /// `MAX_INTERVAL_SYNCS_PER_HEAD`.
     proofs_ahead_awaiting_verdict: HashMap<ProofCheckId, ProofAheadCheck>,
     /// The request for proven ranges, or for their digests, a peer has not answered yet
@@ -746,7 +746,7 @@ pub struct Node<S, R> {
     interval_sync: Option<IntervalSync>,
     /// The syncs of an interval started at the head, and the peers that declined one there
     /// (design §8.5): the node syncs by signatures only once every peer with more work has
-    /// declined, or once it started `MAX_INTERVAL_SYNCS_PER_HEAD` of them.
+    /// declined, or once `MAX_INTERVAL_SYNCS_PER_HEAD` of them counted.
     interval_attempts: IntervalAttempts,
     /// The range end up to which the node has replaced the signatures its proven chain covers
     /// since it started, and its height (design §8.7); genesis at a start.

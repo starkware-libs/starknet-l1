@@ -17,6 +17,7 @@ use crate::block::RelayedBlock;
 use crate::chain_proof::ChainProof;
 use crate::config::NodeConfig;
 use crate::executor::Executor;
+use crate::finality::FinalityParams;
 use crate::hash::{Address, BlockHash, Digest, DomainTag, TxHash};
 use crate::interval_size::MAX_INTERVAL_TXS;
 use crate::message::Message;
@@ -38,7 +39,7 @@ use crate::proven_ranges_reply::{ListedRanges, ProvenRangesReply, RangeListing};
 use crate::range_digests_reply::{DigestListing, RangeDigestsReply};
 use crate::retention::{BlocksKept, Retention};
 use crate::rules::test_support::rules;
-use crate::storage::{Storage, WriteOp};
+use crate::storage::{PruneFloors, Storage, WriteOp};
 use crate::transaction::test_support::{
     TEST_SCHEME, address, body, key_hash, key_hashes, policy, signed_by, signing_key, transaction,
 };
@@ -174,6 +175,53 @@ fn a_node_lists_nothing_from_a_block_that_starts_no_range_of_its_chain() {
             "from {after:?}"
         );
     }
+}
+
+#[test]
+fn a_node_lists_nothing_from_below_the_ranges_whose_bodies_it_deletes() {
+    let pruned_to = |undo, bodies, bodies_end| WriteOp::SetPruneFloors {
+        floors: PruneFloors {
+            undo: Height(undo),
+            bodies: Height(bodies),
+            bodies_end: Height(bodies_end),
+        },
+    };
+    // The first range, over blocks 1 and 2, is deleted in part, and then whole.
+    for floors in [pruned_to(1, 2, 3), pruned_to(3, 3, 3)] {
+        let (mut node, peer, hashes) = node_on_five_blocks();
+        write_proven_chain(&mut node, &hashes);
+        node.storage.write(vec![floors]);
+        assert_eq!(
+            reply_from(&mut node, peer, hashes[0]),
+            ProvenRangesReply::Nothing
+        );
+        assert_eq!(
+            digests_from(&mut node, peer, hashes[0]),
+            RangeDigestsReply::Nothing
+        );
+        // It holds the bodies of every range after that one.
+        assert_eq!(
+            reply_from(&mut node, peer, hashes[2]),
+            ranges(vec![hashes[3], hashes[5]], 5)
+        );
+        assert_eq!(
+            digests_from(&mut node, peer, hashes[2]),
+            digests_to(&[3, 5])
+        );
+    }
+
+    // A node that deleted undo records alone holds every body.
+    let (mut node, peer, hashes) = node_on_five_blocks();
+    write_proven_chain(&mut node, &hashes);
+    node.storage.write(vec![pruned_to(5, 1, 1)]);
+    assert_eq!(
+        reply_from(&mut node, peer, hashes[0]),
+        ranges(vec![hashes[2], hashes[3], hashes[5]], 5)
+    );
+    assert_eq!(
+        digests_from(&mut node, peer, hashes[0]),
+        digests_to(&[2, 3, 5])
+    );
 }
 
 /// A write that breaks the proven chain of [`write_proven_chain`], given the chain's hashes.
@@ -1021,7 +1069,7 @@ fn a_transaction_of_a_scheme_the_format_does_not_prove_is_counted_and_gives_no_e
 }
 
 /// A retention that keeps everything but signatures, and none of those once they are proven.
-fn dropping_signatures_once_proven() -> Retention {
+pub(crate) fn dropping_signatures_once_proven() -> Retention {
     Retention::new(BlocksKept::Newest(0), BlocksKept::All, BlocksKept::All, 0).unwrap()
 }
 
@@ -1161,6 +1209,39 @@ fn a_node_keeps_the_proven_signatures_of_the_blocks_its_retention_keeps_them_for
                 );
             }
         }
+    }
+}
+
+#[test]
+fn a_node_keeps_the_proven_signatures_of_the_blocks_the_finality_windows_have_not_decided() {
+    // A block that arrives at a time is decided 110 seconds later.
+    let mut config = funded(&FUNDED_ACCOUNTS);
+    replace_signatures_once_proven(&mut config);
+    config.finality = Some(FinalityParams::new(100, 10).unwrap());
+    let (mut node, hashes, txs) = node_on_blocks_of(
+        config,
+        [transaction(4, 0, 1, 2, 10), transaction(3, 0, 1, 2, 10)],
+    );
+    let [digest_1, digest_2, ..] = four_digests(&txs);
+    extend_by_one_range(&mut node, &hashes, 0, 1, digest_1);
+    extend_by_one_range(&mut node, &hashes, 1, 3, fold(digest_1, digest_2));
+
+    node.tick(NOW + 109);
+    assert_eq!(node.finality_state().unwrap().decided, hashes[0]);
+    assert_eq!(node.replaced_signatures_to, (hashes[0], Height(0)));
+    for tx in &txs[..3] {
+        assert_eq!(node.storage.tx(tx.tx_hash(TEST_NETWORK)), Some(tx.clone()));
+    }
+
+    node.tick(NOW + 110);
+    assert_eq!(node.finality_state().unwrap().decided, hashes[6]);
+    assert_eq!(node.replaced_signatures_to, (hashes[3], Height(3)));
+    for (tx, after) in [
+        (&txs[0], hashes[0]),
+        (&txs[1], hashes[1]),
+        (&txs[2], hashes[1]),
+    ] {
+        assert!(held_as_body_alone(&node, tx, after));
     }
 }
 
@@ -2296,7 +2377,7 @@ fn replied_with_digests(
 
 /// The outputs of the chain proofs that end at heights 1, 3, 4 and 6 on the chain of
 /// [`node_on_blocks_with_transactions`], over the ranges of [`four_digests`].
-fn four_outputs(digests: &[ProofOutput; 4]) -> [ProofOutput; 4] {
+pub(crate) fn four_outputs(digests: &[ProofOutput; 4]) -> [ProofOutput; 4] {
     let at_1 = digests[0];
     let at_3 = fold(at_1, digests[1]);
     let at_4 = fold(at_3, digests[2]);

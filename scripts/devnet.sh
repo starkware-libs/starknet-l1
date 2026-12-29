@@ -169,7 +169,8 @@ for ((i = 0; i < miner_count; i++)); do
 done
 
 if [ "$txs_per_block" -gt 0 ]; then
-    tx_simulator_args=()
+    # As the deployed simulators.
+    tx_simulator_args=(--pruned)
     for ((i = 0; i < tx_simulator_peer_count; i++)); do
         tx_simulator_args+=(--peer "127.0.0.1:$((base_port + i))")
     done
