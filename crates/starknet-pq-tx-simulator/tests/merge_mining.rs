@@ -8,12 +8,13 @@
     reason = "a helper of a flow test fails the test by panicking"
 )]
 
+use starknet_pq_ledger_core::Amount;
 use starknet_pq_pow::aux_pow::AUX_POW_CHAIN_ID;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use starknet_pq_devnet::chain_params::{
-    BLOCK_REWARD, ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, reward_address,
+    ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, ISSUANCE_SCHEDULE, reward_address,
 };
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
@@ -118,12 +119,23 @@ async fn common_head_at_target(nodes: &[&DevnetProducer]) -> Option<ChainHead> {
         .then_some(head)
 }
 
-/// How many blocks each miner has on the chain from `head_hash` down to genesis, in the order of
+/// The blocks of a chain that pay one miner: how many, and the rewards the schedule gives
+/// them at their heights.
+#[derive(Clone, Copy, Debug)]
+struct MinedBlocks {
+    num_blocks: u64,
+    rewards: Amount,
+}
+
+/// The blocks each miner has on the chain from `head_hash` down to genesis, in the order of
 /// [`MINER_IDS`]. Checks that every one of these blocks pays a miner and carries an AuxPoW that
 /// holds the work of its target.
-async fn num_blocks_by_miner(producer: &DevnetProducer, head_hash: BlockHash) -> [u64; 3] {
+async fn blocks_by_miner(producer: &DevnetProducer, head_hash: BlockHash) -> [MinedBlocks; 3] {
     let miner_addresses = MINER_IDS.map(reward_address);
-    let mut num_blocks_of = [0; 3];
+    let mut blocks_of = [MinedBlocks {
+        num_blocks: 0,
+        rewards: Amount(0),
+    }; 3];
     let mut block_hash = head_hash;
     loop {
         let stored = producer
@@ -135,7 +147,7 @@ async fn num_blocks_by_miner(producer: &DevnetProducer, head_hash: BlockHash) ->
         let aux_pow = producer.handle().aux_pow(block_hash).await.unwrap();
         if stored.height == Height::GENESIS {
             assert_eq!(aux_pow, None, "genesis has no AuxPoW");
-            return num_blocks_of;
+            return blocks_of;
         }
         let aux_pow = aux_pow.expect("every block but genesis has an AuxPoW");
         assert_eq!(
@@ -150,15 +162,20 @@ async fn num_blocks_by_miner(producer: &DevnetProducer, head_hash: BlockHash) ->
             .iter()
             .position(|address| *address == stored.header.reward_address)
             .expect("every block pays the address a miner named");
-        num_blocks_of[miner_index] += 1;
+        let mined = &mut blocks_of[miner_index];
+        mined.num_blocks += 1;
+        mined.rewards = mined
+            .rewards
+            .checked_add(ISSUANCE_SCHEDULE.block_reward(stored.height))
+            .expect("the rewards of a chain are at most the schedule's total");
         block_hash = stored.header.parent_hash;
     }
 }
 
-fn num_miners_with_blocks(num_blocks_of: &[u64; 3]) -> usize {
-    num_blocks_of
+fn num_miners_with_blocks(blocks_of: &[MinedBlocks; 3]) -> usize {
+    blocks_of
         .iter()
-        .filter(|num_blocks| **num_blocks > 0)
+        .filter(|mined| mined.num_blocks > 0)
         .count()
 }
 
@@ -211,8 +228,8 @@ async fn producers_make_blocks_only_with_miners_which_are_paid_for_them() {
             let Some(head) = common_head_at_target(&nodes).await else {
                 return false;
             };
-            let num_blocks_of = num_blocks_by_miner(&producer_0, head.hash).await;
-            num_miners_with_blocks(&num_blocks_of) >= MIN_MINERS_WITH_BLOCKS
+            let blocks_of = blocks_by_miner(&producer_0, head.hash).await;
+            num_miners_with_blocks(&blocks_of) >= MIN_MINERS_WITH_BLOCKS
         },
     )
     .await;
@@ -245,19 +262,25 @@ async fn producers_make_blocks_only_with_miners_which_are_paid_for_them() {
 
     // The chain, from the first producer's head down to genesis.
     let head = producer_0.handle().head().await.unwrap();
-    let num_blocks_of = num_blocks_by_miner(&producer_0, head.hash).await;
-    assert!(num_blocks_of.iter().sum::<u64>() >= TARGET_HEIGHT.0);
+    let blocks_of = blocks_by_miner(&producer_0, head.hash).await;
+    let num_blocks: u64 = blocks_of.iter().map(|mined| mined.num_blocks).sum();
+    assert!(num_blocks >= TARGET_HEIGHT.0);
     assert!(
-        num_miners_with_blocks(&num_blocks_of) >= MIN_MINERS_WITH_BLOCKS,
-        "the blocks are one miner's: {num_blocks_of:?}"
+        num_miners_with_blocks(&blocks_of) >= MIN_MINERS_WITH_BLOCKS,
+        "the blocks are one miner's: {blocks_of:?}"
     );
 
-    // Each miner was paid the reward of its blocks, and the heads of the transaction simulator's
-    // payments in them on top; the producers, whose candidates these were, nothing.
-    for (address, num_blocks) in MINER_IDS.map(reward_address).into_iter().zip(num_blocks_of) {
+    // Each miner was paid the reward of each of its blocks, by the block's height, and the
+    // fees of the transaction simulator's payments in them on top; the producers, whose
+    // candidates these were, nothing.
+    for (address, mined) in MINER_IDS.map(reward_address).into_iter().zip(blocks_of) {
         let record = producer_0.handle().account(address).await.unwrap();
-        assert!(*record.balance >= *BLOCK_REWARD * u128::from(num_blocks));
-        assert_eq!(*record.balance == 0, num_blocks == 0);
+        assert!(
+            record.balance >= mined.rewards,
+            "miner {address:?} holds {}, less than the rewards of its blocks: {mined:?}",
+            record.balance
+        );
+        assert_eq!(*record.balance == 0, mined.num_blocks == 0);
     }
     for producer_id in 1..=3 {
         let record = producer_0

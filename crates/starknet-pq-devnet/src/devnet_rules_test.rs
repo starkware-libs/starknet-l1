@@ -24,7 +24,10 @@ fn rules(difficulty_adjustment: Option<DifficultyAdjustment>) -> DevnetRules {
     DevnetRules {
         start_target: target(START_BITS),
         difficulty_adjustment,
-        reward: Amount(1_000_000),
+        issuance_schedule: IssuanceSchedule {
+            total_rewards: Amount(1_000_000),
+            decay_blocks: NonZeroU64::new(1).unwrap(),
+        },
     }
 }
 
@@ -99,13 +102,18 @@ fn an_adjusted_difficulty_moves_the_start_target_and_not_the_parents() {
 }
 
 #[test]
-fn the_reward_is_constant() {
+fn the_reward_is_the_schedule_s_at_the_header_s_height() {
     let rules = rules(None);
-    let empty = stored(5, target(START_BITS)).header;
+    // Of a million, with a decay period of one block: √(1/2) and √(1/4) of it are not
+    // minted after blocks 1 and 3.
+    let first = stored(1, target(START_BITS)).header;
+    assert_eq!(rules.block_reward(&first), Amount(292_894));
+    let third = stored(3, target(START_BITS)).header;
+    assert_eq!(rules.block_reward(&third), Amount(77_350));
+    // Whatever the block holds.
     let full = BlockHeader {
         gas_used: BLOCK_GAS_LIMIT,
-        ..empty
+        ..third
     };
-    assert_eq!(rules.block_reward(&empty), Amount(1_000_000));
-    assert_eq!(rules.block_reward(&full), Amount(1_000_000));
+    assert_eq!(rules.block_reward(&full), Amount(77_350));
 }

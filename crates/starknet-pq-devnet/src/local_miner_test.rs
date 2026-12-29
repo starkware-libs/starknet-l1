@@ -7,7 +7,7 @@ use tokio::net::TcpStream;
 
 use super::*;
 use crate::chain_params::{
-    BLOCK_REWARD, ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, reward_address,
+    ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, ISSUANCE_SCHEDULE, reward_address,
 };
 use crate::devnet_producer::{DevnetConfig, launch};
 use crate::testnet_preset::NetworkChoice;
@@ -94,8 +94,8 @@ async fn a_local_miner_makes_a_producer_s_blocks_and_is_paid_for_them() {
         .await
         .unwrap();
     assert_eq!(
-        *at_head.record.balance,
-        *BLOCK_REWARD * u128::from(at_head.head.height.0)
+        at_head.record.balance,
+        ISSUANCE_SCHEDULE.minted_by(at_head.head.height)
     );
     let producer_s_own = producer.handle().account(reward_address(1)).await.unwrap();
     assert_eq!(*producer_s_own.balance, 0);

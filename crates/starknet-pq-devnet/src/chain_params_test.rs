@@ -405,7 +405,7 @@ fn the_rules_are_the_network_s_target_adjustment_and_reward() {
         DevnetRules {
             start_target: compact(0x2019_9999),
             difficulty_adjustment: None,
-            reward: BLOCK_REWARD,
+            issuance_schedule: ISSUANCE_SCHEDULE,
         }
     );
     let adjusted = ChainParams {

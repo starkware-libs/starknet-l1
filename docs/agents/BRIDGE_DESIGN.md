@@ -85,7 +85,7 @@ a restart.
    `spq_getAccount` reads only the head, which `at` pins, so a signer reads the head's balance and subtracts
    every credit to the SNBL1 above the final height: each transfer credited there, in its own block or by a
    `releases` entry `released` (D4, item 1). For each block paying the SNBL1, also subtract an upper
-   bound on its reward, R₀ plus `gas_used` times the highest signed `price` in that block (zero for
+   bound on its reward, the block reward at its height (`WORKING_DESIGN.md`, 6.4) plus `gas_used` times the highest signed `price` in that block (zero for
    an empty block). Include alerts, whose bids have no ceiling. What remains is at most the final
    balance less subsequent debits. The releases ahead of one are those not yet
    paid out: not included yet, or waiting for their release. A read of an account at a block would make this
@@ -576,8 +576,8 @@ is counted twice, and item 4 who runs it.
 
 1. **The supply is SNL1's total.** It is the treasury's balance at genesis, G, which is Ethereum's final
    supply of STRK, plus the subsidies of SNL1's blocks above genesis. At height h this is
-   G + h × R₀ (`WORKING_DESIGN.md`, 6.4). The genesis hash commits to G (6.6). The network's
-   rules specify R₀. Transfers and fees move STRK between addresses and leave total supply unchanged.
+   G + M(h), the rewards of the blocks 1 to h, which stay below a fixed total (`WORKING_DESIGN.md`, 6.4).
+   The genesis hash commits to G (6.6). The network's rules specify the schedule of the rewards. Transfers and fees move STRK between addresses and leave total supply unchanged.
 
 2. **The treasury and the SNBL1 hold what Ethereum and SNL2 hold.** Their balances stand for the STRK on
    Ethereum, outside StarkGate's bridge, and on SNL2. A count across the three chains takes one side or the

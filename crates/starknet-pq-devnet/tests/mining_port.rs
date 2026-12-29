@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use starknet_pq_api::aux_calls::TargetName;
 use starknet_pq_devnet::chain_params::{
-    BLOCK_REWARD, ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, reward_address,
+    ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, reward_address,
 };
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch, run};
 use starknet_pq_devnet::mining_rpc_config::MiningRpcConfig;
@@ -270,8 +270,8 @@ async fn a_producer_hands_out_a_candidate_and_stores_the_block_of_its_proof() {
     let first = client.create_aux_block(&pool_address).await.unwrap();
     assert_eq!(first.aux_pow_chain_id, AUX_POW_CHAIN_ID);
     assert_eq!(first.height.0, 1);
-    // The reward in units of 10^-8 STRK, rounded down: the devnet's is below one of them.
-    assert_eq!(first.coinbase_value, 0);
+    // The reward of block 1 in units of 10^-8 STRK, rounded down: just under 0.0005 STRK.
+    assert_eq!(first.coinbase_value, 49_999);
     // The full target is the compact one's.
     assert_eq!(first.full_target, first.bits.full());
     // The same address is handed the same candidate again, and another address another.
@@ -401,13 +401,13 @@ async fn a_port_told_the_name_answers_the_full_target_as_underscore_target() {
         ]
     );
     assert_eq!(answer["result"]["_target"].as_str().map(str::len), Some(64));
-    // The credit of a candidate on genesis is the block reward: a string of its base units,
-    // and a whole number of units of 10^-8 STRK, of which the devnet's reward is none.
+    // The credit of a candidate on genesis is the reward of block 1: a string of its base
+    // units, and a whole number of units of 10^-8 STRK, rounded down.
     assert_eq!(
         answer["result"]["coinbasevaluebaseunits"],
-        BLOCK_REWARD.to_string()
+        "499999625000313"
     );
-    assert_eq!(answer["result"]["coinbasevalue"], 0);
+    assert_eq!(answer["result"]["coinbasevalue"], 49_999);
     assert!(answer["result"]["coinbasevalue"].is_u64());
     // The stop of a node is the other test's to check.
     process.abort();

@@ -21,7 +21,7 @@ use crate::wallet::{OVERDRAFT_AMOUNT, Order, Payment};
 use crate::wallet_loop::OrderSource;
 use crate::worker_settings::WorkerSettings;
 use starknet_pq_devnet::chain_params::{
-    BLOCK_REWARD, ChainParams, FUNDED_BALANCE, NUM_FUNDED_ACCOUNTS, RECOVERED_ACCOUNT_INDEX,
+    ChainParams, FUNDED_BALANCE, ISSUANCE_SCHEDULE, NUM_FUNDED_ACCOUNTS, RECOVERED_ACCOUNT_INDEX,
     WORKER_BALANCE, account_index, has_long_delay,
 };
 use starknet_pq_devnet_accounts::funded_policy;
@@ -31,10 +31,10 @@ const MAX_PAYMENT_AMOUNT: Amount = Amount(100);
 /// The 1 STRK payment queued just before the overdraft.
 pub const OVERDRAWN_AMOUNT: Amount = Amount(10_u128.pow(UNIT_DECIMALS));
 // No devnet account covers an overdraft at its release, whatever it receives while the
-// overdraft waits: genesis funds the funded accounts, and every block of a height a header
-// can name mints at most its reward. Fees move existing funds and mint nothing.
+// overdraft waits: genesis funds the funded accounts, and the blocks of a chain of any length
+// mint at most the schedule's total. Fees move existing funds and mint nothing.
 const _: () = assert!(
-    FUNDED_BALANCE.0 * (NUM_FUNDED_ACCOUNTS as u128) + BLOCK_REWARD.0 * (u64::MAX as u128)
+    FUNDED_BALANCE.0 * (NUM_FUNDED_ACCOUNTS as u128) + ISSUANCE_SCHEDULE.total_rewards.0
         < OVERDRAFT_AMOUNT.0
 );
 /// The least time between two payments of the transaction simulator: 6000 a minute.

@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use starknet_pq_api::aux_calls::TargetName;
 use starknet_pq_devnet::chain_params::{
-    BLOCK_REWARD, ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, reward_address,
+    ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, ISSUANCE_SCHEDULE, reward_address,
 };
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch, run};
 use starknet_pq_devnet::mining_rpc_config::MiningRpcConfig;
@@ -240,8 +240,8 @@ async fn a_miner_on_the_mining_port_mines_blocks_a_second_node_accepts_and_is_pa
         .await
         .unwrap();
     assert_eq!(
-        *at_head.record.balance,
-        *BLOCK_REWARD * u128::from(at_head.head.height.0),
+        at_head.record.balance,
+        ISSUANCE_SCHEDULE.minted_by(at_head.head.height),
         "the miner's balance at height {}",
         at_head.head.height.0
     );

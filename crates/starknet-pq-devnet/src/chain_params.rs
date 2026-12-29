@@ -18,6 +18,7 @@ use starknet_pq_p2p::candidate_book::CandidateCap;
 use starknet_pq_p2p::config::{GenesisParams, NodeConfig, ProducerConfig};
 use starknet_pq_p2p::finality::FinalityParams;
 use starknet_pq_p2p::hash::{Address, DomainTag};
+use starknet_pq_p2p::issuance_schedule::IssuanceSchedule;
 use starknet_pq_p2p::pool::PoolLimits;
 use starknet_pq_p2p::pruning::PruneBatchTxs;
 use starknet_pq_p2p::retention::Retention;
@@ -59,8 +60,12 @@ pub const MIN_DIFFICULTY: u64 = 2;
 /// The half-life of the difficulty, in block intervals: 20 minutes of blocks 20 seconds apart.
 /// Shorter follows a change of the hash rate sooner, and longer keeps the difficulty steadier.
 pub const DIFFICULTY_HALF_LIFE_BLOCKS: u64 = 60;
-/// The reward minted per block, on top of the fees of its transactions.
-pub const BLOCK_REWARD: Amount = Amount(1_000_000);
+/// The rewards the blocks mint, on top of the fees of their transactions: at most 1,000 STRK
+/// in all, of which the first block mints about 0.0005 STRK (design §6.4).
+pub const ISSUANCE_SCHEDULE: IssuanceSchedule = IssuanceSchedule {
+    total_rewards: Amount(1_000 * 10_u128.pow(UNIT_DECIMALS)),
+    decay_blocks: NonZeroU64::new(1_000_000).expect("a million is not zero"),
+};
 
 // The genesis block and state of a devnet.
 
@@ -241,7 +246,7 @@ impl ChainParams {
         DevnetRules {
             start_target: self.target(),
             difficulty_adjustment: self.difficulty_adjustment(),
-            reward: BLOCK_REWARD,
+            issuance_schedule: ISSUANCE_SCHEDULE,
         }
     }
 

@@ -30,7 +30,7 @@ To keep it simple:
 10. The pool checks a transaction against the current head. A node can still validate a block
     containing a transaction it refused or replaced. It requests any missing signed copies from peers.
 11. Each transaction pays its signed `price` per gas. The reward address receives the
-    full transaction fees and a constant block reward (6.4).
+    full transaction fees and the block reward, which shrinks with the height under a fixed total (6.4).
 12. The chain starts from a fixed genesis block and an empty state; the first rewards are its first balances (6.6).
 
 Nonce, balance, fees, gas and authorization:
@@ -3052,32 +3052,31 @@ The header names the account the reward is paid to, `reward_address`, as a coinb
 one the mining call that asked for the candidate named (6.8). The reward is minted into that account's balance
 when the block is applied (4.2) and removed when the block is reverted. A producer configures no address.
 
-The reward is a constant, `R₀`, a config value. It does not depend on what the block holds.
-
-The peer protocol's library also has a schedule a network's rules can pay by, which no node uses yet
-(`issuance_schedule::IssuanceSchedule`): a reward that depends on the block's height alone. Its two values
-are `T`, the total all blocks mint at most, and `K`, the decay period in blocks. The rewards of the blocks
-1 to `h` add up to
+The reward of the block at height `h`, `R(h)`, depends on its height alone, not on what the block holds
+(`issuance_schedule::IssuanceSchedule`). A network's rules give two values: `T`, the total all blocks mint at
+most, and `K`, the decay period in blocks. The rewards of the blocks 1 to `h` add up to
 
 ```text
 M(h) = T × (1 − √(K / (K + h)))
 ```
 
-and the block at height `h` mints `M(h) − M(h − 1)`. So the rewards shrink as the height grows, from about
-`T / (2K)` for the first block, half of `T` is minted by height `3K`, and a chain of any length mints at most
-`T`. It
-computes `M(h)` in integers, so that all nodes would agree on it: `root = ⌊√⌊K × 2^192 / (K + h)⌋⌋`, a square
-root of 96 fraction bits in 256-bit arithmetic, and `M(h) = T − ⌊T × root / 2^96⌋`. Both roundings leave
-`M(h)` at or below `T` and never let it decrease, and the rewards of a chain add up to `M` at its head
-exactly. They leave `M(h)` at or above the formula's value, by less than `T / 2^96 + 1` base units, which is
-under two base units for a `T` below 2^96; a block can be above the one before it by less than twice that
-margin.
+and `R(h) = M(h) − M(h − 1)`. So the rewards shrink as the height grows, from about `T / (2K)` for the first
+block, half of `T` is minted by height `3K`, and a chain of any length mints at most `T`.
+
+Nodes compute `M(h)` in integers, so that all agree on it: `root = ⌊√⌊K × 2^192 / (K + h)⌋⌋`, a square root of
+96 fraction bits in 256-bit arithmetic, and `M(h) = T − ⌊T × root / 2^96⌋`. Both roundings leave `M(h)` at or
+below `T` and never let it decrease, and the rewards of a chain add up to `M` at its head exactly. They leave
+`M(h)` at or above the formula's value, by less than `T / 2^96 + 1` base units, which is under two base units
+for a `T` below 2^96; a block can be above the one before it by less than twice that margin.
 
 Each included transaction pays `gas × price` once. After execution, credit `reward_address`
-with `R₀ + Σ (gas × price)`. A delayed transfer pays its fee at inclusion.
+with `R(h) + Σ (gas × price)`. A delayed transfer pays its fee at inclusion.
 [Release work](ACCOUNT_TX_DESIGN.md#42-how-many-a-block-releases) counts only against
 `block_release_gas_limit` and earns no fee. Fees move existing balances, so total supply
-grows by exactly `R₀`. Reverting the block restores the previous balances.
+grows by exactly `R(h)`. Reverting the block restores the previous balances.
+
+A devnet and the testnet use `T` = 1,000 STRK and `K` = 1,000,000 blocks
+(`chain_params::ISSUANCE_SCHEDULE`): block 1 mints about 0.0005 STRK.
 
 **No waiting period for spending a reward.** A reward can be spent from the next block.
 After a reorg the node rechecks spends against the new balances and drops any it can no longer fund (5.3).
@@ -3139,7 +3138,7 @@ genesis accounts as a `u32` count, then each address and its balance as a `u128`
 block gas limit, `min_price` and `max_price` as little-endian `u128` values, the block release gas limit,
 and the most transactions per block as a `u64`. Nodes that differ on any of those fields have
 different genesis hashes and no common block (3.3). The digest omits the upgrades (item 38), the difficulty
-adjustment rule and block subsidy. The genesis header binds the ID of the first upgrade, its timestamp and the
+adjustment rule and the schedule of block rewards. The genesis header binds the ID of the first upgrade, its timestamp and the
 starting target.
 A devnet also binds the difficulty adjustment to its data directory.
 
@@ -3170,7 +3169,7 @@ it, to have funded accounts from the first block.
 - its transaction list is empty. With an empty state it has to be: no account can pay, so any transaction fails
   the Balance rule. An empty block is valid (4.1);
 - its `gas_used` is 0, and
-- applying it mints `R₀` into its header's `reward_address`, the one the mining call named (6.8). That is the first balance on the chain.
+- applying it mints `R(1)` into its header's `reward_address`, the one the mining call named (6.8). That is the first balance on the chain.
 
 So the rewards create the chain's supply. Blocks stay empty until a producer that was paid sends a transaction;
 its transaction is valid on the state from the block after its reward, enters the pool (4.4) and can be included.
@@ -3178,7 +3177,7 @@ No rule is special for the first blocks.
 
 ### 6.7 Open questions
 
-- The value of `R₀`.
+- The values of `T` and `K`, the total of the block rewards and their decay period (6.4).
 - The value of `maturity_delay` (6.2).
 - The pool interface (6.8): the fields and byte orders of `createauxblock` and `submitauxblock` are Namecoin's
   (6.8, step 2), to be checked against the pool software they are tested with and confirmed with miners before

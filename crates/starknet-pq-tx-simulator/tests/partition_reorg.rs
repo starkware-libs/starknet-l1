@@ -16,8 +16,8 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use starknet_pq_devnet::chain_params::{
-    BLOCK_REWARD, ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, FUNDED_BALANCE, FundedAccounts,
-    SeedSource, reward_address,
+    ChainParams, DEFAULT_FEE_PARAMS, DEVNET_PARAMS, FUNDED_BALANCE, FundedAccounts,
+    ISSUANCE_SCHEDULE, SeedSource, reward_address,
 };
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
@@ -169,8 +169,8 @@ async fn a_follower_switches_to_a_heavier_chain_mined_apart_and_reverts_its_stat
         .account(reward_address(FIRST_PRODUCER))
         .await
         .unwrap();
-    // The constant reward for every block, and the heads of the transactions on top.
-    assert!(*first_reward.balance > *BLOCK_REWARD * u128::from(stale_height.0));
+    // The reward of every block, and the fees of the transactions on top.
+    assert!(first_reward.balance > ISSUANCE_SCHEDULE.minted_by(stale_height));
 
     // The second producer mines a heavier chain on its own, without transactions.
     let second_producer = launch(&config(vec![], true)).await.unwrap();
