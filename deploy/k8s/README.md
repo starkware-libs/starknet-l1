@@ -372,7 +372,8 @@ the transaction simulator's `confirmed` follows `sent`.
 ## Metrics
 
 Every node, the prover's and the syncer's included, answers `GET /metrics` on port 9464
-(`METRICS_PORT` in `config.yaml`; `0` turns it off), and every miner on 9465 in its producer's
+(`METRICS_PORT` in `config.yaml`; `0` turns it off, and the liveness probe, which connects to
+that port, then has the pod restarted), and every miner on 9465 in its producer's
 pod, with its figures in the Prometheus text format: the status line's and a few more, listed
 in [`docs/DEVNET.md`](../../docs/DEVNET.md#metrics). Counters count since the pod started, so they start over at a
 restart, which `rate()` and `increase()` allow for.
@@ -848,7 +849,9 @@ kubectl delete -n <namespace> statefulset rpc-miner --ignore-not-found
   adjustment is separate. These processes agree on block 1, then each drops the other for a
   wrong target, again at every redial. Every pod takes its parameters from the one ConfigMap, which is what keeps this from happening.
 - The miner has no probe: its log and its metrics are the only view of it.
-- The liveness probe only checks that the port accepts connections.
+- The liveness probe only checks that the metrics port accepts connections, so a pod whose
+  `METRICS_PORT` is `0` is restarted for it. It is not on the P2P port: a node whose inbound
+  slots are full closes a peer's connection for each new one, the kubelet's included.
 - A node reads the headers of its chain back from its volume before it opens its port, which
   takes longer as the chain grows. The startup probe allows 15 minutes.
 - The metrics endpoint is not authenticated or encrypted either, and there is no Service for

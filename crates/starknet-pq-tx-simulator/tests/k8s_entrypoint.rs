@@ -390,6 +390,42 @@ fn every_pod_has_fifteen_minutes_to_open_its_port() {
     }
 }
 
+/// Once a pod is up, the kubelet probes its metrics port and not its P2P port: a node whose
+/// inbound slots are full closes a peer's connection for each new one before it reads a byte
+/// (design §1.4), and a probe's connection is one. The startup probe, which ends when the
+/// port opens, is the only one on the P2P port, in the manifests and in the Helm chart.
+#[test]
+fn no_pod_is_probed_on_its_p2p_port_once_it_is_up() {
+    let liveness_probe = "          livenessProbe:\n            tcpSocket:\n              port: metrics\n            periodSeconds: 30\n";
+    for pods in [
+        "producers.yaml",
+        "tx-simulator.yaml",
+        "prover/prover.yaml",
+        "prover/syncer.yaml",
+    ] {
+        let text = manifest(pods);
+        assert!(
+            text.contains(liveness_probe),
+            "{pods} lacks the liveness probe on the metrics port, exactly as the others have it"
+        );
+        assert_eq!(
+            text.matches("tcpSocket:\n              port: p2p\n")
+                .count(),
+            1,
+            "{pods}: probes on the p2p port"
+        );
+    }
+    let chart_helpers = repository_file("deploy/helm/starknet-l1/templates/_helpers.tpl");
+    assert!(
+        chart_helpers
+            .contains("livenessProbe:\n  tcpSocket:\n    port: metrics\n  periodSeconds: 30\n")
+    );
+    assert_eq!(
+        chart_helpers.matches("tcpSocket:\n    port: p2p\n").count(),
+        1
+    );
+}
+
 /// The API port is named in the shared configuration, which the entrypoint reads, and in the
 /// manifests, which do not read it: the producers' container port, and the load balancer's
 /// health check. Each Service sends to the container port by its name, on the producers.

@@ -119,9 +119,11 @@ spec:
               port: p2p
             periodSeconds: 10
             failureThreshold: 90
+          # On the metrics port, not the P2P port: a node whose inbound slots are full closes
+          # a peer's connection for each new one before it reads a byte, the kubelet's too.
           livenessProbe:
             tcpSocket:
-              port: p2p
+              port: metrics
             periodSeconds: 30
           # Ready, and so sent API requests, once synced at its best stored head with a peer to
           # relay transactions to. A producer that is not ready is still dialed by its peers

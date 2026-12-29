@@ -151,7 +151,9 @@ prometheus.io/path: /metrics
 
 {{/* A node's probes: its P2P port opens once it has derived the two genesis keys and
 read its chain back, which takes minutes on a long chain; after 15 minutes the kubelet
-restarts it. */}}
+restarts it. From then on the kubelet connects to the metrics port, not the P2P port: a node
+whose inbound slots are full closes a peer's connection for each new one before it reads a
+byte, the kubelet's too. */}}
 {{- define "spq.nodeProbes" -}}
 startupProbe:
   tcpSocket:
@@ -160,7 +162,7 @@ startupProbe:
   failureThreshold: 90
 livenessProbe:
   tcpSocket:
-    port: p2p
+    port: metrics
   periodSeconds: 30
 {{- end -}}
 
