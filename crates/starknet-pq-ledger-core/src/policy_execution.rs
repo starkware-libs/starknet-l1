@@ -3,14 +3,14 @@
 //! after the gas, price and balance checks succeed.
 
 use core::fmt;
+use std::collections::HashMap;
 
 use crate::inclusion_gas::{WATCHER_READ, times};
 use crate::transaction::{MAX_RECIPIENTS, total_amount};
 use crate::{
     AccountPolicyState, Action, Address, AlertTransitionError, Amount, CancelCount, Delay,
     DelayedTransfer, GasAmount, MAX_BLOCK_TIMESTAMP, MAX_WATCHERS, PolicyChangeError, PolicyRef,
-    PublicKey, RoleLists, SignatureScheme, SignerError, TokenId, TxBody, WatcherAlert,
-    WatcherState, due,
+    PublicKey, RoleLists, SignatureScheme, SignerError, TokenId, TxBody, WatcherState, due,
 };
 
 /// What the action does at inclusion. The fee is separate for every action.
@@ -47,7 +47,7 @@ pub enum PreparationError {
     InvalidTimestamp { timestamp: u64 },
     /// The committed keys do not authorize the action.
     Signers(SignerError),
-    /// A policy change still blocks outgoing transfers.
+    /// A pending policy change that cancels transfers still blocks outgoing ones.
     PendingChange,
     /// The payment total exceeds the maximum amount.
     AmountOverflow,
@@ -64,9 +64,8 @@ impl fmt::Display for PreparationError {
                 write!(formatter, "invalid block timestamp {timestamp}")
             }
             Self::Signers(error) => error.fmt(formatter),
-            Self::PendingChange => {
-                formatter.write_str("a pending policy change blocks outgoing transfers")
-            }
+            Self::PendingChange => formatter
+                .write_str("a pending policy change that cancels transfers blocks outgoing ones"),
             Self::AmountOverflow => formatter.write_str("transfer amounts overflow"),
             Self::ChangePolicy(error) => error.fmt(formatter),
             Self::Alert(error) => error.fmt(formatter),
@@ -122,7 +121,10 @@ pub fn prepare_action<'a, 'w>(
             transfers,
             ..
         } => {
-            if sender.is_some_and(|view| view.pending.is_some()) {
+            if sender.is_some_and(|view| {
+                view.pending
+                    .is_some_and(|(change, _)| change.stop_actions())
+            }) {
                 return Err(PreparationError::PendingChange);
             }
             let total =
@@ -138,11 +140,19 @@ pub fn prepare_action<'a, 'w>(
         }
         Action::ChangePolicy {
             triplet_index: index,
+            stop_actions,
             proposed_policy: proposal,
-        } => AccountPolicyState::request(current, proposal.clone(), *index, timestamp, watcher)
-            .map(Box::new)
-            .map(PreparedAction::ChangePolicy)
-            .map_err(PreparationError::ChangePolicy)?,
+        } => AccountPolicyState::request(
+            current,
+            proposal.clone(),
+            *index,
+            *stop_actions,
+            timestamp,
+            watcher,
+        )
+        .map(Box::new)
+        .map(PreparedAction::ChangePolicy)
+        .map_err(PreparationError::ChangePolicy)?,
         Action::Alert { level } => {
             let mut next = watcher(body.sender).clone();
             next.transition(*level, timestamp)
@@ -172,19 +182,24 @@ const EXAMINATION: GasAmount = GasAmount(10_000);
 /// Work per listed recipient when the row leaves the queue permanently.
 const FINAL_RECIPIENT: GasAmount = GasAmount(3_000);
 
-/// Enough release gas for any one transfer, with all watchers and recipients.
+/// Enough release gas for any one transfer: all its recipients, and all the watchers of two
+/// policies, the one that authorized a pending change and the one in force.
 pub const MAX_RELEASE_GAS: GasAmount = GasAmount(
     EXAMINATION.0
-        + MAX_WATCHERS as u64 * WATCHER_READ.0
+        + 2 * MAX_WATCHERS as u64 * WATCHER_READ.0
         + MAX_RECIPIENTS as u64 * FINAL_RECIPIENT.0,
 );
 
 /// Decide a due `request` of a sender whose account record holds `sender_cancel_count` and
 /// whose policy row is `sender_policy`, and return the remaining release gas (account design
-/// §4.2).
+/// §4.2). The transfer is released under the policy in force at `timestamp`, the block's
+/// timestamp in Unix seconds: a change that did not cancel it may still wait.
 /// Call only once the queue deadline arrives. The queue enforces the signed delay
 /// and any prior extensions.
-/// Return `None` before reading alerts if `budget` cannot cover a final outcome.
+/// `watcher` reads a watcher's row, and each row is read once, after the budget covered it.
+/// Return `None` if `budget` cannot cover a final outcome: before any watcher is read if it
+/// cannot cover the histories that decide the policy in force, and otherwise before the other
+/// watchers of that policy are read.
 /// A reschedule leaves the recipient allowance available to the next request.
 pub fn release_decision(
     request: &DelayedTransfer,
@@ -192,7 +207,7 @@ pub fn release_decision(
     sender_policy: &AccountPolicyState,
     timestamp: u64,
     budget: GasAmount,
-    current_alert: impl FnMut(Address) -> Option<WatcherAlert>,
+    mut watcher: impl FnMut(Address) -> WatcherState,
 ) -> Option<(ReleaseDecision, GasAmount)> {
     let budget_after_examination = budget.checked_sub(EXAMINATION)?;
     let recipients_gas = times(FINAL_RECIPIENT, request.transfers().len());
@@ -200,14 +215,35 @@ pub fn release_decision(
         let budget_left = budget_after_examination.checked_sub(recipients_gas)?;
         return Some((ReleaseDecision::Canceled, budget_left));
     }
-    // Transfers cannot enter the queue during a pending change. If the cancellation
-    // counts match, the latest proposal was already active at inclusion. Its predecessor's
-    // watcher histories cannot affect this transfer.
-    let policy = sender_policy.latest_policy();
+    let history_watchers = sender_policy.activation_watchers(timestamp);
+    let budget_after_histories =
+        budget_after_examination.checked_sub(times(WATCHER_READ, history_watchers.len()))?;
+    // As at inclusion: the rows that decide the policy in force, then the rest of its own.
+    let mut rows: HashMap<Address, WatcherState> = history_watchers
+        .iter()
+        .map(|&id| (id, watcher(id)))
+        .collect();
+    let in_force = sender_policy.in_force(timestamp, |id| {
+        rows.get(&id)
+            .expect("the policy in force is decided by the histories of the activation watchers")
+            .history()
+    });
+    let policy = PolicyRef::Stored(in_force.active);
+    let unread_watchers: Vec<Address> = policy
+        .watchers()
+        .iter()
+        .copied()
+        .filter(|id| !rows.contains_key(id))
+        .collect();
     let budget_after_watchers =
-        budget_after_examination.checked_sub(times(WATCHER_READ, policy.watchers().len()))?;
+        budget_after_histories.checked_sub(times(WATCHER_READ, unread_watchers.len()))?;
     let budget_after_payment = budget_after_watchers.checked_sub(recipients_gas)?;
-    let wait = policy.watcher_delay(current_alert);
+    rows.extend(unread_watchers.into_iter().map(|id| (id, watcher(id))));
+    let wait = policy.watcher_delay(|id| {
+        rows.get(&id)
+            .expect("every watcher of the policy in force is read before its level is asked")
+            .current()
+    });
     let release_time = due(request.requested_at(), wait.seconds());
     if release_time > timestamp {
         Some((

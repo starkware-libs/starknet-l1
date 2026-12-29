@@ -220,6 +220,7 @@ async fn test_a_refresh_carries_a_pending_change_through_to_the_hold() {
         None,
         policy.clone(),
         TripletIndex::new(0).unwrap(),
+        true,
         1010,
         Delay::Zero,
     )

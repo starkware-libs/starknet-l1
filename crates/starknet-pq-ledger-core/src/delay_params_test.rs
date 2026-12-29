@@ -18,14 +18,14 @@ fn the_parameters_are_read_back() {
 fn test_the_release_limit_covers_the_most_expensive_release() {
     let with_release_limit =
         |block_release_gas_limit: u64| DelayParams::new(GasAmount(block_release_gas_limit));
-    assert_eq!(MAX_RELEASE_GAS, GasAmount(82_000));
+    assert_eq!(MAX_RELEASE_GAS, GasAmount(106_000));
     assert_eq!(
-        with_release_limit(82_000)
+        with_release_limit(106_000)
             .unwrap()
             .block_release_gas_limit(),
-        GasAmount(82_000)
+        GasAmount(106_000)
     );
-    for block_release_gas_limit in [0, 81_999] {
+    for block_release_gas_limit in [0, 105_999] {
         assert_eq!(
             with_release_limit(block_release_gas_limit),
             Err(DelayParamsError::ReleaseGasLimitBelowHeaviestTransfer {
@@ -45,24 +45,24 @@ fn test_the_release_limit_covers_the_most_expensive_release() {
 fn the_errors_say_which_bound_broke() {
     assert_eq!(
         DelayParamsError::ReleaseGasLimitBelowHeaviestTransfer {
-            block_release_gas_limit: GasAmount(81_999)
+            block_release_gas_limit: GasAmount(105_999)
         }
         .to_string(),
-        "a block release gas limit of 81999: releasing the heaviest delayed transfer costs 82000"
+        "a block release gas limit of 105999: releasing the heaviest delayed transfer costs 106000"
     );
 }
 
 proptest! {
     #[test]
     fn parameters_are_accepted_exactly_within_their_bounds(
-        block_release_gas_limit in 81_900u64..82_100,
+        block_release_gas_limit in 105_900u64..106_100,
     ) {
         let params = DelayParams::new(
             GasAmount(block_release_gas_limit),
         );
         prop_assert_eq!(
             params.is_ok(),
-            block_release_gas_limit >= 82_000
+            block_release_gas_limit >= 106_000
         );
     }
 }

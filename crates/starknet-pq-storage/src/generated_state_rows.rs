@@ -35,6 +35,7 @@ pub(crate) fn configured(policy: AccountPolicy) -> AccountPolicyState {
         None,
         policy,
         TripletIndex::new(0).unwrap(),
+        true,
         0,
         |_| unreachable!(),
     )
@@ -47,6 +48,7 @@ fn pending(current: AccountPolicy, proposal: AccountPolicy, now: u64) -> Account
         Some(&configured(current)),
         proposal,
         TripletIndex::new(0).unwrap(),
+        true,
         now,
         |_| &idle,
     )

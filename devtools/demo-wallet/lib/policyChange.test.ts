@@ -21,7 +21,7 @@ const policy: PolicyView = {
 const context: ChangeContext = {
   address: address(4), nonce: 4, policy, now: 1299,
   params: { maxPrice: "10", minPrice: "1" },
-  pending: { proposedPolicy: policy, tripletIndex: 0, requestedAt: 1000, ownDueAt: 1600, expectedActivationAt: 8200 },
+  pending: { proposedPolicy: policy, tripletIndex: 0, stopActions: true, requestedAt: 1000, ownDueAt: 1600, expectedActivationAt: 8200 },
 };
 const draft: ChangeDraft = {
   proposedPolicy: policy, signingMode: "owner", tripletIndex: 0, nonce: 4, price: "1",

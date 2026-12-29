@@ -61,6 +61,10 @@ fn test_rule_failures_report_the_matching_rpc_error() {
                 replacement_allowed_at: 600,
             },
         ),
+        (
+            change(PolicyChangeError::StopActionsRequired),
+            ApiError::StopActionsRequired,
+        ),
         (TxFailure::PriceAboveMaximum, ApiError::PriceAboveMaximum),
         (
             TxFailure::DelayedFeeCapExceeded,

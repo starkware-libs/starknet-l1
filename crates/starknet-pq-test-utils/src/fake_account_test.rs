@@ -102,6 +102,7 @@ fn test_co_signatures_and_recovery_keep_the_roles_separate() {
     let change = TxBody {
         action: Action::ChangePolicy {
             triplet_index: TripletIndex::new(0).unwrap(),
+            stop_actions: true,
             proposed_policy: owner.policy().clone(),
         },
         ..body

@@ -12,7 +12,7 @@ use crate::release_outcome::{ReleaseEffect, ReleaseListEntry, outcomes_of, relea
 use crate::storage::{AccountRecord, StateRow, StateStorage, Storage};
 use crate::test_world::{
     DAY, FUNDS, HOUR, PRODUCER, REWARD, START, TestAccount, Tx, World, alert, fee, fresh, guarded,
-    params_with, plain, record, tower, transfer, transfers, trivial_change,
+    keeping_change, params_with, plain, record, tower, transfer, transfers, trivial_change,
 };
 use crate::transaction::test_support::configured;
 use crate::transfer_status::TransferStatusEntry;
@@ -193,6 +193,74 @@ fn test_a_transfer_is_dropped_as_canceled_whatever_became_of_the_change_that_can
         );
         assert_eq!(world.record(recipient), AccountRecord::default(), "{case}");
     }
+}
+
+#[test]
+fn test_a_transfer_a_pending_change_kept_obeys_the_watcher_of_the_policy_still_in_force() {
+    let (mut world, guardian, alice) = guarded_world();
+    let tx = transfer(&alice, 1, &[(fresh(0x51), 700)]).by_both(&guardian);
+    world.apply(START, core::slice::from_ref(&tx)).unwrap();
+    // A change of both to a policy with no watcher, which keeps the transfer. The watcher's
+    // alert of a day holds the change, and it holds the transfer the change kept: the
+    // proposal that names no watcher is not in force when the transfer is read.
+    let watcherless = guarded(1, &guardian, vec![]).policy;
+    world
+        .apply(
+            START + 1,
+            &[keeping_change(&alice, 2, watcherless.clone()).by_both(&guardian)],
+        )
+        .unwrap();
+    world
+        .apply(START + 2, &[alert(&tower(1), 1, Delay::OneDay)])
+        .unwrap();
+    assert_eq!(
+        world.in_force(alice.address, DUE_TIME),
+        (alice.policy.clone(), Some(START + 1 + DAY))
+    );
+    assert_eq!(
+        world.apply(DUE_TIME, &[]).unwrap().releases,
+        vec![release(
+            &tx,
+            ReleaseEffect::Rescheduled {
+                release_time: START + DAY
+            }
+        )]
+    );
+    assert_eq!(
+        world.apply(START + DAY, &[]).unwrap().releases,
+        vec![release(&tx, ReleaseEffect::Released)]
+    );
+    assert_eq!(world.balance(fresh(0x51)), 700);
+    assert_eq!(world.record(alice.address).waiting_fees, Amount(0));
+}
+
+#[test]
+fn test_a_kept_transfer_read_once_the_change_is_in_force_obeys_the_new_policy() {
+    let (mut world, guardian, alice) = guarded_world();
+    // A change of both to a policy with no watcher, due in two hours. A transfer requested
+    // while it waits is taken under the policy in force, for two hours of its own.
+    let watcherless = guarded(1, &guardian, vec![]).policy;
+    world
+        .apply(
+            START,
+            &[keeping_change(&alice, 1, watcherless.clone()).by_both(&guardian)],
+        )
+        .unwrap();
+    let tx = transfer(&alice, 2, &[(fresh(0x51), 700)]).by_both(&guardian);
+    world.apply(START + 1, core::slice::from_ref(&tx)).unwrap();
+    // The alert of the watcher that the policy in force no longer names does not hold it.
+    world
+        .apply(DUE_TIME, &[alert(&tower(1), 1, Delay::OneDay)])
+        .unwrap();
+    assert_eq!(
+        world.in_force(alice.address, DUE_TIME + 1),
+        (watcherless, None)
+    );
+    assert_eq!(
+        world.apply(DUE_TIME + 1, &[]).unwrap().releases,
+        vec![release(&tx, ReleaseEffect::Released)]
+    );
+    assert_eq!(world.balance(fresh(0x51)), 700);
 }
 
 #[test]
@@ -428,19 +496,34 @@ fn test_a_second_changes_the_release_commitment_at_the_deadline() {
 
 #[test]
 fn test_the_phase_stops_at_the_first_row_that_does_not_fit_its_budget() {
-    // Six watchers and sixteen recipients consume the entire 82,000 gas limit.
+    // The heaviest release consumes the entire 106,000 gas limit: sixteen recipients, and
+    // the six watchers of each of two policies, the one a change left less than two weeks
+    // ago, whose histories decide when the change is in force, and the one it brought.
     let guardian = plain(9);
-    let mut watchers: Vec<_> = (1..=6).map(|index| tower(index).address).collect();
-    watchers.sort_unstable();
-    let alice = guarded(1, &guardian, watchers);
+    let sorted_towers = |numbers: core::ops::RangeInclusive<u8>| {
+        let mut watchers: Vec<_> = numbers.map(|number| tower(number).address).collect();
+        watchers.sort_unstable();
+        watchers
+    };
+    let alice = guarded(1, &guardian, sorted_towers(1..=6));
     let mut world = World::on(params_with(MAX_RELEASE_GAS));
     world.seed_configured(&guardian);
     world.seed_configured(&alice);
-    // A light row, the heaviest row, and a light row behind it, due at the same time.
+    // A change of both that keeps transfers, to a policy of six other watchers, due in two
+    // hours.
+    let other_watchers = guarded(1, &guardian, sorted_towers(7..=12)).policy;
+    world
+        .apply(
+            START - 1,
+            &[keeping_change(&alice, 1, other_watchers).by_both(&guardian)],
+        )
+        .unwrap();
+    // A light row, the heaviest row, and a light row behind it, due at the same time, when
+    // the change is in force.
     let sixteen_new: Vec<(Address, u128)> = (0..16).map(|index| (fresh(0x60 + index), 1)).collect();
-    let light_first = transfer(&alice, 1, &[(guardian.address, 5)]).by_both(&guardian);
-    let heaviest = transfer(&alice, 2, &sixteen_new).by_both(&guardian);
-    let light_behind = transfer(&alice, 3, &[(guardian.address, 7)]).by_both(&guardian);
+    let light_first = transfer(&alice, 2, &[(guardian.address, 5)]).by_both(&guardian);
+    let heaviest = transfer(&alice, 3, &sixteen_new).by_both(&guardian);
+    let light_behind = transfer(&alice, 4, &[(guardian.address, 7)]).by_both(&guardian);
     world
         .apply(
             START,
@@ -479,12 +562,12 @@ fn test_an_alert_after_the_deadline_reaches_only_payments_left_in_the_queue() {
     }
     let recipients: Vec<_> = (0..16).map(|index| (fresh(0x60 + index), 1)).collect();
     let first = transfer(&alice, 1, &recipients).by_both(&guardian);
-    let second = transfer(&alice, 2, &recipients[..3]).by_both(&guardian);
+    let second = transfer(&alice, 2, &recipients[..11]).by_both(&guardian);
     world
         .apply(START, &[first.clone(), second.clone()])
         .unwrap();
 
-    // Both are overdue. The first uses 62,000, leaving 20,000 for a row needing 23,000.
+    // Both are overdue. The first uses 62,000, leaving 44,000 for a row needing 47,000.
     let block = world
         .apply(DUE_TIME + 1, &[alert(&watcher, 1, Delay::OneDay)])
         .unwrap();
@@ -510,10 +593,11 @@ fn test_a_reschedule_leaves_the_recipient_allowance_for_the_next_row() {
     let watcher = tower(1);
     let alice = guarded(1, &guardian, vec![watcher.address]);
     let recipients: Vec<_> = (0..16).map(|index| (fresh(0x60 + index), 1)).collect();
-    let requests = [1, 2, 3].map(|nonce| transfer(&alice, nonce, &recipients).by_both(&guardian));
-    // Two rows can be examined for 14,000 each. The third still needs a full
+    let requests =
+        [1, 2, 3, 4, 5].map(|nonce| transfer(&alice, nonce, &recipients).by_both(&guardian));
+    // Four rows can be examined for 14,000 each. The fifth still needs a full
     // 62,000 available, even though the same watcher will postpone it.
-    for (budget, count) in [(89_999, 2), (90_000, 3)] {
+    for (budget, count) in [(117_999, 4), (118_000, 5)] {
         let mut world = World::on(params_with(GasAmount(budget)));
         for account in [&guardian, &watcher, &alice] {
             world.seed_configured(account);
@@ -539,7 +623,7 @@ fn test_a_reschedule_leaves_the_recipient_allowance_for_the_next_row() {
             })
             .collect();
         assert_eq!(applied.releases, expected);
-        assert_eq!(world.queue().len(), 3);
+        assert_eq!(world.queue().len(), 5);
         world.revert(&applied);
         assert_eq!(world.storage.state_rows(), before);
     }

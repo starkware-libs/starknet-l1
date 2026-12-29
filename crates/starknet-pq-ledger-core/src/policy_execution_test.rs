@@ -74,7 +74,6 @@ fn test_an_increase_extends_a_due_entry_from_its_request_time_and_a_change_cance
     )
     .unwrap();
     watcher.transition(Delay::TwoHours, 700).unwrap();
-    let alert = watcher.current();
     assert_eq!(
         release_decision(
             &entry,
@@ -93,7 +92,7 @@ fn test_an_increase_extends_a_due_entry_from_its_request_time_and_a_change_cance
             &sender,
             701,
             GasAmount(20_000),
-            |_| alert
+            |_| watcher.clone()
         ),
         Some((
             ReleaseDecision::Reschedule { release_time: 7301 },
@@ -107,18 +106,18 @@ fn test_an_increase_extends_a_due_entry_from_its_request_time_and_a_change_cance
             &sender,
             7301,
             GasAmount(20_000),
-            |_| alert
+            |_| watcher.clone()
         ),
         Some((ReleaseDecision::AttemptPayment, GasAmount(0)))
     );
 
-    let change = body(Action::ChangePolicy {
-        triplet_index: index(),
-        proposed_policy: policy(Delay::Zero, vec![]),
-    });
-    let PreparedAction::ChangePolicy(next) =
-        prepare(&change, Some(&sender), 701, &watcher).unwrap()
-    else {
+    let PreparedAction::ChangePolicy(next) = prepare(
+        &change(true, policy(Delay::Zero, vec![])),
+        Some(&sender),
+        701,
+        &watcher,
+    )
+    .unwrap() else {
         unreachable!()
     };
     assert_eq!(
@@ -154,7 +153,141 @@ fn test_an_increase_extends_a_due_entry_from_its_request_time_and_a_change_cance
 }
 
 #[test]
-fn test_release_after_activation_only_checks_the_new_watchers() {
+fn test_a_pending_change_that_keeps_transfers_takes_new_ones_under_the_policy_in_force() {
+    let sender = configure(Delay::TenMinutes, vec![Address::from([2; 32])]);
+    let mut watcher = WatcherState::default();
+    watcher.transition(Delay::TwoHours, 50).unwrap();
+    // The change waits the watcher's two hours, to second 7_300.
+    let pending = |stop_actions| {
+        let PreparedAction::ChangePolicy(row) = prepare(
+            &change(stop_actions, policy(Delay::Zero, vec![])),
+            Some(&sender),
+            100,
+            &watcher,
+        )
+        .unwrap() else {
+            unreachable!()
+        };
+        *row
+    };
+    let payment = transfer(&[3, 4]);
+    // Under the policy in force a transfer waits the longer of its ten minutes and the alert.
+    assert_eq!(
+        prepare(&payment, Some(&pending(false)), 7_299, &watcher),
+        Ok(PreparedAction::Queue {
+            release_time: 14_499
+        })
+    );
+    assert_eq!(
+        prepare(&payment, Some(&pending(true)), 7_299, &watcher),
+        Err(PreparationError::PendingChange)
+    );
+    // Once the proposal is in force, either change lets it pay at once.
+    for stop_actions in [false, true] {
+        assert_eq!(
+            prepare(&payment, Some(&pending(stop_actions)), 7_300, &watcher),
+            Ok(PreparedAction::Pay { total: Amount(7) })
+        );
+    }
+}
+
+#[test]
+fn test_a_kept_transfer_is_released_under_the_policy_in_force_at_its_release() {
+    let old_address = Address::from([2; 32]);
+    let new_address = Address::from([4; 32]);
+    let shared_address = Address::from([3; 32]);
+    let sender = configure(Delay::TenMinutes, vec![old_address, shared_address]);
+    let idle = WatcherState::default();
+    let payment = transfer(&[3]);
+    let Action::Transfer { transfers, .. } = &payment.action else {
+        unreachable!()
+    };
+    let entry = DelayedTransfer::new(
+        payment.tx_hash(ChainId::DEVNET),
+        payment.sender,
+        100,
+        CancelCount(1),
+        Amount(0),
+        0,
+        transfers.clone(),
+    )
+    .unwrap();
+    // The old watcher's alert makes the change wait two hours, to second 7_400. The change
+    // keeps the transfer, and proposes other watchers.
+    let mut alerting = idle.clone();
+    alerting.transition(Delay::TwoHours, 150).unwrap();
+    let watcher_at = |address: Address| {
+        if address == old_address {
+            &alerting
+        } else {
+            &idle
+        }
+    };
+    let sender = AccountPolicyState::request(
+        Some(&sender),
+        policy(Delay::Zero, vec![shared_address, new_address]),
+        index(),
+        false,
+        200,
+        watcher_at,
+    )
+    .unwrap();
+    // The decision at `timestamp` under `budget`, and the watcher rows it read, in order.
+    let decide = |timestamp: u64, budget: GasAmount| {
+        let mut reads = Vec::new();
+        let decision = release_decision(
+            &entry,
+            CancelCount(1),
+            &sender,
+            timestamp,
+            budget,
+            |address| {
+                reads.push(address);
+                watcher_at(address).clone()
+            },
+        );
+        (decision, reads)
+    };
+
+    // While the change waits, the policy that queued the transfer holds it: its watcher's
+    // alert moves the release to two hours after the request. Its two watchers are read once
+    // each, for their histories and their alerts.
+    assert_eq!(
+        decide(700, GasAmount(21_000)),
+        (
+            Some((
+                ReleaseDecision::Reschedule {
+                    release_time: 7_300
+                },
+                GasAmount(3_000)
+            )),
+            vec![old_address, shared_address]
+        )
+    );
+    // From second 7_400 the proposal is in force: the alert of a watcher it does not name
+    // holds the transfer no longer. The histories of the two old watchers decided that, and
+    // of the proposal's two only the new one is still to read.
+    assert_eq!(
+        decide(7_400, GasAmount(25_000)),
+        (
+            Some((ReleaseDecision::AttemptPayment, GasAmount(0))),
+            vec![old_address, shared_address, new_address]
+        )
+    );
+    // A budget that covers the histories, and not the watcher still to read or not the
+    // recipient after it, reads no more than the histories. One that does not cover the
+    // histories reads nothing.
+    for budget in [GasAmount(21_999), GasAmount(24_999)] {
+        assert_eq!(
+            decide(7_400, budget),
+            (None, vec![old_address, shared_address])
+        );
+    }
+    assert_eq!(decide(7_400, GasAmount(17_999)), (None, vec![]));
+}
+
+#[test]
+fn test_release_reads_the_histories_of_a_pending_change_for_two_weeks_then_its_watchers_alone() {
     let old_address = Address::from([2; 32]);
     let new_address = Address::from([3; 32]);
     let sender = configure(Delay::Zero, vec![old_address]);
@@ -164,6 +297,7 @@ fn test_release_after_activation_only_checks_the_new_watchers() {
         Some(&sender),
         policy(Delay::TenMinutes, vec![new_address]),
         index(),
+        true,
         20,
         |_| &old_watcher,
     )
@@ -188,22 +322,38 @@ fn test_release_after_activation_only_checks_the_new_watchers() {
         Transfers::new(vec![]).unwrap(),
     )
     .unwrap();
-    let mut reads = Vec::new();
-    assert_eq!(
-        release_decision(
-            &entry,
-            CancelCount(2),
-            &sender,
-            7_820,
-            GasAmount(14_000),
-            |id| {
-                reads.push(id);
-                None
-            }
+    let idle = WatcherState::default();
+    let two_weeks_after_the_request = 20 + Delay::TwoWeeks.seconds();
+    for (timestamp, budget, expected_reads) in [
+        (7_820, 18_000, vec![old_address, new_address]),
+        (
+            two_weeks_after_the_request - 1,
+            18_000,
+            vec![old_address, new_address],
         ),
-        Some((ReleaseDecision::AttemptPayment, GasAmount(0)))
-    );
-    assert_eq!(reads, [new_address]);
+        (two_weeks_after_the_request, 14_000, vec![new_address]),
+    ] {
+        let mut reads = Vec::new();
+        assert_eq!(
+            release_decision(
+                &entry,
+                CancelCount(2),
+                &sender,
+                timestamp,
+                GasAmount(budget),
+                |id| {
+                    reads.push(id);
+                    if id == old_address {
+                        old_watcher.clone()
+                    } else {
+                        idle.clone()
+                    }
+                }
+            ),
+            Some((ReleaseDecision::AttemptPayment, GasAmount(0)))
+        );
+        assert_eq!(reads, expected_reads);
+    }
 }
 
 #[test]
@@ -269,16 +419,24 @@ fn prepare(
 }
 
 fn configure(delay: Delay, watchers: Vec<Address>) -> AccountPolicyState {
-    let change = body(Action::ChangePolicy {
-        triplet_index: index(),
-        proposed_policy: policy(delay, watchers),
-    });
-    let PreparedAction::ChangePolicy(row) =
-        prepare(&change, None, 1, &WatcherState::default()).unwrap()
-    else {
+    let PreparedAction::ChangePolicy(row) = prepare(
+        &change(true, policy(delay, watchers)),
+        None,
+        1,
+        &WatcherState::default(),
+    )
+    .unwrap() else {
         unreachable!()
     };
     *row
+}
+
+fn change(stop_actions: bool, proposed_policy: AccountPolicy) -> TxBody {
+    body(Action::ChangePolicy {
+        triplet_index: index(),
+        stop_actions,
+        proposed_policy,
+    })
 }
 
 fn policy(delay: Delay, watchers: Vec<Address>) -> AccountPolicy {

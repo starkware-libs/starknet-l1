@@ -265,6 +265,39 @@ describe("guardian approval", () => {
     expect(previewAction).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ price }), expect.anything());
   });
 
+  it.each([true, false])("previews a policy change with the request's own stopActions (%s)", async (stopActions) => {
+    const { guardians, tx, sender, previewAction } = fixture();
+    const proposedPolicy = sender.policyState.inForce;
+    sender.policyState.inForce = {
+      ...proposedPolicy,
+      changePolicyTriplets: [{ guardianRequired: true, ownerThreshold: 1, delayLevel: 0 }],
+    };
+    Object.assign(tx, { guardianSigners: [], action: "change_policy", transfers: [], stopActions, proposedPolicy });
+    const wallet = { ...guardians, resolve: () => guardians.resolve(address, 506) };
+    await reviewRequest(wallet, file(), { ...me, address });
+    expect(previewAction).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ action: { kind: "changePolicy", tripletIndex: 0, stopActions, proposedPolicy } }),
+      expect.anything(),
+    );
+  });
+
+  it("refuses a transfer under a pending change only if the change cancels transfers", async () => {
+    const { guardians, tx, sender, previewAction } = fixture();
+    tx.guardianSigners = [];
+    const pendingChange = {
+      tripletIndex: 0, stopActions: true, proposedPolicy: storedPolicy(), requestedAt: 1, ownDueAt: 2,
+      expectedActivationAt: 2,
+    };
+    const wallet = { ...guardians, resolve: () => guardians.resolve(address, 506) };
+    sender.policyState.pendingChange = pendingChange;
+    await expect(reviewRequest(wallet, file(), { ...me, address })).rejects.toThrow("A pending policy change blocks transfers.");
+    expect(previewAction).not.toHaveBeenCalled();
+    sender.policyState.pendingChange = { ...pendingChange, stopActions: false };
+    await reviewRequest(wallet, file(), { ...me, address });
+    expect(previewAction).toHaveBeenCalledTimes(1);
+  });
+
   it("uses the sender's watcher delay when pricing a guardian approval", async () => {
     const { api, guardians, tx, sender, previewAction } = fixture();
     tx.guardianSigners = [];

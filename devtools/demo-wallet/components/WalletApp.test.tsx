@@ -1041,6 +1041,7 @@ describe("WalletApp", () => {
     const now = Math.floor(Date.now() / 1_000);
     pendingChange = {
       triplet_index: 0,
+      stop_actions: true,
       proposed_policy: { ...policy, watchers: ["0x" + (504).toString(16).padStart(64, "0")] },
       requested_at: String(now),
       own_due_at: String(now + 600),

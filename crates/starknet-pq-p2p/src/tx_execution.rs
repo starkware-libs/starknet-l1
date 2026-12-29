@@ -302,13 +302,21 @@ fn execute_action(
             Some(release_time)
         }
         PreparedAction::ChangePolicy(policy) => {
-            // Every accepted change cancels the transfers that wait: their rows carry the
-            // count as it was, and their fees stop counting toward the cap.
-            sender.cancel_count = sender
-                .cancel_count
-                .checked_next()
-                .ok_or(TxFailure::CancelCountOverflow)?;
-            sender.waiting_fees = Amount(0);
+            if matches!(
+                body.action,
+                Action::ChangePolicy {
+                    stop_actions: true,
+                    ..
+                }
+            ) {
+                // The rows of the transfers that wait carry the count as it was, and their
+                // fees stop counting toward the cap.
+                sender.cancel_count = sender
+                    .cancel_count
+                    .checked_next()
+                    .ok_or(TxFailure::CancelCountOverflow)?;
+                sender.waiting_fees = Amount(0);
+            }
             state.set_account_policy_state(body.sender, Some(*policy));
             None
         }

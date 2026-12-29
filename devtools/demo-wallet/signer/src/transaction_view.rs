@@ -21,6 +21,8 @@ pub struct TransactionView {
     pub triplet_index: Option<u8>,
     pub token_id: Option<u16>,
     pub transfers: Vec<TransferView>,
+    /// Whether a policy change cancels the sender's transfers. Absent for other actions.
+    pub stop_actions: Option<bool>,
     pub proposed_policy: Option<PolicyView>,
     /// Alert delay tag, with zero to clear. Absent for other actions.
     pub alert_level: Option<u8>,
@@ -105,7 +107,7 @@ pub fn view_transaction(
     let hash = tx.tx_hash(chain_id);
     let body = &tx.body;
     let auth = &tx.authorization;
-    let (action, triplet_index, token_id, transfers, proposed_policy, alert_level) =
+    let (action, triplet_index, token_id, transfers, stop_actions, proposed_policy, alert_level) =
         match &body.action {
             Action::Transfer {
                 triplet_index: index,
@@ -125,19 +127,30 @@ pub fn view_transaction(
                     .collect(),
                 None,
                 None,
+                None,
             ),
             Action::ChangePolicy {
                 triplet_index: index,
+                stop_actions,
                 proposed_policy: proposal,
             } => (
                 "change_policy",
                 Some(index.get()),
                 None,
                 Vec::new(),
+                Some(*stop_actions),
                 Some(policy_view(proposal)),
                 None,
             ),
-            Action::Alert { level } => ("alert", None, None, Vec::new(), None, Some(level.tag())),
+            Action::Alert { level } => (
+                "alert",
+                None,
+                None,
+                Vec::new(),
+                None,
+                None,
+                Some(level.tag()),
+            ),
         };
     Ok(TransactionView {
         hash: to_hex(hash.as_bytes()),
@@ -149,6 +162,7 @@ pub fn view_transaction(
         triplet_index,
         token_id,
         transfers,
+        stop_actions,
         proposed_policy,
         alert_level,
         metadata: body.metadata.as_ref().map(|data| to_hex(data.as_bytes())),

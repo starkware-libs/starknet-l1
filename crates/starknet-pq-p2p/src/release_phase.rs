@@ -61,7 +61,7 @@ pub(crate) fn run_release_phase(
             &policy_state,
             now,
             budget,
-            |id| state.watcher(id).current(),
+            |id| state.watcher(id).clone(),
         ) else {
             break;
         };

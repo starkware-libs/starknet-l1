@@ -12,10 +12,10 @@ pub struct AccountRecord {
     /// The nonce the account's next transaction must carry.
     pub nonce: Nonce,
     /// The fees paid for this account's delayed transfers that still wait, in base units. A policy
-    /// change cancels them all and sets this to zero.
+    /// change that cancels transfers cancels them all and sets this to zero.
     pub waiting_fees: Amount,
-    /// How many times the account canceled its delayed transfers: once for each policy change
-    /// it had accepted.
+    /// How many times the account canceled its delayed transfers: once for each accepted policy
+    /// change that cancels transfers.
     pub cancel_count: CancelCount,
 }
 

@@ -4,8 +4,8 @@ use crate::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use crate::storage::{AccountRecord, StateRow, StateStorage};
 use crate::test_world::{
     DAY, FUNDS, HOUR, PRODUCER, REWARD, START, TestAccount, Tx, World, action, alert, capped,
-    change, fee, fresh, guarded, key, params_with, plain, record, tower, transfer, transfers,
-    trivial_change,
+    change, change_policy, fee, fresh, guarded, keeping_change, key, params_with, plain, record,
+    tower, transfer, transfers, trivial_change,
 };
 use crate::tx_execution::{Signers, TxFailure};
 use proptest::prelude::*;
@@ -445,6 +445,174 @@ fn test_a_policy_change_frees_the_fee_cap_at_its_request_and_blocks_transfers_un
         world.record(alice.address).waiting_fees,
         Amount(payment_fee)
     );
+}
+
+#[test]
+fn test_a_change_that_cancels_replaces_one_that_keeps_and_is_not_replaced_by_one() {
+    let payment_fee = waiting_payment_fee();
+    let (mut world, guardian, alice) = guarded_world();
+    let counted = |world: &World| {
+        let record = world.record(alice.address);
+        (record.cancel_count, record.waiting_fees)
+    };
+    world
+        .apply(START, &[waiting_payment(&alice, &guardian, 1)])
+        .unwrap();
+    assert_eq!(counted(&world), (CancelCount(0), Amount(payment_fee)));
+
+    // The owner's change waits a day, and each replaces the one before it five minutes
+    // later. One that keeps transfers leaves the count and the fees, and takes a new transfer.
+    let keeping = |nonce| keeping_change(&alice, nonce, alice.policy.clone());
+    world.apply(START + 1, &[keeping(2)]).unwrap();
+    assert_eq!(counted(&world), (CancelCount(0), Amount(payment_fee)));
+    world
+        .apply(START + 2, &[waiting_payment(&alice, &guardian, 3)])
+        .unwrap();
+    assert_eq!(counted(&world), (CancelCount(0), Amount(2 * payment_fee)));
+
+    // One that cancels drops both transfers and refuses another.
+    world
+        .apply(START + 301, &[trivial_change(&alice, 4)])
+        .unwrap();
+    assert_eq!(counted(&world), (CancelCount(1), Amount(0)));
+    assert_eq!(
+        world.failure(START + 302, &waiting_payment(&alice, &guardian, 5)),
+        TxFailure::Preparation(PreparationError::PendingChange)
+    );
+
+    // One that keeps cannot replace it, from the second an equal delay may: the stop
+    // holds, and transfers stay refused.
+    assert_eq!(
+        world.failure(START + 601, &keeping(5)),
+        TxFailure::Preparation(PreparationError::ChangePolicy(
+            PolicyChangeError::StopActionsRequired
+        ))
+    );
+    assert_eq!(counted(&world), (CancelCount(1), Amount(0)));
+    assert_eq!(
+        world.failure(START + 602, &waiting_payment(&alice, &guardian, 5)),
+        TxFailure::Preparation(PreparationError::PendingChange)
+    );
+
+    // The two canceled transfers are dropped unpaid. A transfer is taken again once the
+    // change that canceled is in force, a day after its request, and only that one is paid.
+    let paid_before = world.balance(guardian.address);
+    world.apply(START + 2 + 2 * HOUR, &[]).unwrap();
+    assert_eq!(world.queue(), vec![]);
+    let in_force = START + 301 + DAY;
+    world
+        .apply(in_force, &[waiting_payment(&alice, &guardian, 5)])
+        .unwrap();
+    assert_eq!(counted(&world), (CancelCount(1), Amount(payment_fee)));
+    assert_eq!(world.balance(guardian.address), paid_before);
+    world.apply(in_force + 2 * HOUR, &[]).unwrap();
+    assert_eq!(world.queue(), vec![]);
+    assert_eq!(world.balance(guardian.address), paid_before + 5);
+    assert_eq!(counted(&world), (CancelCount(1), Amount(0)));
+}
+
+#[test]
+fn test_a_pending_change_refuses_immediate_and_delayed_transfers_only_if_it_cancels_them() {
+    let mut owner = plain(1);
+    owner.policy = AccountPolicy::new(
+        BoundedVec::new(owner.policy.keys().to_vec()).unwrap(),
+        BoundedVec::new(vec![
+            Triplet::new(false, 1, Delay::TwoHours).unwrap(),
+            Triplet::INITIAL,
+        ])
+        .unwrap(),
+        BoundedVec::new(vec![Triplet::new(false, 1, Delay::OneDay).unwrap()]).unwrap(),
+        None,
+        BoundedVec::new(vec![]).unwrap(),
+        None,
+        None,
+    )
+    .unwrap();
+    let recipient = fresh(20);
+    let delayed = |nonce| transfer(&owner, nonce, &[(recipient, 5)]);
+    let immediate = |nonce| {
+        action(
+            &owner,
+            nonce,
+            Action::Transfer {
+                triplet_index: TripletIndex::new(1).unwrap(),
+                token_id: TokenId::Strk,
+                transfers: transfers(&[(recipient, 7)]),
+            },
+        )
+    };
+
+    // Under a change that cancels, neither is taken until the change is due.
+    let mut world = World::new();
+    world.seed_configured(&owner);
+    world.apply(START, &[trivial_change(&owner, 1)]).unwrap();
+    for payment in [delayed(2), immediate(2)] {
+        assert_eq!(
+            world.failure(START + DAY - 1, &payment),
+            TxFailure::Preparation(PreparationError::PendingChange)
+        );
+    }
+    world.apply(START + DAY, &[immediate(2)]).unwrap();
+    assert_eq!(world.balance(recipient), 7);
+
+    // Under one that keeps transfers, both are taken as the policy in force has them: one
+    // is paid at once and the other waits.
+    let mut world = World::new();
+    world.seed_configured(&owner);
+    world
+        .apply(START, &[keeping_change(&owner, 1, owner.policy.clone())])
+        .unwrap();
+    world
+        .apply(START + DAY - 1, &[immediate(2), delayed(3)])
+        .unwrap();
+    assert_eq!(world.balance(recipient), 7);
+    assert_eq!(release_times(&world), [START + DAY - 1 + 2 * HOUR]);
+    // The change is in force by then, and the transfer it kept is paid.
+    world.apply(START + DAY - 1 + 2 * HOUR, &[]).unwrap();
+    assert_eq!(world.balance(recipient), 12);
+}
+
+#[test]
+fn test_an_immediate_change_drops_the_waiting_transfers_only_if_it_cancels_them() {
+    let mut owner = plain(1);
+    owner.policy = AccountPolicy::new(
+        BoundedVec::new(owner.policy.keys().to_vec()).unwrap(),
+        BoundedVec::new(vec![Triplet::new(false, 1, Delay::TwoHours).unwrap()]).unwrap(),
+        BoundedVec::new(vec![Triplet::INITIAL]).unwrap(),
+        None,
+        BoundedVec::new(vec![]).unwrap(),
+        None,
+        None,
+    )
+    .unwrap();
+    let recipient = fresh(20);
+    for (stop_actions, paid) in [(false, 5), (true, 0)] {
+        let mut world = World::new();
+        world.seed_configured(&owner);
+        let queued = world
+            .apply(START, &[transfer(&owner, 1, &[(recipient, 5)])])
+            .unwrap();
+        let waiting_fees = Amount(fee(queued.gas[0]));
+        let change = change_policy(&owner, 2, stop_actions, owner.policy.clone());
+        world.apply(START + 1, &[change]).unwrap();
+        assert_eq!(
+            world.record(owner.address).waiting_fees,
+            if stop_actions {
+                Amount(0)
+            } else {
+                waiting_fees
+            }
+        );
+        // The change is in force at once, so a transfer is taken after either.
+        world
+            .apply(START + 2, &[transfer(&owner, 3, &[(recipient, 1)])])
+            .unwrap();
+        world.apply(START + 2 * HOUR, &[]).unwrap();
+        assert_eq!(world.balance(recipient), paid, "{stop_actions}");
+        world.apply(START + 2 + 2 * HOUR, &[]).unwrap();
+        assert_eq!(world.balance(recipient), paid + 1, "{stop_actions}");
+        assert_eq!(world.record(owner.address).waiting_fees, Amount(0));
+    }
 }
 
 #[test]
@@ -889,10 +1057,12 @@ enum GeneratedAction {
         amount: u128,
         to_new_address: bool,
     },
-    /// Resubmit the same policy or replace it with a single key.
+    /// Resubmit the same policy or replace it with a single key, canceling the transfers
+    /// that wait or keeping them.
     Change {
         sender_index: usize,
         replace: bool,
+        stop_actions: bool,
         by_both: bool,
     },
     /// An alert of the tower with this number.
@@ -908,10 +1078,11 @@ fn arbitrary_action() -> impl Strategy<Value = GeneratedAction> {
                 to_new_address,
             }
         ),
-        2 => (0usize..3, any::<bool>(), any::<bool>()).prop_map(
-            |(sender_index, replace, by_both)| GeneratedAction::Change {
+        2 => (0usize..3, any::<bool>(), any::<bool>(), any::<bool>()).prop_map(
+            |(sender_index, replace, stop_actions, by_both)| GeneratedAction::Change {
                 sender_index,
                 replace,
+                stop_actions,
                 by_both,
             }
         ),
@@ -988,14 +1159,16 @@ fn generated_tx(generated: &GeneratedAction, nonce: u64, seeds: &mut std::ops::R
         GeneratedAction::Change {
             sender_index,
             replace,
+            stop_actions,
             by_both,
         } => {
             let sender = &senders[*sender_index];
-            let tx = if *replace {
-                change(sender, nonce, AccountPolicy::single_key(sender.key.clone()))
+            let proposed_policy = if *replace {
+                AccountPolicy::single_key(sender.key.clone())
             } else {
-                trivial_change(sender, nonce)
+                sender.policy.clone()
             };
+            let tx = change_policy(sender, nonce, *stop_actions, proposed_policy);
             if *sender_index == 0 && *by_both {
                 tx.by_both(&guardian)
             } else {

@@ -146,7 +146,7 @@ async function coSignedPay(what, network, key, guardian, recipient, amount) {
       nonce: 0,
       price: network.fee_params.min_price,
       signingMode: "owner",
-      action: { kind: "changePolicy", tripletIndex: 0, proposedPolicy: JSON.parse(key.setupChange()) },
+      action: { kind: "changePolicy", tripletIndex: 0, stopActions: true, proposedPolicy: JSON.parse(key.setupChange()) },
     };
     const context = { balance: initial.balance };
     const preview = JSON.parse(key.previewAction(JSON.stringify(request), JSON.stringify({ ownerKeys: [slot(key)], ...context })));
@@ -246,7 +246,7 @@ async function changePolicy(what, network, key, proposedPolicy, policy) {
   const sender = await call("spq_getAccount", { address: key.address });
   const request = {
     chainId: network.chain_id, nonce: sender.nonce, price: network.fee_params.min_price,
-    signingMode: "owner", action: { kind: "changePolicy", tripletIndex: 0, proposedPolicy },
+    signingMode: "owner", action: { kind: "changePolicy", tripletIndex: 0, stopActions: true, proposedPolicy },
   };
   const { after, status, block, preview } = await sendAction(what, key, request, {
     policy, balance: sender.balance,
@@ -414,7 +414,7 @@ const recoveredPolicy = {
 const recovery = {
   chainId: network.chain_id, nonce: recoveryOn.after.nonce, price: network.fee_params.min_price,
   signingMode: "guardian", sender: lost.address,
-  action: { kind: "changePolicy", tripletIndex: 1, proposedPolicy: recoveredPolicy },
+  action: { kind: "changePolicy", tripletIndex: 1, stopActions: true, proposedPolicy: recoveredPolicy },
 };
 const recoveryPreview = JSON.parse(account0.previewAction(JSON.stringify(recovery), JSON.stringify({
   guardianKeys: [slot(account0)], policy: guarded, balance: recoveryOn.after.balance,
@@ -465,7 +465,7 @@ const rotatedPolicy = {
 const rotation = {
   chainId: network.chain_id, nonce: paid.after.nonce, price: network.fee_params.min_price,
   signingMode: "owner", sender: lost.address,
-  action: { kind: "changePolicy", tripletIndex: 0, proposedPolicy: rotatedPolicy },
+  action: { kind: "changePolicy", tripletIndex: 0, stopActions: true, proposedPolicy: rotatedPolicy },
 };
 const rotationPreview = JSON.parse(replacement.previewAction(JSON.stringify(rotation), JSON.stringify({
   ownerKeys: [slot(replacement)], policy: recoveredPolicy, balance: paid.after.balance,

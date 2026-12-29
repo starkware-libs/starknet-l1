@@ -20,6 +20,10 @@ fn draft() -> PolicyView {
 }
 
 fn request(proposed_policy: PolicyView) -> ActionRequest {
+    request_of(true, proposed_policy)
+}
+
+fn request_of(stop_actions: bool, proposed_policy: PolicyView) -> ActionRequest {
     ActionRequest {
         chain_id: ChainId::DEVNET,
         sender: Some(to_hex(&[4; 32])),
@@ -29,6 +33,7 @@ fn request(proposed_policy: PolicyView) -> ActionRequest {
         metadata: None,
         action: ActionKindRequest::ChangePolicy {
             triplet_index: 1,
+            stop_actions,
             proposed_policy,
         },
     }
@@ -40,16 +45,18 @@ fn test_matches_the_ledger_encoding_but_never_returns_a_valid_change() {
     let mut backup = policy.keys[0].slots[0].clone();
     backup.scheme_type = SignatureScheme::SlhDsaSha2_128f.tag();
     policy.keys[0].slots.push(backup);
-    let request = request(policy);
-    let body = tx_body(Address(Digest([0; 32])), &request).unwrap();
-    assert_eq!(
-        draft_bytes(&request).unwrap(),
-        unsigned_transaction(body).encode()
-    );
-    assert_eq!(
-        invalid_policy_bytes(&request),
-        Err(ActionError::NotInvalidPolicy)
-    );
+    for stop_actions in [true, false] {
+        let request = request_of(stop_actions, policy.clone());
+        let body = tx_body(Address(Digest([0; 32])), &request).unwrap();
+        assert_eq!(
+            draft_bytes(&request).unwrap(),
+            unsigned_transaction(body).encode()
+        );
+        assert_eq!(
+            invalid_policy_bytes(&request),
+            Err(ActionError::NotInvalidPolicy)
+        );
+    }
 }
 
 #[test]

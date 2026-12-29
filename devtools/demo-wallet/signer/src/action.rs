@@ -112,6 +112,9 @@ pub enum ActionKindRequest {
     /// The selected authorization row and full proposed policy.
     ChangePolicy {
         triplet_index: u8,
+        /// Whether the change cancels the sender's waiting transfers and blocks new ones
+        /// until the proposed policy is in force.
+        stop_actions: bool,
         proposed_policy: PolicyView,
     },
     /// A watcher sets or clears its own level.
@@ -294,9 +297,11 @@ fn action(sender: Address, request: &ActionKindRequest) -> Result<Action, Action
         }
         ActionKindRequest::ChangePolicy {
             triplet_index,
+            stop_actions,
             proposed_policy,
         } => Action::ChangePolicy {
             triplet_index: row(*triplet_index)?,
+            stop_actions: *stop_actions,
             proposed_policy: policy_from_view(proposed_policy).map_err(ActionError::Policy)?,
         },
         ActionKindRequest::Alert { level } => {

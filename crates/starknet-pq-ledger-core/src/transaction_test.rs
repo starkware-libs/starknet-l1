@@ -25,6 +25,7 @@ proptest! {
         metadata in option::of(any::<[u8; 32]>()),
         action_tag in 0..3_u8,
         index in 0..6_u8,
+        stop_actions in any::<bool>(),
         recipients in collection::vec((any::<[u8; 32]>(), any::<u128>()), 0..=16),
         level in 0..=11_u8,
         scheme in sample::select(SignatureScheme::ALL.to_vec()),
@@ -41,7 +42,11 @@ proptest! {
                     Transfer { recipient: address.into(), amount: Amount(amount) }
                 }).collect()),
             },
-            1 => Action::ChangePolicy { triplet_index: index, proposed_policy: AccountPolicy::single_key(key(sender[0])) },
+            1 => Action::ChangePolicy {
+                triplet_index: index,
+                stop_actions,
+                proposed_policy: AccountPolicy::single_key(key(sender[0])),
+            },
             _ => Action::Alert { level: decode_exact(&[level]).unwrap() },
         };
         let body = TxBody {
@@ -284,6 +289,7 @@ fn test_largest_policy_change_with_two_full_signature_lists() {
     let index = TripletIndex::new(5).unwrap();
     let mut change = body(Action::ChangePolicy {
         triplet_index: index,
+        stop_actions: true,
         proposed_policy: policy,
     });
     change.metadata = Some(Metadata([0; 32]));
@@ -293,8 +299,9 @@ fn test_largest_policy_change_with_two_full_signature_lists() {
     );
     assert_eq!(change.check(), Ok(()));
     let bytes = change.encode();
-    assert_eq!(bytes.len(), 1183);
-    assert_eq!(&bytes[58..60], &[1, 5]);
+    assert_eq!(bytes.len(), 1184);
+    // The action's tag, the triplet index and the flag that cancels transfers.
+    assert_eq!(&bytes[58..61], &[1, 5, 1]);
 
     // Fill both roles with maximum-width entries for a codec test, without signing.
     let signature = Signature::new(scheme, &vec![0; scheme.signature_bytes()]).unwrap();
@@ -484,6 +491,7 @@ fn test_bodies_encode_and_hash_as_the_vectors_say() {
             "one_transfer_with_metadata_of_zeros",
             "sixteen_transfers_by_the_last_row",
             "change_to_the_initial_policy",
+            "change_that_keeps_transfers",
             "change_to_a_zero_fee_cap",
             "change_to_a_guarded_policy",
             "change_to_the_largest_policy",
@@ -565,6 +573,10 @@ fn test_the_undecodable_encodings_of_the_vectors_do_not_decode() {
         ("unknown_action", unknown_tag("Action", 3)),
         ("transfer_triplet_index_6", index_over_limit.clone()),
         ("change_policy_triplet_index_6", index_over_limit),
+        (
+            "change_policy_stop_actions_2",
+            unknown_tag("Action.stop_actions", 2),
+        ),
         ("unknown_token", unknown_token.clone()),
         ("unknown_token_high_byte", unknown_token),
         ("truncated_token", unexpected_end(2, 1)),
@@ -1087,6 +1099,7 @@ fn action_of_vector(action: &Value) -> Action {
         },
         "change_policy" => Action::ChangePolicy {
             triplet_index: triplet_index_of_vector(&action_fields["triplet_index"]),
+            stop_actions: action_fields["stop_actions"].as_bool().unwrap(),
             proposed_policy: policy_of_vector(&action_fields["policy"]),
         },
         "alert_seconds" => Action::Alert {
@@ -1269,18 +1282,22 @@ fn test_a_body_writes_the_name_of_its_action_beside_the_fields_of_the_action() {
     let policy = AccountPolicy::single_key(
         PublicKey::new(SignatureScheme::SlhBlake2s128f, &[0x22; 32]).unwrap(),
     );
-    let change = body(Action::ChangePolicy {
-        triplet_index: TripletIndex::new(0).unwrap(),
-        proposed_policy: policy.clone(),
-    });
-    assert_eq!(
-        serde_json::to_value(&change).unwrap(),
-        with_action(json!({
-            "action": "change_policy",
-            "triplet_index": 0,
-            "proposed_policy": serde_json::to_value(&policy).unwrap()
-        }))
-    );
+    for stop_actions in [true, false] {
+        let change = body(Action::ChangePolicy {
+            triplet_index: TripletIndex::new(0).unwrap(),
+            stop_actions,
+            proposed_policy: policy.clone(),
+        });
+        assert_eq!(
+            serde_json::to_value(&change).unwrap(),
+            with_action(json!({
+                "action": "change_policy",
+                "triplet_index": 0,
+                "stop_actions": stop_actions,
+                "proposed_policy": serde_json::to_value(&policy).unwrap()
+            }))
+        );
+    }
     let alert = body(Action::Alert {
         level: Delay::SixHours,
     });

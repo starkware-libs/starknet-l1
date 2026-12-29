@@ -93,6 +93,7 @@ impl FakeTxGenerator {
         let action = if self.rng.below(8) == 0 {
             Action::ChangePolicy {
                 triplet_index: index,
+                stop_actions: true,
                 proposed_policy: account.policy().clone(),
             }
         } else {

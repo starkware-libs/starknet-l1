@@ -216,6 +216,12 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
             None,
         ),
         (
+            ApiError::StopActionsRequired,
+            38,
+            "STOP_ACTIONS_REQUIRED",
+            None,
+        ),
+        (
             ApiError::from(BlockReadError::MissingTxList(head_ref().hash)),
             -32603,
             "Internal error",

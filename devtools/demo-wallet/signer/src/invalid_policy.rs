@@ -38,6 +38,7 @@ pub(crate) fn invalid_policy_bytes(
 fn draft_bytes(request: &ActionRequest) -> Result<Vec<u8>, ActionError> {
     let ActionKindRequest::ChangePolicy {
         triplet_index,
+        stop_actions,
         proposed_policy,
     } = &request.action
     else {
@@ -60,6 +61,7 @@ fn draft_bytes(request: &ActionRequest) -> Result<Vec<u8>, ActionError> {
     TripletIndex::new(*triplet_index)
         .ok_or(ActionError::InvalidTripletIndex)?
         .encode_to(&mut out);
+    out.push(u8::from(*stop_actions));
     encode_fields(proposed_policy, &mut out).map_err(ActionError::Policy)?;
     0_u16.encode_to(&mut out); // No metadata.
     RoleLists::<Authorization>::from_single_signers(None, None).encode_to(&mut out);

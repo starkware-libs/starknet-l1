@@ -115,7 +115,12 @@ def encode_action(action):
         )
     if "change_policy" in action:
         change = action["change_policy"]
-        return b"\x01" + uint(change["triplet_index"], 1) + encode_policy(change["policy"])
+        return (
+            b"\x01"
+            + uint(change["triplet_index"], 1)
+            + uint(change["stop_actions"], 1)
+            + encode_policy(change["policy"])
+        )
     return b"\x02" + encode_delay(action["alert_seconds"])
 
 
@@ -178,8 +183,14 @@ def transfer(triplet_index, transfers):
     return {"transfer": {"triplet_index": triplet_index, "token_id": STRK, "transfers": transfers}}
 
 
-def change_policy(triplet_index, proposed_policy):
-    return {"change_policy": {"triplet_index": triplet_index, "policy": proposed_policy}}
+def change_policy(triplet_index, proposed_policy, stop_actions=True):
+    return {
+        "change_policy": {
+            "triplet_index": triplet_index,
+            "stop_actions": stop_actions,
+            "policy": proposed_policy,
+        }
+    }
 
 
 def body(action, **fields):
@@ -257,6 +268,10 @@ BODIES = {
         ),
     ),
     "change_to_the_initial_policy": ("SNL1_DEVNET", body(change_policy(0, policy()))),
+    "change_that_keeps_transfers": (
+        "SNL1_DEVNET",
+        body(change_policy(0, policy(), stop_actions=False)),
+    ),
     "change_to_a_zero_fee_cap": ("SNL1_DEVNET", body(change_policy(0, policy(delayed_fee_cap="0")))),
     "change_to_a_guarded_policy": ("SNL1_DEVNET", body(change_policy(2, GUARDED_POLICY))),
     "change_to_the_largest_policy": (
@@ -269,7 +284,7 @@ BODIES = {
 }
 
 # Bytes of the largest body: a full policy change with metadata.
-MAX_BODY_BYTES = 1183
+MAX_BODY_BYTES = 1184
 # Offset of the action in an encoded body: after the version, flags, sender, nonce and price.
 ACTION_OFFSET = 1 + 1 + 32 + 8 + 16
 
@@ -291,8 +306,9 @@ def undecodable():
     token_offset = ACTION_OFFSET + 2
     row = triplet(False, 1, 0)
     # Offset of the first key's slot count, which its first slot's scheme tag follows: after the
-    # action's byte, the triplet index and the count of keys. The key is 34 bytes.
-    slot_count_offset = ACTION_OFFSET + 3
+    # action's byte, the triplet index, the byte that cancels transfers and the count of keys.
+    # The key is 34 bytes.
+    slot_count_offset = ACTION_OFFSET + 4
     return [
         ("unknown_version_0", with_byte(transfer_body, 0, 0), "version 0 is no format"),
         ("unknown_version_2", with_byte(transfer_body, 0, 2), "version 2 is no format"),
@@ -313,6 +329,11 @@ def undecodable():
             "change_policy_triplet_index_6",
             with_byte(change_body, ACTION_OFFSET + 1, 6),
             "a triplet index is at most 5",
+        ),
+        (
+            "change_policy_stop_actions_2",
+            with_byte(change_body, ACTION_OFFSET + 2, 2),
+            "the byte that cancels transfers is 0 or 1",
         ),
         ("unknown_token", with_byte(transfer_body, token_offset, 1), "only STRK (0) is supported"),
         ("unknown_token_high_byte", with_byte(transfer_body, token_offset + 1, 1), "token ID 256"),

@@ -354,6 +354,9 @@ fn rule_error(action: PolicyAction, failure: TxFailure) -> ApiError {
         })) => ApiError::ChangeReplacementTooEarly {
             replacement_allowed_at: allowed_at,
         },
+        TxFailure::Preparation(PreparationError::ChangePolicy(
+            PolicyChangeError::StopActionsRequired,
+        )) => ApiError::StopActionsRequired,
         TxFailure::Preparation(PreparationError::Alert(AlertTransitionError::Unchanged {
             ..
         })) => ApiError::AlertLevelUnchanged,

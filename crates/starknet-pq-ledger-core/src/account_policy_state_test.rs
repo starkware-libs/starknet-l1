@@ -10,8 +10,10 @@ fn test_initial_policy_activates_immediately_and_delayed_replacement_folds_on_ne
     let second = policy(Delay::TenMinutes, vec![]);
     let index = TripletIndex::new(0).unwrap();
     let request = |row: Option<&AccountPolicyState>, proposal, timestamp| {
-        AccountPolicyState::request(row, proposal, index, timestamp, |_| panic!("no watchers"))
-            .unwrap()
+        AccountPolicyState::request(row, proposal, index, true, timestamp, |_| {
+            panic!("no watchers")
+        })
+        .unwrap()
     };
     let first_row = request(None, first.clone(), 100);
     assert_eq!(first_row.in_force(100, |_| unreachable!()).active, &first);
@@ -25,6 +27,7 @@ fn test_initial_policy_activates_immediately_and_delayed_replacement_folds_on_ne
     expected.push(1); // Pending proposal follows.
     expected.extend(second.encode());
     expected.push(0); // First change triplet.
+    expected.push(1); // The change cancels transfers.
     expected.extend(100_u64.to_le_bytes());
     expected.push(3); // Two hours.
     assert_eq!(bytes, expected);
@@ -49,12 +52,12 @@ fn test_removing_a_watcher_uses_its_raises_until_the_extended_deadline() {
     let index = TripletIndex::new(0).unwrap();
     let first = policy(Delay::TenMinutes, vec![address]);
     let second = policy(Delay::Zero, vec![Address::from([3; 32])]);
-    let row =
-        AccountPolicyState::request(None, first.clone(), index, 0, |_| unreachable!()).unwrap();
+    let row = AccountPolicyState::request(None, first.clone(), index, true, 0, |_| unreachable!())
+        .unwrap();
     assert!(row.activation_watchers(0).is_empty());
     let mut watcher = WatcherState::default();
     watcher.transition(Delay::TwoHours, 10).unwrap();
-    let row = AccountPolicyState::request(Some(&row), second.clone(), index, 100, |id| {
+    let row = AccountPolicyState::request(Some(&row), second.clone(), index, true, 100, |id| {
         assert_eq!(id, address);
         &watcher
     })
@@ -79,13 +82,20 @@ fn test_initial_waits_at_least_two_weeks_need_no_history_even_while_pending() {
     let idle_watcher = WatcherState::default();
     for delay in [Delay::TwoWeeks, Delay::FourWeeks] {
         let active_policy = policy(delay, vec![Address::from([2; 32])]);
-        let row =
-            AccountPolicyState::request(None, active_policy.clone(), index, 0, |_| unreachable!())
-                .unwrap();
+        let row = AccountPolicyState::request(
+            None,
+            active_policy.clone(),
+            index,
+            true,
+            0,
+            |_| unreachable!(),
+        )
+        .unwrap();
         let row = AccountPolicyState::request(
             Some(&row),
             policy(Delay::Zero, vec![]),
             index,
+            true,
             100,
             |_| &idle_watcher,
         )
@@ -102,9 +112,11 @@ fn test_decoding_checks_the_stored_triplet_and_the_effective_delay() {
     let index = TripletIndex::new(0).unwrap();
     let policy = policy(Delay::TwoHours, vec![]);
     let first =
-        AccountPolicyState::request(None, policy.clone(), index, 10, |_| unreachable!()).unwrap();
+        AccountPolicyState::request(None, policy.clone(), index, true, 10, |_| unreachable!())
+            .unwrap();
     let pending_row =
-        AccountPolicyState::request(Some(&first), policy, index, 50, |_| unreachable!()).unwrap();
+        AccountPolicyState::request(Some(&first), policy, index, true, 50, |_| unreachable!())
+            .unwrap();
     let mut bytes = pending_row.encode();
     assert_eq!(
         decode_exact::<AccountPolicyState>(&bytes[..bytes.len() - 1]),
@@ -124,7 +136,8 @@ fn test_decoding_checks_the_stored_triplet_and_the_effective_delay() {
         );
     }
     let mut bytes = pending_row.encode();
-    let index_position = bytes.len() - 1 - size_of::<u64>() - 1;
+    let flag_position = bytes.len() - 1 - size_of::<u64>() - 1;
+    let index_position = flag_position - 1;
     bytes[index_position] = 1;
     assert_eq!(
         decode_exact::<AccountPolicyState>(&bytes),
@@ -133,6 +146,21 @@ fn test_decoding_checks_the_stored_triplet_and_the_effective_delay() {
             reason: "missing change triplet in the stored policy",
         })
     );
+    let mut bytes = pending_row.encode();
+    assert_eq!(bytes[flag_position], 1);
+    bytes[flag_position] = 2;
+    assert_eq!(
+        decode_exact::<AccountPolicyState>(&bytes),
+        Err(DecodeError::UnknownTag {
+            type_name: "PendingPolicyChange.stop_actions",
+            tag: 2,
+        })
+    );
+    bytes[flag_position] = 0;
+    let keeping = decode_exact::<AccountPolicyState>(&bytes).unwrap();
+    assert!(!keeping.pending.as_ref().unwrap().stop_actions());
+    assert!(pending_row.pending.as_ref().unwrap().stop_actions());
+    assert_eq!(keeping.encode(), bytes);
 }
 
 #[test]
@@ -174,6 +202,7 @@ fn test_immediate_replacement_discards_a_pending_change() {
             row,
             proposal,
             TripletIndex::new(index).unwrap(),
+            true,
             100,
             |_| unreachable!(),
         )

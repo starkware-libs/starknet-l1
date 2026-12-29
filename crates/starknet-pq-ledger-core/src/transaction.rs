@@ -129,7 +129,7 @@ const METADATA_LENGTH_BYTES: usize = size_of::<u16>();
 
 /// Maximum encoded transaction body. A full policy is larger than sixteen payments.
 pub const MAX_TX_BODY_BYTES: usize =
-    TX_PREFIX_BYTES + 2 + AccountPolicy::MAX_ENCODED_BYTES + METADATA_LENGTH_BYTES + METADATA_BYTES;
+    TX_PREFIX_BYTES + 3 + AccountPolicy::MAX_ENCODED_BYTES + METADATA_LENGTH_BYTES + METADATA_BYTES;
 
 /// The operation requested by a transaction. Transfers and policy changes select a policy row.
 ///
@@ -153,6 +153,11 @@ pub enum Action {
     ChangePolicy {
         /// The change row of the policy in force that authorizes it.
         triplet_index: TripletIndex,
+        /// Whether the change cancels the sender's transfers that wait and, until the
+        /// proposed policy is in force, refuses its new ones. Without it they wait on, and
+        /// new ones are taken under the policy in force. Transfers are the only actions it
+        /// stops.
+        stop_actions: bool,
         proposed_policy: AccountPolicy,
     },
     /// Change the alert immediately. Zero clears it.
@@ -189,10 +194,12 @@ impl Encode for Action {
             }
             Self::ChangePolicy {
                 triplet_index,
+                stop_actions,
                 proposed_policy,
             } => {
                 out.push(Self::CHANGE_POLICY_TAG);
                 triplet_index.encode_to(out);
+                out.push(u8::from(*stop_actions));
                 proposed_policy.encode_to(out);
             }
             Self::Alert { level } => {
@@ -213,6 +220,7 @@ impl Decode for Action {
             }),
             Self::CHANGE_POLICY_TAG => Ok(Self::ChangePolicy {
                 triplet_index: TripletIndex::decode_from(reader)?,
+                stop_actions: reader.read_bool("Action.stop_actions")?,
                 proposed_policy: AccountPolicy::decode_from(reader)?,
             }),
             // Known durations outside the watcher range fail validation, not decoding.
@@ -271,8 +279,9 @@ impl TxBody {
             } => 1 + TOKEN_ID_BYTES + 1 + transfers.len() * TRANSFER_BYTES,
             Action::ChangePolicy {
                 triplet_index: _,
+                stop_actions: _,
                 proposed_policy: policy,
-            } => 1 + policy.encoded_len(),
+            } => 2 + policy.encoded_len(),
             Action::Alert { level: _ } => 1,
         };
         TX_PREFIX_BYTES

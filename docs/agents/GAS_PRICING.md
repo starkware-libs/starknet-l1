@@ -91,7 +91,10 @@ succeeds on its first check.
 
 Releases use no transaction slots. Process due transfers before inclusion,
 ordered by deadline then queue sequence.
-Each examination costs 10,000 plus 4,000 per distinct watchtower checked.
+Each examination costs 10,000 plus 4,000 per distinct watchtower checked:
+those of the policy in force and, while a delayed policy change is less than
+two weeks old, those of the policy that authorized it, whose alert histories
+decide whether the change is in force.
 Cancellation skips watchtowers. Payment, failure and cancellation each add
 3,000 per listed recipient. The sender pays no further fee and gets no refund.
 

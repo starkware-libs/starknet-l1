@@ -142,7 +142,7 @@ pub(crate) fn first_row() -> TripletIndex {
 }
 
 pub(crate) fn configured(policy: AccountPolicy) -> AccountPolicyState {
-    AccountPolicyState::request(None, policy, first_row(), 0, |_| unreachable!()).unwrap()
+    AccountPolicyState::request(None, policy, first_row(), true, 0, |_| unreachable!()).unwrap()
 }
 
 pub(crate) fn policy(seeds: &[u8], delay: Delay, watchers: Vec<Address>) -> AccountPolicy {

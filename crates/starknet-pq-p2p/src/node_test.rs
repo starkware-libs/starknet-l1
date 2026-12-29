@@ -1069,6 +1069,7 @@ fn test_at_the_two_week_cutoff_only_the_self_watchers_alert_is_read() {
         Some(&previous_row),
         active_policy.clone(),
         first_row(),
+        true,
         requested_at,
         |_| &idle_watcher,
     )
@@ -1118,9 +1119,14 @@ fn test_account_policy_state_resolves_pending_changes_and_watcher_holds_at_the_h
     let idle = WatcherState::default();
     let request = |time, watchers| {
         let initial = configured(policy(&[1], Delay::TenMinutes, watchers));
-        AccountPolicyState::request(Some(&initial), proposal.clone(), first_row(), time, |_| {
-            &idle
-        })
+        AccountPolicyState::request(
+            Some(&initial),
+            proposal.clone(),
+            first_row(),
+            true,
+            time,
+            |_| &idle,
+        )
         .unwrap()
     };
     let mut alert = WatcherState::default();
@@ -12338,6 +12344,7 @@ fn a_due_policy_sets_replacement_priority_despite_a_shared_watcher_deadline() {
         Some(&prior_policy),
         proposal,
         first_row(),
+        true,
         now - Delay::SixHours.seconds(),
         |_| unreachable!(),
     )
@@ -12941,6 +12948,7 @@ fn test_admission_judges_a_transaction_at_the_heads_timestamp_and_not_at_the_clo
             sender,
             action: TxAction::ChangePolicy {
                 triplet_index: first_row(),
+                stop_actions: true,
                 proposed_policy: AccountPolicy::single_key(signing_key(1).public_key().clone()),
             },
             ..body(1, 0, 2, 9, 1)
@@ -13325,6 +13333,7 @@ fn test_cancellation_is_reported_only_while_the_drop_block_is_canonical() {
             sender: transfer.sender(),
             action: TxAction::ChangePolicy {
                 triplet_index: first_row(),
+                stop_actions: true,
                 proposed_policy: AccountPolicy::single_key(signing_key(1).public_key().clone()),
             },
             ..body(1, 1, 2, 9, 1)

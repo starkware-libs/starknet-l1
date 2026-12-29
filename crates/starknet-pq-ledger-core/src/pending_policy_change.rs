@@ -12,12 +12,14 @@ use crate::{
 const EQUAL_DELAY_SPACING_SECS: u64 = 300;
 
 /// A complete proposal and its timing snapshot. No copy of the base delay is stored.
-/// Encode the full proposed policy, the one-byte triplet index, the request time
-/// in Unix seconds as a little-endian u64 and the one-byte initial delay tag.
+/// Encode the full proposed policy, the one-byte triplet index, one byte that is 1 if the
+/// change cancels transfers and 0 if not, the request time in Unix seconds as a little-endian
+/// u64 and the one-byte initial delay tag.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingPolicyChange {
     proposal: AccountPolicy,
     triplet_index: TripletIndex,
+    stop_actions: bool,
     requested_at: u64,
     initial_effective_delay: Delay,
 }
@@ -25,19 +27,21 @@ pub struct PendingPolicyChange {
 impl PendingPolicyChange {
     /// Schedule an authorized proposal. The caller checks the proposal for the account
     /// and supplies only a still-pending request, including one held by a watcher.
-    /// Both indices refer to the policy in force. `watcher_delay` is the longest
-    /// active level among that policy's watchers, or zero.
+    /// Both indices refer to the policy in force. `stop_actions` is the flag the
+    /// request signed. `watcher_delay` is the longest active level among that policy's
+    /// watchers, or zero.
     ///
     /// # Errors
     ///
-    /// Rejects an absent row, invalid time or watcher level, a longer base delay,
-    /// or equal priority before the spacing interval has elapsed. The existing
-    /// proposal is never mutated.
+    /// Rejects an absent row, invalid time or watcher level, a replacement that would
+    /// lift the stop of `pending`, a longer base delay, or equal priority before the
+    /// spacing interval has elapsed. The existing proposal is never mutated.
     pub fn schedule(
         active: PolicyRef<'_>,
         pending: Option<&Self>,
         proposal: AccountPolicy,
         triplet_index: TripletIndex,
+        stop_actions: bool,
         requested_at: u64,
         watcher_delay: Delay,
     ) -> Result<Self, PolicyChangeError> {
@@ -51,6 +55,11 @@ impl PendingPolicyChange {
         }
         let base_delay = change_delay(active, triplet_index)?;
         if let Some(old) = pending {
+            // A stop defends against the keys of the policy in force, which also authorize
+            // a replacement, so a replacement cannot lift it.
+            if old.stop_actions && !stop_actions {
+                return Err(PolicyChangeError::StopActionsRequired);
+            }
             let previous = change_delay(active, old.triplet_index)?;
             if base_delay > previous {
                 return Err(PolicyChangeError::LongerDelay {
@@ -68,6 +77,7 @@ impl PendingPolicyChange {
         Ok(Self {
             proposal,
             triplet_index,
+            stop_actions,
             requested_at,
             initial_effective_delay: base_delay.max(watcher_delay),
         })
@@ -87,6 +97,7 @@ impl PendingPolicyChange {
     ) -> Result<Self, DecodeError> {
         let proposal = AccountPolicy::decode_from(reader)?;
         let triplet_index = TripletIndex::decode_from(reader)?;
+        let stop_actions = reader.read_bool("PendingPolicyChange.stop_actions")?;
         let requested_at = read_block_timestamp(reader, "PendingPolicyChange.requested_at")?;
         let initial_effective_delay = Delay::decode_from(reader)?;
         let base = change_delay(active, triplet_index).map_err(|_| DecodeError::Invalid {
@@ -106,6 +117,7 @@ impl PendingPolicyChange {
         Ok(Self {
             proposal,
             triplet_index,
+            stop_actions,
             requested_at,
             initial_effective_delay,
         })
@@ -119,6 +131,12 @@ impl PendingPolicyChange {
     /// Signed index into the authorizing policy's change list.
     pub const fn triplet_index(&self) -> TripletIndex {
         self.triplet_index
+    }
+
+    /// Whether the change canceled the account's transfers that waited when it was requested,
+    /// and refuses new ones until it is in force.
+    pub const fn stop_actions(&self) -> bool {
+        self.stop_actions
     }
 
     /// Timestamp of the inclusion block, in Unix seconds.
@@ -183,6 +201,7 @@ impl Encode for PendingPolicyChange {
     fn encode_to(&self, out: &mut Vec<u8>) {
         self.proposal.encode_to(out);
         self.triplet_index.encode_to(out);
+        out.push(u8::from(self.stop_actions));
         self.requested_at.encode_to(out);
         self.initial_effective_delay.encode_to(out);
     }
@@ -212,6 +231,8 @@ pub enum PolicyChangeError {
     LongerDelay { previous: Delay, proposed: Delay },
     /// Equal-delay replacements must wait until this Unix second.
     TooEarly { allowed_at: u64 },
+    /// The pending change stops actions, and its replacement must stop them too.
+    StopActionsRequired,
 }
 
 impl fmt::Display for PolicyChangeError {
@@ -235,6 +256,8 @@ impl fmt::Display for PolicyChangeError {
                 formatter,
                 "cannot replace an equal delay before {allowed_at}"
             ),
+            Self::StopActionsRequired => formatter
+                .write_str("the replacement of a pending change that stops actions must stop them"),
         }
     }
 }

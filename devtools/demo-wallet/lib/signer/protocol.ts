@@ -35,7 +35,8 @@ export type ActionKindRequest =
       allowZeroAmounts?: boolean;
       allowSelfTransfer?: boolean;
     }
-  | { kind: "changePolicy"; tripletIndex: number; proposedPolicy: PolicyView }
+  /** `stopActions`: whether the change cancels the sender's waiting transfers and blocks new ones until it is in force. */
+  | { kind: "changePolicy"; tripletIndex: number; stopActions: boolean; proposedPolicy: PolicyView }
   /** Sets the sender's alert level, 0 or 3 to 9: what a watchtower sends. */
   | { kind: "alert"; level: number };
 
@@ -200,6 +201,8 @@ export interface TransactionView {
   tokenId: number | null;
   action: "transfer" | "change_policy" | "alert";
   transfers: { recipient: string; amount: string }[];
+  /** Whether a policy change cancels the sender's transfers. Null for other actions. */
+  stopActions: boolean | null;
   proposedPolicy: PolicyView | null;
   /** Delay tag for an alert. Zero clears it and tags 3 through 9 set a positive level. */
   alertLevel: number | null;

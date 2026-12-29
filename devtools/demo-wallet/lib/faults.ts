@@ -45,7 +45,7 @@ export interface FaultContext {
 
 /** What the expected answer reads as well, of the account as the review reads it. */
 export interface AnswerContext extends FaultContext {
-  /** Whether a policy change of the sender waits and is not due, which blocks its transfers. */
+  /** Whether a policy change of the sender that cancels transfers waits and is not due, which blocks its transfers. */
   transfersBlocked: boolean;
   /** The most a transfer that waits can pay in fees, in base units. */
   delayedFeeLeft: bigint;
@@ -246,7 +246,7 @@ export function expectAnswer(
             "Refused: the selected transfer rule requires a guardian signature.",
           )
         : context.transfersBlocked
-          ? refused("TRANSFER_BLOCKED", "Refused: a policy change of this account waits, and blocks its transfers until it is due.")
+          ? refused("TRANSFER_BLOCKED", "Refused: a policy change of this account that cancels transfers waits, and blocks its transfers until it is due.")
           : undefined,
     covered: preview.balanceAfter !== null,
     balanceCovers: preview.waits ? "the fee" : "the amounts and the fee",

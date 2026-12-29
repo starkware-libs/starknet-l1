@@ -209,6 +209,7 @@ describe("RecoverSheet", () => {
       action: {
         kind: "changePolicy",
         tripletIndex: 1,
+        stopActions: true,
         proposedPolicy: {
           keys: [{ slots: [{ schemeType: 2, publicKey: NEW_PUBLIC_KEY }] }],
           transferTriplets: [{ guardianRequired: true, ownerThreshold: 1, delayLevel: 1 }],
@@ -337,6 +338,7 @@ describe("RecoverSheet", () => {
     expect(previewAction.mock.calls[0]![1].action).toEqual({
       kind: "changePolicy",
       tripletIndex: 1,
+      stopActions: true,
       proposedPolicy: {
         keys: seeds.map(publicKeyOfSeed).sort().map((publicKey) => ({ slots: [{ schemeType: 2, publicKey }] })),
         transferTriplets: [{ guardianRequired: true, ownerThreshold: 2, delayLevel: 1 }],

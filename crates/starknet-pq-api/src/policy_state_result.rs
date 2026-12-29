@@ -36,6 +36,7 @@ impl From<&PolicyStateAtHead> for PolicyStateResult {
                     active.change_policy_triplets()[usize::from(triplet_index.get())].delay();
                 PendingChangeResult {
                     triplet_index,
+                    stop_actions: change.stop_actions(),
                     proposed_policy: change.proposal().clone(),
                     requested_at: DecimalU64(change.requested_at()),
                     own_due_at: DecimalU64(due(change.requested_at(), base.seconds())),
@@ -51,6 +52,9 @@ impl From<&PolicyStateAtHead> for PolicyStateResult {
 pub struct PendingChangeResult {
     /// Zero-based change row in the active policy.
     pub triplet_index: TripletIndex,
+    /// Whether the change canceled the account's waiting transfers and refuses its new ones
+    /// while it is pending.
+    pub stop_actions: bool,
     /// Complete replacement policy.
     pub proposed_policy: AccountPolicy,
     /// Inclusion time in Unix seconds.

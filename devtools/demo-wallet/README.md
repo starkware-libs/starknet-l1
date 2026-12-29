@@ -162,8 +162,10 @@ signing keys. Otherwise fees stay pending. It recalculates after verifying the a
   some transfers could never wait under the cap, and when the owner keys of a transfer that can wait
   can also change the policy or send alerts alone, since no cap limits those fees. Send shows what a
   transfer that waits leaves under the cap. With checks on, it stops one whose fee does not fit.
-  Resubmitting the active policy cancels earlier queued payments. A pending
-  change blocks outgoing transfers until activation. A shorter base delay
+  Every change the wallet sends sets `stop_actions`, so resubmitting the active policy
+  cancels earlier queued payments and the pending change blocks outgoing transfers until
+  activation. Only another client can send a change that keeps them, and under one this
+  wallet still sends transfers. A shorter base delay
   can replace it immediately and an equal one after five minutes.
 - **Recovery.** Turning recovery on adds a change rule that the guardian signs
   alone. It starts with the first change rule’s delay and can be edited independently. **Recover** makes in this

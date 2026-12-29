@@ -18,7 +18,8 @@ pub struct AccountPolicyState {
 
 impl AccountPolicyState {
     /// Build the new row for an authorized and network-checked proposal. Resolve
-    /// the previous change first.
+    /// the previous change first. A change that waits keeps `stop_actions`, the flag
+    /// the request signed.
     /// `requested_at` is the inclusion block's timestamp in Unix seconds.
     /// The watcher lookup uses the same block position for history and current level.
     ///
@@ -29,6 +30,7 @@ impl AccountPolicyState {
         current: Option<&Self>,
         proposal: AccountPolicy,
         triplet_index: TripletIndex,
+        stop_actions: bool,
         requested_at: u64,
         mut watcher: impl FnMut(Address) -> &'a WatcherState,
     ) -> Result<Self, PolicyChangeError> {
@@ -44,6 +46,7 @@ impl AccountPolicyState {
             pending,
             proposal,
             triplet_index,
+            stop_actions,
             requested_at,
             watcher_delay,
         )?;
@@ -88,15 +91,6 @@ impl AccountPolicyState {
                     .iter()
                     .copied()
             }))
-    }
-
-    /// Latest accepted policy, including a proposal that may still be waiting.
-    pub(crate) fn latest_policy(&self) -> PolicyRef<'_> {
-        PolicyRef::Stored(
-            self.pending
-                .as_deref()
-                .map_or(&self.stored, PendingPolicyChange::proposal),
-        )
     }
 
     /// Resolve the active policy and any remaining wait at this block position.

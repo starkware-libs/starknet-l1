@@ -985,7 +985,7 @@ export function PendingNote(props: {
       Pending change · <Countdown event="activation" at={pending.expectedActivationAt} now={props.now ?? Date.now()} />
       <br />{lines.map((part, index) => addresses.has(part)
         ? <ExplorerLink key={index} kind="account" value={part}>{props.labelOf(part)}</ExplorerLink>
-        : part)}. Transfers blocked until activation ({utcTime(pending.expectedActivationAt)}).
+        : part)}. {pending.stopActions ? "Transfers blocked until activation" : "Transfers stay open until activation"} ({utcTime(pending.expectedActivationAt)}).
     </p>
   );
 }
@@ -1104,6 +1104,7 @@ function actionOf(draft: ChangeDraft, chainId: string): ActionRequest {
     nonce: draft.nonce,
     price: draft.price,
     signingMode: draft.signingMode,
-    action: { kind: "changePolicy", proposedPolicy: draft.proposedPolicy, tripletIndex: draft.tripletIndex },
+    // Every change this wallet sends cancels the transfers that wait, as its reviews say.
+    action: { kind: "changePolicy", stopActions: true, proposedPolicy: draft.proposedPolicy, tripletIndex: draft.tripletIndex },
   };
 }

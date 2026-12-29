@@ -439,7 +439,7 @@ describe("Explorer search", () => {
     api.account.mockResolvedValueOnce({
       ...account, alert: { level: 3, levelSetAt: 60 }, policyState: {
         historyWatchers: [], inForce: policy, pendingChange: {
-          tripletIndex: 0, requestedAt: 10, ownDueAt: 600, expectedActivationAt: 660,
+          tripletIndex: 0, stopActions: true, requestedAt: 10, ownDueAt: 600, expectedActivationAt: 660,
           proposedPolicy: {
             ...policy, watchers: [], transferTriplets: [{ ...rule, delayLevel: 1 }, { ...rule, delayLevel: 2 }],
             keys: [{ slots: [{ schemeType: 3, publicKey: recipient }] }],

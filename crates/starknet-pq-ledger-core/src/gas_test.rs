@@ -99,6 +99,7 @@ fn test_the_max_cost_of_an_action_is_its_transfers_and_its_gas_at_its_price() {
     // A change and an alert move nothing: the gas at the price.
     let change = tx_body(Action::ChangePolicy {
         triplet_index: first(),
+        stop_actions: true,
         proposed_policy: policy(2),
     });
     assert_eq!(
@@ -160,6 +161,7 @@ fn arb_body() -> impl Strategy<Value = TxBody> {
         }),
         (1..=MAX_LOGICAL_KEYS).prop_map(|count| Action::ChangePolicy {
             triplet_index: first(),
+            stop_actions: true,
             proposed_policy: policy(count)
         }),
         prop::sample::select(vec![Delay::Zero, Delay::TwoHours, Delay::TwoWeeks])

@@ -390,6 +390,7 @@ fn account_policy_states_are_rows_of_their_own_table() {
         Some(&base),
         policy(&[8], Delay::Zero, vec![]),
         first_row(),
+        true,
         1000,
         |_| unreachable!(),
     )

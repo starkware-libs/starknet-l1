@@ -241,7 +241,8 @@ export function GuardianApproval({
                   cancelOnly={false}
                 />
                 <p className="note warn">
-                  This change cancels all waiting transfers and replaces any pending policy change.
+                  {tx.stopActions ? "This change cancels all waiting transfers" : "This change keeps the waiting transfers"}{" "}
+                  and replaces any pending policy change.
                 </p>
               </>
             ) : (

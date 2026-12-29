@@ -971,6 +971,7 @@ fn test_a_recovery_is_the_guardian_s_alone_for_the_account_it_names() {
             SigningMode::Guardian,
             ActionKindRequest::ChangePolicy {
                 triplet_index: 1,
+                stop_actions: true,
                 proposed_policy: proposed_policy.clone(),
             },
         )
@@ -1043,6 +1044,7 @@ fn test_prices_a_change_by_the_policy_it_leaves() {
                 SigningMode::Owner,
                 ActionKindRequest::ChangePolicy {
                     triplet_index: 0,
+                    stop_actions: true,
                     proposed_policy,
                 },
             ),

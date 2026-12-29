@@ -103,8 +103,10 @@ pub enum OrderError {
     /// single live transaction.
     Busy,
     /// The account's policy in force at the node's head, as the wallet last observed it
-    /// ([`Wallet::observe_policy_state`]), has a pending change that is not due, whoever sent it:
-    /// the node refuses the account's transfers until it is.
+    /// ([`Wallet::observe_policy_state`]), has a pending change that is not due, whoever sent it.
+    /// If the change cancels transfers, as every change of this wallet does, the node refuses
+    /// the account's transfers until it is due. The wallet holds its orders under any pending
+    /// change.
     ChangePending,
     /// The balance does not cover the most the transaction can cost on top of the amounts of
     /// the account's delayed transfers that await their release. For an overdraft
@@ -799,9 +801,11 @@ impl Wallet {
     }
 
     /// Whether the policy in force of account `account` at the node's head, as last observed
-    /// ([`Self::observe_policy_state`]), has a pending change that is not due: the node refuses the
-    /// account's transfers while it does, whoever sent the change and whatever holds it, its
-    /// own due time or an alert. False until the wallet observes a policy of the account, and
+    /// ([`Self::observe_policy_state`]), has a pending change that is not due, whoever sent the
+    /// change and whatever holds it, its own due time or an alert. The node refuses the
+    /// account's transfers while a change that cancels transfers is pending, as every change
+    /// of this wallet is, and the wallet does not tell one that keeps them apart: it holds
+    /// its orders under either. False until the wallet observes a policy of the account, and
     /// while the node holds none: an account that set no policy has no pending change.
     fn change_pending(&self, account: usize) -> bool {
         self.accounts[account].policy_state.pending.is_some()
@@ -994,6 +998,7 @@ impl Wallet {
                 (
                     Action::ChangePolicy {
                         triplet_index: first,
+                        stop_actions: true,
                         proposed_policy: entry.account.policy().clone(),
                     },
                     Amount(0),
@@ -1010,6 +1015,7 @@ impl Wallet {
                 (
                     Action::ChangePolicy {
                         triplet_index: index,
+                        stop_actions: true,
                         proposed_policy: policy.clone(),
                     },
                     Amount(0),
@@ -1049,6 +1055,7 @@ impl Wallet {
                 (
                     Action::ChangePolicy {
                         triplet_index: index,
+                        stop_actions: true,
                         proposed_policy: proposal,
                     },
                     Amount(0),

@@ -67,7 +67,7 @@ pub enum ApiError {
     ArithmeticOverflow,
     /// At least one recipient would receive zero.
     ZeroTransferAmount,
-    /// A pending change prevents outgoing transfers.
+    /// A pending change that cancels transfers prevents outgoing ones.
     TransferBlocked,
     /// The proposed account policy violates a policy rule.
     InvalidAccountPolicy,
@@ -75,6 +75,8 @@ pub enum ApiError {
     ChangeDelayLongerThanPending,
     /// An equal-delay replacement must wait until the given Unix second.
     ChangeReplacementTooEarly { replacement_allowed_at: u64 },
+    /// The pending change stops actions, and the proposed replacement does not.
+    StopActionsRequired,
     /// The delay tag is outside the permitted alert levels.
     InvalidAlertLevel,
     /// The requested level already applies, including a clear when no alert is active.
@@ -147,6 +149,7 @@ impl ApiError {
             Self::SubmissionBatch => 35,
             Self::DelayedFeeCapExceeded => 36,
             Self::BlockPruned => 37,
+            Self::StopActionsRequired => 38,
             Self::Internal { .. } => INTERNAL_ERROR_CODE,
         }
     }
@@ -188,6 +191,7 @@ impl ApiError {
             Self::SubmissionBatch => "SUBMISSION_BATCH",
             Self::DelayedFeeCapExceeded => "DELAYED_FEE_CAP_EXCEEDED",
             Self::BlockPruned => "BLOCK_PRUNED",
+            Self::StopActionsRequired => "STOP_ACTIONS_REQUIRED",
             Self::Internal { .. } => INTERNAL_ERROR_MSG,
         }
     }
@@ -250,6 +254,7 @@ impl ApiError {
             | Self::TransferBlocked
             | Self::InvalidAccountPolicy
             | Self::ChangeDelayLongerThanPending
+            | Self::StopActionsRequired
             | Self::InvalidAlertLevel
             | Self::AlertLevelUnchanged
             | Self::PoolFull

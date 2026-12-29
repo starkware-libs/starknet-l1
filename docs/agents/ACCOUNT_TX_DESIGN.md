@@ -154,12 +154,18 @@ The next byte selects the action.
 | Tag | Action |
 |---|---|
 | 0 | Transfer triplet index, two-byte `token_id`, one-byte count and up to 16 recipient and amount pairs. |
-| 1 | ChangePolicy triplet index, then the complete proposed account policy. |
+| 1 | ChangePolicy triplet index, one `stop_actions` byte, then the complete proposed account policy. |
 | 2 | Alert level as a delay tag. Zero clears the alert. |
 
 Each index occupies one byte from 0 through 5. A decoded index can still
 refer to a missing row. The decoder accepts all known delay tags. Only
 0 and 3–9 are valid alert levels.
+
+The `stop_actions` byte is 1 or 0, and no other value decodes. With 1 the
+change cancels the sender's waiting transfers and, until the proposed policy
+is in force, refuses its new ones. With 0 they wait on, and new ones are taken
+under the policy in force ([3.5](#35-outgoing-transfers)). Transfers are the
+only actions it stops: policy changes and alerts are taken either way.
 
 One `token_id` applies to the whole transfer, even when the recipient count
 is zero. Only 0 (STRK) decodes. Each payment consists of a 32-byte recipient
@@ -182,10 +188,10 @@ followed by the encoded body under `SNPQ/TX/v0`. Both roles sign the
 same transaction hash. The block entry commits the ordered public keys for both roles.
 Neither signature list contributes to it. The chain ID is absent from the transaction encoding.
 
-A full policy change with metadata has a 1,183-byte body.
+A full policy change with metadata has a 1,184-byte body.
 The two signature lists carry up to 12 sender and 6 guardian entries.
 With a one-byte count per list and up to 17,121 bytes per authorization,
-the largest signed transaction is 309,363 bytes. Its hex encoding fits
+the largest signed transaction is 309,364 bytes. Its hex encoding fits
 the default 1 MiB HTTP request limit with the submission envelope.
 
 ### Signatures under an account policy
@@ -235,6 +241,8 @@ A shorter base delay can replace immediately. A longer base delay
 cannot replace. For equal base delays, the new request must arrive at
 least 300 seconds after the pending request, even across different
 triplets or roles. Ignore elapsed time and watcher delays when ranking.
+A pending change that stops actions is replaced only by one that stops
+them too, whatever the delays ([why](#35-outgoing-transfers)).
 
 An accepted replacement starts its full wait and the next spacing
 interval from its own inclusion timestamp. Record the greater of its
@@ -249,12 +257,13 @@ pending change. Until the first policy request, no row is needed, regardless
 of the nonce. The first change is immediate.
 
 The account's record holds its cancellation count beside the balance, the nonce
-and the waiting fees, as a little-endian `u32`. Each accepted request increments
-it, even for an identical policy. A request is refused once the count is at its
-maximum, 2^32 − 1: the count never returns to a value that a transfer still in
-the queue was requested under.
+and the waiting fees, as a little-endian `u32`. Each accepted request whose
+`stop_actions` is set increments it, even for an identical policy. Such a
+request is refused once the count is at its maximum, 2^32 − 1: the count never
+returns to a value that a transfer still in the queue was requested under.
 
-A pending change stores a full proposal, the signed change row index,
+A pending change stores a full proposal, the signed change row index, the
+request's `stop_actions` as one byte that is 0 or 1,
 the request timestamp in Unix seconds and the initial effective delay.
 Decode both policies with the same checked policy decoder. The index
 refers to the stored policy. A delay above the base requires a watcher
@@ -269,7 +278,9 @@ next accepted policy request rewrites the row.
 In `starknet-pq-ledger-core`, `prepare_action` checks the verified signer lists against
 the sender and any required guardian at the same block position. It returns
 the new watcher row or policy row for an accepted alert or policy
-request. A pending policy blocks outgoing transfers until activation.
+request. A pending change whose `stop_actions` is set blocks outgoing
+transfers until activation. Under one that keeps transfers they are taken as
+the policy in force has them.
 
 A policy may name any watcher address. To issue alerts, the watcher must
 enable `threshold_as_watcher` in its own policy.
@@ -281,7 +292,9 @@ executor checks that the fee fits the [delayed fee cap](#64-fees). It records
 the deadline, the sender's cancellation count and the fee. An immediate
 payment also requires the principal.
 
-For a due request, `release_decision` checks cancellation first. A higher
+For a due request, `release_decision` checks cancellation first. It then
+resolves the policy in force at the block, since a change that kept the
+transfer may still wait, and reads that policy's watchers. A higher
 alert can postpone payment until the original request time plus the alert
 duration. Otherwise the caller can attempt payment from the current balance.
 The executor applies these decisions and records the writes for undo.
@@ -327,8 +340,8 @@ A one-recipient transfer is 16 bytes of key and 142 of row. The sender's record 
 - **A transfer enters by its key and leaves at the head.** Nothing reads or removes a row in the middle.
   There is no index from a transaction's hash or from an account to its rows.
 - **Cancelling writes nothing to the queue.** An account's record holds a cancel count, a `u32` that
-  grows by one each time the account starts a policy change (3.5). A queue row carries the count it was
-  requested under. A block that reads a row whose count is not the account's deletes it; the row is **dead**
+  grows by one each time the account starts a policy change that cancels transfers (3.5). A queue row
+  carries the count it was requested under. A block that reads a row whose count is not the account's deletes it; the row is **dead**
   from the cancel until then.
 - **Funds are not reserved.** A transfer's amounts stay in the sender's balance until its release, and a
   transfer the sender cannot pay at release is dropped. A cancel returns nothing.
@@ -376,8 +389,9 @@ which comes later.
 | Memory beside the database's cache; restart | `O(1)` | |
 | Undo record of a block of `r` requests that examines `k` rows | `O(r + k)` queue rows: the key of each row written, the whole of each row deleted; and the account records that a release or a drop for funds changes | |
 
-For a live request the release phase reads the sender's policy and current
-watcher levels (4.1, step 4). It checks funds at payment and updates the
+For a live request the release phase reads the sender's policy, the histories
+that decide which policy is in force, and that policy's current watcher levels
+(4.1, step 4). It checks funds at payment and updates the
 sender and recipients. Cancellation skips the watcher reads.
 
 **Where the queue starts.** RocksDB keeps a deleted row in its files, under a marker, until it
@@ -457,8 +471,8 @@ can resolve this slot at any block position without walking the transfer queue.
 3. Apply the [replacement rule](#replacing-a-pending-policy) to a pending change.
 4. Take the larger of the selected base delay and the active watcher levels.
    Zero installs the proposal now. Otherwise store the request and initial wait.
-5. Charge the fee, advance the nonce, increase the cancellation count once and set
-   the account's waiting fees to zero.
+5. Charge the fee and advance the nonce. If the request's `stop_actions` is set,
+   increase the cancellation count once and set the account's waiting fees to zero.
 
 ### 3.4 Replacing a pending change
 
@@ -470,12 +484,35 @@ replacement starts a new wait and uses current alerts.
 
 ### 3.5 Outgoing transfers
 
-Every accepted change cancels all earlier queued transfers, including a
-change that takes effect immediately. Each canceled row stays in the queue
-until the release phase examines its cancellation count. Its fee stops counting
-toward the [fee cap](#64-fees) when the change is included. A pending change
-also blocks new outgoing transfers until activation. It leaves incoming
-payments, alerts and eligible replacements available.
+A change says in its signed `stop_actions` byte what becomes of the
+sender's transfers, the same for those that wait and for new ones, delayed
+or immediate, from its inclusion until its policy is in force.
+
+| | `stop_actions` set | `stop_actions` clear |
+|---|---|---|
+| Transfers that wait at inclusion | Canceled | Wait on |
+| A new delayed transfer while the change is pending | Refused | Queued under the policy in force |
+| A new immediate transfer while the change is pending | Refused | Paid under the policy in force |
+
+A change that cancels does so even when it takes effect immediately. Each
+canceled row stays in the queue until the release phase examines its
+cancellation count. Its fee stops counting toward the [fee cap](#64-fees)
+when the change is included.
+
+A change that keeps transfers leaves the count and the waiting fees as they
+are. A transfer it kept, and one taken while it was pending, is released
+under the policy in force at its release (4.1): the old policy's watchers hold
+it while the change waits, the new policy's from its deadline. Its fee counts
+toward the cap of whichever policy is in force; a new policy with a lower cap
+takes no new waiting transfer until the kept ones have left.
+
+A stop holds until a proposed policy is in force. A pending change that cancels
+is replaced only by one that cancels too. One that keeps transfers is refused in
+its place: a stop defends against the keys of the policy in force, and those
+keys authorize a replacement. A change that keeps is replaced by either kind,
+and one that cancels then cancels what the first kept. A pending change of
+either kind leaves incoming payments, alerts and eligible replacements
+available.
 
 ### 3.6 The policy in force
 
@@ -487,9 +524,10 @@ the prior state, including the histories used by these reads.
 
 ### 3.7 Canceling transfers
 
-A sender can resubmit its current full policy to cancel earlier requests.
-The same authorization, fee, replacement and wait rules apply. This action
-also cancels earlier requests when the selected delay is zero.
+A sender can resubmit its current full policy with `stop_actions` set to
+cancel earlier requests. The same authorization, fee, replacement and wait
+rules apply. This action also cancels earlier requests when the selected
+delay is zero.
 
 The demo wallet offers **Cancel all** in Activity for outgoing transfers
 waiting for release. It displays the greater of the selected change rule’s
@@ -501,7 +539,10 @@ to the whole account, including transfers outside this browser’s history.
 Check the last second before replacement or activation and the first eligible
 second. Check a raise during an extension, a raise exactly at activation and a
 replacement that restarts the wait under a different active alert. A refused
-request must preserve the pending change and cancellation count.
+request must preserve the pending change and cancellation count. Check a
+transfer in the last second a change that cancels is pending and the first
+second its policy is in force, and a kept transfer examined on either side of
+that second.
 
 ---
 ## Part 4. What a block does with the queue
@@ -514,13 +555,19 @@ A block's execution starts with it, before the block's first transaction, on the
 1. Read the first row of the queue. If there is none, or its release time is above `now`, the phase ends.
 2. Read the sender's stored policy and its record. An initial account always pays immediately,
    so a missing policy row fails the block with `BrokenInvariant::DelayedTransferSenderHasNoPolicy`.
-3. Check that the budget covers a final outcome (4.2). If it falls short,
-   stop without reading alerts or changing the row. If the cancellation counts
-   differ, remove the row and record **dropped, canceled**. Continue at step 1.
-4. Read the longest current watcher duration for the latest accepted policy.
-   It was already active when the transfer entered the queue. A pending change
-   blocks transfers and any later request cancels them, so release needs no
-   earlier policy's watcher history.
+3. If the cancellation counts differ, the final outcome is **dropped, canceled**,
+   which costs the examination and the recipients (4.2). If the budget falls
+   short of it, the phase ends with the row unchanged and no watcher read.
+   Otherwise remove the row, record the outcome and continue at step 1.
+4. Resolve the sender's policy in force at `now` ([3.6](#36-the-policy-in-force)):
+   a change that kept the transfer may still wait or may be in force since.
+   While a delayed change is less than two weeks old this reads the alert
+   histories of the authorizing policy's watchers. If the budget does not cover
+   the examination and those reads, the phase ends before any of them. Then
+   check that the budget also covers the other watchers of the policy in force
+   and the recipients, the rest of a final outcome. If it falls short, the
+   phase ends with the row unchanged and those watchers unread. Otherwise read
+   the longest current watcher duration for the policy in force.
    An alert raised after the scheduled time still counts if the release
    budget left the payment in the queue until a later block.
    Add it to the original request timestamp. If the result exceeds `now`,
@@ -557,12 +604,13 @@ A triplet can require a guardian even when its delay is zero.
 
 Releases use `block_release_gas_limit` independently of transaction gas and
 slots. They never contribute to the header's `gas_used`. A network must allow
-at least 82,000 release gas, enough for 16 recipients and six watchers.
+at least 106,000 release gas, enough for 16 recipients and the six watchers
+of each of two policies.
 
 | Work per examination | Release gas |
 |---|---:|
 | Read the request and check cancellation | 10,000 |
-| Each watcher in the active policy, including idle watchers | 4,000 |
+| Each watcher read, once, including idle watchers: those of the policy in force and, while a delayed change is less than two weeks old, those of the policy that authorized it | 4,000 |
 | Each listed recipient on payment, insufficient funds or cancellation | 3,000 |
 
 Cancellation skips the watcher checks. Account creation costs nothing extra at
@@ -644,7 +692,7 @@ block through the same head, inclusive.
   initial release time as a little-endian `u64`. An examination stores tag 1 and the local
   release effect. Read these entries in chain order to recover the last scheduled time and
   any final outcome. This lookup reads neither the queue nor the sender's policy.
-- **Cancellation.** A policy change immediately prevents payment. The outcome stays null
+- **Cancellation.** A policy change whose `stop_actions` is set immediately prevents payment. The outcome stays null
   until a release block records `dropped` with reason `canceled`. Disconnecting that
   block clears the outcome, reason and release block. If the policy change remains on
   the chain, the transfer still cannot pay.
@@ -656,7 +704,7 @@ When resolving a change requires history, `policy_state.history_watchers`
 lists all watchers of this account's authorizing policy in policy order,
 including idle watchers. Otherwise it is empty. For guardian signatures,
 read the guardian account's own `policy_state.history_watchers` separately.
-A pending change reports its triplet index, full proposal, request timestamp,
+A pending change reports its triplet index, its `stop_actions`, full proposal, request timestamp,
 base deadline (`own_due_at`) and deadline including known watcher raises
 (`expected_activation_at`). Once active it disappears from the pending slot.
 The account's own `alert` is null or contains `level` and `level_set_at`.
@@ -772,12 +820,20 @@ guardian's own policy can change which keys the guardian must supply.
   exactly, and refused a unit short. A transfer that waits is accepted when its balance covers the
   fee exactly, whatever its amounts, and refused a unit short.
 - Property: after any block an account's waiting fees are the fees of its queue rows whose count is current,
-  and never above its cap. A request that reaches the cap exactly is accepted, and one a unit above it is
-  refused.
-- A repeated policy raises the cancellation count and blocks new transfers for
-  its wait. A queued transfer it cancels is dropped at its next examination.
+  and no request raises them above the cap of the policy in force. A request that reaches the cap exactly
+  is accepted, and one a unit above it is refused.
+- A repeated policy with `stop_actions` set raises the cancellation count and blocks new transfers,
+  delayed and immediate, for its wait. A queued transfer it cancels is dropped at its next examination.
+  With it clear, the count and the waiting fees stay, new transfers are taken under the policy in force,
+  and a kept transfer is released under the policy in force at its release: held by the alert of a
+  watcher the pending proposal drops, and not by it once the proposal is in force.
+  A change that cancels replaces one that keeps and cancels what it kept. One that keeps is
+  refused in place of one that cancels, before and from the second an equal delay may replace,
+  and changes nothing: transfers stay refused until the change that cancels is in force.
   On a state seeded with the count one below its maximum, a change is accepted
   and the next one is refused and writes nothing.
+- The heaviest release, 16 recipients and twelve watcher reads, takes the whole of the smallest
+  release gas limit a network may have.
 - Check the boundaries in 3.4 and 3.8.
 - A broken invariant, on a state seeded to break it: a queue row whose sender has no policy row, and one
   whose fee is above its sender's waiting fees, give the typed error and write nothing.
@@ -826,14 +882,16 @@ and [watcher history](#watcher-history).
   that can only send delayed transfers can burn at most the cap before the first of them is released
   or dropped for funds.
   - A transfer counts from its inclusion until it is released or dropped for funds, through every
-    reschedule. A policy change cancels all of them and frees the whole cap when it is included, not when
-    it activates.
+    reschedule. A policy change whose `stop_actions` is set cancels all of them and frees the whole
+    cap when it is included, not when it activates.
   - A transfer that a watcher's alert delays counts too. One that pays immediately, a policy change and an
     alert do not.
   - A block's releases free their fees before its transactions run. Admission checks against the head
     (4.5), so it refuses a transfer that would fit only after the next block's releases.
-  - A new policy's cap applies once that policy is in force. Its waiting fees are zero then, because the
-    change canceled the earlier transfers and blocked new ones.
+  - A new policy's cap applies once that policy is in force. After a change that canceled, the waiting
+    fees are zero then, because it canceled the earlier transfers and blocked new ones. After one that
+    kept them, their fees still count: under a lower cap they can be above it, and no transfer that
+    waits is taken until releases bring them far enough below.
   - Wallets propose 10,000 STRK (`DEFAULT_DELAYED_FEE_CAP`).
 
 ## Part 7. Remaining work

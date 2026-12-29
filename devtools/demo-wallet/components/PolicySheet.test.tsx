@@ -141,7 +141,7 @@ function renderSheet(...args: Parameters<typeof sheetProps>) {
 
 const pending = {
   proposed_policy: policyJson(null, 1), requested_at: "1000", own_due_at: "1600",
-  triplet_index: 0, expected_activation_at: "8200",
+  triplet_index: 0, stop_actions: true, expected_activation_at: "8200",
 };
 
 function signerMock() {
@@ -186,7 +186,13 @@ describe("PendingNote", () => {
   it("shows the activation estimate including watcher extensions", () => {
     const account = parseAccount(ME, accountJson(null, 1, pending));
     render(<PendingNote pending={account.policyState?.pendingChange} labelOf={String} />);
-    expect(screen.getByText(/Pending change/).textContent).toContain("02:16:40 UTC");
+    expect(screen.getByText(/Pending change/).textContent).toContain("Transfers blocked until activation (02:16:40 UTC)");
+  });
+
+  it("says that transfers stay open under a change that keeps them", () => {
+    const account = parseAccount(ME, accountJson(null, 1, { ...pending, stop_actions: false }));
+    render(<PendingNote pending={account.policyState?.pendingChange} labelOf={String} />);
+    expect(screen.getByText(/Pending change/).textContent).toContain("Transfers stay open until activation (02:16:40 UTC)");
   });
 });
 
@@ -1041,7 +1047,7 @@ describe("PolicySheet", () => {
     click("Sign and cancel all");
     await waitFor(() => expect(props.onSent).toHaveBeenCalledTimes(1));
     expect(signer.signAction.mock.calls[0]?.[1].action).toEqual({
-      kind: "changePolicy", tripletIndex: 0, proposedPolicy: props.myAccount.policyState.inForce,
+      kind: "changePolicy", tripletIndex: 0, stopActions: true, proposedPolicy: props.myAccount.policyState.inForce,
     });
   });
 

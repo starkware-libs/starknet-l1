@@ -92,7 +92,8 @@ export interface AccountState {
   nonce: number;
   /**
    * The fees its waiting transfers paid, in base units, a decimal string. The policy's
-   * `delayedFeeCap` limits them.
+   * `delayedFeeCap` limits them when a transfer is taken. They can be above it after a policy
+   * change that kept the waiting transfers and lowered the cap.
    */
   waitingFees: string;
   /** The height of the head the node read. */
@@ -119,6 +120,11 @@ export interface AccountPolicyState {
   pendingChange: PendingChange | undefined;
 }
 
+/** Whether the node refuses the account's transfers: a pending change that cancels transfers does, until it is in force. */
+export function transfersBlocked(policyState: AccountPolicyState): boolean {
+  return policyState.pendingChange?.stopActions === true;
+}
+
 // Until the first change, only the address is stored. The wallet supplies the actual key. The
 // initial policy delays no transfer, so it has no fee cap.
 type InitialPolicy = Omit<PolicyView, "keys" | "delayedFeeCap"> & { keys: null; delayedFeeCap: null };
@@ -142,11 +148,13 @@ export function initialPolicy(): InitialPolicy {
 }
 
 /**
- * The most the account's next transfer that waits can pay in fees, in base units. Never negative
- * for an account from `parseAccount`, which refuses waiting fees above the cap.
+ * The most the account's next transfer that waits can pay in fees, in base units. Zero while the
+ * waiting fees are at or above the cap, as they can be after a policy change that kept the
+ * waiting transfers and lowered the cap.
  */
 export function delayedFeeLeft({ waitingFees, policyState }: AccountState): bigint {
-  return BigInt(policyState.inForce.delayedFeeCap ?? 0) - BigInt(waitingFees);
+  const left = BigInt(policyState.inForce.delayedFeeCap ?? 0) - BigInt(waitingFees);
+  return left > 0n ? left : 0n;
 }
 
 /** The complete policy a change starts from. The initial one takes `owner` and the default fee cap. */
@@ -162,6 +170,8 @@ export interface AccountAlert {
 
 export interface PendingChange {
   tripletIndex: number;
+  /** Whether the change canceled the account's waiting transfers and blocks new ones until it is in force. */
+  stopActions: boolean;
   proposedPolicy: PolicyView;
   requestedAt: number;
   ownDueAt: number;
@@ -287,6 +297,7 @@ export const REFUSAL_NAMES: Readonly<Record<number, string>> = {
   31: "INVALID_RECIPIENT_ORDER",
   33: "PRICE_BELOW_MINIMUM",
   36: "DELAYED_FEE_CAP_EXCEEDED",
+  38: "STOP_ACTIONS_REQUIRED",
 };
 
 /**
@@ -763,6 +774,8 @@ function refusalText(code: string | undefined, message: string, data: Record<str
       return "The new change would take longer than the pending one.";
     case "CHANGE_REPLACEMENT_TOO_EARLY":
       return "A change with the same delay must wait five minutes.";
+    case "STOP_ACTIONS_REQUIRED":
+      return "The pending change stops transfers, and the change that replaces it must stop them too.";
     case "SIGNATURE_COUNT_MISMATCH":
       return "The number of signatures does not match the selected rule.";
     case "ROLE_DISABLED":
@@ -1021,7 +1034,10 @@ export function parseAccount(address: string, value: unknown, includeWatcherDela
     policyState: parsePolicyState(field(record, "policy_state")),
     alert: parseAlert(field(record, "alert")),
   };
-  if (delayedFeeLeft(account) < 0n) throw new NodeApiError(-32603, "waiting fees above the delayed fee cap", value);
+  // No transfer waits under the initial policy, which has no delay, watcher or cap.
+  if (account.policyState.inForce.delayedFeeCap === null && account.waitingFees !== "0") {
+    throw new NodeApiError(-32603, "waiting fees under the initial policy", value);
+  }
   if (includeWatcherDelayLevel) {
     const levels = cappedList(record.watcher_alert_levels, "watcher levels", MAX_WATCHERS, parseAlertLevel);
     const maximum = parseAlertLevel(record.watcher_delay_level);
@@ -1061,8 +1077,13 @@ function parsePolicyState(value: unknown): AccountPolicyState {
 
 function parsePendingChange(value: unknown): PendingChange {
   const record = asRecord(value, "pending change");
+  const stopActions = field(record, "stopActions");
+  if (typeof stopActions !== "boolean") {
+    throw new NodeApiError(-32603, "the node's pending change does not say whether it cancels transfers", value);
+  }
   return {
     tripletIndex: asNumber(field(record, "tripletIndex"), "triplet index"),
+    stopActions,
     proposedPolicy: parsePolicy(field(record, "proposedPolicy")),
     requestedAt: asDecimalNumber(field(record, "requestedAt"), "request time"),
     ownDueAt: asDecimalNumber(field(record, "ownDueAt"), "base due time"),

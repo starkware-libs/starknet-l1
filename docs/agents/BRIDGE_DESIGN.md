@@ -142,9 +142,9 @@ a restart.
   go on once it can be served. Whether the bridge needs it, and what becomes of a lock that stays
   suppressed, are not decided.
 - **A burn that stays unpaid.** A burn gets no second SNBL1 nonce (D3, item 7), so one whose release is
-  dropped, or whose SNBL1 nonce a transaction signed outside the counter uses, is not paid. Every policy
-  change of the SNBL1 cancels every release that waits (`ACCOUNT_TX_DESIGN.md`, 3.5), so each one leaves
-  such burns. How they are paid is open.
+  dropped, or whose SNBL1 nonce a transaction signed outside the counter uses, is not paid. A policy
+  change of the SNBL1 that sets `stop_actions` cancels every release that waits (`ACCOUNT_TX_DESIGN.md`,
+  3.5), so each one leaves such burns. How they are paid is open.
 - **Locks that wait, a partly attested lock against a changed k.** As D2 and D4 leave them.
 
 ---
@@ -464,7 +464,7 @@ What they say of accounts is from `ACCOUNT_TX_DESIGN.md`.
 3. **Why these rows.** k compromised keys can do what the weakest row lets them (D6, item 2). Through
    transfer row 0 what they send waits its delay. On mainnet nothing cancels it: the other n − k key holders
    are too few for either change row, so the SNBL1's balance is the bound. Change row 1 answers a fault in
-   the code all signers run: four key holders request a policy change, which cancels every release that
+   the code all signers run: four key holders request a policy change with `stop_actions` set, which cancels every release that
    waits at once (`ACCOUNT_TX_DESIGN.md`, 3.5). On a testnet the guardian's change does it. A watcher's
    alert stretches the wait of a release to its level, counted from the release's request: of those included
    while it lasts, and of those that still wait. It is the security agent's brake on SNL1, beside the pause
@@ -496,7 +496,7 @@ What they say of accounts is from `ACCOUNT_TX_DESIGN.md`.
 6. **Later changes are made by hand.** A new key, k or delay is a policy change through change row 0, which
    k key holders sign by hand with an SNBL1 nonce that governance takes from the counter (D1, item 8).
    Change row 1's, by four key holders or a testnet's guardian, takes its SNBL1 nonce the same way, or out
-   of band in an emergency, which D1's item 8 also covers. Any policy change cancels every release that
+   of band in an emergency, which D1's item 8 also covers. A policy change that sets `stop_actions` cancels every release that
    waits, whose burns then stay unpaid (D1, Open), and while one is pending the SNBL1 sends no transfer. A
    submitter assembles as many signatures as the row in force asks for, so `set_quorum` can come before or
    after a change of k. The new policy keeps the releases' row at 0, and the registry follows it:
@@ -546,7 +546,7 @@ classes the design was checked against.
    **k of the SNBL1's keys, compromised.** They can do what the rows of the SNBL1's policy allow them (Q-b).
    Each transfer row says whether the guardian signs too, how many owner keys sign, and a delay from none to
    a week. Through a row with no guardian and no delay they take the balance in one block. Through a row
-   with a delay the transfer waits, and a policy change cancels it meanwhile. Any policy change cancels
+   with a delay the transfer waits, and a policy change that sets `stop_actions` cancels it meanwhile. Such a change cancels
    every waiting release, and blocks new ones until it is in force. What is exposed is the SNBL1's whole
    balance, the treasury's top-ups and every lock not yet paid out again: the rows are the only bound. D5's
    mainnet rows have no guardian, and n − k key holders cannot change the policy, so for k compromised

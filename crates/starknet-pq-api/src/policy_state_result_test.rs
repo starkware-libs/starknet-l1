@@ -38,6 +38,17 @@ fn test_pending_change_reports_the_authorizing_row_and_both_deadlines() {
 }
 
 #[test]
+fn test_pending_change_reports_whether_it_cancels_transfers() {
+    for stop_actions in [true, false] {
+        let result = at_change(stop_actions, REQUESTED_AT, &WatcherState::default());
+        assert_eq!(
+            serde_json::to_value(result).unwrap()["pending_change"]["stop_actions"],
+            json!(stop_actions)
+        );
+    }
+}
+
+#[test]
 fn test_an_alert_that_holds_a_change_past_its_own_due_at_shows_until_when() {
     let mut watcher = WatcherState::default();
     watcher.transition(Delay::TwoDays, OWN_DUE_AT - 1).unwrap();
@@ -106,14 +117,26 @@ fn policy(owner: LogicalKey) -> AccountPolicy {
 }
 
 fn at(timestamp: u64, watcher: &WatcherState) -> PolicyStateResult {
+    at_change(true, timestamp, watcher)
+}
+
+/// The policy state at `timestamp` of an account that requested [`proposal`] at
+/// [`REQUESTED_AT`], canceling its transfers or not, and whose watcher's row is `watcher`.
+fn at_change(stop_actions: bool, timestamp: u64, watcher: &WatcherState) -> PolicyStateResult {
     let index = TripletIndex::new(0).unwrap();
     let idle = WatcherState::default();
     let active = policy(LogicalKey::new(key(1), None).unwrap());
-    let row =
-        AccountPolicyState::request(None, active, index, REQUESTED_AT - 1, |_| &idle).unwrap();
-    let changed =
-        AccountPolicyState::request(Some(&row), proposal(), index, REQUESTED_AT, |_| &idle)
-            .unwrap();
+    let row = AccountPolicyState::request(None, active, index, true, REQUESTED_AT - 1, |_| &idle)
+        .unwrap();
+    let changed = AccountPolicyState::request(
+        Some(&row),
+        proposal(),
+        index,
+        stop_actions,
+        REQUESTED_AT,
+        |_| &idle,
+    )
+    .unwrap();
     let mut history_watchers = Vec::new();
     let view = changed.in_force(timestamp, |address| {
         history_watchers.push(address);

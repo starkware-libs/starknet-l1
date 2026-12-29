@@ -361,6 +361,7 @@ fn test_setup_uses_the_initial_key_and_the_guardian_can_cosign_at_nonce_zero() {
         body.action,
         Action::ChangePolicy {
             triplet_index: first(),
+            stop_actions: true,
             proposed_policy: target.clone()
         }
     );
@@ -1062,6 +1063,7 @@ fn test_a_cancel_is_a_change_that_changes_nothing_signed_by_the_owner_alone() {
         body.action,
         Action::ChangePolicy {
             triplet_index: first(),
+            stop_actions: true,
             proposed_policy: guarded
         }
     );
@@ -1112,6 +1114,7 @@ fn test_cancel_never_uses_a_guardian_row() {
         body_of(&tx).action,
         Action::ChangePolicy {
             triplet_index: TripletIndex::new(1).unwrap(),
+            stop_actions: true,
             proposed_policy: owner_second
         }
     );
@@ -1201,6 +1204,7 @@ fn after_one_change(policy: AccountPolicy, requested: Option<u64>) -> PolicyStat
             None,
             policy.clone(),
             first(),
+            true,
             now,
             Delay::Zero,
         )
@@ -1539,6 +1543,7 @@ fn test_a_recovery_is_signed_by_the_guardian_alone_and_paid_at_its_threshold_alo
             price: GasPrice(3),
             action: Action::ChangePolicy {
                 triplet_index: TripletIndex::new(1).unwrap(),
+                stop_actions: true,
                 proposed_policy: recovered_policy()
             },
             metadata: None,
@@ -1589,6 +1594,7 @@ fn test_a_recovery_holds_its_account_while_pending_then_its_key_signs_until_a_re
         None,
         recovered_policy(),
         TripletIndex::new(1).unwrap(),
+        true,
         1003,
         Delay::Zero,
     )
@@ -1707,14 +1713,21 @@ fn test_the_node_takes_the_recovery_and_once_it_is_due_the_recovery_key_s_paymen
     assert_eq!(node_check(&storage, 1000, &recovery), Ok(()));
     let Action::ChangePolicy {
         triplet_index: index,
+        stop_actions: true,
         proposed_policy: next,
     } = recovery.body.action
     else {
         panic!("expected recovery")
     };
-    let row =
-        AccountPolicyState::request(Some(&active), next.clone(), index, 1000, |_| unreachable!())
-            .unwrap();
+    let row = AccountPolicyState::request(
+        Some(&active),
+        next.clone(),
+        index,
+        true,
+        1000,
+        |_| unreachable!(),
+    )
+    .unwrap();
     storage.write(account_rows(owner, 5, row));
     wallet.observe(1, record(FUNDS, 5), 1001);
     let old = signed(&wallet, 1, payment(100));
@@ -1791,7 +1804,7 @@ fn account_rows(address: Address, nonce: u64, policy_state: AccountPolicyState) 
 }
 
 fn installed(policy: AccountPolicy) -> AccountPolicyState {
-    AccountPolicyState::request(None, policy, first(), 0, |_| unreachable!()).unwrap()
+    AccountPolicyState::request(None, policy, first(), true, 0, |_| unreachable!()).unwrap()
 }
 
 fn signer_error(error: SignerError) -> Result<(), TxFailure> {

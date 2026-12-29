@@ -161,6 +161,7 @@ impl From<&ApiError> for SubmitAnswer {
             | ApiError::InvalidAccountPolicy
             | ApiError::ChangeDelayLongerThanPending
             | ApiError::ChangeReplacementTooEarly { .. }
+            | ApiError::StopActionsRequired
             | ApiError::InvalidAlertLevel
             | ApiError::AlertLevelUnchanged
             | ApiError::AlertLoweringTooEarly { .. } => Self::RuleNotMet,

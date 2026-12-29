@@ -64,9 +64,9 @@ fn each_workload_accepts_its_highest_affordable_price_and_rejects_higher_bids() 
     // The maximum for a payment includes delay, watcher reads and a new record.
     let single = 1_193_580;
     let guarded = 1_274_320;
-    let setup = 1_304_908;
-    let recovery_setup = 1_311_100;
-    let guardian_only_recovery = 1_335_600;
+    let setup = 1_304_924;
+    let recovery_setup = 1_311_116;
+    let guardian_only_recovery = 1_335_616;
     let sha2_128f_extra_gas = 113_464;
     for (index, guardian, gas, principal) in [
         (0, None, single, MAX_PAYMENT_AMOUNT),
@@ -299,6 +299,7 @@ fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_reco
         recovery.body.action,
         Action::ChangePolicy {
             triplet_index: TripletIndex::new(1).unwrap(),
+            stop_actions: true,
             proposed_policy: change.clone()
         }
     );

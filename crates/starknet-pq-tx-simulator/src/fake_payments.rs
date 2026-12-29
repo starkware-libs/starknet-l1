@@ -139,6 +139,7 @@ fn first_cycle_cost(
     let setup = TxBody {
         action: Action::ChangePolicy {
             triplet_index: TripletIndex::new(0).expect("initial change row"),
+            stop_actions: true,
             proposed_policy: policy,
         },
         ..body

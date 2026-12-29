@@ -82,6 +82,7 @@ fn later_payment_view(raw: &[u8], hash: String) -> TransactionView {
             recipient: to_hex(&[5; 32]),
             amount: "1200000".to_owned(),
         }],
+        stop_actions: None,
         proposed_policy: None,
         alert_level: None,
         metadata: None,
@@ -163,6 +164,7 @@ fn test_names_an_alert_and_its_level() {
     assert_eq!(result.token_id, None);
     assert_eq!(result.alert_level, Some(3));
     assert_eq!(result.triplet_index, None);
+    assert_eq!(result.stop_actions, None);
     assert_eq!(result.proposed_policy, None);
     assert!(result.transfers.is_empty());
 }
@@ -170,23 +172,27 @@ fn test_names_an_alert_and_its_level() {
 #[test]
 fn test_displays_a_policy_change_in_full() {
     let policy = WalletAccount::funded(NETWORK, 5).policy().clone();
-    let (raw, _) = signed_body(
-        TxBody {
-            action: Action::ChangePolicy {
-                triplet_index: TripletIndex::new(1).unwrap(),
-                proposed_policy: policy.clone(),
+    for stop_actions in [true, false] {
+        let (raw, _) = signed_body(
+            TxBody {
+                action: Action::ChangePolicy {
+                    triplet_index: TripletIndex::new(1).unwrap(),
+                    stop_actions,
+                    proposed_policy: policy.clone(),
+                },
+                ..payment_body(7)
             },
-            ..payment_body(7)
-        },
-        account().signing_key(),
-    );
-    let result = view_transaction(&raw, NETWORK).unwrap();
-    assert_eq!(result.action, "change_policy");
-    assert_eq!(result.token_id, None);
-    assert_eq!(result.triplet_index, Some(1));
-    assert_eq!(result.proposed_policy, Some(policy_view(&policy)));
-    assert_eq!(result.alert_level, None);
-    assert!(result.transfers.is_empty());
+            account().signing_key(),
+        );
+        let result = view_transaction(&raw, NETWORK).unwrap();
+        assert_eq!(result.action, "change_policy");
+        assert_eq!(result.token_id, None);
+        assert_eq!(result.triplet_index, Some(1));
+        assert_eq!(result.stop_actions, Some(stop_actions));
+        assert_eq!(result.proposed_policy, Some(policy_view(&policy)));
+        assert_eq!(result.alert_level, None);
+        assert!(result.transfers.is_empty());
+    }
 }
 
 #[test]

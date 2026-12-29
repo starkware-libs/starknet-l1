@@ -69,7 +69,7 @@ describe("the signer in WebAssembly", () => {
     expect(() => signer.checkPolicy("{")).toThrow();
     const encode = (fields: object) => JSON.parse(signer.encodeInvalidPolicy(JSON.stringify({
       chainId: "SNL1_DEVNET", sender: FUNDED_450, nonce: 1, price: "2", signingMode: "owner",
-      action: { kind: "changePolicy", tripletIndex: 0, proposedPolicy: { ...policy, ...fields } },
+      action: { kind: "changePolicy", tripletIndex: 0, stopActions: true, proposedPolicy: { ...policy, ...fields } },
     })));
     expect(() => encode({})).toThrow();
     const test = encode({ transferTriplets: [] });
@@ -117,6 +117,7 @@ describe("the signer in WebAssembly", () => {
       tokenId: 0,
       action: "transfer",
       transfers: [{ recipient, amount: "250000" }],
+      stopActions: null,
       proposedPolicy: null,
       alertLevel: null,
       metadata: null,
@@ -284,16 +285,20 @@ describe("the signer in WebAssembly", () => {
     };
     const proposedPolicy = JSON.parse(owner.setupChange());
     expect(proposedPolicy.delayedFeeCap).toBe(DEFAULT_DELAYED_FEE_CAP);
-    const action = { kind: "changePolicy", tripletIndex: 0, proposedPolicy };
+    const action = { kind: "changePolicy", tripletIndex: 0, stopActions: true, proposedPolicy };
     expect(read(owner, { action })).toMatchObject({
-      action: "change_policy", tripletIndex: 0, tokenId: null, proposedPolicy, signaturesVerify: true,
+      action: "change_policy", tripletIndex: 0, tokenId: null, stopActions: true, proposedPolicy, signaturesVerify: true,
+    });
+    expect(read(owner, { action: { ...action, stopActions: false } })).toMatchObject({
+      action: "change_policy", stopActions: false, proposedPolicy, signaturesVerify: true,
     });
     expect(read(account0, { signingMode: "guardian", sender: owner.address, action: { ...action, tripletIndex: 1 } })).toMatchObject({
       action: "change_policy", tripletIndex: 1, sender: owner.address, senderSigners: [],
       guardianSigners: [{ publicKey: account0.publicKey }], signaturesVerify: true,
     });
     expect(read(account0, { action: { kind: "alert", level: 3 } })).toMatchObject({
-      sender: account0.address, action: "alert", alertLevel: 3, tripletIndex: null, tokenId: null, signaturesVerify: true,
+      sender: account0.address, action: "alert", alertLevel: 3, tripletIndex: null, tokenId: null, stopActions: null,
+      signaturesVerify: true,
     });
     expect(() => read(account0, { action: { kind: "alert", level: 2 } })).toThrow("invalid alert level 2");
     for (const key of [owner, account0]) key.free();
@@ -382,7 +387,7 @@ describe("the signer in WebAssembly", () => {
   });
 
   it("rejects one byte beyond the largest signed transaction before decoding", () => {
-    const limit = 309_363;
+    const limit = 309_364;
     expect(() => signer.decodeTransaction("0x" + "00".repeat(limit + 1), "SNL1_DEVNET")).toThrow(
       `the hex is longer than ${limit} bytes`,
     );

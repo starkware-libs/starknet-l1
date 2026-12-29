@@ -151,7 +151,7 @@ export function RecoverSheet(props: RecoverSheetProps) {
         price: props.feeParams.minPrice,
         signingMode: "guardian",
         sender: props.me.address,
-        action: { kind: "changePolicy", tripletIndex, proposedPolicy: withNewKeys(current, logicalKeys, true) },
+        action: { kind: "changePolicy", tripletIndex, stopActions: true, proposedPolicy: withNewKeys(current, logicalKeys, true) },
       };
       const plan = await prepareSigning(props, mine, request);
       // A guardian-only reply is itself executable. Keep its keys before sharing the request,

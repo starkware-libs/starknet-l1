@@ -71,6 +71,7 @@ export function activityOf(
     if (entry.answer.kind === "refused" || entry.status?.kind === "absent") continue;
     if (account && entry.status?.kind === "included" && entry.status.headHash === account.headHash) {
       includedNonces.add(entry.nonce);
+      // Every policy change this wallet sends sets `stopActions`.
       if (entry.kind === "change" || entry.kind === "setup") canceledBefore = Math.max(canceledBefore, entry.nonce);
     }
     const held = myTransfers.get(entry.nonce);

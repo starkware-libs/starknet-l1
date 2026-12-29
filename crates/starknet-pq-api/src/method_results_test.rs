@@ -654,6 +654,7 @@ fn the_raw_form_is_the_header_and_every_body_encoded_beside_the_decoded_fields()
         }),
         body_with(Action::ChangePolicy {
             triplet_index: TripletIndex::new(0).unwrap(),
+            stop_actions: true,
             proposed_policy: AccountPolicy::single_key(block_key(2)),
         }),
     ];
@@ -1163,6 +1164,7 @@ fn test_no_result_writes_an_integer_wider_than_32_bits_as_a_json_number() {
     .unwrap();
     let pending_change = PendingChangeResult {
         triplet_index: TripletIndex::new(0).unwrap(),
+        stop_actions: true,
         proposed_policy,
         requested_at: DecimalU64(1),
         own_due_at: DecimalU64(2),

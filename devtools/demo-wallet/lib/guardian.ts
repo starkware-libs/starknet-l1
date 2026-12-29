@@ -16,6 +16,7 @@ import {
   type NetworkInfo,
   type NodeApi,
   accountIn,
+  transfersBlocked,
   WALLET_TX_VERSION,
 } from "./nodeApi";
 import { shortAddress } from "./recipient";
@@ -362,7 +363,7 @@ export async function reviewRequest(wallet: GuardianWallet, file: File, me: Acti
   const account = await api.account(tx.sender, undefined, tx.action === "transfer");
   const fresh = senderCheck(wallet, account);
   const current = account.policyState.inForce;
-  if (tx.action === "transfer" && account.policyState.pendingChange)
+  if (tx.action === "transfer" && transfersBlocked(account.policyState))
     throw new Error("A pending policy change blocks transfers.");
   if (account.nonce !== tx.nonce) throw new Error("This request has a stale or future nonce.");
   if (current.guardian !== me.address || !current.keys)
@@ -378,8 +379,8 @@ export async function reviewRequest(wallet: GuardianWallet, file: File, me: Acti
     signingMode: row.ownerThreshold ? "both" : "guardian",
     sender: tx.sender,
     ...(tx.metadata === null ? {} : { metadata: tx.metadata }),
-    action: tx.proposedPolicy
-      ? { kind: "changePolicy", tripletIndex, proposedPolicy: tx.proposedPolicy }
+    action: tx.proposedPolicy && tx.stopActions !== null
+      ? { kind: "changePolicy", tripletIndex, stopActions: tx.stopActions, proposedPolicy: tx.proposedPolicy }
       : { kind: "transfers", tripletIndex, transfers: tx.transfers },
   };
   const guardian = await wallet.resolve(me.address, undefined, account.headHash);

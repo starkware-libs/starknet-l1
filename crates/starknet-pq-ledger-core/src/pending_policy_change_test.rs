@@ -13,6 +13,7 @@ fn test_equal_delay_waits_five_minutes_across_roles_and_restarts_both_clocks() {
             previous,
             policy(Delay::Zero),
             TripletIndex::new(index).unwrap(),
+            true,
             now,
             watcher,
         )
@@ -41,6 +42,37 @@ fn test_equal_delay_waits_five_minutes_across_roles_and_restarts_both_clocks() {
 }
 
 #[test]
+fn test_a_change_that_stops_actions_is_replaced_only_by_one_that_stops_them() {
+    let active = policy(Delay::TenMinutes);
+    let request = |previous, stop_actions, now| {
+        PendingPolicyChange::schedule(
+            PolicyRef::Stored(&active),
+            previous,
+            policy(Delay::Zero),
+            TripletIndex::new(0).unwrap(),
+            stop_actions,
+            now,
+            Delay::Zero,
+        )
+    };
+    let keeping = request(None, false, 0).unwrap();
+    let stopping = request(None, true, 0).unwrap();
+    // The refusal is no matter of spacing: it holds before and from the second an equal
+    // delay may replace.
+    for now in [0, 299, 300, 599] {
+        assert_eq!(
+            request(Some(&stopping), false, now),
+            Err(PolicyChangeError::StopActionsRequired)
+        );
+    }
+    for (previous, stop_actions) in [(&keeping, false), (&keeping, true), (&stopping, true)] {
+        let replacement = request(Some(previous), stop_actions, 300).unwrap();
+        assert_eq!(replacement.stop_actions(), stop_actions);
+        assert_eq!(replacement.requested_at(), 300);
+    }
+}
+
+#[test]
 fn test_priority_ignores_watcher_holds_remaining_time_and_proposed_delays() {
     let active = policy(Delay::SixHours);
     let request = |previous, index, now, watcher| {
@@ -49,6 +81,7 @@ fn test_priority_ignores_watcher_holds_remaining_time_and_proposed_delays() {
             previous,
             policy(Delay::EightWeeks),
             TripletIndex::new(index).unwrap(),
+            true,
             now,
             watcher,
         )
@@ -74,6 +107,7 @@ fn test_longest_change_delay_fits_at_the_last_block_timestamp() {
         None,
         policy(Delay::Zero),
         TripletIndex::new(0).unwrap(),
+        true,
         MAX_BLOCK_TIMESTAMP,
         Delay::Zero,
     )
@@ -92,6 +126,7 @@ fn test_initial_policy_has_only_one_immediate_change_row() {
             None,
             policy(Delay::OneDay),
             TripletIndex::new(index).unwrap(),
+            true,
             timestamp,
             watcher,
         )
@@ -127,6 +162,7 @@ fn test_replay_follows_the_moving_deadline_and_a_raise_cannot_revive_a_due_chang
         None,
         policy(Delay::Zero),
         TripletIndex::new(0).unwrap(),
+        true,
         100,
         Delay::Zero,
     )
@@ -169,6 +205,7 @@ fn test_replay_follows_the_moving_deadline_and_a_raise_cannot_revive_a_due_chang
         Some(&pending),
         policy(Delay::Zero),
         TripletIndex::new(0).unwrap(),
+        true,
         400,
         Delay::TwoHours,
     )

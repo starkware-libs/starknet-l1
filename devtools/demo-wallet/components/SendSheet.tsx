@@ -30,6 +30,7 @@ import {
   type NodeApi,
   accountIn,
   delayedFeeLeft,
+  transfersBlocked,
   type TxStatus,
 } from "@/lib/nodeApi";
 import { describeRule, sameRule } from "@/lib/policyChange";
@@ -224,9 +225,9 @@ export function SendSheet(props: SendSheetProps) {
       const hasPending = props.submission?.nonce === mine.nonce;
       const pendingError = pendingStop(hasPending, props.checksOff || props.submission?.status !== undefined, warnings);
       if (pendingError !== undefined) return fail(pendingError);
-      if (mine.policyState.pendingChange !== undefined) {
+      if (transfersBlocked(mine.policyState)) {
         const text =
-          "A policy change of this account waits and is not due: the node refuses its transfers until it is.";
+          "A policy change of this account that cancels transfers waits and is not due: the node refuses its transfers until it is.";
         if (!props.checksOff) return fail(text);
         warnings.push(text);
       }
@@ -259,7 +260,7 @@ export function SendSheet(props: SendSheetProps) {
         hasPending,
         guardianRequired: row.guardianRequired,
         hasRecipient: transfers.length > 0,
-        transfersBlocked: mine.policyState.pendingChange !== undefined,
+        transfersBlocked: transfersBlocked(mine.policyState),
         delayedFeeLeft: delayedFeeLeft(mine),
       };
       const unavailable = faultUnavailable(fault, context);
@@ -684,7 +685,7 @@ function ReviewStep(props: {
       {overFeeCap && (
         <p className={unchecked ? "note warn" : "error"}>
           The policy’s delayed fee cap leaves {formatAmount(review.delayedFeeLeft)} for the fees of transfers that wait.
-          Each release frees the fee its transfer paid. A policy change cancels waiting transfers and can raise the cap.
+          Each release frees the fee its transfer paid. A policy change can cancel waiting transfers and can raise the cap.
         </p>
       )}
       {!preview.signersPending && preview.waits && !overFeeCap && preview.balanceAfter !== null && BigInt(preview.balanceAfter) < BigInt(preview.totalAmount) && (

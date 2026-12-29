@@ -152,7 +152,7 @@ For the state of the account design (sections 4.2 and 5.1; the node storage layo
 
 29. **Account state.** An account record contains the balance, the nonce, the waiting fees (the sum of
     the fees that the account's queued transfers paid, without those a policy change canceled) and the
-    cancel count, which each policy change of the account raises by one.
+    cancel count, which each policy change of the account that cancels transfers raises by one.
     The `watcher_history` table stores the optional active alert and bounded
     raise history of each watcher. The `account_policy_states` table holds policy
     state (item 31). Two state tables hold the
@@ -187,18 +187,24 @@ through them (`Executor::apply_block`, item 34):
       An immediate transfer must cover fees and amounts. A delayed request
       requires the fee alone and enters the queue with the current cancel count.
       The sender can spend its balance while waiting. A pending policy change
-      blocks new outgoing transfers until activation.
+      whose `stop_actions` is set blocks new outgoing transfers, delayed and
+      immediate, until activation. Under one that keeps transfers they are taken
+      as the policy in force has them.
     - **The delayed fee cap.** A delayed request is valid only if its fee and the
       account's waiting fees together are within the active policy's
       [cap](ACCOUNT_TX_DESIGN.md#64-fees). (A departure. The implementation design
       limits only the price of each transaction. A stolen key whose transfers all wait
       could then burn the whole balance in fees before the owner can act.)
-    - **Policy changes.** Each accepted proposal increments the account's cancel
+    - **Policy changes.** A proposal carries a signed `stop_actions` byte, 0 or 1
+      ([what it decides](ACCOUNT_TX_DESIGN.md#35-outgoing-transfers)). An accepted
+      proposal that sets it increments the account's cancel
       count, invalidating all earlier queued payments, and sets the waiting fees to
-      zero. A proposal is refused once the count is at its maximum, 2^32 − 1. A shorter base delay
+      zero. Such a proposal is refused once the count is at its maximum, 2^32 − 1.
+      One that clears it changes neither, and the queued payments wait on. A shorter base delay
       replaces a pending change immediately. An equal one requires at least
-      300 seconds since the pending request. Reject a longer one. Replacement
-      starts a fresh wait (item 31).
+      300 seconds since the pending request. Reject a longer one. Reject one that
+      clears `stop_actions` in place of a pending change that sets it, whatever
+      its delay. Replacement starts a fresh wait (item 31).
     - **Alerts.** A watcher changes its own level immediately. Reject an unchanged
       level. Increases start a new wait. Lowering or clearing requires the current
       duration to have elapsed since the last change. A clear removes the current
@@ -209,8 +215,10 @@ through them (`Executor::apply_block`, item 34):
       block's timestamp. Process due rows in order until the next final outcome would exceed
       [the release budget](ACCOUNT_TX_DESIGN.md#42-how-many-a-block-releases).
       A cancellation count mismatch drops the request first.
-      Otherwise, if the original request time plus the longest current watcher
-      duration is later than this block, reschedule the row at that time with a
+      Otherwise resolve the sender's policy in force at the block (item 31), which
+      a change that kept the request may have replaced since it was made. If the
+      original request time plus the longest current duration of that policy's
+      watchers is later than this block, reschedule the row at that time with a
       fresh sequence number. Drop it for insufficient funds when the sender's
       balance is below the sum of its amounts, and then nothing is paid, not a part; **released**
       otherwise: the sender is debited and each recipient credited. Either way the
@@ -247,7 +255,7 @@ through them (`Executor::apply_block`, item 34):
     including scheme-tagged public keys, and an optional
     pending change. The first proposal installs immediately. Subsequent
     requests carry a full replacement. When a change waits, store its selected
-    index, proposal, request timestamp and initial effective delay.
+    index, its `stop_actions`, proposal, request timestamp and initial effective delay.
 
     `AccountPolicyState::in_force` resolves a pending change at the point of use.
     [Watcher history](ACCOUNT_TX_DESIGN.md#watcher-history) extends a pending
@@ -273,7 +281,7 @@ through them (`Executor::apply_block`, item 34):
     then a one-byte count and up to 16 entries of 48 bytes each.
     The delayed row uses the same count. General lists and byte strings
     retain four-byte lengths. The largest body is a full proposal with metadata
-    (1,183 bytes). `Transaction::MAX_ENCODED_BYTES` adds two one-byte counts
+    (1,184 bytes). `Transaction::MAX_ENCODED_BYTES` adds two one-byte counts
     and up to twelve sender and six guardian authorizations at the largest
     supported size. A test checks that the resulting maximum fits in 1 MiB.
     The current schemes fit the separate default 1 MiB HTTP request limit
@@ -1089,7 +1097,8 @@ validation, execution) is section 4.
   (item 36), in that order. The flags byte must be zero.
   A transfer (tag 0) carries a one-byte triplet index, a little-endian
   `u16` `token_id` and the counted payments. Only token ID 0 (STRK) decodes.
-  A policy change (tag 1) carries a one-byte triplet index and a complete proposed policy.
+  A policy change (tag 1) carries a one-byte triplet index, one `stop_actions` byte that is
+  0 or 1, and a complete proposed policy.
   The index selects a row of the corresponding list in the sender's policy in force. That row
   specifies the exact owner count, whether the guardian must sign and the base delay. An alert
   (tag 2) carries just the level. It requires the sender's watcher threshold and an empty guardian

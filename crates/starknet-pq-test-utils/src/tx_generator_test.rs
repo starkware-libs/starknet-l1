@@ -37,6 +37,7 @@ fn test_generated_transactions_are_authorized_and_funded_exactly() {
     let owner = generator.account();
     let action = Action::ChangePolicy {
         triplet_index: TripletIndex::new(0).unwrap(),
+        stop_actions: true,
         proposed_policy: owner.policy().clone(),
     };
     let body = generator.tx_body_with(&owner, Nonce(0), action);
@@ -198,6 +199,7 @@ fn test_a_tx_body_with_a_chosen_action_keeps_it_and_draws_the_rest_in_range() {
     let owner = generator.account();
     let change = Action::ChangePolicy {
         triplet_index: TripletIndex::new(0).unwrap(),
+        stop_actions: true,
         proposed_policy: owner.policy().clone(),
     };
     let actions = [

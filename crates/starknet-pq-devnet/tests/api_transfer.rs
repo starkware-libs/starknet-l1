@@ -1267,6 +1267,7 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
         0,
         Action::ChangePolicy {
             triplet_index: TripletIndex::new(0).unwrap(),
+            stop_actions: true,
             proposed_policy: policy,
         },
         PARAMS.fee_params.max_price().0,
@@ -1351,6 +1352,7 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
             sender: devnet_accounts.address(DELAYED_PAYER),
             action: Action::ChangePolicy {
                 triplet_index: TripletIndex::new(0).unwrap(),
+                stop_actions: true,
                 proposed_policy: policy.clone(),
             },
             ..transfer_body(&devnet_accounts, 0, Address::default(), AMOUNT)

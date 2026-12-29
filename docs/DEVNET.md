@@ -314,7 +314,8 @@ with fewer than six active workers skip this case.
 
 For accounts at index 3 modulo 4 the simulator exercises cancellation. Once
 a block includes a transfer, the simulator sends the
-account's current policy again. This increments the cancel count and the next
+account's current policy again, with `stop_actions` set as in every change
+it sends. This increments the cancel count and the next
 examination of the transfer drops it (`spq_releases_total{effect="dropped_canceled"}`).
 The simulator waits for the change to activate before issuing another payment.
 

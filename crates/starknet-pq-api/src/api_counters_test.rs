@@ -82,6 +82,7 @@ fn a_submission_s_status_and_errors_have_their_kinds() {
         (ApiError::PoolFull, SubmitAnswer::PoolFull),
         (ApiError::TransferBlocked, SubmitAnswer::RuleNotMet),
         (ApiError::DelayedFeeCapExceeded, SubmitAnswer::RuleNotMet),
+        (ApiError::StopActionsRequired, SubmitAnswer::RuleNotMet),
         (ApiError::SubmissionBatch, SubmitAnswer::Internal),
     ] {
         assert_eq!(SubmitAnswer::from(&error), answer, "{error:?}");

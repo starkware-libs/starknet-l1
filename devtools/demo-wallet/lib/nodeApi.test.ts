@@ -20,6 +20,7 @@ import {
   parsePolicy,
   parseNetwork,
   parseStatus,
+  transfersBlocked,
   parseSubmit,
   parseHead,
   submitEndpoint,
@@ -234,9 +235,12 @@ describe("response formats in docs/API.md", () => {
     expect(delayedFeeLeft(account)).toBe(1n);
     const initialPolicyState = { ...policy_state, in_force: null };
     expect(delayedFeeLeft(parseAccount("0x01", accountAnswer({ policy_state: initialPolicyState })))).toBe(0n);
-    for (const fields of [{ waiting_fees: "100000000000000000001" }, { waiting_fees: "1", policy_state: initialPolicyState }]) {
-      expect(() => parseAccount("0x01", accountAnswer(fields))).toThrow("waiting fees above the delayed fee cap");
-    }
+    // A policy change that kept the waiting transfers can lower the cap below their fees.
+    const overCap = parseAccount("0x01", accountAnswer({ waiting_fees: "100000000000000000001" }));
+    expect(overCap.waitingFees).toBe("100000000000000000001");
+    expect(delayedFeeLeft(overCap)).toBe(0n);
+    expect(() => parseAccount("0x01", accountAnswer({ waiting_fees: "1", policy_state: initialPolicyState })))
+      .toThrow("waiting fees under the initial policy");
     for (const waiting_fees of [undefined, null, 5, "0x5", "-1"]) {
       expect(() => parseAccount("0x01", accountAnswer({ waiting_fees }))).toThrow(NodeApiError);
     }
@@ -322,14 +326,28 @@ describe("response formats in docs/API.md", () => {
     expect(() => parsePolicy({ ...policy, keys: null })).toThrow("the node's keys is not a list");
   });
 
-  it("reads a full pending proposal, its index and both deadlines", () => {
-    const pending = { triplet_index: 0, proposed_policy: policy, requested_at: "100", own_due_at: "700", expected_activation_at: "7300" };
-    const account = accountAnswer({ policy_state: { history_watchers: [], in_force: policy, pending_change: pending } });
-    expect(parseAccount(hash, account).policyState).toEqual({
+  it("reads a full pending proposal, its index, whether it cancels transfers and both deadlines", () => {
+    const pending = {
+      triplet_index: 0, stop_actions: true, proposed_policy: policy, requested_at: "100", own_due_at: "700",
+      expected_activation_at: "7300",
+    };
+    const stateOf = (change: unknown) =>
+      parseAccount(hash, accountAnswer({ policy_state: { history_watchers: [], in_force: policy, pending_change: change } })).policyState;
+    const parsed = { tripletIndex: 0, proposedPolicy: parsePolicy(policy), requestedAt: 100, ownDueAt: 700, expectedActivationAt: 7300 };
+    expect(stateOf(pending)).toEqual({
       historyWatchers: [],
       inForce: parsePolicy(policy),
-      pendingChange: { tripletIndex: 0, proposedPolicy: parsePolicy(policy), requestedAt: 100, ownDueAt: 700, expectedActivationAt: 7300 },
+      pendingChange: { ...parsed, stopActions: true },
     });
+    // Only a pending change that cancels transfers blocks the account's transfers.
+    expect(transfersBlocked(stateOf(pending))).toBe(true);
+    const keeping = stateOf({ ...pending, stop_actions: false });
+    expect(keeping.pendingChange).toEqual({ ...parsed, stopActions: false });
+    expect(transfersBlocked(keeping)).toBe(false);
+    expect(transfersBlocked(stateOf(null))).toBe(false);
+    for (const stop_actions of [undefined, null, 1, "true"]) {
+      expect(() => stateOf({ ...pending, stop_actions })).toThrow("the node's pending change does not say whether it cancels transfers");
+    }
     expect(() => parseAccount(hash, accountAnswer({ policy_state: { history_watchers: [], in_force: policy, pending_change: { ...pending, proposed_policy: { ...policy, keys: null } } } }))).toThrow("the node's keys is not a list");
   });
 
@@ -547,6 +565,10 @@ describe("NodeApi", () => {
     expect(await refusal({ code: 36, message: "DELAYED_FEE_CAP_EXCEEDED" })).toMatchObject({
       reason: "the fees of the account's waiting transfers would exceed its delayed fee cap (DELAYED_FEE_CAP_EXCEEDED)",
       code: "DELAYED_FEE_CAP_EXCEEDED",
+    });
+    expect(await refusal({ code: 38, message: "STOP_ACTIONS_REQUIRED" })).toMatchObject({
+      reason: "The pending change stops transfers, and the change that replaces it must stop them too.",
+      code: "STOP_ACTIONS_REQUIRED",
     });
     const unknownCode = nodeFetch(() => ({ error: { code: 77, message: "something new" } }));
     expect(await new NodeApi(endpoint, unknownCode.fetchImpl).submit("0x00")).toEqual({

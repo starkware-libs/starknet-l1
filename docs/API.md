@@ -85,9 +85,9 @@ An address without a record has `exists: false` and zero for all three numbers.
 
 | Field | Meaning |
 |---|---|
-| `waiting_fees` | Fees that the account's waiting transfers paid at inclusion, without the canceled ones, in base units. The active policy's `delayed_fee_cap` limits them. |
+| `waiting_fees` | Fees that the account's waiting transfers paid at inclusion, without the canceled ones, in base units. The active policy's `delayed_fee_cap` limits them when a transfer is taken. They can be above it after a policy change whose `stop_actions` is false lowered the cap. |
 | `policy_state.in_force` | Active policy, or null for the initial policy. The initial key can transfer, change policy and act as a guardian immediately. It cannot publish alerts. |
-| `policy_state.pending_change` | Null or a proposal with `triplet_index`, `proposed_policy`, `requested_at`, `own_due_at` and `expected_activation_at`. `own_due_at` uses the selected row's delay. `expected_activation_at` includes eligible watcher increases. A pending change blocks outgoing transfers. |
+| `policy_state.pending_change` | Null or a proposal with `triplet_index`, `stop_actions`, `proposed_policy`, `requested_at`, `own_due_at` and `expected_activation_at`. `own_due_at` uses the selected row's delay. `expected_activation_at` includes eligible watcher increases. A pending change whose `stop_actions` is true blocks outgoing transfers; under one whose `stop_actions` is false they go on under `in_force`. |
 | `policy_state.history_watchers` | All watchers of the authorizing policy in order, including idle ones, when a change requires history. Otherwise `[]`. These can differ from the active watchers. |
 | `alert` | This account's own alert, `{level, level_set_at}`, or null when inactive. |
 
@@ -99,8 +99,9 @@ A policy has `keys`, `transfer_triplets`, `change_policy_triplets`, `guardian`, 
 
 A transfer that will wait is refused with `DELAYED_FEE_CAP_EXCEEDED` (36) if its fee plus
 `waiting_fees` is above `delayed_fee_cap`. A release or a drop for insufficient funds frees that
-transfer's fee, and an included policy change frees them all. The node checks a submission at its
-head, so a transfer that needs a fee the next block will free is refused until that block.
+transfer's fee, and an included policy change whose `stop_actions` is true frees them all. The
+node checks a submission at its head, so a transfer that needs a fee the next block will free is
+refused until that block.
 
 Set `include_watcher_delay_level` to `true` for two extra fields at the same head.
 By default the node omits both and skips these watcher reads.
@@ -178,8 +179,8 @@ A queued transfer reports `release_at` (the latest scheduled timestamp) and thes
 | Dropped | `dropped` | `canceled` or `insufficient_funds` | `hash`, `height`, `depth` |
 
 Depth counts blocks from the named block through the returned head, inclusive.
-A policy change prevents payment immediately. Cancellation appears when a release
-block processes the transfer.
+A policy change whose `stop_actions` is true prevents payment immediately. Cancellation
+appears when a release block processes the transfer.
 
 ### spq_getBlock
 
@@ -207,7 +208,10 @@ To verify `release_commitment`, use the transaction tree shape with
 
 A decoded body has `version`, `sender`, `nonce`, `price`, nullable `metadata` and `action`.
 A `transfer` adds `triplet_index`, `token_id` (0 for STRK) and `transfers` (each with `recipient` and `amount`).
-A `change_policy` adds `triplet_index` and `proposed_policy`. An `alert` adds `level`.
+A `change_policy` adds `triplet_index`, `stop_actions` (whether it cancels the sender's waiting transfers
+and blocks new ones until the proposed policy is in force) and `proposed_policy`. An `alert` adds `level`.
+A change that replaces a pending one whose `stop_actions` is true must set it too, and is refused with
+`STOP_ACTIONS_REQUIRED` (38) if it does not.
 
 ### spq_getForks
 
@@ -275,6 +279,7 @@ local pool. After `-32603` (internal error) on submission, check inclusion befor
 | 35 | `SUBMISSION_BATCH` |  |
 | 36 | `DELAYED_FEE_CAP_EXCEEDED` |  |
 | 37 | `BLOCK_PRUNED` |  |
+| 38 | `STOP_ACTIONS_REQUIRED` |  |
 
 ## Health
 

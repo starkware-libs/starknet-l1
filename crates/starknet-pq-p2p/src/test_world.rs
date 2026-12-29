@@ -195,14 +195,36 @@ pub(crate) fn transfer(sender: &TestAccount, nonce: u64, list: &[(Address, u128)
     )
 }
 
-/// A policy change of `sender` at `nonce`, signed by the owner alone.
+/// A policy change of `sender` at `nonce` that cancels its transfers, signed by the owner
+/// alone.
 pub(crate) fn change(sender: &TestAccount, nonce: u64, change: AccountPolicy) -> Tx {
+    change_policy(sender, nonce, true, change)
+}
+
+/// A policy change of `sender` at `nonce` that keeps its transfers, signed by the owner alone.
+pub(crate) fn keeping_change(
+    sender: &TestAccount,
+    nonce: u64,
+    proposed_policy: AccountPolicy,
+) -> Tx {
+    change_policy(sender, nonce, false, proposed_policy)
+}
+
+/// A policy change of `sender` at `nonce` that cancels its transfers if `stop_actions`,
+/// signed by the owner alone.
+pub(crate) fn change_policy(
+    sender: &TestAccount,
+    nonce: u64,
+    stop_actions: bool,
+    proposed_policy: AccountPolicy,
+) -> Tx {
     action(
         sender,
         nonce,
         Action::ChangePolicy {
             triplet_index: first_row(),
-            proposed_policy: change,
+            stop_actions,
+            proposed_policy,
         },
     )
 }
