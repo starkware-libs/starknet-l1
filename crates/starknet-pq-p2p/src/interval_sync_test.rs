@@ -889,6 +889,52 @@ fn a_peer_that_lists_nothing_in_time_and_no_other_peer_is_synced_from_by_signatu
     assert!(!syncer.is_synced());
 }
 
+/// No header backs the sync of an interval a peer was asked for, or has listed: the node
+/// asked on the work the peer's `Handshake` claims, and a listing carries no proof of work.
+/// The first header of the interval that passed its checks backs it until the interval is
+/// written.
+#[test]
+fn a_header_of_an_interval_backs_its_sync_from_the_first_checked_until_it_is_written() {
+    let (mut lister, hashes, txs) = lister();
+    let digests = four_digests(&txs);
+    extend_by_one_range(&mut lister, &hashes, 0, 1, digests[0]);
+    let (mut syncer, first) = syncer_meeting(&lister);
+    assert_eq!(
+        sent_to_lister(&first),
+        vec![Message::GetProvenRanges(hashes[0])]
+    );
+    assert!(!syncer.is_synced());
+    assert!(!syncer.has_header_backed_sync());
+
+    // The listing arrives, and the node asks for the interval's headers.
+    for message in sent_to_lister(&first) {
+        lister.handle_message(SYNCER, message, NOW);
+    }
+    for reply in messages_to(&lister.drain_actions(), SYNCER) {
+        syncer.handle_message(LISTER, reply, NOW);
+    }
+    let header_requests = sent_to_lister(&syncer.drain_actions());
+    let asked: Vec<&str> = header_requests.iter().map(Message::name).collect();
+    assert_eq!(asked, vec!["GetHeaders"]);
+    assert!(!syncer.has_header_backed_sync());
+
+    // The headers arrive.
+    for message in header_requests {
+        lister.handle_message(SYNCER, message, NOW);
+    }
+    for reply in messages_to(&lister.drain_actions(), SYNCER) {
+        syncer.handle_message(LISTER, reply, NOW);
+    }
+    assert_eq!(syncer.head().height, Height(0));
+    assert!(syncer.has_header_backed_sync());
+
+    // The rest of the interval, and of the lister's chain after it by signatures.
+    let first = actions_with_proofs_checked(&mut syncer);
+    exchange(&mut syncer, &mut lister, first);
+    assert_eq!(syncer.head().hash, lister.head().hash);
+    assert!(!syncer.has_header_backed_sync());
+}
+
 #[test]
 fn a_peer_that_lists_an_interval_and_stops_serving_it_is_disconnected_and_nothing_is_written() {
     let (mut lister, hashes, txs) = lister();
@@ -1597,6 +1643,8 @@ fn a_complete_interval_waits_for_the_verdict_with_no_deadline_and_is_executed_an
     syncer.tick(NOW + 1_000);
     assert_eq!(syncer.drain_actions(), vec![]);
     assert!(!syncer.is_synced());
+    // The headers of the interval back the sync while its blocks, all held, are not written.
+    assert!(syncer.has_header_backed_sync());
 
     assert_eq!(syncer.proof_verified(check, true, NOW + 1_000), None);
     assert_eq!(syncer.head().hash, hashes[3]);

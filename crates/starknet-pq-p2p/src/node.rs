@@ -1084,6 +1084,19 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.interval_sync.is_none() && self.peers.values().all(|peer| !peer.is_syncing())
     }
 
+    /// Whether a sync is under way that a header backs: the node holds a header it checked,
+    /// its proof of work included (design §3.5 step 1), whose block it has not stored. The
+    /// block is still to be fetched in a peer's sync, or is one of an interval synced from
+    /// proofs (design §8.5), fetched or not, which is written whole once its proof verifies.
+    /// Unlike a sync that has only asked ([`Self::is_synced`]), which the work a `Handshake`
+    /// claims starts, this takes headers that carry their work.
+    pub fn has_header_backed_sync(&self) -> bool {
+        self.interval_sync
+            .as_ref()
+            .is_some_and(IntervalSync::holds_a_header)
+            || self.peers.values().any(Peer::has_blocks_to_fetch)
+    }
+
     /// Whether a sync with `peer` is under way: a header sync or a block-by-block download
     /// from it, or the sync of an interval from proofs (design §8.5), which is with one peer.
     pub fn is_syncing_with(&self, peer: PeerId) -> bool {

@@ -227,6 +227,12 @@ impl IntervalSync {
         matches!(self.stage, Stage::Verdict | Stage::DigestsVerdict(_))
     }
 
+    /// Whether the peer gave a header of the interval, which the node checked as it checks
+    /// a synced header (design §3.5 step 1).
+    pub(crate) fn holds_a_header(&self) -> bool {
+        !self.blocks.is_empty()
+    }
+
     /// The last block held, or the block the interval starts after.
     fn last_hash(&self) -> BlockHash {
         self.blocks

@@ -1,6 +1,7 @@
 use starknet_pq_authorization_proof::{ProofBytes, ProofOutput, TaggedAuthorizationEntry};
 use starknet_pq_discovery::GoodOutcome;
 use starknet_pq_ledger_core::{Amount, GasAmount, PublicKey, RoleLists, SignatureScheme};
+use starknet_pq_p2p::block::HeaderWithAuxPow;
 use starknet_pq_p2p::merkle::tx_list_root;
 use starknet_pq_p2p::message::{BlockTxHashes, BlockTxHashesReply, Handshake, TxsReply};
 use starknet_pq_p2p::peer_score::INVALID_DATA_POINTS;
@@ -12,6 +13,7 @@ use starknet_pq_p2p::storage::{
 use starknet_pq_p2p::transfer_status::{DelayedState, TransferStatusEntry};
 use starknet_pq_p2p::units::ProtocolVersion;
 use starknet_pq_p2p::upgrades::Upgrade;
+use starknet_pq_pow::bitcoin_job::BitcoinJob;
 use starknet_pq_pow::compact_target::CompactTarget;
 use starknet_pq_pow::work::Work;
 use tokio::io::{AsyncWriteExt, BufWriter};
@@ -1370,6 +1372,17 @@ fn connect_book_peer_with_more_work(
     peer: PeerId,
     addr: SocketAddr,
 ) {
+    connect_book_peer_claiming(service, peer, addr, Work::from_be_bytes([0xff; 32]));
+}
+
+/// [`connect_book_peer`], with the node told of the connection and of a `Handshake` that
+/// claims `work`.
+fn connect_book_peer_claiming(
+    service: &mut Service<MemoryStorage, FixedTargetRules>,
+    peer: PeerId,
+    addr: SocketAddr,
+    work: Work,
+) {
     connect_book_peer(service, peer, addr);
     let now = now_secs();
     service
@@ -1380,7 +1393,7 @@ fn connect_book_peer_with_more_work(
         chain_id: test_config::NETWORK,
         relay_txs: true,
         head: BlockHash::from([9; 32]),
-        work: Work::from_be_bytes([0xff; 32]),
+        work,
         nonce: ConnectionNonce(8),
         observed_address: PeerAddress::new(SocketAddr::from(([127, 0, 0, 9], 9))),
     };
@@ -1437,6 +1450,74 @@ async fn a_tip_that_is_not_stale_allows_no_more_dials_and_takes_the_extra_slot_b
     service.manager.allow_extra_full_relay(true);
 
     service.watch_for_stale_tip(Instant::now());
+    assert!(!service.manager.allows_extra_full_relay());
+}
+
+/// A peer that claims more work than the node has is asked for headers, and the tip is
+/// stale all the same while the peer gives none: nothing has checked the claim, which any
+/// peer can make, an inbound one too.
+#[tokio::test]
+async fn a_tip_is_stale_while_a_peer_that_claims_more_work_has_given_no_header() {
+    let (mut service, _handle) = service_with_a_stale_tip().await;
+    connect_book_peer_with_more_work(
+        &mut service,
+        PeerId(1),
+        SocketAddr::from(([127, 0, 0, 1], 1)),
+    );
+    assert!(service.node.peer(PeerId(1)).unwrap().headers_in_flight);
+    assert!(!service.node.is_synced());
+
+    service.watch_for_stale_tip(long_after());
+    assert!(service.manager.allows_extra_full_relay());
+}
+
+/// The same of the interval a node with a proof verifier asks such a peer for: the tip is
+/// stale while the peer has listed none.
+#[tokio::test]
+async fn a_tip_is_stale_while_a_peer_asked_for_an_interval_has_given_no_header() {
+    let (mut service, _handle) = service_with_a_stale_tip().await;
+    service.node.set_proof_verifier(Box::new(RefusingVerifier));
+    connect_book_peer_with_more_work(
+        &mut service,
+        PeerId(1),
+        SocketAddr::from(([127, 0, 0, 1], 1)),
+    );
+    assert!(!service.node.peer(PeerId(1)).unwrap().is_syncing());
+    assert!(service.node.is_syncing_with(PeerId(1)));
+
+    service.watch_for_stale_tip(long_after());
+    assert!(service.manager.allows_extra_full_relay());
+}
+
+/// A header that passed its checks, its proof of work among them, keeps an old tip from
+/// being found stale while its block is not stored: the node knows of a longer chain.
+#[tokio::test]
+async fn a_tip_is_not_stale_while_the_block_of_a_checked_header_is_not_stored() {
+    let (mut service, _handle) = service_with_a_stale_tip().await;
+    service.manager.allow_extra_full_relay(true);
+    let head = service.node.head();
+    let header = empty_block(head.hash, Height(head.height.0 + 1), now_secs());
+    // The peer claims the work its chain has: the node's and the header's.
+    connect_book_peer_claiming(
+        &mut service,
+        PeerId(1),
+        SocketAddr::from(([127, 0, 0, 1], 1)),
+        head.total_work.plus(header.difficulty_target.work()),
+    );
+    let aux_pow = BitcoinJob::new(&header.hash(), 0)
+        .unwrap()
+        .grind(CompactTarget::EASIEST, 0, u32::MAX)
+        .aux_pow
+        .unwrap();
+    service.node.handle_message(
+        PeerId(1),
+        Message::Headers(vec![HeaderWithAuxPow { header, aux_pow }]),
+        now_secs(),
+    );
+    assert_eq!(service.node.head().hash, head.hash);
+    assert!(service.node.has_header_backed_sync());
+
+    service.watch_for_stale_tip(long_after());
     assert!(!service.manager.allows_extra_full_relay());
 }
 

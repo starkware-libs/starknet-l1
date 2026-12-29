@@ -1749,8 +1749,11 @@ where
     /// makes, and has the one too many closed ([`Self::close_extra_outbound`]). As in Bitcoin
     /// Core, the tip is checked every `stale_tip_check_interval` and is stale when it has
     /// been the same for more than `stale_tip_block_intervals` block intervals with no sync
-    /// under way: peers that all withhold blocks show nothing else. A tip that is found not
-    /// stale takes the extra slot back. `now` is the time of the call.
+    /// under way that a header backs: peers that all withhold blocks show nothing else. Only
+    /// a header the node checked whose block it has not stored counts
+    /// ([`Node::has_header_backed_sync`]), not a sync that has only asked, which any peer
+    /// starts with the work its `Handshake` claims. A tip that is found not stale takes the
+    /// extra slot back. `now` is the time of the call.
     fn watch_for_stale_tip(&mut self, now: Instant) {
         self.stale_tip_watch.observe(self.node.head().hash, now);
         if now >= self.next_extra_outbound_check_at {
@@ -1771,7 +1774,7 @@ where
             now,
             stale_after,
             self.config.stale_tip_check_interval,
-            self.node.is_synced(),
+            self.node.has_header_backed_sync(),
         ) else {
             return;
         };

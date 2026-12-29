@@ -639,7 +639,11 @@ Contents:
   of up to a second before it dials a feeler.
 - **A stale tip.** A node whose outbound peers all withhold blocks sees nothing of it but a tip that does not
   change. As in Bitcoin Core, a service checks its node's tip every 10 minutes: the tip is stale if it has been
-  the same block for more than 3 block intervals and no sync with a peer is under way. While it is, the node has
+  the same block for more than 3 block intervals and the node holds no header it checked (3.5 step 1) whose
+  block it has not stored: one whose block is still to be fetched in a peer's sync, or one of an interval synced
+  from proofs (8.5), whose blocks, fetched or not, are written once its proof verifies. A sync that has only
+  asked for headers or for an interval does not count: any peer starts one with the work its `Handshake`
+  claims, which nothing has checked, and could put the check off with it. While the tip is stale, the node has
   one outbound slot that carries everything beyond its 8, filled as the others are: a given peer that waits
   takes it before an address of the book does. A check that finds the tip not stale takes the slot back. Every
   45 seconds, a node with more than its 8 outbound slots that carry everything held (by the peers whose

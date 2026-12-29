@@ -22,7 +22,7 @@ fn watch(start: Instant) -> StaleTipWatch {
 fn tip_is_stale_only_once_it_is_older_than_the_time_given() {
     let start = Instant::now();
     assert_eq!(
-        watch(start).check_when_due(start + STALE_AFTER, STALE_AFTER, CHECK_INTERVAL, true),
+        watch(start).check_when_due(start + STALE_AFTER, STALE_AFTER, CHECK_INTERVAL, false),
         Some(false)
     );
     assert_eq!(
@@ -30,18 +30,18 @@ fn tip_is_stale_only_once_it_is_older_than_the_time_given() {
             start + STALE_AFTER + Duration::from_nanos(1),
             STALE_AFTER,
             CHECK_INTERVAL,
-            true
+            false
         ),
         Some(true)
     );
 }
 
 #[test]
-fn old_tip_is_not_stale_while_a_sync_is_under_way() {
+fn old_tip_is_not_stale_while_a_header_backs_a_sync() {
     let start = Instant::now();
     let long_after = start + 10 * STALE_AFTER;
     assert_eq!(
-        watch(start).check_when_due(long_after, STALE_AFTER, CHECK_INTERVAL, false),
+        watch(start).check_when_due(long_after, STALE_AFTER, CHECK_INTERVAL, true),
         Some(false)
     );
 }
@@ -57,7 +57,7 @@ fn tip_that_changed_is_as_old_as_the_change_and_one_seen_again_is_not_renewed() 
 
     let mut at_the_age = watch;
     assert_eq!(
-        at_the_age.check_when_due(changed_at + STALE_AFTER, STALE_AFTER, CHECK_INTERVAL, true),
+        at_the_age.check_when_due(changed_at + STALE_AFTER, STALE_AFTER, CHECK_INTERVAL, false),
         Some(false)
     );
     assert_eq!(
@@ -65,7 +65,7 @@ fn tip_that_changed_is_as_old_as_the_change_and_one_seen_again_is_not_renewed() 
             changed_at + STALE_AFTER + Duration::from_nanos(1),
             STALE_AFTER,
             CHECK_INTERVAL,
-            true
+            false
         ),
         Some(true)
     );
@@ -77,21 +77,21 @@ fn checks_are_one_check_interval_apart() {
     let mut watch = StaleTipWatch::new(tip(1), start, start + CHECK_INTERVAL);
     let before_the_first = start + CHECK_INTERVAL - Duration::from_nanos(1);
     assert_eq!(
-        watch.check_when_due(before_the_first, STALE_AFTER, CHECK_INTERVAL, true),
+        watch.check_when_due(before_the_first, STALE_AFTER, CHECK_INTERVAL, false),
         None
     );
     let first = start + CHECK_INTERVAL;
     assert_eq!(
-        watch.check_when_due(first, STALE_AFTER, CHECK_INTERVAL, true),
+        watch.check_when_due(first, STALE_AFTER, CHECK_INTERVAL, false),
         Some(true)
     );
     let before_the_second = first + CHECK_INTERVAL - Duration::from_nanos(1);
     assert_eq!(
-        watch.check_when_due(before_the_second, STALE_AFTER, CHECK_INTERVAL, true),
+        watch.check_when_due(before_the_second, STALE_AFTER, CHECK_INTERVAL, false),
         None
     );
     assert_eq!(
-        watch.check_when_due(first + CHECK_INTERVAL, STALE_AFTER, CHECK_INTERVAL, true),
+        watch.check_when_due(first + CHECK_INTERVAL, STALE_AFTER, CHECK_INTERVAL, false),
         Some(true)
     );
 }

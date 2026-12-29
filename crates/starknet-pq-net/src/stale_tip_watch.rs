@@ -43,21 +43,24 @@ impl StaleTipWatch {
 
     /// Whether the tip is stale at `now`, or `None` if no check is due: one is every
     /// `check_interval`. The tip is stale if it has been the same for longer than
-    /// `stale_after` and `is_synced`: a node that is downloading blocks knows of a longer
-    /// chain already.
+    /// `stale_after` and not `has_header_backed_sync`: a node that holds a header it checked
+    /// whose block it has not stored knows of a longer chain already.
     pub(crate) fn check_when_due(
         &mut self,
         now: Instant,
         stale_after: Duration,
         check_interval: Duration,
-        is_synced: bool,
+        has_header_backed_sync: bool,
     ) -> Option<bool> {
         if now < self.next_check_at {
             return None;
         }
         // A local timer: a time that cannot be represented is now.
         self.next_check_at = now.checked_add(check_interval).unwrap_or(now);
-        Some(is_synced && now.saturating_duration_since(self.tip_seen_at) > stale_after)
+        Some(
+            !has_header_backed_sync
+                && now.saturating_duration_since(self.tip_seen_at) > stale_after,
+        )
     }
 }
 

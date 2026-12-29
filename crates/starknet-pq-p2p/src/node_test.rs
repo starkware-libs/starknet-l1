@@ -3797,6 +3797,33 @@ fn one_tick_asks_again_for_at_most_a_sync_pass_of_transactions_lowest_block_firs
     assert_eq!(node.drain_actions(), vec![]);
 }
 
+/// No header backs the sync a node starts on the work a peer's `Handshake` claims: nothing
+/// has checked the claim. A header the peer then gives, with its proof of work, backs it
+/// until its block is stored.
+#[test]
+fn a_header_the_node_checked_backs_a_sync_until_its_block_is_stored() {
+    let mut node = new_node();
+    let block = block_on(node.head().hash, &[], 1);
+    // The work of the peer's chain: genesis and the block.
+    connect_with_work(&mut node, 1, true, Work::from(4));
+    let source = PeerId(1);
+    assert!(node.peer(source).unwrap().headers_in_flight);
+    assert!(!node.is_synced());
+    assert!(!node.has_header_backed_sync());
+
+    node.handle_message(
+        source,
+        Message::Headers(vec![with_aux_pow(block.header)]),
+        NOW,
+    );
+    assert_eq!(node.head().height, Height(0));
+    assert!(node.has_header_backed_sync());
+
+    node.handle_message(source, tx_hashes_reply(std::slice::from_ref(&block)), NOW);
+    assert_eq!(node.head().hash, block.hash());
+    assert!(!node.has_header_backed_sync());
+}
+
 #[test]
 fn a_block_that_came_by_a_header_sync_is_left_to_its_sync() {
     let mut node = new_node();

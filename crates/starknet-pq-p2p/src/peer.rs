@@ -271,8 +271,15 @@ impl Peer {
 
     /// Whether a header sync or a block-by-block download from this peer is under way.
     pub fn is_syncing(&self) -> bool {
-        self.headers_in_flight
-            || self.headers_paused
+        self.headers_in_flight || self.has_blocks_to_fetch()
+    }
+
+    /// Whether a block is still to be fetched from this peer in its sync: the block of a
+    /// header the peer gave, which the node checked, its proof of work included (design §3.5
+    /// step 1). A `GetHeaders` in flight alone is none: the node sends it on the work a
+    /// `Handshake` claims, which nothing has checked.
+    pub(crate) fn has_blocks_to_fetch(&self) -> bool {
+        self.headers_paused
             || !self.header_queue.is_empty()
             || !self.tx_hashes_in_flight.is_empty()
             || !self.sync_queue.is_empty()
