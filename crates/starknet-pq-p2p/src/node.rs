@@ -39,7 +39,7 @@ use crate::peer_score::{
 };
 use crate::pending::{BlockOrigin, PendingBlocks};
 use crate::pool::TxPool;
-use crate::producer::{BuiltBlock, SharedTemplate};
+use crate::producer::SharedTemplate;
 use crate::proof_check::ProofCheckId;
 use crate::pruning::PruneMetrics;
 use crate::recent::RecentSet;
@@ -613,11 +613,6 @@ struct ProducerState {
     template: Option<Arc<SharedTemplate>>,
     /// Shared contents of the last template, retained during pauses.
     last_shared: Option<Arc<SharedTemplate>>,
-    /// The last block worked out for a template, kept across a pause of block production: the
-    /// same head, the same selection and the same timestamp need the same block,
-    /// and it is not executed again (`ACCOUNT_TX_DESIGN.md`, 4.5). None of the state is kept.
-    /// Dropped with the rest when production stops for want of mining calls.
-    built_block: Option<BuiltBlock>,
     /// When the template was last built or withdrawn, in Unix seconds.
     last_rebuild: u64,
     /// The candidates made for reward addresses on the current head ([`Node::candidate_for`]),

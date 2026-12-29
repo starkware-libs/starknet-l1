@@ -12,7 +12,6 @@ fn entry(sender: u8, price: u128, size_bytes: usize, first_seen: u64) -> PoolEnt
             body: body(sender, 0, price, 9, 1),
             authorization: RoleLists::from_single_signers(None, None),
         },
-        gas: GasAmount(15),
         size_bytes,
         first_seen,
         checked_bid: None,
@@ -46,7 +45,7 @@ fn insert_and_remove_keep_the_indexes() {
     );
     assert_eq!(pool.of_sender(address(1)), None);
     assert_eq!(pool.remove(tx_hash(1)), None);
-    assert_eq!(pool.iter().count(), 1);
+    assert_eq!(pool.len(), 1);
 }
 
 #[test]
@@ -110,7 +109,7 @@ fn room_is_made_by_evicting_strictly_lower_prices_only() {
 }
 
 #[test]
-fn senders_are_listed_and_the_gas_is_updated() {
+fn senders_are_listed() {
     let mut pool = pool(8, 1_000);
     pool.insert(tx_hash(1), entry(1, 5, 100, 0));
     pool.insert(tx_hash(2), entry(2, 5, 100, 0));
@@ -119,11 +118,22 @@ fn senders_are_listed_and_the_gas_is_updated() {
     let mut expected = vec![address(1), address(2)];
     expected.sort();
     assert_eq!(senders, expected);
-    pool.set_gas(tx_hash(1), GasAmount(99));
-    assert_eq!(pool.get(tx_hash(1)).unwrap().gas, GasAmount(99));
-    assert_eq!(pool.get(tx_hash(2)).unwrap().gas, GasAmount(15));
-    pool.set_gas(tx_hash(9), GasAmount(1));
-    assert!(!pool.contains(tx_hash(9)));
+}
+
+#[test]
+fn a_block_takes_by_price_then_age_then_hash_and_eviction_starts_at_the_other_end() {
+    let mut pool = pool(8, 500);
+    pool.insert(tx_hash(1), entry(1, 5, 100, 10));
+    pool.insert(tx_hash(2), entry(2, 9, 100, 10));
+    pool.insert(tx_hash(3), entry(3, 9, 100, 5));
+    pool.insert(tx_hash(4), entry(4, 5, 100, 20));
+    pool.insert(tx_hash(5), entry(5, 5, 100, 10));
+    let in_block_order: Vec<TxHash> = pool.in_block_order().map(|(tx_hash, _)| tx_hash).collect();
+    assert_eq!(in_block_order, [3, 2, 1, 5, 4].map(tx_hash));
+    assert_eq!(
+        pool.room_for(300, GasPrice(6)),
+        Some([4, 5, 1].map(tx_hash).to_vec())
+    );
 }
 
 #[test]

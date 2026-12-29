@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use proptest::prelude::*;
 use starknet_pq_ledger_core::{
     Amount, CancelCount, Delay, DelayedTransfer, DelayedTransferKey, Digest, GasAmount,
-    MAX_RELEASE_GAS, WatcherState,
+    MAX_RELEASE_GAS, MAX_TXS_PER_BLOCK, WatcherState,
 };
 
 use crate::executor::StateFailure;
@@ -123,8 +123,9 @@ fn test_a_row_is_released_by_the_first_block_stamped_at_its_release_time() {
             &world.storage,
             &world.params,
             GasAmount(u64::MAX),
+            MAX_TXS_PER_BLOCK,
             DUE_TIME,
-            &[],
+            [],
         )
         .unwrap();
     assert_eq!(
@@ -611,8 +612,9 @@ fn test_a_queue_row_whose_sender_has_no_config_row_fails_the_block() {
             &world.storage,
             &world.params,
             GasAmount(u64::MAX),
+            MAX_TXS_PER_BLOCK,
             START,
-            &[]
+            []
         ),
         Err(failure)
     );

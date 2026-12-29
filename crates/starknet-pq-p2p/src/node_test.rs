@@ -29,8 +29,8 @@ use crate::merkle::tx_list_root;
 use crate::message::{BlockTxHashes, BlockTxHashesReply, BodiesReply, GetHeaders, TxsReply};
 use crate::node::fast_sync::fast_sync_test::HashingVerifier;
 use crate::peer_score::HALVING_INTERVAL_SECS;
+use crate::pool::PoolEntry;
 use crate::pool_replacement::minimum_bump;
-use crate::producer::{BlockContent, TemplateCandidate, select_transactions};
 use crate::proven_range::ProvenRange;
 use crate::release_outcome::{
     FinalRelease, ReleaseEffect, ReleaseListEntry, ReleaseOutcome, release_commitment,
@@ -5825,31 +5825,14 @@ fn test_default_slot_limit_binds_before_gas_for_cheap_transfers() {
     let mut config = config();
     config.block_gas_limit = BLOCK_GAS_LIMIT;
     config.max_txs_per_block = MAX_TXS_PER_BLOCK;
-    let gas = one_transfer_gas();
-    let candidates: Vec<_> = (0..4_097)
-        .map(|index| TemplateCandidate {
-            tx_hash: synthetic_tx_hash(index),
-            gas,
-            price: config.fee_params.min_price(),
-            first_seen: NOW,
-        })
-        .collect();
-    let (selected, used) = select_transactions(
-        candidates.clone(),
-        config.block_gas_limit,
-        config.max_txs_per_block,
-    );
-    assert_eq!(selected.len(), 4_096);
-    assert_eq!(used, GasAmount(4_096 * gas.0));
-    let over_slots = GasAmount(4_097 * gas.0);
+    let over_slots = GasAmount(4_097 * one_transfer_gas().0);
     assert!(over_slots < config.block_gas_limit);
 
     let mut node = node_with(config);
     let peer = pool_peer(&mut node, 1);
     let mut block = block_on(node.head().hash, &[], 1);
-    block.tx_list = candidates
-        .into_iter()
-        .map(|tx| entry_of_hash(tx.tx_hash))
+    block.tx_list = (0..4_097)
+        .map(|index| entry_of_hash(synthetic_tx_hash(index)))
         .collect();
     block.header.tx_list_commitment = tx_list_root(&block.tx_list);
     block.header.gas_used = over_slots;
@@ -9174,12 +9157,7 @@ fn after_a_revert_a_pool_transaction_whose_recipient_lost_its_record_is_checked_
     announce(&mut node, peer, &block_a);
     assert_eq!(node.head().hash, block_a.hash());
     deliver(&mut node, peer, &to_nine);
-    assert_eq!(
-        node.pool()
-            .get(to_nine.tx_hash(TEST_NETWORK))
-            .map(|entry| entry.gas),
-        Some(one_transfer_gas())
-    );
+    assert!(node.pool().contains(to_nine.tx_hash(TEST_NETWORK)));
 
     // A heavier empty branch replaces block A: account 9's record is gone, the gas of the
     // transaction is up again, and account 2, which the reorg did not touch, cannot pay it.
@@ -12249,121 +12227,36 @@ fn test_a_later_transaction_signed_by_a_key_that_is_not_the_accounts_is_refused_
 }
 
 #[test]
-fn test_a_template_leaves_out_a_transaction_that_fails_and_the_last_ones_above_the_gas_limit() {
+fn a_template_fills_the_room_of_a_failed_transaction_and_drops_it_from_the_pool() {
     let mut node = producing_node();
-    let first = transaction(1, 0, 2, 2, 100);
-    // Not valid on the head: account 2's nonce is 0.
-    let ahead = transaction(2, 1, 2, 1, 100);
-    let third = transaction(3, 0, 2, 1, 100);
-    let far_ahead = transaction(4, 4, 2, 1, 100);
-    // Model stale pool entries without applying admission to the failing cases.
-    for tx in [&first, &ahead, &third, &far_ahead] {
-        node.pool.insert(
-            tx.tx_hash(TEST_NETWORK),
-            crate::pool::PoolEntry {
-                transaction: tx.clone(),
-                gas: one_transfer_gas(),
-                size_bytes: size_bytes(tx),
-                first_seen: NOW,
-                checked_bid: None,
-            },
+    node.config.block_gas_limit = GasAmount(2 * one_transfer_gas().0);
+    // It pays most, and its nonce is ahead. Admission refuses it, so model a stale entry.
+    let failing = transaction(4, 4, 5, 2, 100);
+    node.pool.insert(
+        failing.tx_hash(TEST_NETWORK),
+        PoolEntry {
+            size_bytes: size_bytes(&failing),
+            transaction: failing.clone(),
+            first_seen: NOW,
+            checked_bid: None,
+        },
+    );
+    let [first, second, misfit] = [(1, 4, 2), (2, 3, 3), (3, 2, 1)]
+        .map(|(sender, price, recipient)| transaction(sender, 0, price, recipient, 100));
+    for tx in [&first, &second, &misfit] {
+        assert_eq!(
+            node.submit_transaction(tx.clone(), NOW),
+            SubmitOutcome::Pool
         );
     }
-    let selected = vec![
-        first.tx_hash(TEST_NETWORK),
-        ahead.tx_hash(TEST_NETWORK),
-        third.tx_hash(TEST_NETWORK),
-    ];
-    let entries: HashMap<TxHash, TxListEntry> = [&first, &ahead, &third, &far_ahead]
-        .into_iter()
-        .map(|tx| {
-            (
-                tx.tx_hash(TEST_NETWORK),
-                TxListEntry::of_transaction(tx, TEST_NETWORK),
-            )
-        })
-        .collect();
-    let producer = node.producer.as_ref().expect("a producing node");
-    let no_release = release_commitment(&[]);
-    let parent = node.head().hash;
-    let block_of = |selection: &[TxHash], tx_hashes: &[TxHash], gas: u64| {
-        let tx_list: Vec<TxListEntry> = tx_hashes
-            .iter()
-            .map(|tx_hash| entries[tx_hash].clone())
-            .collect();
-        BuiltBlock {
-            parent,
-            selection: selection.to_vec(),
-            timestamp: NOW + 1,
-            content: BlockContent {
-                gas_used: GasAmount(gas),
-                tx_list_commitment: tx_list_root(&tx_list),
-                release_commitment: no_release,
-                fees: Amount(2 * u128::from(gas)),
-            },
-            tx_list,
-        }
-    };
-
-    // The failing transaction is left out and named, and the two others are the block.
-    let kept = vec![first.tx_hash(TEST_NETWORK), third.tx_hash(TEST_NETWORK)];
+    let template = node.request_template(NOW + 1).unwrap();
     assert_eq!(
-        node.template_block(producer, selected.clone(), NOW + 1),
-        Some((
-            block_of(&kept, &kept, 2 * one_transfer_gas().0),
-            vec![ahead.tx_hash(TEST_NETWORK)]
-        ))
+        template.tx_list,
+        [&first, &second].map(|tx| TxListEntry::of_transaction(tx, TEST_NETWORK))
     );
-
-    // Several failing transactions among the valid ones: the block of the valid ones alone,
-    // and every failing one named.
-    let with_failures = vec![
-        first.tx_hash(TEST_NETWORK),
-        far_ahead.tx_hash(TEST_NETWORK),
-        ahead.tx_hash(TEST_NETWORK),
-        third.tx_hash(TEST_NETWORK),
-    ];
-    assert_eq!(
-        node.template_block(producer, with_failures, NOW + 1),
-        Some((
-            block_of(&kept, &kept, 2 * one_transfer_gas().0),
-            vec![far_ahead.tx_hash(TEST_NETWORK), ahead.tx_hash(TEST_NETWORK)]
-        ))
-    );
-    // Every one fails: an empty block, and both named.
-    assert_eq!(
-        node.template_block(
-            producer,
-            vec![far_ahead.tx_hash(TEST_NETWORK), ahead.tx_hash(TEST_NETWORK)],
-            NOW + 1
-        ),
-        Some((
-            block_of(&[], &[], 0),
-            vec![far_ahead.tx_hash(TEST_NETWORK), ahead.tx_hash(TEST_NETWORK)]
-        ))
-    );
-
-    // A limit that the two pass by one unit of gas: the last one is left out too. It did
-    // not fail, so it is not named and stays in the selection the block is kept under. At
-    // exactly their gas both stay.
-    let producer_state = node.producer.take().expect("a producing node");
-    node.config.block_gas_limit = GasAmount(2 * one_transfer_gas().0);
-    assert_eq!(
-        node.template_block(&producer_state, selected.clone(), NOW + 1),
-        Some((
-            block_of(&kept, &kept, 2 * one_transfer_gas().0),
-            vec![ahead.tx_hash(TEST_NETWORK)]
-        ))
-    );
-    node.config.block_gas_limit = GasAmount(2 * one_transfer_gas().0 - 1);
-    let only_first = vec![first.tx_hash(TEST_NETWORK)];
-    assert_eq!(
-        node.template_block(&producer_state, selected, NOW + 1),
-        Some((
-            block_of(&kept, &only_first, one_transfer_gas().0),
-            vec![ahead.tx_hash(TEST_NETWORK)]
-        ))
-    );
+    assert!(!node.pool().contains(failing.tx_hash(TEST_NETWORK)));
+    assert!(node.pool().contains(misfit.tx_hash(TEST_NETWORK)));
+    assert_eq!(node.metrics().txs_dropped_in_template, 1);
 }
 
 #[test]

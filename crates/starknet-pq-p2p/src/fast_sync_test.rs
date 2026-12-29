@@ -16,7 +16,7 @@ use starknet_pq_ledger_core::{
 use crate::block::RelayedBlock;
 use crate::chain_proof::ChainProof;
 use crate::config::NodeConfig;
-use crate::executor::{Executor, SignedBody};
+use crate::executor::Executor;
 use crate::hash::{Address, BlockHash, Digest, DomainTag, TxHash};
 use crate::interval_size::MAX_INTERVAL_TXS;
 use crate::message::Message;
@@ -688,27 +688,19 @@ pub(crate) fn node_on_blocks_with_a_guarded_account() -> (TestNode, Vec<BlockHas
     // The gas of the second block is what the state asks of its transactions: one waits,
     // signed by two.
     let block_txs = [&txs[1], &txs[2]];
-    let signers = block_txs.map(|tx| tx.authorization.signers());
-    let signed: Vec<_> = block_txs
-        .iter()
-        .zip(&signers)
-        .map(|(tx, signers)| SignedBody {
-            body: &tx.body,
-            signers,
-        })
-        .collect();
     let fields = Executor::new(0)
         .block_fields(
             &node.storage,
             &node.next_block_params(),
             node.config().block_gas_limit,
+            node.config().max_txs_per_block,
             NOW + 2,
-            &signed,
+            block_txs.map(|tx| (&tx.body, TxListEntry::of_transaction(tx, TEST_NETWORK))),
         )
         .expect("the release phase passes: the queue is empty");
     assert_eq!(
-        fields.left_out,
-        Vec::<usize>::new(),
+        fields.tx_list.len(),
+        block_txs.len(),
         "both transactions are valid on the first block"
     );
     let gas = fields.gas_used;

@@ -60,25 +60,27 @@ pub enum StateFailure {
     Release { failure: TxFailure },
 }
 
-/// What a block that a producer builds holds of a selection, and what its header must carry
-/// of its execution ([`Executor::block_fields`]).
+/// How many transactions may not fit a block before its producer stops looking for ones that do
+/// (design §6.2). Each costs an execution. One that fits does not restart the count: a pool
+/// could hold large transactions between hundreds of small ones that still fit.
+const MAX_MISFITS: usize = 50;
+
+/// The transactions a producer's block holds, and what its header must carry of their
+/// execution ([`Executor::block_fields`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BlockFields {
-    /// The header's `gas_used`: the sum of the gas of the transactions the block holds, at most
-    /// the block gas limit.
+pub(crate) struct BlockFields {
+    /// The header's `gas_used`: the sum of the gas of `tx_list`, at most the block gas limit.
     pub gas_used: GasAmount,
     /// The header's `release_commitment`: the commitment to the final outcomes of the block's
     /// release phase.
     pub release_commitment: Digest,
-    /// What the transactions the block holds pay its reward address above the block reward
-    /// (design §6.4): the sum over them of gas times price, at most `u128::MAX`.
+    /// What `tx_list` pays the block's reward address above the block reward (design §6.4):
+    /// the sum of gas times price, at most `u128::MAX`.
     pub fees: Amount,
-    /// The indices, ascending, of the transactions of the selection that the block leaves
-    /// out. It holds the others, in the selection's order.
-    pub left_out: Vec<usize>,
-    /// The indices, ascending, of those of `left_out` that failed a rule of execution. The
-    /// others passed and did not fit: the gas limit, or the sum of the fees.
-    pub failed: Vec<usize>,
+    /// The transactions the block holds, in order.
+    pub tx_list: Vec<TxListEntry>,
+    /// The candidates that failed a rule of execution.
+    pub failed: Vec<TxHash>,
 }
 
 /// A block that passed [`Executor::apply_block`].
@@ -187,66 +189,65 @@ impl Executor {
         })
     }
 
-    /// Builds a candidate at `now` (Unix seconds) without committing state.
-    /// Runs releases first, then considers `selection` in order at
-    /// each transaction's signed price. Skips failed transactions and fees that would
-    /// overflow the block total. Stops at the first transaction that exceeds the
-    /// remaining gas budget.
+    /// Builds a block at `now` (Unix seconds) without committing state. Runs releases first,
+    /// then `candidates` in order at each one's signed price, and holds those that pass and
+    /// fit, up to `max_txs`. Skips failed ones, and ones whose gas does not fit until
+    /// [`MAX_MISFITS`] did not.
     ///
     /// # Errors
     ///
-    /// [`StateFailure::Release`] when the release phase finds the state breaking one of its
-    /// rules: no block on this head at this time is valid.
-    pub fn block_fields(
+    /// The state breaks a rule of its own: [`StateFailure::Release`] when the release phase
+    /// finds it so, and [`StateFailure::Overflow`] when the fees overflow their sum, since they
+    /// come out of balances and the total supply fits a `u128`.
+    pub(crate) fn block_fields<'a>(
         &self,
         storage: &impl StateStorage,
         params: &ExecutionParams,
         block_gas_limit: GasAmount,
+        max_txs: usize,
         now: u64,
-        selection: &[SignedBody<'_>],
+        candidates: impl IntoIterator<Item = (&'a TxBody, TxListEntry)>,
     ) -> Result<BlockFields, StateFailure> {
         let mut state = BlockState::new(self, storage);
         let releases = run_release_phase(&mut state, params, now)
             .map_err(|failure| StateFailure::Release { failure })?;
-        let mut gas = GasAmount(0);
+        let mut gas_used = GasAmount(0);
         let mut fees = Amount(0);
-        let mut left_out = Vec::new();
+        let mut tx_list = Vec::new();
         let mut failed = Vec::new();
-        for (index, transaction) in selection.iter().enumerate() {
-            let Ok(outcome) = execute_tx(
-                &mut state,
-                params,
-                now,
-                transaction.body,
-                transaction.signers,
-            ) else {
+        let mut num_misfits = 0;
+        for (body, entry) in candidates {
+            if tx_list.len() == max_txs || num_misfits == MAX_MISFITS {
+                break;
+            }
+            let Ok(outcome) = execute_tx(&mut state, params, now, body, &entry.keys) else {
                 // A failed transaction left the state as it was.
-                left_out.push(index);
-                failed.push(index);
+                failed.push(entry.tx_hash);
                 continue;
             };
-            let gas_with = gas
+            let Some(gas_with_tx) = gas_used
                 .checked_add(outcome.gas)
-                .filter(|gas_with| *gas_with <= block_gas_limit);
-            let fees_with = fees.checked_add(outcome.fee);
-            let (Some(gas_with), Some(fees_with)) = (gas_with, fees_with) else {
+                .filter(|gas_with_tx| *gas_with_tx <= block_gas_limit)
+            else {
                 // The transaction passed and is not held: its writes, the ones since the
                 // checkpoint its execution made, are taken back.
                 state.rollback();
-                left_out.push(index);
-                if gas_with.is_none() {
-                    left_out.extend(index + 1..selection.len());
-                    break;
-                }
+                num_misfits += 1;
                 continue;
             };
-            (gas, fees) = (gas_with, fees_with);
+            gas_used = gas_with_tx;
+            fees = fees
+                .checked_add(outcome.fee)
+                .ok_or(StateFailure::Overflow {
+                    index: tx_list.len(),
+                })?;
+            tx_list.push(entry);
         }
         Ok(BlockFields {
-            gas_used: gas,
+            gas_used,
             release_commitment: release_commitment(&outcomes_of(&releases)),
             fees,
-            left_out,
+            tx_list,
             failed,
         })
     }

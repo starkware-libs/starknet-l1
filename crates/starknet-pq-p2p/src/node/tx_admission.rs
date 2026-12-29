@@ -1,7 +1,7 @@
 //! Admission, replacement and expiry in the local transaction pool (design §4.4).
 
 use crate::pool_replacement::{PoolAction, ReplacementBid, ReplacementRefusal};
-use starknet_pq_ledger_core::{Action, Delay, FeeParams, GasAmount};
+use starknet_pq_ledger_core::{Action, Delay, FeeParams};
 
 use crate::hash::TxHash;
 use crate::message::Message;
@@ -152,12 +152,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         Ok(())
     }
 
-    /// Checks eligibility and replacement at the head. Returns gas and any occupied slot.
+    /// Checks eligibility and replacement at the head. Returns any occupied slot.
     fn check_state_and_replacement(
         &mut self,
         transaction: &Transaction,
         tx_hash: TxHash,
-    ) -> Result<(GasAmount, Option<TxHash>), Refusal> {
+    ) -> Result<Option<TxHash>, Refusal> {
         let outcome = self.check_state(transaction)?;
         let incumbent = self.pool.of_sender(transaction.sender());
         // A new authorization for a known body does not bid against itself.
@@ -166,7 +166,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         {
             self.replacement(&transaction.body, outcome.base_delay, id)?;
         }
-        Ok((outcome.gas, incumbent))
+        Ok(incumbent)
     }
 
     /// Compare bids at the same head. A stale incumbent yields to any valid replacement.
@@ -324,7 +324,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         transaction: Transaction,
         offer: Offer,
     ) -> Result<(), Refusal> {
-        let (gas, incumbent) = self.check_state_and_replacement(&transaction, tx_hash)?;
+        let incumbent = self.check_state_and_replacement(&transaction, tx_hash)?;
         let size_bytes = size_bytes(&transaction);
         if let Some(id) = incumbent {
             if !self.pool.fits_replacement(id, size_bytes) {
@@ -350,7 +350,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             tx_hash,
             PoolEntry {
                 transaction,
-                gas,
                 size_bytes,
                 first_seen: offer.seen,
                 checked_bid: None,

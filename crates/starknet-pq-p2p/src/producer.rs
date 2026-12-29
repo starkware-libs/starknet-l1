@@ -1,11 +1,9 @@
-//! Block templates (design §6): the header a miner mines, and how its
-//! transactions are chosen.
+//! Block templates (design §6): the header a miner mines, and the transactions it commits to.
 
-use core::cmp::Reverse;
-use starknet_pq_ledger_core::{Amount, GasAmount, GasPrice};
+use starknet_pq_ledger_core::{Amount, GasAmount};
 
 use crate::block::BlockHeader;
-use crate::hash::{Address, BlockHash, Digest, TxHash};
+use crate::hash::{Address, BlockHash, Digest};
 use crate::pool::TxPool;
 use crate::storage::ChainHead;
 use crate::tx_list_entry::TxListEntry;
@@ -34,59 +32,8 @@ pub struct BlockContent {
     pub tx_list_commitment: Digest,
     pub release_commitment: Digest,
     /// What the block's transactions pay its reward address above the block reward (design
-    /// §6.4): the sum over them of gas times price. A selection whose sum would pass
-    /// `u128::MAX` is not a block: the transaction that would take it there is left out
-    /// ([`crate::executor::Executor::block_fields`]).
+    /// §6.4): the sum over them of gas times price.
     pub fees: Amount,
-}
-
-/// The last block a producer worked out, kept so that the same block is not executed again
-/// (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.5): what the block holds and what its header
-/// carries, and none of the state. Two blocks on the same parent, from the same selection,
-/// at the same timestamp have the same contents. A difference of one second
-/// can change release outcomes or which account policy is in force.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BuiltBlock {
-    /// The head the block extends.
-    pub parent: BlockHash,
-    /// The pool transactions the block was selected from, in the order of selection, without
-    /// those that failed in it.
-    pub selection: Vec<TxHash>,
-    /// The exact timestamp used for execution.
-    pub timestamp: u64,
-    /// The transactions of `selection` the block holds, in order: all but those left out
-    /// without failing, which are the first that did not fit its gas with every one after it,
-    /// and any whose fee would overflow the block's sum of fees. Each is
-    /// listed with the public keys of the copy the block was worked out with.
-    pub tx_list: Vec<TxListEntry>,
-    pub content: BlockContent,
-}
-
-impl BuiltBlock {
-    /// The transaction list and the content of a block on `parent` selected from `selection`,
-    /// in this order, and stamped at `timestamp`, if this is that block; `None` for any other.
-    pub fn block_for(
-        &self,
-        parent: BlockHash,
-        selection: &[TxHash],
-        timestamp: u64,
-    ) -> Option<(&[TxListEntry], BlockContent)> {
-        (self.parent == parent && self.selection == selection && self.timestamp == timestamp)
-            .then_some((self.tx_list.as_slice(), self.content))
-    }
-}
-
-/// A mature pool transaction offered for block selection (§6.2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct TemplateCandidate {
-    pub(crate) tx_hash: TxHash,
-    /// Its gas at the head's state, which bounds the selection. Its gas inside the block is
-    /// found by executing the selection.
-    pub(crate) gas: GasAmount,
-    /// Signed price per gas paid to the block's reward address.
-    pub(crate) price: GasPrice,
-    /// Seconds since the Unix epoch.
-    pub(crate) first_seen: u64,
 }
 
 /// What every block candidate of one template shares (design §6.1): the block up to whom it
@@ -119,9 +66,7 @@ pub struct SharedTemplate {
 impl SharedTemplate {
     /// The shared part of the templates on `parent` stamped `timestamp`, in seconds since the
     /// Unix epoch, that hold `tx_list`, in this order, whose `content` is that of `parent`,
-    /// `tx_list` and `timestamp`: computed, or taken from the block last worked out for the
-    /// same parent and selection at the same timestamp ([`BuiltBlock::block_for`]). `upgrades`
-    /// are the network's.
+    /// `tx_list` and `timestamp`. `upgrades` are the network's.
     ///
     /// # Panics
     ///
@@ -176,41 +121,6 @@ impl SharedTemplate {
             .iter()
             .all(|entry| pool.contains(entry.tx_hash))
     }
-}
-
-/// Orders unique pool entries by highest price, then earliest arrival (§6.2).
-/// The lowest hash breaks remaining ties. Skips entries that would exceed
-/// `block_gas_limit` and keeps looking for smaller ones. Returns up to `max_txs`
-/// hashes in selection order and their total estimated gas at the head.
-/// Execution determines the block's actual gas use.
-pub(crate) fn select_transactions(
-    mut candidates: Vec<TemplateCandidate>,
-    block_gas_limit: GasAmount,
-    max_txs: usize,
-) -> (Vec<TxHash>, GasAmount) {
-    candidates.sort_unstable_by_key(|candidate| {
-        (
-            Reverse(candidate.price),
-            candidate.first_seen,
-            candidate.tx_hash,
-        )
-    });
-    let mut selected = Vec::new();
-    let mut gas = GasAmount(0);
-    for candidate in candidates {
-        if selected.len() >= max_txs {
-            break;
-        }
-        let Some(gas_with) = gas.checked_add(candidate.gas) else {
-            continue;
-        };
-        if gas_with > block_gas_limit {
-            continue;
-        }
-        gas = gas_with;
-        selected.push(candidate.tx_hash);
-    }
-    (selected, gas)
 }
 
 #[cfg(test)]

@@ -4,9 +4,10 @@
 //! The node validates transactions against the head (design §4.4). The pool keeps the signed
 //! copies in memory, enforces its size limits and orders them by price.
 
+use core::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
 
-use starknet_pq_ledger_core::{Address, BlockHash, GasAmount, GasPrice, TxHash};
+use starknet_pq_ledger_core::{Address, BlockHash, GasPrice, TxHash};
 
 use crate::pool_replacement::ReplacementBid;
 use crate::transaction::Transaction;
@@ -16,9 +17,6 @@ use crate::tx_list_entry::TxListEntry;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PoolEntry {
     pub transaction: Transaction,
-    /// Estimated gas at the head when last placed. The producer checks actual gas
-    /// after releases and earlier transactions in the candidate block.
-    pub gas: GasAmount,
     /// Encoded size of the transaction with its authorization.
     pub size_bytes: usize,
     /// Seconds since the Unix epoch.
@@ -42,14 +40,18 @@ pub struct PoolLimits {
     pub max_bytes: usize,
 }
 
+/// Price, then first seen and hash: at one price the newest is the lowest.
+type PriceKey = (GasPrice, Reverse<(u64, TxHash)>);
+
 /// The pool and its indexes (design §5.2: `pool`, `by_sender`, `by_price`).
 #[derive(Debug)]
 pub struct TxPool {
     limits: PoolLimits,
     entries: HashMap<TxHash, PoolEntry>,
     by_sender: HashMap<Address, TxHash>,
-    /// Evict the lowest bids first, breaking ties by hash.
-    by_price: BTreeSet<(GasPrice, TxHash)>,
+    /// The reverse of the order a block takes them in ([`Self::in_block_order`]): the first is
+    /// evicted first.
+    by_price: BTreeSet<PriceKey>,
     bytes: usize,
     last_evicted: Option<GasPrice>,
 }
@@ -114,15 +116,13 @@ impl TxPool {
             .checked_bid = Some(checked);
     }
 
-    /// Records the transaction's gas at the head's state.
-    pub fn set_gas(&mut self, tx_hash: TxHash, gas: GasAmount) {
-        if let Some(entry) = self.entries.get_mut(&tx_hash) {
-            entry.gas = gas;
-        }
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = (&TxHash, &PoolEntry)> {
-        self.entries.iter()
+    /// Every transaction in the order a block takes them (design §6.2): by highest price, then
+    /// earliest seen, then lowest hash.
+    pub(crate) fn in_block_order(&self) -> impl Iterator<Item = (TxHash, &PoolEntry)> {
+        self.by_price
+            .iter()
+            .rev()
+            .map(|(_, Reverse((_, tx_hash)))| (*tx_hash, &self.entries[tx_hash]))
     }
 
     /// Price of the last transaction evicted for lack of room.
@@ -157,7 +157,7 @@ impl TxPool {
             return None;
         }
         let mut evict = Vec::new();
-        for (lowest_price, tx_hash) in &self.by_price {
+        for (lowest_price, Reverse((_, tx_hash))) in &self.by_price {
             if count <= self.limits.max_txs && bytes <= self.limits.max_bytes {
                 break;
             }
@@ -185,8 +185,7 @@ impl TxPool {
         if previous.is_some() {
             return;
         }
-        self.by_price
-            .insert((entry.transaction.body.price, tx_hash));
+        self.by_price.insert(price_key(tx_hash, &entry));
         self.bytes = self.bytes.saturating_add(entry.size_bytes);
         self.entries.insert(tx_hash, entry);
     }
@@ -194,8 +193,7 @@ impl TxPool {
     pub fn remove(&mut self, tx_hash: TxHash) -> Option<PoolEntry> {
         let entry = self.entries.remove(&tx_hash)?;
         self.by_sender.remove(&entry.transaction.sender());
-        self.by_price
-            .remove(&(entry.transaction.body.price, tx_hash));
+        self.by_price.remove(&price_key(tx_hash, &entry));
         self.bytes = self.bytes.saturating_sub(entry.size_bytes);
         Some(entry)
     }
@@ -227,6 +225,13 @@ impl TxPool {
         old.sort();
         old
     }
+}
+
+fn price_key(tx_hash: TxHash, entry: &PoolEntry) -> PriceKey {
+    (
+        entry.transaction.body.price,
+        Reverse((entry.first_seen, tx_hash)),
+    )
 }
 
 #[cfg(test)]

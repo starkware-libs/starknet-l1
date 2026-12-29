@@ -304,18 +304,13 @@ through them (`Executor::apply_block`, item 34):
       base delays win. Each bid uses the base delay from authorization at the
       head, excluding watcher extensions. Ties and competing alerts require
       the configured bump on the signed price. See [pool comparison](ACCOUNT_TX_DESIGN.md#configurable-policy-replacement-in-the-pool).
-    - **Templates.** `Executor::block_fields` runs the release phase and then the selected
-      transactions once, at the template's timestamp, and gives the template's gas, its release
-      commitment, the transactions it leaves out and which of those failed; the list root is that
-      of the transactions the template holds. The result is kept, without any state, and used
-      again while the head, the ordered selection and the exact timestamp stay the same.
-      Changing the timestamp by one second can change which releases are due and which
-      transactions are valid. A stop of production retains the last result.
-      A selected transaction that fails leaves the pool (`NodeMetrics::txs_dropped_in_template`).
+    - **Templates.** `Executor::block_fields` runs the release phase and then the pool's
+      transactions in block order (6.2), at the template's timestamp, until the block is full.
+      It gives the transactions the template holds, their gas and fees, the release
+      commitment, and the transactions that failed. These leave the pool
+      (`NodeMetrics::txs_dropped_in_template`), and those that did not fit stay.
       The producer keeps the signed copies needed by earlier mining candidates on the
-      same head (6.5, 6.8). A transaction that exceeds the remaining gas and all transactions
-      after it stay in the pool. A transaction whose fee would overflow the sum
-      also stays in the pool. A failed release phase yields no template.
+      same head (6.5, 6.8). A failed release phase yields no template.
     - **Blocks.** `Executor::apply_block` executes each transaction under the keys
       its block lists (4.4 step 3), whether the corresponding entry holds verified
       signatures or a proven mark (8.7).
@@ -1826,8 +1821,8 @@ A block is valid when every rule below holds. The rules split by what they read:
 
   The bid stays fixed. Gas and
   eligibility can still change after admission. A watcher can raise or clear an
-  alert or a new policy can take effect. The producer executes the selection against the
-  candidate block's state and timestamp (6.2). E6 describes pool checks after a head change.
+  alert or a new policy can take effect. The producer executes the pool's transactions against
+  the candidate block's state and timestamp (6.2). E6 describes pool checks after a head change.
 - **Gas is stateful.** The body and committed keys determine the byte and signature
   charges. At each transaction's position, the node resolves the policies in force,
   counts distinct watchers consulted, checks which recipients exist and determines
@@ -1891,7 +1886,7 @@ Operations:
   in the cache until the whole block passed; E4 then writes them, with the block's undo record: the earlier
   value of every state row the block wrote, in key order. A phase or a transaction that fails leaves the
   state unchanged, and the block is reported invalid.
-  `block_fields` computes gas, fees and the root of final releases. `releases`
+  `block_fields` fills a block from a producer's candidates (6.2). `releases`
   returns each hash and local effect in examination order, including reschedules.
   Both leave storage unchanged.
 - **`revert(block, undo record)`**, for the head block only, with the record the node read from `block_undo`.
@@ -2533,7 +2528,7 @@ those keys. The body is needed as long as any stored block lists the hash.
 |---|---|---|---|
 | `pool` | `tx_hash` → `PoolEntry` (below) | Starts empty | pool limits (bytes, count, per sender: *policy*) |
 | `by_sender` | sender → its pool transaction (one) | `pool` | same as `pool` |
-| `by_price` | Ordered pairs of `(price, tx_hash)` for eviction, lowest first | `pool` | same as `pool` |
+| `by_price` | Hashes, lowest price first, then newest `first_seen`, then highest hash: eviction takes them in this order (E7), a block in the reverse (6.2) | `pool` | same as `pool` |
 | `last_evicted_price` | Bid of the last transaction evicted for lack of room | none, empty on restart | — |
 | `returning` | `List[tx_entry]` from disconnected blocks, including the keys each one listed | nothing | one reorg |
 | `touched` | `{address}`: accounts a just-applied or just-reverted block changed (senders, recipients, reward address), waiting for E6 | nothing | one head change |
@@ -2569,8 +2564,6 @@ the pool falls below its limits or the node restarts.
 | Field | Value |
 |---|---|
 | `transaction` | Signed transaction, including the sender and price |
-| `gas` | at the head's state, under the cost schedule in force; computed again when the transaction is placed again (E6) |
-
 | `size_bytes` | body + authorization |
 | `first_seen` | local time |
 | `checked_bid` | optional head hash with the pooled transaction's bid, or a stale verdict for that head |
@@ -2578,8 +2571,8 @@ the pool falls below its limits or the node restarts.
 **Checking pool transactions in a block.** The pool holds one transaction per sender.
 A block may include several from the same account (4.1). A payment that passes admission
 can fail after the release phase spends its sender's balance. A policy change or watcher
-alert can also affect a later transaction. The producer executes the selection in order
-at the candidate timestamp to determine which transactions fit and their exact gas (6.2).
+alert can also affect a later transaction. The producer executes the transactions in order
+at the candidate timestamp to determine which pass and fit (6.2).
 
 ### 5.3 Events and updates
 
@@ -2664,8 +2657,8 @@ newest first).
    a revert, recheck the entire pool because a recipient may have lost its record,
    increasing the gas a sender must cover. Recheck it too when the block after the new
    head follows another upgrade than the block after the previous one: another slot of
-   a key may have to sign (item 38). Update each valid entry's gas and remove
-   invalid entries. Preserve copies needed by pending blocks and mining candidates as in E1.
+   a key may have to sign (item 38). Remove invalid entries. Preserve copies needed by
+   pending blocks and mining candidates as in E1.
 
    For a transaction absent from the new chain and pool, offer the signed
    copy the reverted block listed. Skip proven entries even when a different
@@ -2684,7 +2677,7 @@ newest first).
 
 **E7. The pool is over its limit.**
 
-1. Pop the lowest bid in `by_price`, breaking ties by lowest hash.
+1. Pop the first of `by_price`: the lowest bid, and among equal ones the newest.
 2. Set `last_evicted_price` to its signed price.
 3. Remove it from `pool`, `by_sender` and `by_price`, preserving copies as in E1.
 
@@ -2981,17 +2974,17 @@ Bitcoin does.
 
 ### 6.2 Choosing the transactions
 
-The producer selects candidates from the pool, at most one per sender (5.2).
+The producer takes transactions from the pool, at most one per sender (5.2).
 
 The producer ranks mature pool transactions by descending signed `price`, then earliest
 `first_seen`, then lowest transaction hash. This is local selection policy. A received
 block may use any order that passes execution and all other block rules.
 
-The producer selects using the gas estimate cached at admission or the last pool recheck.
-Another sender can fund a recipient or raise an alert before the next recheck, so the
-estimate can be high or low. The producer runs releases and prices each selected
-transaction again in execution order. It drops failing transactions
-from the pool. A transaction that only exceeds the remaining gas stays in the pool.
+The producer runs releases and then executes the ranked transactions one by one: another
+transaction of the block can fund a recipient or raise an alert, so only execution gives a
+transaction's gas. One that passes and fits joins the block. One that fails takes no room
+and leaves the pool. One that does not fit stays in the pool, and the producer tries the
+next, until 50 in all did not fit (`MAX_MISFITS`, *policy*), since each costs an execution.
 The header's `gas_used` sums the gas consumed by the included transactions (item 34).
 By default, a block allows 4,096 transactions and 450,000,000 inclusion gas. Releases have
 their own 450,000,000 gas budget and consume no transaction slots (item 30).

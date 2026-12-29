@@ -710,12 +710,9 @@ These rules govern local node policy.
   On a stable, synced head, the producer rebuilds the template on request
   ([working design §6.5](WORKING_DESIGN.md#65-when-the-template-is-rebuilt-and-who-mines-it)).
 - Same-nonce competition follows the [pool rule](#configurable-policy-replacement-in-the-pool).
-- **A pool transaction that fails in a template is dropped**, unless it failed only because it did not fit
-  the block's gas.
-- **A template runs the release phase and then its selection.** Reuse that result only with
-  the same head, ordered selection and exact block timestamp.
-  - What is kept is what the block holds and what its header carries: the transactions of the selection
-    that it includes, its gas, and `release_commitment`.
+- **A template runs the release phase and then the pool's transactions**
+  ([working design §6.2](WORKING_DESIGN.md#62-choosing-the-transactions)). One that fails is dropped
+  from the pool. One that does not fit the block stays.
   - **No state is kept.** What a block's own requests store depends on its exact timestamp (part 1), and a
     block found on a template is executed with the timestamp of its header, like any block.
 

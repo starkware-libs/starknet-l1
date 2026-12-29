@@ -7,12 +7,10 @@ use std::sync::Arc;
 use tracing::{debug, info};
 
 use crate::candidate_book::{Candidate, CandidateBook};
-use crate::executor::SignedBody;
+use crate::executor::BlockFields;
 use crate::hash::{Address, BlockHash, TxHash};
 use crate::merkle::tx_list_root;
-use crate::producer::{
-    BlockContent, BuiltBlock, SharedTemplate, Template, TemplateCandidate, select_transactions,
-};
+use crate::producer::{BlockContent, SharedTemplate, Template};
 use crate::rules::ConsensusRules;
 use crate::storage::{Arrival, ArrivalSource, BlockStatus, Storage, StoredHeader, WriteOp};
 use crate::tx_list_entry::TxListEntry;
@@ -41,7 +39,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 last_mining_call: now,
                 template: None,
                 last_shared: None,
-                built_block: None,
                 // Built at once: no rebuild interval has run.
                 last_rebuild: 0,
                 candidates: CandidateBook::new(config.candidate_cap),
@@ -242,101 +239,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    /// The block on the head stamped `timestamp` that is selected from
-    /// `selected`, pool transactions in the order of selection: what it holds, its gas, its
-    /// `release_commitment` and its fees, found by running the release phase and then the transactions
-    /// from the head's state, once ([`Executor::block_fields`], `ACCOUNT_TX_DESIGN.md`, 4.5).
-    /// A transaction that fails there is left out and returned, for the pool to drop. So are
-    /// the first whose gas would take the block's above the limit and every one after it, and
-    /// one whose fee would overflow the sum of the block's; they did not fail, and
-    /// stay in the pool. `None` where the release phase itself fails, which no block on this
-    /// head at this time passes.
-    ///
-    /// The last block worked out is taken where it is for the same head, the same selection
-    /// and the same timestamp: nothing is executed, and no
-    /// transaction is returned as failed.
-    ///
-    /// [`Executor::block_fields`]: crate::executor::Executor::block_fields
-    pub(super) fn template_block(
-        &self,
-        producer: &ProducerState,
-        selected: Vec<TxHash>,
-        timestamp: u64,
-    ) -> Option<(BuiltBlock, Vec<TxHash>)> {
-        let head = self.chain.head();
-        if let Some(built_before) = producer.built_block.as_ref()
-            && built_before
-                .block_for(head.hash, &selected, timestamp)
-                .is_some()
-        {
-            return Some((built_before.clone(), Vec::new()));
-        }
-        let signed: Vec<_> = selected
-            .iter()
-            .map(|&tx_hash| {
-                let transaction = self
-                    .pool
-                    .transaction(tx_hash)
-                    .expect("selected from the pool");
-                let entry = TxListEntry {
-                    tx_hash,
-                    keys: transaction.authorization.signers(),
-                };
-                (&transaction.body, entry)
-            })
-            .collect();
-        let signed_bodies: Vec<SignedBody<'_>> = signed
-            .iter()
-            .map(|(body, entry)| SignedBody::from_entry(body, entry))
-            .collect();
-        // The one failure is the release phase's: no block on this head at this time.
-        let fields = self
-            .executor
-            .block_fields(
-                &self.storage,
-                &self.next_block_params(),
-                self.config.block_gas_limit,
-                timestamp,
-                &signed_bodies,
-            )
-            .ok()?;
-        // The selection without the transactions that failed, and the transactions the block
-        // holds: the selection without those that did not fit either. Both lists of indices
-        // are ascending, and `failed` is part of `left_out`: each index is looked for once.
-        let mut failed_indices = fields.failed.iter().copied().peekable();
-        let mut left_out = fields.left_out.iter().copied().peekable();
-        // Each transaction the block holds is listed with the keys it was executed with.
-        let mut selection = Vec::with_capacity(selected.len());
-        let mut tx_list = Vec::with_capacity(selected.len());
-        let mut failed = Vec::new();
-        for (index, (_, entry)) in signed.into_iter().enumerate() {
-            let tx_hash = entry.tx_hash;
-            let is_held = left_out.next_if_eq(&index).is_none();
-            if failed_indices.next_if_eq(&index).is_some() {
-                failed.push(tx_hash);
-                continue;
-            }
-            selection.push(tx_hash);
-            if is_held {
-                tx_list.push(entry);
-            }
-        }
-        let content = BlockContent {
-            gas_used: fields.gas_used,
-            tx_list_commitment: tx_list_root(&tx_list),
-            release_commitment: fields.release_commitment,
-            fees: fields.fees,
-        };
-        let built = BuiltBlock {
-            parent: head.hash,
-            selection,
-            timestamp,
-            tx_list,
-            content,
-        };
-        Some((built, failed))
-    }
-
     /// Whether the node may produce blocks (design §3.7). A sync by signatures pauses
     /// production only until the node has caught up once after its start: a block it builds on
     /// its head later competes like any other.
@@ -399,58 +301,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let Some(producer_config) = self.config.producer else {
             return;
         };
-        let Some(producer) = &self.producer else {
+        if self.producer.is_none() {
             return;
-        };
+        }
         let head = self.chain.head();
-        let head_header = self.chain.get(head.hash).expect("head is stored");
-        // A head stamped ahead of this node's clock moves the block ahead with it; past the
-        // bound no node would take the block yet, this one included, so none is built until
-        // the clock catches up.
-        let timestamp = self.chain.next_block_timestamp(now);
-        let stamped_in_bound = !self.config.is_too_new(timestamp, now);
-        let built = (self.may_produce() && stamped_in_bound)
-            .then_some(())
-            .and_then(|()| {
-                // Every ancestor of the head is in the chain, so only a rule that reads further
-                // than genesis gives no target here. There is then no block to build.
-                let target = self
-                    .rules
-                    .next_target(head_header, &|hash| self.chain.get(hash).copied())?;
-                let mature_before = now.saturating_sub(producer_config.maturity_secs);
-                let candidates: Vec<TemplateCandidate> = self
-                    .pool
-                    .iter()
-                    .filter(|(_, entry)| entry.first_seen <= mature_before)
-                    .map(|(tx_hash, entry)| TemplateCandidate {
-                        tx_hash: *tx_hash,
-                        gas: entry.gas,
-                        price: entry.transaction.body.price,
-                        first_seen: entry.first_seen,
-                    })
-                    .collect();
-                let (tx_hashes, _) = select_transactions(
-                    candidates,
-                    self.config.block_gas_limit,
-                    self.config.max_txs_per_block,
-                );
-                let (built_block, failed) = self.template_block(producer, tx_hashes, timestamp)?;
-                let shared = Arc::new(SharedTemplate::new(
-                    head,
-                    self.config.upgrades,
-                    target,
-                    timestamp,
-                    built_block.tx_list.clone(),
-                    built_block.content,
-                ));
-                Some((shared, built_block, failed))
-            });
+        let built = self.build_template(producer_config.maturity_secs, now);
         let producer = self.producer.as_mut().expect("checked above");
         let (shared, failed) = match built {
-            Some((shared, built_block, failed)) => {
-                producer.built_block = Some(built_block);
-                (Some(shared), failed)
-            }
+            Some((shared, failed)) => (Some(Arc::new(shared)), failed),
             None if producer.template.is_none() => return,
             None => (None, Vec::new()),
         };
@@ -489,6 +347,75 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 self.metrics.txs_dropped_in_template += 1;
             }
         }
+    }
+
+    /// The next block on the head at Unix time `now`, up to whom it pays, and the pool
+    /// transactions that failed in it ([`Executor::block_fields`]). `None` while production
+    /// waits, or where no block of this time is valid on the head.
+    ///
+    /// [`Executor::block_fields`]: crate::executor::Executor::block_fields
+    fn build_template(
+        &self,
+        maturity_secs: u64,
+        now: u64,
+    ) -> Option<(SharedTemplate, Vec<TxHash>)> {
+        let head = self.chain.head();
+        // A head stamped ahead of this node's clock moves the block ahead with it; past the
+        // bound no node would take the block yet, this one included, so none is built until
+        // the clock catches up.
+        let timestamp = self.chain.next_block_timestamp(now);
+        if !self.may_produce() || self.config.is_too_new(timestamp, now) {
+            return None;
+        }
+        let head_header = self.chain.get(head.hash).expect("head is stored");
+        // Every ancestor of the head is in the chain, so only a rule that reads further than
+        // genesis gives no target here. There is then no block to build.
+        let target = self
+            .rules
+            .next_target(head_header, &|hash| self.chain.get(hash).copied())?;
+        let mature_before = now.saturating_sub(maturity_secs);
+        let candidates = self
+            .pool
+            .in_block_order()
+            .filter(|(_, entry)| entry.first_seen <= mature_before)
+            .map(|(tx_hash, entry)| {
+                let transaction = &entry.transaction;
+                let keys = transaction.authorization.signers();
+                (&transaction.body, TxListEntry { tx_hash, keys })
+            });
+        // A failure is the state's, which breaks a rule of its own: nothing is built on it.
+        let BlockFields {
+            gas_used,
+            release_commitment,
+            fees,
+            tx_list,
+            failed,
+        } = self
+            .executor
+            .block_fields(
+                &self.storage,
+                &self.next_block_params(),
+                self.config.block_gas_limit,
+                self.config.max_txs_per_block,
+                timestamp,
+                candidates,
+            )
+            .ok()?;
+        let content = BlockContent {
+            gas_used,
+            tx_list_commitment: tx_list_root(&tx_list),
+            release_commitment,
+            fees,
+        };
+        let shared = SharedTemplate::new(
+            head,
+            self.config.upgrades,
+            target,
+            timestamp,
+            tx_list,
+            content,
+        );
+        Some((shared, failed))
     }
 
     /// A block or header the chain index holds, with its height and work.

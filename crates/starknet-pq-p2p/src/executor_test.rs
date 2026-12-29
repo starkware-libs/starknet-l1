@@ -1,8 +1,8 @@
 use proptest::prelude::*;
 use starknet_pq_ledger_core::{
     AccountPolicy, AccountPolicyState, Action, BLOCK_GAS_LIMIT, CancelCount, ChainId, Delay,
-    Digest, FeeParams, GasPrice, Height, PreparationError, SignaturePosition, SignerError, TokenId,
-    TransactionVersion, TxBody, TxBodyError, num_new_recipients,
+    Digest, FeeParams, GasPrice, Height, MAX_TXS_PER_BLOCK, PreparationError, SignaturePosition,
+    SignerError, TokenId, TransactionVersion, TxBody, TxBodyError, num_new_recipients,
 };
 use std::collections::HashMap;
 
@@ -52,10 +52,22 @@ impl Tx {
             signers: &self.signers,
         }
     }
+
+    fn entry(&self) -> TxListEntry {
+        TxListEntry {
+            tx_hash: self.body.tx_hash(NETWORK),
+            keys: self.signers.clone(),
+        }
+    }
 }
 
 fn signed(transactions: &[Tx]) -> Vec<SignedBody<'_>> {
     transactions.iter().map(Tx::signed).collect()
+}
+
+/// `transactions` as the pool offers them to a producer.
+fn candidates(transactions: &[Tx]) -> impl Iterator<Item = (&TxBody, TxListEntry)> {
+    transactions.iter().map(|tx| (&tx.body, tx.entry()))
 }
 
 fn transfer_body(sender: Address, nonce: u64, price: u128, list: &[(Address, u128)]) -> TxBody {
@@ -195,16 +207,22 @@ fn apply(
         .map(|applied| applied.writes)
 }
 
-/// What a block built from `selection` holds and carries, under
-/// `block_gas_limit`.
+/// What a block built from `transactions` holds and carries, under `block_gas_limit`.
 fn block_fields(
     executor: &Executor,
     storage: &impl StateStorage,
     block_gas_limit: GasAmount,
-    selection: &[Tx],
+    transactions: &[Tx],
 ) -> BlockFields {
     executor
-        .block_fields(storage, &params(), block_gas_limit, NOW, &signed(selection))
+        .block_fields(
+            storage,
+            &params(),
+            block_gas_limit,
+            MAX_TXS_PER_BLOCK,
+            NOW,
+            candidates(transactions),
+        )
         .expect("the release phase passes: the queue is empty")
 }
 
@@ -329,8 +347,7 @@ fn gas_charges_for_a_record_only_where_the_transfer_creates_it() {
     // Two transactions paying the same new address: only the first creates it.
     let txs = [transaction(1, 0, 1, 7, 5), transaction(2, 0, 1, 7, 5)];
     let in_order = block_fields(&executor, &storage, BLOCK_GAS_LIMIT, &txs);
-    assert_eq!(in_order.left_out, Vec::<usize>::new());
-    assert_eq!(in_order.failed, Vec::<usize>::new());
+    assert_eq!(in_order.tx_list, txs.each_ref().map(Tx::entry));
     let in_order = u128::from(in_order.gas_used.0);
     assert_eq!(in_order, gas_creating(0) + gas_updating(0));
     // A header carrying the sum of the gas at the head is refused; the exact one is applied.
@@ -1223,125 +1240,167 @@ fn revert_writes_back_the_rows_of_every_state_table() {
 fn test_block_fields_leaves_out_each_failing_transaction_and_holds_the_valid_ones() {
     // Account 4 cannot pay for a transfer.
     let storage = funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS), (4, 1)]);
-    let executor = Executor::new(16);
+    let mut executor = Executor::new(16);
     let valid = [
         transaction(1, 0, 1, 7, 5),
         transaction(2, 0, 1, 7, 5),
         transaction(3, 0, 1, 8, 5),
     ];
-    let selection = [
-        valid[0].clone(),
-        // Account 1's nonce is 1 once the first is executed.
+    let failing = [
+        // Account 1's nonce is 1 once its first is executed.
         transaction(1, 0, 1, 8, 5),
         transaction(4, 0, 1, 7, 5),
-        valid[1].clone(),
         // Ahead of account 3's nonce.
         transaction(3, 5, 1, 7, 5),
-        valid[2].clone(),
     ];
+    let [first, second, third] = valid.clone();
+    let [used_nonce, unfunded, nonce_ahead] = failing.clone();
+    let transactions = [first, used_nonce, unfunded, second, nonce_ahead, third];
     // The first creates the record of 7, the second pays it, the third creates that of 8,
     // which no transaction left out did.
     let gas = u64::try_from(2 * gas_creating(0) + gas_updating(0)).unwrap();
-    let no_release = release_commitment(&[]);
+    let block_of_valid = BlockFields {
+        gas_used: GasAmount(gas),
+        release_commitment: release_commitment(&[]),
+        fees: Amount(u128::from(gas)),
+        tx_list: valid.each_ref().map(Tx::entry).to_vec(),
+        failed: vec![],
+    };
     assert_eq!(
-        block_fields(&executor, &storage, BLOCK_GAS_LIMIT, &selection),
+        block_fields(&executor, &storage, BLOCK_GAS_LIMIT, &transactions),
         BlockFields {
-            gas_used: GasAmount(gas),
-            release_commitment: no_release,
-            fees: Amount(u128::from(gas)),
-            left_out: vec![1, 2, 4],
-            failed: vec![1, 2, 4],
+            failed: failing.each_ref().map(|tx| tx.entry().tx_hash).to_vec(),
+            ..block_of_valid.clone()
         }
     );
     // The same as from the valid ones alone, which are a valid block of that gas.
     assert_eq!(
         block_fields(&executor, &storage, BLOCK_GAS_LIMIT, &valid),
-        BlockFields {
-            gas_used: GasAmount(gas),
-            release_commitment: no_release,
-            fees: Amount(u128::from(gas)),
-            left_out: vec![],
-            failed: vec![],
-        }
+        block_of_valid
     );
-    let mut executor = executor;
     let header = block(9, u128::from(gas));
     apply(&mut executor, &storage, &header, &valid).unwrap();
-    // Every transaction fails on the head (a sender that cannot pay, a nonce ahead): an empty
-    // block.
-    let failing = [selection[2].clone(), selection[4].clone()];
-    assert_eq!(
-        block_fields(&Executor::new(16), &storage, BLOCK_GAS_LIMIT, &failing),
-        BlockFields {
-            gas_used: GasAmount(0),
-            release_commitment: no_release,
-            fees: Amount(0),
-            left_out: vec![0, 1],
-            failed: vec![0, 1],
-        }
-    );
 }
 
 #[test]
-fn test_block_fields_stops_at_the_first_transaction_that_passes_the_block_gas_limit() {
+fn test_block_fields_skips_a_transaction_that_does_not_fit_and_holds_a_later_one_that_does() {
     let storage = funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]);
     let executor = Executor::new(16);
-    let selection = [
+    let transactions = [
         transaction(1, 0, 1, 7, 5),
         transaction(2, 0, 1, 8, 5),
         // Pays the record the first created: less gas than the second, which creates one.
         transaction(3, 0, 1, 7, 5),
     ];
+    let [first, second, third] = transactions.each_ref().map(Tx::entry);
     let (creating, updating) = (
         u64::try_from(gas_creating(0)).unwrap(),
         u64::try_from(gas_updating(0)).unwrap(),
     );
     assert!(updating < creating);
     let held = |block_gas_limit: u64| {
-        let fields = block_fields(&executor, &storage, GasAmount(block_gas_limit), &selection);
+        let fields = block_fields(
+            &executor,
+            &storage,
+            GasAmount(block_gas_limit),
+            &transactions,
+        );
         // None failed: the ones left out did not fit.
-        assert_eq!(fields.failed, Vec::<usize>::new());
-        (fields.gas_used.0, fields.left_out)
+        assert_eq!(fields.failed, vec![]);
+        (fields.gas_used.0, fields.tx_list)
     };
     // At exactly their gas all three are held; one unit less leaves out the last.
     let all = 2 * creating + updating;
-    assert_eq!(held(all), (all, vec![]));
-    assert_eq!(held(all - 1), (2 * creating, vec![2]));
-    assert_eq!(held(2 * creating), (2 * creating, vec![2]));
-    // The second passes the limit: it is left out with the third, which would have fitted.
-    assert!(creating + updating < 2 * creating);
-    assert_eq!(held(2 * creating - 1), (creating, vec![1, 2]));
-    assert_eq!(held(creating), (creating, vec![1, 2]));
-    assert_eq!(held(creating - 1), (0, vec![0, 1, 2]));
-    assert_eq!(held(0), (0, vec![0, 1, 2]));
+    assert_eq!(
+        held(all),
+        (all, vec![first.clone(), second.clone(), third.clone()])
+    );
+    assert_eq!(held(all - 1), (2 * creating, vec![first.clone(), second]));
+    // The second does not fit, and the third does.
+    assert_eq!(
+        held(2 * creating - 1),
+        (creating + updating, vec![first.clone(), third])
+    );
+    assert_eq!(held(creating), (creating, vec![first]));
+    // With the first left out, the third creates the record it pays, and does not fit either.
+    assert_eq!(held(creating - 1), (0, vec![]));
 }
 
 #[test]
-fn test_block_fields_leaves_out_a_fee_that_overflows_the_sum_and_undoes_its_writes() {
-    // Two accounts that can each pay a fee above half of `u128::MAX`.
-    let storage = funded(&[(1, u128::MAX), (2, u128::MAX), (3, FUNDS), (7, 1)]);
-    let executor = Executor::new(16);
+fn test_block_fields_stops_once_too_many_transactions_do_not_fit() {
+    let storage = funded(&[(1, 10 * FUNDS), (2, FUNDS), (3, FUNDS)]);
+    let mut new_recipients: Vec<_> = (10..26).map(|seed| (address(seed), 5)).collect();
+    new_recipients.sort();
+    let misfit = signed_by(1, transfer_body(address(1), 0, 1, &new_recipients));
+    // One unit less than the misfit takes: room for the two others.
+    let block_gas_limit = gas_with(&misfit.body, |_| false) - 1;
+    assert!(2 * gas_updating(0) <= block_gas_limit);
+    let block_gas_limit = GasAmount(u64::try_from(block_gas_limit).unwrap());
+    let (first, second) = (transaction(2, 0, 1, 3, 5), transaction(3, 0, 1, 2, 5));
+    let held_after = |misfits_before_first: usize, misfits_between: usize| {
+        let transactions = [
+            vec![misfit.clone(); misfits_before_first],
+            vec![first.clone()],
+            vec![misfit.clone(); misfits_between],
+            vec![second.clone()],
+        ]
+        .concat();
+        let fields = block_fields(&Executor::new(16), &storage, block_gas_limit, &transactions);
+        assert_eq!(fields.failed, vec![]);
+        fields.tx_list
+    };
+    assert_eq!(
+        held_after(MAX_MISFITS - 1, 0),
+        vec![first.entry(), second.entry()]
+    );
+    // A transaction that fits does not start the count again.
+    assert_eq!(held_after(MAX_MISFITS - 1, 1), vec![first.entry()]);
+    assert_eq!(held_after(MAX_MISFITS, 0), vec![]);
+}
+
+#[test]
+fn test_block_fields_holds_at_most_max_txs_and_a_failed_one_takes_no_slot() {
+    let storage = funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]);
+    let transactions = [
+        // Ahead of account 1's nonce.
+        transaction(1, 5, 1, 2, 5),
+        transaction(1, 0, 1, 2, 5),
+        transaction(2, 0, 1, 3, 5),
+        transaction(3, 0, 1, 1, 5),
+    ];
+    let fields = Executor::new(16)
+        .block_fields(
+            &storage,
+            &params(),
+            BLOCK_GAS_LIMIT,
+            2,
+            NOW,
+            candidates(&transactions),
+        )
+        .unwrap();
+    let [nonce_ahead, first, second, _] = transactions.each_ref().map(Tx::entry);
+    assert_eq!(fields.failed, vec![nonce_ahead.tx_hash]);
+    assert_eq!(fields.tx_list, vec![first, second]);
+}
+
+#[test]
+fn test_block_fields_refuses_fees_that_overflow_their_sum() {
+    // Two balances that do not fit a `u128` together, each enough for a fee above half of it.
+    let storage = funded(&[(1, u128::MAX), (2, u128::MAX), (7, 1)]);
     let high_price = u128::MAX / gas_updating(0) / 10 * 6;
-    let selection = [
+    let transactions = [
         transaction(1, 0, high_price, 7, 5),
-        // Valid on its own, and its fee does not fit beside the first's.
         transaction(2, 0, high_price, 7, 5),
-        // Account 2 at nonce 0 again: valid only if the one before left no write.
-        transaction(2, 0, 1, 7, 5),
-        transaction(3, 0, 1, 7, 5),
     ];
     assert_eq!(
-        gas_at_head(&executor, &storage, &selection[1]),
-        gas_updating(0)
-    );
-    assert_eq!(
-        block_fields(&executor, &storage, BLOCK_GAS_LIMIT, &selection),
-        BlockFields {
-            gas_used: GasAmount(u64::try_from(3 * gas_updating(0)).unwrap()),
-            release_commitment: release_commitment(&[]),
-            fees: Amount(gas_updating(0) * (high_price + 2)),
-            left_out: vec![1],
-            failed: vec![],
-        }
+        Executor::new(16).block_fields(
+            &storage,
+            &params(),
+            BLOCK_GAS_LIMIT,
+            MAX_TXS_PER_BLOCK,
+            NOW,
+            candidates(&transactions),
+        ),
+        Err(StateFailure::Overflow { index: 1 })
     );
 }

@@ -388,9 +388,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 .pool
                 .transaction(hash)
                 .expect("sender has a pool entry");
-            if let Ok(outcome) = self.check_state(transaction) {
-                self.pool.set_gas(hash, outcome.gas);
-            } else {
+            if self.check_state(transaction).is_err() {
                 self.remove_from_pool(hash);
             }
         }
