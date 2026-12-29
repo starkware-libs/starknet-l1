@@ -7,6 +7,7 @@
 //! window starts at `s = a + D`, pins at `m = s + L` and ends at `e = m + L`. A window that
 //! starts with no child of `F` whose block the node validated halts the windows.
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use starknet_pq_pow::work::Work;
@@ -100,6 +101,30 @@ pub struct PendingPin {
     pub start_secs: u64,
 }
 
+/// Why a window left its block locked (design §4.10 step 2). It is what this node saw: another
+/// node can have locked the same block for another reason, or made it final.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LockReason {
+    /// The block the node stood on at the pin was not the candidate: `candidate` had the most
+    /// validated work at the window's start.
+    PinnedIsNotCandidate { candidate: BlockHash },
+    /// No child the node had validated at the window's start is held as valid any more, so
+    /// there is no candidate: the one the window started on was found invalid since.
+    NoValidatedCandidate,
+    /// At the window's end the chain on `rival`, another child of the window's root, had by
+    /// the headers held as much work as the node had validated on the candidate at the start.
+    RivalWork { rival: BlockHash },
+    /// As `RivalWork`, for a chain of synced headers on the window's root with no live one.
+    SyncedRivalWork,
+}
+
+/// The lowest locked block and why its window locked it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FirstLock {
+    pub block: BlockHash,
+    pub reason: LockReason,
+}
+
 /// What a node's finality windows decided, as stored: the row `finality` of table
 /// `chain_meta` (design §5.1). The decided blocks are on the current chain, and the node
 /// follows no chain that leaves the last of them.
@@ -111,7 +136,7 @@ pub struct FinalityState {
     pub last_final: BlockHash,
     /// The lowest locked block, if a window locked one. No block above it becomes final: the
     /// decided blocks above the last final one are locked, but for the pending ones.
-    pub first_locked: Option<BlockHash>,
+    pub first_locked: Option<FirstLock>,
     /// The pending pins, lowest first.
     pub pending_pins: VecDeque<PendingPin>,
     /// `s` of the window of `decided`, if the node had validated no child of `F` by then: the
@@ -261,10 +286,16 @@ impl Finality {
             num_decided += 1;
             self.state.pending_pins.pop_front();
             let end_secs = self.params.end_secs(pin.start_secs);
-            if self.state.first_locked.is_none() && window_is_clean(chain, &pin, end_secs) {
-                self.state.last_final = pin.pinned;
-            } else {
-                self.state.first_locked.get_or_insert(pin.pinned);
+            if self.state.first_locked.is_none() {
+                match window_lock_reason(chain, &pin, end_secs) {
+                    None => self.state.last_final = pin.pinned,
+                    Some(reason) => {
+                        self.state.first_locked = Some(FirstLock {
+                            block: pin.pinned,
+                            reason,
+                        });
+                    }
+                }
             }
             changed = true;
         }
@@ -370,8 +401,6 @@ fn validated_by(stored: &StoredHeader, secs: u64) -> bool {
 
 /// What a window knows of one child of `F`.
 struct ChildWork {
-    /// The work on it by the headers held at the start, if it had arrived.
-    headers_at_start: Option<Work>,
     /// The work on it by the blocks validated at the start, each on validated ones down to
     /// it, if it was validated itself.
     validated_at_start: Option<Work>,
@@ -379,10 +408,10 @@ struct ChildWork {
     headers_at_end: Work,
 }
 
-/// Whether the window of `pin`, which ends at `end_secs`, leaves its block final (design
-/// §4.10 step 2):
-/// - the candidate `C`, the child of `F` with the most work on it by the headers held at the
-///   start, is the pinned block; and
+/// Why the window of `pin`, which ends at `end_secs`, leaves its block locked; `None` when it
+/// leaves it final (design §4.10 step 2):
+/// - the candidate `C`, the child of `F` with the most validated work on it at the start, is
+///   the pinned block; and
 /// - at the end no chain from `B` that does not pass through `C` has, by the headers held,
 ///   as much work as the node had validated on `C` at the start, `W`. Equal work is enough to
 ///   lock: a node that stood on the other chain pinned that one, since fork choice stays
@@ -395,7 +424,7 @@ struct ChildWork {
 /// valid: each cost its proof of work, and another node may stand on it. A chain of synced
 /// headers with no live one counts against `C` too. It walks every header held above
 /// `pin.root`.
-fn window_is_clean(chain: &ChainIndex, pin: &PendingPin, end_secs: u64) -> bool {
+fn window_lock_reason(chain: &ChainIndex, pin: &PendingPin, end_secs: u64) -> Option<LockReason> {
     let mut children_of_f: HashMap<BlockHash, ChildWork> = HashMap::new();
     let mut synced_work = Work::ZERO;
     // Each header to visit, with the child of `F` it is on top of, if it is not in `F`, and
@@ -421,14 +450,10 @@ fn window_is_clean(chain: &ChainIndex, pin: &PendingPin, end_secs: u64) -> bool 
                     let most = |held: Option<Work>| Some(held.map_or(work, |held| held.max(work)));
                     validated = parent_validated && validated_by(stored, pin.start_secs);
                     let on_it = children_of_f.entry(child_of_f).or_insert(ChildWork {
-                        headers_at_start: None,
                         validated_at_start: None,
                         headers_at_end: work,
                     });
                     on_it.headers_at_end = on_it.headers_at_end.max(work);
-                    if stored.arrival.time_secs <= pin.start_secs {
-                        on_it.headers_at_start = most(on_it.headers_at_start);
-                    }
                     if validated {
                         on_it.validated_at_start = most(on_it.validated_at_start);
                     }
@@ -437,22 +462,32 @@ fn window_is_clean(chain: &ChainIndex, pin: &PendingPin, end_secs: u64) -> bool 
             to_visit.push((child, on_child, validated));
         }
     }
-    // Among children with the same work at the start any is the candidate: the others had
-    // that work at the end too, so the window is not clean whichever it is.
-    let (candidate, on_candidate) = children_of_f
+    // Among children with the same validated work at the start the one with the least hash
+    // is the candidate: the others had that work at the end too, so the window locks
+    // whichever it is, and the choice only names the reason. A window starts on a validated
+    // child, which can have been found invalid since.
+    let Some((candidate, validated_work)) = children_of_f
         .iter()
-        .filter(|(_, on_it)| on_it.headers_at_start.is_some())
-        .max_by_key(|(_, on_it)| on_it.headers_at_start)
-        .expect("a window starts after a child of F arrived");
-    // A candidate the node had not validated at the start has no `W`.
-    let Some(validated_work) = on_candidate.validated_at_start else {
-        return false;
+        .filter_map(|(hash, on_it)| Some((*hash, on_it.validated_at_start?)))
+        .max_by_key(|(hash, validated_work)| (*validated_work, Reverse(*hash)))
+    else {
+        return Some(LockReason::NoValidatedCandidate);
     };
-    *candidate == pin.pinned
-        && synced_work < validated_work
-        && children_of_f
-            .iter()
-            .all(|(hash, on_it)| hash == candidate || on_it.headers_at_end < validated_work)
+    if candidate != pin.pinned {
+        return Some(LockReason::PinnedIsNotCandidate { candidate });
+    }
+    // Of several rivals with the work, the one with the most is named, and among equals the
+    // one with the least hash, so that the reason does not turn on the order of a hash map.
+    let rival = children_of_f
+        .iter()
+        .filter(|(hash, on_it)| **hash != candidate && on_it.headers_at_end >= validated_work)
+        .max_by_key(|(hash, on_it)| (on_it.headers_at_end, Reverse(**hash)))
+        .map(|(hash, _)| *hash);
+    match rival {
+        Some(rival) => Some(LockReason::RivalWork { rival }),
+        None if synced_work >= validated_work => Some(LockReason::SyncedRivalWork),
+        None => None,
+    }
 }
 
 #[cfg(test)]

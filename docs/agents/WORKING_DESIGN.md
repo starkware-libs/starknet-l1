@@ -2420,14 +2420,23 @@ again (4.5 step 5). The devnet sets `D` = 3,600 s and `L` = 60 s.
    it. The current chain can hold no live block above `B`, when it runs on synced blocks alone and the
    child the node validated is on another branch: the pin then waits, and the window keeps its times.
 2. **At `e`**, or any time after, the node decides the pinned block from what it held at `s` and at `e`,
-   which the arrival and validated times tell. The *candidate* `C` is the child of `F` with the most work on
-   it by headers at `s`, and `W` is the validated work on `C` at `s`. The pinned block is **final** if
+   which the arrival and validated times tell. The *candidate* `C` is the child of `F` with the most validated
+   work on it at `s`, and `W` is that work. Only a child the node still holds as valid can be `C`: one found
+   invalid since `s` has no validated work. Of children with the same validated work `C` is the one with
+   the least hash; the others had that work at `e` too, so the window locks whichever it is, and the choice
+   only names the reason. Every other child counts against it by headers, one with
+   more work by headers at `s` whose block the node had not validated included. The pinned block is
+   **final** if
    - no block is locked,
-   - `C` is the pinned block and the node had validated it at `s`, and
+   - `C` is the pinned block, and
    - at `e` no chain from the window's `B` that does not pass through `C` has work `W` or more by headers:
      neither on another child of `F` nor on a branch of synced headers alone.
 
-   Otherwise it is **locked**, and so is every block decided after it.
+   Otherwise it is **locked**, and so is every block decided after it. The node keeps why the lowest
+   locked block is locked, the first of these that holds: no child validated at `s` is held as valid any more, the one
+   the window started on having been found invalid since; the pinned block is not `C` (with `C`);
+   another child of `F` had the work (the one with the most, and of
+   equals the one with the least hash); a branch of synced headers had it.
 
    The two sides are measured differently on purpose. `W` says how much work on `C` another node can follow,
    and a node follows only what it validated: were `W` to count headers, headers on `C` whose blocks nobody
@@ -2441,7 +2450,7 @@ again (4.5 step 5). The devnet sets `D` = 3,600 s and `L` = 60 s.
    chain first pinned that one. This departs from a rule that breaks ties by the block hash, which holds
    only where the pin is chosen by the hash too.
 3. What the windows decided is one row, `chain_meta.finality` (5.1): `B`, the highest final block, the lowest
-   locked block, the `s` of a halt and the pending pins with their `s`. It is written when it changes and read at a start,
+   locked block with the reason, the `s` of a halt and the pending pins with their `s`. It is written when it changes and read at a start,
    where the open window's `a` is found again from the arrivals of the headers. A node run with
    `finality` unset keeps the row and follows the work, which can take it off `B`; with `finality` set
    again it then refuses to start, since nothing it decided holds of the chain it is on.

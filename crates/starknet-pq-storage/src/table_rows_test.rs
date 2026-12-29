@@ -2,7 +2,7 @@ use proptest::prelude::*;
 use starknet_pq_ledger_core::{
     Amount, CancelCount, Delay, Digest, GasAmount, PublicKey, RoleLists, SignatureScheme,
 };
-use starknet_pq_p2p::finality::{FinalityState, PendingPin};
+use starknet_pq_p2p::finality::{FinalityState, FirstLock, LockReason, PendingPin};
 use starknet_pq_p2p::hash::{Address, TxHash};
 use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
@@ -1158,7 +1158,11 @@ proptest! {
     }
 }
 
-fn finality_state(num_pending_pins: u8, first_locked: Option<BlockHash>) -> FinalityState {
+fn finality_state(num_pending_pins: u8, lock_reason: Option<LockReason>) -> FinalityState {
+    let first_locked = lock_reason.map(|reason| FirstLock {
+        block: BlockHash::from([3; 32]),
+        reason,
+    });
     FinalityState {
         decided: BlockHash::from([1; 32]),
         last_final: BlockHash::from([2; 32]),
@@ -1176,17 +1180,21 @@ fn finality_state(num_pending_pins: u8, first_locked: Option<BlockHash>) -> Fina
 
 #[test]
 fn a_finality_state_round_trips_with_and_without_a_locked_block_a_halt_and_pending_pins() {
+    let candidate = BlockHash::from([4; 32]);
+    let rival = BlockHash::from([5; 32]);
     let halted = |state: FinalityState| FinalityState {
         halted_start_secs: Some(0x1112_1314_1516_1718),
         ..state
     };
     for state in [
         halted(finality_state(0, None)),
-        halted(finality_state(2, Some(BlockHash::from([3; 32])))),
+        halted(finality_state(2, Some(LockReason::RivalWork { rival }))),
         finality_state(0, None),
-        finality_state(0, Some(BlockHash::from([3; 32]))),
+        finality_state(0, Some(LockReason::PinnedIsNotCandidate { candidate })),
+        finality_state(0, Some(LockReason::NoValidatedCandidate)),
         finality_state(1, None),
-        finality_state(3, Some(BlockHash::from([3; 32]))),
+        finality_state(3, Some(LockReason::RivalWork { rival })),
+        finality_state(3, Some(LockReason::SyncedRivalWork)),
     ] {
         let bytes = encode_finality_state(&state);
         let mut reader = Reader::new(&bytes);
@@ -1209,6 +1217,29 @@ fn a_finality_state_cut_short_or_with_an_unknown_mark_is_refused() {
         Err(DecodeError::UnknownTag {
             type_name: "first locked block",
             tag: 2
+        })
+    );
+    // The reason follows the locked block: one past the last reason is refused, and a
+    // reason that names a block is refused without it.
+    let locked = encode_finality_state(&finality_state(0, Some(LockReason::SyncedRivalWork)));
+    assert_eq!(locked[97], 3);
+    let mut unknown_reason = locked.clone();
+    unknown_reason[97] = 4;
+    assert_eq!(
+        decode_finality_state(&mut Reader::new(&unknown_reason)),
+        Err(DecodeError::UnknownTag {
+            type_name: "lock reason",
+            tag: 4
+        })
+    );
+    let mut reason_without_block = locked;
+    reason_without_block[97] = 2;
+    // Only the mark of the halt is left where the rival's hash is read.
+    assert_eq!(
+        decode_finality_state(&mut Reader::new(&reason_without_block)),
+        Err(DecodeError::UnexpectedEnd {
+            needed: 32,
+            remaining: 1
         })
     );
     // The mark of a halt follows that of an absent locked block.

@@ -24,7 +24,7 @@ use crate::candidate_book::{Candidate, CandidateCap};
 use crate::chain_proof::ChainProof;
 use crate::config::ProducerConfig;
 use crate::config::test_support::config;
-use crate::finality::{FinalityParams, FinalityState, PendingPin};
+use crate::finality::{FinalityParams, FinalityState, FirstLock, LockReason, PendingPin};
 use crate::merkle::tx_list_root;
 use crate::message::{BlockTxHashes, BlockTxHashesReply, BodiesReply, GetHeaders, TxsReply};
 use crate::node::fast_sync::fast_sync_test::HashingVerifier;
@@ -7972,7 +7972,15 @@ fn a_node_does_not_leave_a_pinned_block_for_a_chain_with_more_work_and_locks_the
     node.tick(NOW + 130);
     let state = node.finality_state().unwrap();
     assert_eq!(state.last_final, genesis);
-    assert_eq!(state.first_locked, Some(first.hash()));
+    assert_eq!(
+        state.first_locked,
+        Some(FirstLock {
+            block: first.hash(),
+            reason: LockReason::RivalWork {
+                rival: fork[0].hash(),
+            },
+        })
+    );
     assert_eq!(node.head().hash, second.hash());
 }
 
@@ -8121,7 +8129,15 @@ fn a_fork_above_the_last_final_block_is_taken_under_a_locked_block_and_after_lat
     node.tick(NOW + 130);
     let state = node.finality_state().unwrap();
     assert_eq!(state.last_final, genesis);
-    assert_eq!(state.first_locked, Some(first.hash()));
+    assert_eq!(
+        state.first_locked,
+        Some(FirstLock {
+            block: first.hash(),
+            reason: LockReason::RivalWork {
+                rival: block_on(genesis, &[], 11).hash()
+            }
+        })
+    );
     node.drain_actions();
 
     // Weaker forks, from under the locked block and from it: an operator may yet reject

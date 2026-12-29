@@ -22,7 +22,7 @@ use starknet_pq_p2p::chain::{ChainIndex, ChainRecoveryError};
 use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::config::{GenesisParams, NodeConfig};
 use starknet_pq_p2p::executor::{AppliedBlock, Executor, SignedBody, StateFailure};
-use starknet_pq_p2p::finality::{FinalityState, PendingPin};
+use starknet_pq_p2p::finality::{FinalityState, FirstLock, LockReason, PendingPin};
 use starknet_pq_p2p::message::{Handshake, Message, TxsReply};
 use starknet_pq_p2p::node::{Action as NodeAction, Node};
 use starknet_pq_p2p::peer::Direction;
@@ -432,7 +432,12 @@ pub(crate) fn writes() -> Vec<Vec<WriteOp>> {
             WriteOp::PutFinalityState(FinalityState {
                 decided: second_hash,
                 last_final: genesis_hash,
-                first_locked: Some(first_hash),
+                first_locked: Some(FirstLock {
+                    block: first_hash,
+                    reason: LockReason::RivalWork {
+                        rival: BlockHash::from([7; 32]),
+                    },
+                }),
                 pending_pins: VecDeque::from([PendingPin {
                     root: first_hash,
                     pinned: second_hash,

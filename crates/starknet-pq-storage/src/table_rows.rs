@@ -13,7 +13,7 @@ use starknet_pq_ledger_core::{
     DelayedTransfer, DelayedTransferKey, MAX_LOGICAL_KEYS, Nonce, WatcherState, decode_exact,
 };
 use starknet_pq_p2p::block::BlockHeader;
-use starknet_pq_p2p::finality::{FinalityState, PendingPin};
+use starknet_pq_p2p::finality::{FinalityState, FirstLock, LockReason, PendingPin};
 use starknet_pq_p2p::hash::{Address, BlockHash};
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::storage::{
@@ -140,6 +140,13 @@ pub fn decode_chain_head(reader: &mut Reader<'_>) -> Result<ChainHead, DecodeErr
     })
 }
 
+/// The tags of a lock reason in a `finality` row, each followed by the block the reason
+/// names, if it names one.
+const LOCK_PINNED_IS_NOT_CANDIDATE: u8 = 0;
+const LOCK_NO_VALIDATED_CANDIDATE: u8 = 1;
+const LOCK_RIVAL_WORK: u8 = 2;
+const LOCK_SYNCED_RIVAL_WORK: u8 = 3;
+
 /// The bytes of one pending pin in a `finality` row: two hashes and a time.
 const PENDING_PIN_BYTES: usize = 72;
 
@@ -155,9 +162,21 @@ pub fn encode_finality_state(state: &FinalityState) -> Vec<u8> {
     last_final.encode_to(&mut out);
     match first_locked {
         None => out.push(ROW_ABSENT),
-        Some(locked) => {
+        Some(FirstLock { block, reason }) => {
             out.push(ROW_PRESENT);
-            locked.encode_to(&mut out);
+            block.encode_to(&mut out);
+            match reason {
+                LockReason::PinnedIsNotCandidate { candidate } => {
+                    out.push(LOCK_PINNED_IS_NOT_CANDIDATE);
+                    candidate.encode_to(&mut out);
+                }
+                LockReason::NoValidatedCandidate => out.push(LOCK_NO_VALIDATED_CANDIDATE),
+                LockReason::RivalWork { rival } => {
+                    out.push(LOCK_RIVAL_WORK);
+                    rival.encode_to(&mut out);
+                }
+                LockReason::SyncedRivalWork => out.push(LOCK_SYNCED_RIVAL_WORK),
+            }
         }
     }
     match halted_start_secs {
@@ -186,7 +205,26 @@ pub fn decode_finality_state(reader: &mut Reader<'_>) -> Result<FinalityState, D
     let last_final = BlockHash::decode_from(reader)?;
     let first_locked = match reader.read_u8()? {
         ROW_ABSENT => None,
-        ROW_PRESENT => Some(BlockHash::decode_from(reader)?),
+        ROW_PRESENT => {
+            let block = BlockHash::decode_from(reader)?;
+            let reason = match reader.read_u8()? {
+                LOCK_PINNED_IS_NOT_CANDIDATE => LockReason::PinnedIsNotCandidate {
+                    candidate: BlockHash::decode_from(reader)?,
+                },
+                LOCK_NO_VALIDATED_CANDIDATE => LockReason::NoValidatedCandidate,
+                LOCK_RIVAL_WORK => LockReason::RivalWork {
+                    rival: BlockHash::decode_from(reader)?,
+                },
+                LOCK_SYNCED_RIVAL_WORK => LockReason::SyncedRivalWork,
+                tag => {
+                    return Err(DecodeError::UnknownTag {
+                        type_name: "lock reason",
+                        tag,
+                    });
+                }
+            };
+            Some(FirstLock { block, reason })
+        }
         tag => {
             return Err(DecodeError::UnknownTag {
                 type_name: "first locked block",

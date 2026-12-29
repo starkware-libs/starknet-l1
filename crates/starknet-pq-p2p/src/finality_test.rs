@@ -62,6 +62,10 @@ fn synced(time_secs: u64) -> (u64, ArrivalSource) {
     (time_secs, ArrivalSource::Synced)
 }
 
+fn locked(block: BlockHash, reason: LockReason) -> Option<FirstLock> {
+    Some(FirstLock { block, reason })
+}
+
 fn finality(chain: &ChainIndex) -> Finality {
     Finality::new(
         params(),
@@ -182,7 +186,10 @@ fn a_block_is_locked_when_another_chain_has_the_candidates_work_by_the_end_of_th
             assert_eq!(state.first_locked, None);
         } else {
             assert_eq!(state.last_final, genesis);
-            assert_eq!(state.first_locked, Some(first));
+            assert_eq!(
+                state.first_locked,
+                locked(first, LockReason::RivalWork { rival: sibling })
+            );
         }
         assert!(state.pending_pins.is_empty());
     }
@@ -194,13 +201,16 @@ fn a_block_is_locked_when_the_candidate_at_the_start_was_another_child() {
     let genesis = chain.genesis_hash();
     let first = add(&mut chain, genesis, 1, BLOCK_WORK, live(10), true);
     // More work at the start, on a chain the node is not on.
-    add(&mut chain, genesis, 11, BLOCK_WORK + 1, live(15), false);
+    let candidate = add(&mut chain, genesis, 11, BLOCK_WORK + 1, live(15), false);
     // The node's chain is ahead again by the pin.
     add(&mut chain, first, 2, BLOCK_WORK, live(115), true);
     let mut windows = finality(&chain);
     assert!(windows.advance(&chain, 130));
     assert_eq!(windows.state().decided, first);
-    assert_eq!(windows.state().first_locked, Some(first));
+    assert_eq!(
+        windows.state().first_locked,
+        locked(first, LockReason::PinnedIsNotCandidate { candidate })
+    );
     assert_eq!(windows.state().last_final, genesis);
 }
 
@@ -219,7 +229,7 @@ fn no_block_is_final_above_a_locked_one() {
         &FinalityState {
             decided: second,
             last_final: genesis,
-            first_locked: Some(first),
+            first_locked: locked(first, LockReason::RivalWork { rival: sibling }),
             pending_pins: VecDeque::new(),
             halted_start_secs: None,
         }
@@ -229,7 +239,11 @@ fn no_block_is_final_above_a_locked_one() {
     assert!(windows.advance(&chain, 1_000));
     assert_eq!(windows.state().decided, third);
     assert_eq!(windows.state().last_final, genesis);
-    assert_eq!(windows.state().first_locked, Some(first));
+    // The reason stays that of the first lock.
+    assert_eq!(
+        windows.state().first_locked,
+        locked(first, LockReason::RivalWork { rival: sibling })
+    );
 }
 
 #[test]
@@ -265,7 +279,11 @@ fn the_window_over_synced_blocks_pins_the_first_live_block_and_counts_a_synced_b
         );
         assert_eq!(
             windows.state().first_locked,
-            (!is_final).then_some(first_live)
+            if is_final {
+                None
+            } else {
+                locked(first_live, LockReason::SyncedRivalWork)
+            }
         );
     }
 }
@@ -306,7 +324,10 @@ fn a_pin_waits_until_the_current_chain_holds_a_live_block_above_the_decided_one(
     // Pinned late, with the window's own times: it started at 110 and has ended. The
     // candidate at the start was the other child.
     assert_eq!(windows.state().decided, first);
-    assert_eq!(windows.state().first_locked, Some(first));
+    assert_eq!(
+        windows.state().first_locked,
+        locked(first, LockReason::PinnedIsNotCandidate { candidate: side })
+    );
     assert!(windows.state().pending_pins.is_empty());
 }
 
@@ -541,6 +562,171 @@ fn a_header_on_the_candidate_whose_block_is_not_held_does_not_raise_its_work() {
 }
 
 #[test]
+fn the_candidate_is_the_child_with_the_most_validated_work_whatever_the_headers_say() {
+    let mut chain = new_chain();
+    let genesis = chain.genesis_hash();
+    let mut windows = finality(&chain);
+    // The one child validated by the start: the candidate.
+    let side = add(&mut chain, genesis, 11, BLOCK_WORK, live(10), false);
+    windows.header_stored(&chain, side);
+    // A child with more work by its header at the start: its transactions came after the
+    // start and before the pin, so the node pinned it, and it is not the candidate.
+    let first = add(&mut chain, genesis, 1, BLOCK_WORK + 1, live(20), true);
+    validated_at(&mut chain, first, 111);
+    windows.header_stored(&chain, first);
+    assert!(windows.advance(&chain, 130));
+    assert_eq!(windows.state().decided, first);
+    assert_eq!(windows.state().last_final, genesis);
+    assert_eq!(
+        windows.state().first_locked,
+        locked(first, LockReason::PinnedIsNotCandidate { candidate: side })
+    );
+}
+
+#[test]
+fn a_header_with_the_candidates_validated_work_locks_it_though_its_block_is_not_held() {
+    // On another child: a header alone, with one less work than the candidate's validated
+    // block, then with as much.
+    for (rival_work, is_final) in [(BLOCK_WORK - 1, true), (BLOCK_WORK, false)] {
+        let mut chain = new_chain();
+        let genesis = chain.genesis_hash();
+        let mut windows = finality(&chain);
+        let first = add(&mut chain, genesis, 1, BLOCK_WORK, live(10), true);
+        windows.header_stored(&chain, first);
+        let rival = add(&mut chain, genesis, 11, rival_work, live(15), false);
+        forget_validation(&mut chain, rival);
+        windows.header_stored(&chain, rival);
+        assert!(windows.advance(&chain, 130));
+        assert_eq!(windows.state().decided, first);
+        assert_eq!(
+            windows.state().first_locked,
+            if is_final {
+                None
+            } else {
+                locked(first, LockReason::RivalWork { rival })
+            }
+        );
+    }
+}
+
+#[test]
+fn a_window_whose_validated_children_were_found_invalid_since_has_no_candidate() {
+    let mut chain = new_chain();
+    let genesis = chain.genesis_hash();
+    let mut windows = finality(&chain);
+    // The window starts on this child, validated by then.
+    let bad = add(&mut chain, genesis, 11, BLOCK_WORK, live(10), false);
+    windows.header_stored(&chain, bad);
+    // The node's block was validated after the start, and is pinned.
+    let first = add(&mut chain, genesis, 1, BLOCK_WORK + 1, live(20), true);
+    validated_at(&mut chain, first, 111);
+    windows.header_stored(&chain, first);
+    assert!(windows.advance(&chain, 120));
+    assert_eq!(windows.state().decided, first);
+    assert_eq!(windows.state().halted_start_secs, None);
+
+    chain.mark_invalid(bad);
+    assert!(windows.advance(&chain, 130));
+    assert_eq!(
+        windows.state().first_locked,
+        locked(first, LockReason::NoValidatedCandidate)
+    );
+}
+
+#[test]
+fn of_two_rivals_with_the_work_the_reason_names_the_one_with_more() {
+    let (mut chain, first, sibling) = chain_with_a_sibling();
+    let genesis = chain.genesis_hash();
+    // `W` is 20. The sibling's chain comes to 20 and the other one to 25.
+    add(&mut chain, sibling, 12, BLOCK_WORK + 1, live(125), false);
+    let heavier = add(&mut chain, genesis, 21, BLOCK_WORK, live(124), false);
+    add(&mut chain, heavier, 22, BLOCK_WORK + 5, live(125), false);
+    let mut windows = finality(&chain);
+    assert!(windows.advance(&chain, 130));
+    assert_eq!(
+        windows.state().first_locked,
+        locked(first, LockReason::RivalWork { rival: heavier })
+    );
+}
+
+#[test]
+fn a_child_found_invalid_since_the_start_is_not_the_candidate_though_it_had_the_most_work() {
+    let mut chain = new_chain();
+    let genesis = chain.genesis_hash();
+    let mut windows = finality(&chain);
+    // Two children validated by the start: the one with more work is found invalid later.
+    let bad = add(&mut chain, genesis, 11, BLOCK_WORK + 5, live(10), false);
+    windows.header_stored(&chain, bad);
+    let side = add(&mut chain, genesis, 12, BLOCK_WORK, live(10), false);
+    windows.header_stored(&chain, side);
+    // The node's block was validated after the start, and is pinned.
+    let first = add(&mut chain, genesis, 1, BLOCK_WORK + 1, live(20), true);
+    validated_at(&mut chain, first, 111);
+    windows.header_stored(&chain, first);
+    assert!(windows.advance(&chain, 120));
+    assert_eq!(windows.state().decided, first);
+
+    chain.mark_invalid(bad);
+    assert!(windows.advance(&chain, 130));
+    assert_eq!(
+        windows.state().first_locked,
+        locked(first, LockReason::PinnedIsNotCandidate { candidate: side })
+    );
+}
+
+#[test]
+fn of_children_with_the_same_validated_work_the_candidate_is_the_one_with_the_least_hash() {
+    let mut chain = new_chain();
+    let genesis = chain.genesis_hash();
+    let mut windows = finality(&chain);
+    let first = add(&mut chain, genesis, 2, BLOCK_WORK, live(10), true);
+    windows.header_stored(&chain, first);
+    // Four more children with the pinned block's work, validated by the start as it was.
+    let siblings = [11, 12, 13, 14].map(|salt| {
+        let sibling = add(&mut chain, genesis, salt, BLOCK_WORK, live(10), false);
+        windows.header_stored(&chain, sibling);
+        sibling
+    });
+    let least_sibling = siblings.into_iter().min().unwrap();
+    // The fixture's salts give a sibling a lesser hash than the pinned block's.
+    assert!(least_sibling < first);
+    assert!(windows.advance(&chain, 130));
+    assert_eq!(windows.state().decided, first);
+    assert_eq!(
+        windows.state().first_locked,
+        locked(
+            first,
+            LockReason::PinnedIsNotCandidate {
+                candidate: least_sibling
+            }
+        )
+    );
+}
+
+#[test]
+fn of_rivals_with_the_same_work_the_reason_names_the_one_with_the_least_hash() {
+    let mut chain = new_chain();
+    let genesis = chain.genesis_hash();
+    let mut windows = finality(&chain);
+    let first = add(&mut chain, genesis, 1, BLOCK_WORK, live(10), true);
+    windows.header_stored(&chain, first);
+    // Four headers with the candidate's work whose blocks the node does not hold.
+    let rivals = [11, 12, 13, 14].map(|salt| {
+        let rival = add(&mut chain, genesis, salt, BLOCK_WORK, live(15), false);
+        forget_validation(&mut chain, rival);
+        windows.header_stored(&chain, rival);
+        rival
+    });
+    let least_rival = rivals.into_iter().min().unwrap();
+    assert!(windows.advance(&chain, 130));
+    assert_eq!(windows.state().decided, first);
+    assert_eq!(
+        windows.state().first_locked,
+        locked(first, LockReason::RivalWork { rival: least_rival })
+    );
+}
+
+#[test]
 fn a_block_validated_after_the_start_of_its_window_does_not_start_it() {
     let mut chain = new_chain();
     let genesis = chain.genesis_hash();
@@ -609,7 +795,7 @@ fn a_child_marked_invalid_opens_the_window_and_counts_against_the_candidate() {
         // The work of invalid headers counts against the candidate: a tie locks.
         assert!(windows.advance(&chain, 130));
         let (last_final, first_locked) = if ties {
-            (genesis, Some(first))
+            (genesis, locked(first, LockReason::RivalWork { rival: bad }))
         } else {
             (first, None)
         };
