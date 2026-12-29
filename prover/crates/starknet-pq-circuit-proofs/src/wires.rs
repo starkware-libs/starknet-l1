@@ -61,6 +61,18 @@ impl Endianness {
         }
     }
 
+    /// The words of `bytes`, natively, for a witness or a test: `bytes` must be whole words.
+    pub(crate) fn native_words(self, bytes: &[u8]) -> Vec<u32> {
+        let (words, []) = bytes.as_chunks::<U32_N_BYTES>() else {
+            panic!("whole words");
+        };
+        let read = match self {
+            Self::LittleEndian => u32::from_le_bytes,
+            Self::BigEndian => u32::from_be_bytes,
+        };
+        words.iter().copied().map(read).collect()
+    }
+
     /// Which of a word's bits, least significant first, is bit `bit_in_byte` of its byte
     /// `byte_in_word`, both counted as a byte string is read: the first byte first, and a byte's
     /// most significant bit first.

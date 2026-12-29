@@ -44,8 +44,6 @@ pub enum TreeCircuit {
 pub enum SetupError {
     /// The config's leaves break their invariant.
     InvalidLeaves(InvalidLeavesError),
-    /// The config has a leaf of `scheme`, which the circuits have no verifier for.
-    UnsupportedScheme(SignatureScheme),
     /// `circuit` needs `rows` rows of `component` before padding, over its target's `target`.
     CircuitExceedsTarget {
         circuit: TreeCircuit,
@@ -62,11 +60,6 @@ impl fmt::Display for SetupError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidLeaves(error) => write!(formatter, "{error}"),
-            Self::UnsupportedScheme(scheme) => write!(
-                formatter,
-                "the circuits have no verifier of {} signatures",
-                scheme.name()
-            ),
             Self::CircuitExceedsTarget {
                 circuit,
                 component,
@@ -116,23 +109,13 @@ impl TreeProvers {
     ///
     /// # Errors
     ///
-    /// [`SetupError::InvalidLeaves`] if `config.leaves` breaks its invariant;
-    /// [`SetupError::UnsupportedScheme`] for the first leaf of a scheme the circuits do not
-    /// verify, both before any circuit is built; [`SetupError::CircuitExceedsTarget`] for the
-    /// first component over its target, the circuits checked in the order built: each scheme's
-    /// leaf then its leaf fold, in the leaves' order, then the fold;
-    /// [`SetupError::LayoutMismatch`] if a circuit padded to its target does not have the layout
-    /// the target prescribes.
+    /// [`SetupError::InvalidLeaves`] if `config.leaves` breaks its invariant, before any
+    /// circuit is built; [`SetupError::CircuitExceedsTarget`] for the first component over its
+    /// target, the circuits checked in the order built: each scheme's leaf then its leaf fold,
+    /// in the leaves' order, then the fold; [`SetupError::LayoutMismatch`] if a circuit padded
+    /// to its target does not have the layout the target prescribes.
     pub(crate) fn build(config: &AuthorizationProofConfig) -> Result<Self, SetupError> {
         config.check_leaves().map_err(SetupError::InvalidLeaves)?;
-        // Every scheme is checked before any circuit is built: building one takes gigabytes.
-        let schemes: Vec<LeafScheme> = config
-            .leaves
-            .iter()
-            .map(|leaf| {
-                LeafScheme::of(leaf.scheme).ok_or(SetupError::UnsupportedScheme(leaf.scheme))
-            })
-            .collect::<Result<_, _>>()?;
         let fold_shared_config = shared_config_of(&config.fold_target_sizes, config.fri_params);
         let caches = Caches::default();
         let prover =
@@ -147,7 +130,8 @@ impl TreeProvers {
                 )
             };
         let mut leaves = Vec::with_capacity(config.leaves.len());
-        for (leaf_config, scheme) in config.leaves.iter().zip(schemes) {
+        for leaf_config in &config.leaves {
+            let scheme = LeafScheme::of(leaf_config.scheme);
             let shared_config = shared_config_of(&leaf_config.target_sizes, config.fri_params);
             let leaf = prover(
                 TreeCircuit::Leaf(leaf_config.scheme),

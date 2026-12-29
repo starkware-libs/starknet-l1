@@ -3512,12 +3512,17 @@ fold output   BLAKE2s(circuit_hash_left ‖ output_left ‖ circuit_hash_right �
   (`crates/starknet-pq-proof-verifier`) is an insecure test format (one signature per leaf of
   either scheme, each leaf on a layout of its own, 4 queries) that proves in seconds on
   a laptop, for tests alone: no binary offers it.
-- **Signature circuit.** The library checks both BLAKE2s parameter sets and SLH-DSA-SHA2-128s.
-  The builder fixes the hash suite, parameters and signature length. Both 128s circuits use
-  30 digest bytes. BLAKE2s-128f uses 34 bytes from two MGF1 blocks. SHA2-128s uses MGF1 even
-  for its first digest block. Its tree hashes reuse the padded public seed and encode each
-  address in 22 bytes, on the SHA-256 components above, its words big-endian as SHA-256 reads
-  them. A leaf fixes its scheme's tag in the key hash it computes, so a key of the other scheme
+- **Signature circuit.** The library checks all four schemes, either hash suite at either
+  parameter set, and has a leaf circuit for each (`LeafScheme`); which of them a format proves
+  is its config's leaves (8.2). The builder fixes the hash suite, parameters and signature
+  length. The 128s circuits use 30 digest bytes, the 128f ones 34 from two MGF1 blocks. The
+  SHA2 suite uses MGF1 even for its first digest block. Its tree hashes reuse the padded
+  public seed and encode each address in 22 bytes, on the SHA-256 components above, its words
+  big-endian as SHA-256 reads them. A 128f signature takes about three times the hashing of
+  a 128s one in the circuit (12,346 BLAKE2s or 12,083 SHA-256 compressions against 4,230 and
+  3,999), so a leaf of its size holds a third as many: 33 SLH-BLAKE2s-128f signatures on a
+  2^25-row `blake_g_gate` trace, 21 SLH-DSA-SHA2-128f ones on a 2^22-row `sha256_rounds`
+  trace. A leaf fixes its scheme's tag in the key hash it computes, so a key of another scheme
   never matches it.
 - **Costs** under the standard format, measured with `authorization_proof_cost` on an e2-standard-32 (Intel at
   2.2 GHz), the machine the devnet's workers run on, before the SHA2 leaf and the larger fold

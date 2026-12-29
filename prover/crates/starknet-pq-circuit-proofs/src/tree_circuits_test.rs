@@ -283,7 +283,7 @@ fn test_the_insecure_test_folds_take_these_rows_to_verify_two_proofs() {
 }
 
 #[test]
-fn test_leaves_that_break_their_invariant_or_of_an_unverified_scheme_are_refused() {
+fn test_leaves_that_break_their_invariant_are_refused() {
     // Each is refused before any circuit is built.
     let standard = AuthorizationProofConfig::standard();
     let sha2_leaf = leaf_of(&standard, SHA2).clone();
@@ -305,20 +305,8 @@ fn test_leaves_that_break_their_invariant_or_of_an_unverified_scheme_are_refused
             SetupError::InvalidLeaves(InvalidLeavesError::NoLeaf),
         ),
         (
-            with_leaves(vec![blake2s_leaf.clone(), sha2_leaf.clone()]),
+            with_leaves(vec![blake2s_leaf, sha2_leaf]),
             SetupError::InvalidLeaves(InvalidLeavesError::NotInTagOrder),
-        ),
-        // A valid config, with a leaf of a scheme the circuits have no verifier for.
-        (
-            with_leaves(vec![
-                sha2_leaf,
-                blake2s_leaf.clone(),
-                LeafConfig {
-                    scheme: SignatureScheme::SlhBlake2s128f,
-                    ..blake2s_leaf
-                },
-            ]),
-            SetupError::UnsupportedScheme(SignatureScheme::SlhBlake2s128f),
         ),
     ];
     for (config, expected) in cases {

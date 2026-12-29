@@ -17,7 +17,13 @@ use starknet_pq_authorization_proof::{AuthorizationEntry, authorization_list_has
 /// Address of the first reserved wire; the circuit's eight output words sit there in order.
 const FIRST_OUTPUT_WIRE: usize = 3;
 
-const SCHEMES: [LeafScheme; 2] = [LeafScheme::SlhBlake2s128s, LeafScheme::SlhDsaSha2_128s];
+/// Every leaf scheme, in tag order.
+const SCHEMES: [LeafScheme; 4] = [
+    LeafScheme::SlhDsaSha2_128s,
+    LeafScheme::SlhBlake2s128s,
+    LeafScheme::SlhBlake2s128f,
+    LeafScheme::SlhDsaSha2_128f,
+];
 
 #[test]
 fn test_each_leaf_holds_for_signed_transactions_and_outputs_the_list_hash() {
@@ -56,7 +62,8 @@ fn test_a_changed_signature_fails_each_leaf() {
         let witnesses = signed_witnesses(scheme, 2);
         // The randomizer, a FORS node, a WOTS+ value and the last authentication path node, in
         // the second transaction's signature.
-        for word_index in [0, 100, 1_000, 1_963] {
+        let last_word = witnesses[1].signature_words.len() - 1;
+        for word_index in [0, 100, 1_000, last_word] {
             let mut changed_witnesses = witnesses.clone();
             let [_, second_witness] = changed_witnesses.as_mut_slice() else {
                 panic!("two witnesses");
@@ -78,11 +85,11 @@ fn test_a_witness_of_another_scheme_than_the_leaf_s_is_refused() {
 }
 
 #[test]
-fn test_a_key_s_hash_under_the_other_scheme_s_tag_fails_the_circuit() {
+fn test_a_key_s_hash_under_another_scheme_s_tag_fails_the_circuit() {
     // The key hash's preimage holds the leaf's scheme tag: the hash a key of the same bytes
-    // would have under the other scheme does not match. The leaf holds under the key's own hash
-    // first, so the failure is the hash's.
-    for scheme in SCHEMES {
+    // would have under another scheme, here the next in tag order, does not match. The leaf
+    // holds under the key's own hash first, so the failure is the hash's.
+    for (scheme, other_scheme) in SCHEMES.into_iter().zip(SCHEMES.into_iter().cycle().skip(1)) {
         let mut witnesses = signed_witnesses(scheme, 1);
         assert!(
             build_leaf::<QM31>(scheme, &witnesses).is_circuit_valid(),
@@ -91,12 +98,8 @@ fn test_a_key_s_hash_under_the_other_scheme_s_tag_fails_the_circuit() {
         let [witness] = witnesses.as_mut_slice() else {
             panic!("one witness");
         };
-        let other_scheme = match scheme {
-            LeafScheme::SlhBlake2s128s => SignatureScheme::SlhDsaSha2_128s,
-            LeafScheme::SlhDsaSha2_128s => SignatureScheme::SlhBlake2s128s,
-        };
-        witness.key_hash = PublicKey::new(other_scheme, &witness.public_key)
-            .expect("both schemes have 32-byte keys")
+        witness.key_hash = PublicKey::new(other_scheme.scheme(), &witness.public_key)
+            .expect("every scheme has a 32-byte key")
             .key_hash()
             .0
             .0;
@@ -143,16 +146,16 @@ fn test_a_signature_on_another_transaction_fails_the_circuit() {
 
 #[test]
 fn test_shape_depends_only_on_the_scheme_and_the_count() {
-    // Targets that hold three signatures of either scheme, far below the standard leaves' rows.
+    // Targets that hold three signatures of any scheme, far below the standard leaves' rows.
     let target_sizes = &ComponentSizes {
         eq: 1 << 15,
-        qm31_ops: 1 << 20,
-        m31_to_u32: 1 << 14,
-        triple_xor: 1 << 17,
-        blake_g_gate: 1 << 20,
-        u32_add: 1 << 17,
-        sha256_schedule: 1 << 17,
-        sha256_rounds: 1 << 18,
+        qm31_ops: 1 << 21,
+        m31_to_u32: 1 << 15,
+        triple_xor: 1 << 19,
+        blake_g_gate: 1 << 22,
+        u32_add: 1 << 19,
+        sha256_schedule: 1 << 18,
+        sha256_rounds: 1 << 20,
     };
     for scheme in SCHEMES {
         let three = signed_witnesses(scheme, 3);
@@ -274,6 +277,100 @@ fn test_each_sha2_signature_adds_the_same_rows() {
             u32_add: 2_079_480,
             sha256_schedule: 1_559_610,
             sha256_rounds: 4_158_960,
+        }
+    );
+}
+
+#[test]
+fn test_each_blake2s_128f_signature_adds_the_same_rows() {
+    // What a BLAKE2s-128f leaf is sized from: 987,840 G-gate rows per signature (the
+    // verifier's 987,680 and the key hash's 160), plus 80 for the list hash, so 33 signatures
+    // take 32,598,800 of a 2^25-row trace, the most it holds; 34 would not fit.
+    let leaf_shape = |num_signatures| leaf_shape(LeafScheme::SlhBlake2s128f, num_signatures);
+    assert_eq!(
+        raw_component_sizes(&leaf_shape(1)),
+        ComponentSizes {
+            eq: 3_476,
+            qm31_ops: 198_116,
+            m31_to_u32: 8_736,
+            triple_xor: 98_792,
+            blake_g_gate: 987_920,
+            u32_add: 0,
+            sha256_schedule: 0,
+            sha256_rounds: 0,
+        }
+    );
+    assert_eq!(
+        raw_component_sizes(&leaf_shape(3)),
+        ComponentSizes {
+            eq: 10_428,
+            qm31_ops: 593_346,
+            m31_to_u32: 26_208,
+            triple_xor: 296_360,
+            blake_g_gate: 2_963_600,
+            u32_add: 0,
+            sha256_schedule: 0,
+            sha256_rounds: 0,
+        }
+    );
+    assert_eq!(
+        raw_component_sizes(&leaf_shape(33)),
+        ComponentSizes {
+            eq: 114_708,
+            qm31_ops: 6_521_849,
+            m31_to_u32: 288_288,
+            triple_xor: 3_259_880,
+            blake_g_gate: 32_598_800,
+            u32_add: 0,
+            sha256_schedule: 0,
+            sha256_rounds: 0,
+        }
+    );
+}
+
+#[test]
+fn test_each_sha2_128f_signature_adds_the_same_rows() {
+    // What a SHA2-128f leaf is sized from: 12,083 SHA-256 compressions per signature, 16
+    // `sha256_rounds` rows each, so 21 signatures take 4,059,888 of a 2^22-row trace, the most
+    // it holds; 22 would not fit.
+    let leaf_shape = |num_signatures| leaf_shape(LeafScheme::SlhDsaSha2_128f, num_signatures);
+    assert_eq!(
+        raw_component_sizes(&leaf_shape(1)),
+        ComponentSizes {
+            eq: 4_008,
+            qm31_ops: 553_260,
+            m31_to_u32: 9_536,
+            triple_xor: 24,
+            blake_g_gate: 240,
+            u32_add: 96_664,
+            sha256_schedule: 72_498,
+            sha256_rounds: 193_328,
+        }
+    );
+    assert_eq!(
+        raw_component_sizes(&leaf_shape(3)),
+        ComponentSizes {
+            eq: 12_024,
+            qm31_ops: 1_658_852,
+            m31_to_u32: 28_608,
+            triple_xor: 56,
+            blake_g_gate: 560,
+            u32_add: 289_992,
+            sha256_schedule: 217_494,
+            sha256_rounds: 579_984,
+        }
+    );
+    assert_eq!(
+        raw_component_sizes(&leaf_shape(21)),
+        ComponentSizes {
+            eq: 84_168,
+            qm31_ops: 11_609_184,
+            m31_to_u32: 200_256,
+            triple_xor: 344,
+            blake_g_gate: 3_440,
+            u32_add: 2_029_944,
+            sha256_schedule: 1_522_458,
+            sha256_rounds: 4_059_888,
         }
     );
 }

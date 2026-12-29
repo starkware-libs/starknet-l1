@@ -23,8 +23,8 @@
 //! - `ledger_hash`: the protocol's hash in the circuit, the one place that follows it.
 //! - `slh_blake2s` and `slh_sha2`: the BLAKE2s and SHA2 hash suites of SLH-DSA, each the
 //!   verifier's `SlhHashes`, on the circuits crate's BLAKE2s and SHA-256 gates.
-//! - `slh_circuit`: SLH-BLAKE2s-128s and 128f and SLH-DSA-SHA2-128s signature constraints,
-//!   generic over the hash suite (`SlhHashes`). The proof tree uses the two 128s ones.
+//! - `slh_circuit`: SLH-DSA signature constraints at the 128s and 128f parameter sets, generic
+//!   over the hash suite (`SlhHashes`): the four schemes of the protocol.
 //! - `tx_signature`: [`TxSignature`], a signature for a proof to cover, and its entry. The
 //!   entries and the digest of a list of them are the peer protocol's
 //!   (`starknet_pq_authorization_proof`).

@@ -1,9 +1,10 @@
 //! The in-circuit verifier against the native one: it holds for every signature the native signer
 //! makes and fails on a changed signature, with fixed and with generated keys, messages and bit
 //! flips, and it fails on a changed message or key, with fixed ones. The SHA2 verifier holds for
-//! the NIST vector and a native transaction signature and fails on a changed signature, message
-//! or key. The digest split, the WOTS+ digits and the chain-end selection are checked on their
-//! own, in both word orders, and the row counts of the 128f and SHA2 verifiers are pinned.
+//! the NIST vector and a native transaction signature at either parameter set, and fails
+//! on a changed signature, message or key. The digest split, the WOTS+ digits and the chain-end
+//! selection are checked on their own, in both word orders, and the row counts of the 128f and
+//! SHA2 verifiers are pinned.
 
 use std::array::from_fn;
 
@@ -60,12 +61,27 @@ fn test_sha2_128s_matches_a_native_transaction_signature_and_rejects_a_changed_p
     let tx_hash = TxHash::from([7; 32]);
     let authorization = signer.authorize_tx(&tx_hash);
     assert!(authorization.is_valid_signature(&tx_hash));
-    let mut signature = native_words(Endianness::BigEndian, authorization.signature().as_bytes());
+    let mut signature = Endianness::BigEndian.native_words(authorization.signature().as_bytes());
     let message = slh_dsa::pure_message(TX_AUTHORIZATION_CONTEXT, tx_hash.as_bytes()).unwrap();
     let key = authorization.public_key().as_bytes();
-    assert!(sha2_holds(key, &signature, &message));
+    assert!(sha2_holds(&SMALL_128, key, &signature, &message));
     *signature.last_mut().unwrap() ^= 1;
-    assert!(!sha2_holds(key, &signature, &message));
+    assert!(!sha2_holds(&SMALL_128, key, &signature, &message));
+}
+
+#[test]
+fn test_sha2_128f_matches_a_native_transaction_signature_and_rejects_a_changed_path() {
+    let signer = SigningKey::slh_dsa_sha2_128f(&[2; 48]);
+    let tx_hash = TxHash::from([8; 32]);
+    let authorization = signer.authorize_tx(&tx_hash);
+    assert!(authorization.is_valid_signature(&tx_hash));
+    let mut signature = Endianness::BigEndian.native_words(authorization.signature().as_bytes());
+    assert_eq!(signature.len(), FAST_128.signature_bytes() / U32_N_BYTES);
+    let message = slh_dsa::pure_message(TX_AUTHORIZATION_CONTEXT, tx_hash.as_bytes()).unwrap();
+    let key = authorization.public_key().as_bytes();
+    assert!(sha2_holds(&FAST_128, key, &signature, &message));
+    *signature.last_mut().unwrap() ^= 1;
+    assert!(!sha2_holds(&FAST_128, key, &signature, &message));
 }
 
 #[test]
@@ -75,8 +91,19 @@ fn test_sha2_128s_matches_nist_acvp() {
     let message = vector_bytes(vector, "message=");
     let signature = vector_bytes(vector, "signature=");
     assert_eq!(signature.len(), SMALL_128.signature_bytes());
-    let signature = native_words(Endianness::BigEndian, &signature);
-    assert!(sha2_holds(&key, &signature, &message));
+    let signature = Endianness::BigEndian.native_words(&signature);
+    assert!(sha2_holds(&SMALL_128, &key, &signature, &message));
+}
+
+#[test]
+fn test_sha2_128f_matches_nist_acvp() {
+    let vector = include_str!("../vectors/slh_dsa_sha2_128f.txt");
+    let key = vector_bytes(vector, "pk=");
+    let message = vector_bytes(vector, "message=");
+    let signature = vector_bytes(vector, "signature=");
+    assert_eq!(signature.len(), FAST_128.signature_bytes());
+    let signature = Endianness::BigEndian.native_words(&signature);
+    assert!(sha2_holds(&FAST_128, &key, &signature, &message));
 }
 
 #[test]
@@ -84,16 +111,16 @@ fn test_sha2_128s_rejects_a_changed_message_or_key() {
     let vector = include_str!("../vectors/slh_dsa_sha2_128s.txt");
     let key = vector_bytes(vector, "pk=");
     let message = vector_bytes(vector, "message=");
-    let signature = native_words(Endianness::BigEndian, &vector_bytes(vector, "signature="));
+    let signature = Endianness::BigEndian.native_words(&vector_bytes(vector, "signature="));
     let mut other_message = message.clone();
     other_message[0] ^= 1;
-    assert!(!sha2_holds(&key, &signature, &other_message));
+    assert!(!sha2_holds(&SMALL_128, &key, &signature, &other_message));
     let mut other_root = key.clone();
     other_root[N] ^= 1;
-    assert!(!sha2_holds(&other_root, &signature, &message));
+    assert!(!sha2_holds(&SMALL_128, &other_root, &signature, &message));
     let mut other_seed = key.clone();
     other_seed[0] ^= 1;
-    assert!(!sha2_holds(&other_seed, &signature, &message));
+    assert!(!sha2_holds(&SMALL_128, &other_seed, &signature, &message));
 }
 
 #[test]
@@ -176,7 +203,7 @@ proptest! {
             let num_spare_bytes = digest.len().next_multiple_of(U32_N_BYTES) - digest.len();
             let padded: Vec<u8> = chain!(digest, &spare_bytes[..num_spare_bytes]).copied().collect();
             let words: Vec<_> =
-                native_words(endianness, &padded).into_iter().map(QM31::pack_u32).collect();
+                endianness.native_words(&padded).into_iter().map(QM31::pack_u32).collect();
             let words: Vec<Word> = words.guess(&mut context);
             let split = split_digest(&mut context, params, &words, endianness);
             let (md, tree, leaf) = slh_dsa::split_digest(params, digest);
@@ -282,7 +309,13 @@ fn test_the_blake2s_128f_verifier_takes_these_rows() {
 fn test_sha2_128s_verifier_takes_these_rows() {
     let mut context = Context::<NoValue>::default();
     let signature = vec![0; SMALL_128.signature_bytes() / U32_N_BYTES];
-    build_sha2(&mut context, &[0; PUBLIC_KEY_BYTES], &signature, MESSAGE);
+    build_sha2(
+        &mut context,
+        &SMALL_128,
+        &[0; PUBLIC_KEY_BYTES],
+        &signature,
+        MESSAGE,
+    );
     assert_eq!(
         raw_component_sizes(&context.finalize(false)),
         // 3,999 compressions: 16 rounds, 6 schedule and 8 add rows each. The `qm31_ops` rows are
@@ -300,12 +333,39 @@ fn test_sha2_128s_verifier_takes_these_rows() {
     );
 }
 
+#[test]
+fn test_sha2_128f_verifier_takes_these_rows() {
+    let mut context = Context::<NoValue>::default();
+    let signature = vec![0; FAST_128.signature_bytes() / U32_N_BYTES];
+    build_sha2(
+        &mut context,
+        &FAST_128,
+        &[0; PUBLIC_KEY_BYTES],
+        &signature,
+        MESSAGE,
+    );
+    assert_eq!(
+        raw_component_sizes(&context.finalize(false)),
+        ComponentSizes {
+            eq: 3_936,
+            qm31_ops: 552_858,
+            m31_to_u32: 9_408,
+            triple_xor: 0,
+            blake_g_gate: 0,
+            u32_add: 96_664,
+            sha256_schedule: 72_498,
+            sha256_rounds: 193_328,
+        }
+    );
+}
+
 /// Checks the circuit's WOTS+ digits of `node`, in either word order, against the native ones,
 /// and that the circuit holds.
 fn assert_circuit_digits_are_native(node: &Node) {
     for endianness in ENDIANNESSES {
         let mut context = Context::<QM31>::default();
-        let words: NodeWords = native_words(endianness, node)
+        let words: NodeWords = endianness
+            .native_words(node)
             .into_iter()
             .map(QM31::pack_u32)
             .collect::<Vec<_>>()
@@ -349,15 +409,16 @@ fn vector_bytes(vector: &str, field: &str) -> Vec<u8> {
         .collect()
 }
 
-fn sha2_holds(public_key: &[u8], signature: &[u32], message: &[u8]) -> bool {
+fn sha2_holds(params: &Params, public_key: &[u8], signature: &[u32], message: &[u8]) -> bool {
     let public_key: [u8; PUBLIC_KEY_BYTES] = public_key.try_into().expect("a whole public key");
     let mut context = Context::<QM31>::default();
-    build_sha2(&mut context, &public_key, signature, message);
+    build_sha2(&mut context, params, &public_key, signature, message);
     context.finalize(false).is_circuit_valid()
 }
 
 fn build_sha2<Value: IValue>(
     context: &mut Context<Value>,
+    params: &Params,
     public_key: &[u8; PUBLIC_KEY_BYTES],
     signature: &[u32],
     message: &[u8],
@@ -369,7 +430,7 @@ fn build_sha2<Value: IValue>(
         message,
         Endianness::BigEndian,
     );
-    verify_signature::<_, Sha2Hashes>(context, &SMALL_128, &key, &signature, &message);
+    verify_signature::<_, Sha2Hashes>(context, params, &key, &signature, &message);
 }
 
 /// An SLH-BLAKE2s signature of `message`, by a fixed key: the 32-byte public key and the
@@ -406,7 +467,7 @@ fn signed_with_seeds(
         .expect("a whole public key");
     (
         public_key,
-        native_words(Endianness::LittleEndian, &signature),
+        Endianness::LittleEndian.native_words(&signature),
     )
 }
 
@@ -429,17 +490,6 @@ fn natively_holds(
         pk_seed.try_into().expect("n bytes"),
         pk_root.try_into().expect("n bytes"),
     )
-}
-
-/// Words of `bytes`, each read in `endianness`.
-fn native_words(endianness: Endianness, bytes: &[u8]) -> Vec<u32> {
-    let (words, tail) = bytes.as_chunks::<U32_N_BYTES>();
-    assert!(tail.is_empty(), "whole words");
-    let read = match endianness {
-        Endianness::LittleEndian => u32::from_le_bytes,
-        Endianness::BigEndian => u32::from_be_bytes,
-    };
-    words.iter().copied().map(read).collect()
 }
 
 fn build<Value: IValue>(

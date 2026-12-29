@@ -28,62 +28,89 @@
 use circuits::context::{Context, FinalizedContext};
 use circuits::ivalue::{IValue, NoValue};
 use circuits::ops::Guess;
-use circuits::utils::{le_u32s_from_bytes, pack_be_u32s, words_from_le_bytes};
+use circuits::utils::words_from_le_bytes;
 use circuits::wrappers::{U8Wrapper, U32_N_BYTES};
 use itertools::chain;
 use starknet_pq_ledger_core::authorization::TX_AUTHORIZATION_CONTEXT;
 use starknet_pq_ledger_core::domain_tags::{ADDRESS_TAG, AUTHORIZATION_LIST_TAG};
-use starknet_pq_ledger_core::slh_dsa::{SMALL_128, pure_message};
+use starknet_pq_ledger_core::slh_dsa::{FAST_128, Params, SMALL_128, pure_message};
 use starknet_pq_ledger_core::{DIGEST_BYTES, Encode, SignatureScheme};
 
 use crate::ledger_hash::ledger_hash;
 use crate::slh_blake2s::Blake2sHashes;
-use crate::slh_circuit::verify_signature;
+use crate::slh_circuit::{SlhHashes, verify_signature};
 use crate::slh_sha2::Sha2Hashes;
 use crate::tx_signature::TxSignature;
 use crate::wires::{
     Byte, Endianness, KeyWords, PUBLIC_KEY_BYTES, Word, assert_equal_words, constant_bytes,
 };
 
-/// Bytes of a signature of either leaf scheme: both are 128s parameter sets.
-const SIGNATURE_BYTES: usize = SMALL_128.signature_bytes();
-
-/// Words of a signature of either leaf scheme.
-const SIGNATURE_WORDS: usize = SIGNATURE_BYTES / U32_N_BYTES;
-
-/// A scheme a leaf verifies: one the circuits have a verifier for, each with its hash suite and
-/// the order its words read bytes in.
+/// A scheme a leaf verifies: every scheme of the protocol, each with its hash suite, which
+/// fixes the order its words read bytes in, and its parameter set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum LeafScheme {
-    SlhBlake2s128s,
     SlhDsaSha2_128s,
+    SlhBlake2s128s,
+    SlhBlake2s128f,
+    SlhDsaSha2_128f,
 }
 
 impl LeafScheme {
-    /// The leaf scheme that verifies `scheme`'s signatures, if the circuits have one.
-    pub(crate) const fn of(scheme: SignatureScheme) -> Option<Self> {
+    /// The leaf scheme that verifies `scheme`'s signatures.
+    pub(crate) const fn of(scheme: SignatureScheme) -> Self {
         match scheme {
-            SignatureScheme::SlhBlake2s128s => Some(Self::SlhBlake2s128s),
-            SignatureScheme::SlhDsaSha2_128s => Some(Self::SlhDsaSha2_128s),
-            SignatureScheme::SlhBlake2s128f | SignatureScheme::SlhDsaSha2_128f => None,
+            SignatureScheme::SlhDsaSha2_128s => Self::SlhDsaSha2_128s,
+            SignatureScheme::SlhBlake2s128s => Self::SlhBlake2s128s,
+            SignatureScheme::SlhBlake2s128f => Self::SlhBlake2s128f,
+            SignatureScheme::SlhDsaSha2_128f => Self::SlhDsaSha2_128f,
         }
     }
 
     /// The scheme as the protocol names it.
     pub(crate) const fn scheme(self) -> SignatureScheme {
         match self {
-            Self::SlhBlake2s128s => SignatureScheme::SlhBlake2s128s,
             Self::SlhDsaSha2_128s => SignatureScheme::SlhDsaSha2_128s,
+            Self::SlhBlake2s128s => SignatureScheme::SlhBlake2s128s,
+            Self::SlhBlake2s128f => SignatureScheme::SlhBlake2s128f,
+            Self::SlhDsaSha2_128f => SignatureScheme::SlhDsaSha2_128f,
+        }
+    }
+
+    /// The hash suite the scheme's signatures are verified under.
+    const fn suite(self) -> HashSuite {
+        match self {
+            Self::SlhBlake2s128s | Self::SlhBlake2s128f => HashSuite::Blake2s,
+            Self::SlhDsaSha2_128s | Self::SlhDsaSha2_128f => HashSuite::Sha2,
+        }
+    }
+
+    /// The scheme's FIPS 205 parameter set.
+    const fn params(self) -> &'static Params {
+        match self {
+            Self::SlhDsaSha2_128s | Self::SlhBlake2s128s => &SMALL_128,
+            Self::SlhBlake2s128f | Self::SlhDsaSha2_128f => &FAST_128,
         }
     }
 
     /// The order of the bytes in the scheme's words: its hash suite's.
     const fn endianness(self) -> Endianness {
-        match self {
-            Self::SlhBlake2s128s => Endianness::LittleEndian,
-            Self::SlhDsaSha2_128s => Endianness::BigEndian,
+        match self.suite() {
+            HashSuite::Blake2s => Blake2sHashes::ENDIANNESS,
+            HashSuite::Sha2 => Sha2Hashes::ENDIANNESS,
         }
     }
+
+    /// Words of one of the scheme's signatures.
+    const fn signature_words(self) -> usize {
+        self.params().signature_bytes() / U32_N_BYTES
+    }
+}
+
+/// A hash suite of the circuit: the `SlhHashes` a leaf verifies signatures under.
+#[derive(Clone, Copy)]
+enum HashSuite {
+    Blake2s,
+    Sha2,
 }
 
 /// One entry's witness: the entry itself, and the key and signature that make it true, the
@@ -94,26 +121,19 @@ pub(crate) struct AuthorizationWitness {
     pub tx_hash: [u8; DIGEST_BYTES],
     pub key_hash: [u8; DIGEST_BYTES],
     pub public_key: [u8; PUBLIC_KEY_BYTES],
-    pub signature_words: [u32; SIGNATURE_WORDS],
+    /// `scheme.signature_words()` words.
+    pub signature_words: Vec<u32>,
 }
 
 impl AuthorizationWitness {
-    /// The witness of `signature`, which must be of a leaf scheme.
+    /// The witness of `signature`.
     pub(crate) fn of(signature: &TxSignature) -> Self {
         let authorization = &signature.authorization;
-        let scheme = LeafScheme::of(authorization.scheme())
-            .expect("a prover checks every signature's scheme before it builds a leaf");
-        let signature_bytes: [u8; SIGNATURE_BYTES] = authorization
-            .signature()
-            .as_bytes()
-            .try_into()
-            .expect("a 128s signature is 7,856 bytes");
-        let signature_words = match scheme.endianness() {
-            Endianness::LittleEndian => le_u32s_from_bytes(signature_bytes),
-            Endianness::BigEndian => pack_be_u32s(&signature_bytes)
-                .try_into()
-                .expect("a signature is whole words"),
-        };
+        let scheme = LeafScheme::of(authorization.scheme());
+        // The signature is whole words at every parameter set (`verify_signature`).
+        let signature_words = scheme
+            .endianness()
+            .native_words(authorization.signature().as_bytes());
         Self {
             scheme,
             tx_hash: signature.tx_hash.0.0,
@@ -122,7 +142,7 @@ impl AuthorizationWitness {
                 .public_key()
                 .as_bytes()
                 .try_into()
-                .expect("a 128s key is 32 bytes"),
+                .expect("an SLH public key is two nodes"),
             signature_words,
         }
     }
@@ -134,7 +154,7 @@ impl AuthorizationWitness {
             tx_hash: [0; DIGEST_BYTES],
             key_hash: [0; DIGEST_BYTES],
             public_key: [0; PUBLIC_KEY_BYTES],
-            signature_words: [0; SIGNATURE_WORDS],
+            signature_words: vec![0; scheme.signature_words()],
         }
     }
 }
@@ -144,7 +164,7 @@ pub(crate) struct AuthorizationWires {
     tx_hash: [Byte; DIGEST_BYTES],
     key_hash: [Byte; DIGEST_BYTES],
     public_key: [Byte; PUBLIC_KEY_BYTES],
-    signature: [Word; SIGNATURE_WORDS],
+    signature: Vec<Word>,
 }
 
 impl<Value: IValue> Guess<Value> for AuthorizationWitness {
@@ -161,7 +181,13 @@ impl<Value: IValue> Guess<Value> for AuthorizationWitness {
                 .public_key
                 .map(U8Wrapper::<Value>::from_u8)
                 .guess(context),
-            signature: self.signature_words.map(Value::pack_u32).guess(context),
+            signature: self
+                .signature_words
+                .iter()
+                .copied()
+                .map(Value::pack_u32)
+                .collect::<Vec<_>>()
+                .guess(context),
         }
     }
 }
@@ -218,22 +244,13 @@ fn verify_signature_of_key<Value: IValue>(
         .expect("the transaction context is under 256 bytes");
     let message_prefix = constant_bytes(context, &message_prefix);
     let message: Vec<Byte> = chain!(&message_prefix, &wires.tx_hash).copied().collect();
-    match scheme {
-        LeafScheme::SlhBlake2s128s => verify_signature::<_, Blake2sHashes>(
-            context,
-            &SMALL_128,
-            &key,
-            &wires.signature,
-            &message,
-        ),
-        LeafScheme::SlhDsaSha2_128s => {
-            verify_signature::<_, Sha2Hashes>(
-                context,
-                &SMALL_128,
-                &key,
-                &wires.signature,
-                &message,
-            );
+    let params = scheme.params();
+    match scheme.suite() {
+        HashSuite::Blake2s => {
+            verify_signature::<_, Blake2sHashes>(context, params, &key, &wires.signature, &message)
+        }
+        HashSuite::Sha2 => {
+            verify_signature::<_, Sha2Hashes>(context, params, &key, &wires.signature, &message);
         }
     }
 }

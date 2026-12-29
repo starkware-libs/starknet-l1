@@ -1,4 +1,4 @@
-//! SLH-BLAKE2s-128s, SLH-BLAKE2s-128f and SLH-DSA-SHA2-128s verification in the circuit: FIPS 205
+//! SLH-DSA verification in the circuit, at the 128s or the 128f parameter set: FIPS 205
 //! Algorithm 20 (`slh_verify_internal`) as constraints, under the BLAKE2s hash suite of
 //! `slh_blake2s` or the SHA2 one of `slh_sha2`, which the builder chooses (`SlhHashes`).
 //!
@@ -16,6 +16,8 @@
 //! At BLAKE2s-128s, about four thousand BLAKE2s compressions per signature: 3,689 F calls, 231 H
 //! calls of two blocks, and the WOTS+ and FORS compressions. At SHA2-128s, 3,999 SHA-256
 //! compressions: the same calls, each one block after the seed's, and the WOTS+ and FORS ones.
+//! At the 128f set, about three times as many: 11,583 F calls and 264 H calls over 22 layers
+//! and 33 FORS trees, 12,346 BLAKE2s compressions or 12,083 SHA-256 ones.
 
 use std::array::from_fn;
 
