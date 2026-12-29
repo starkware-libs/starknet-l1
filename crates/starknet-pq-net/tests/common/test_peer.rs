@@ -51,14 +51,23 @@ pub(super) async fn spawn_node_with_task(
 pub(super) async fn try_spawn_node(
     configure: impl FnOnce(&mut ServiceConfig),
 ) -> io::Result<(NodeHandle, JoinHandle<()>)> {
+    // No handshake deadline within a test, so that a connection the node closes is closed
+    // for what the test did.
+    try_spawn_node_with_handshake_deadline(NOT_WITHIN_A_TEST, configure).await
+}
+
+/// [`try_spawn_node`], with a node that disconnects a peer whose handshake has not arrived
+/// `handshake_deadline`, in whole seconds, after its connection.
+pub(super) async fn try_spawn_node_with_handshake_deadline(
+    handshake_deadline: Duration,
+    configure: impl FnOnce(&mut ServiceConfig),
+) -> io::Result<(NodeHandle, JoinHandle<()>)> {
     let rules = FixedTargetRules {
         target: CompactTarget::EASIEST,
         reward: Amount(1),
     };
-    // No handshake deadline within a test, so that a connection the node closes is closed
-    // for what the test did.
     let mut node_config = default_node_config();
-    node_config.request_timeout_secs = NOT_WITHIN_A_TEST.as_secs();
+    node_config.request_timeout_secs = handshake_deadline.as_secs();
     let node = Node::new(node_config, MemoryStorage::new(), rules, now_secs()).unwrap();
     let listen: SocketAddr = "127.0.0.1:0".parse().unwrap();
     let mut config = ServiceConfig::new(NETWORK, Some(listen));
