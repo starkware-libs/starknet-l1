@@ -7,7 +7,7 @@ use crate::test_world::{
     change, change_policy, fee, fresh, guarded, keeping_change, key, params_with, plain, record,
     tower, transfer, transfers, trivial_change,
 };
-use crate::tx_execution::{Signers, TxFailure};
+use crate::tx_execution::{BrokenInvariant, Signers, TxFailure};
 use proptest::prelude::*;
 use starknet_pq_ledger_core::{
     AccountPolicy, Action, AlertTransitionError, Amount, BoundedVec, CancelCount, Delay, GasAmount,
@@ -264,6 +264,21 @@ fn test_only_the_first_credit_in_a_block_pays_for_the_new_account() {
     world.revert(&block);
     assert_eq!(world.balance(recipient), 0);
     assert_eq!(world.check(START, &payments[0]), Ok(GasAmount(1_060_580)));
+}
+
+#[test]
+fn test_a_credit_past_a_u128_is_the_state_s_broken_rule() {
+    let mut world = World::new();
+    let alice = plain(1);
+    world.seed_configured(&alice);
+    let recipient = fresh(20);
+    // No network's supply reaches this balance. It is seeded, as in a state that broke its rule.
+    world.set_balance(recipient, u128::MAX);
+    let payment = transfer(&alice, 1, &[(recipient, 1)]);
+    assert_eq!(
+        world.failure(START, &payment),
+        TxFailure::BrokenInvariant(BrokenInvariant::CreditOverflow { recipient })
+    );
 }
 
 #[test]

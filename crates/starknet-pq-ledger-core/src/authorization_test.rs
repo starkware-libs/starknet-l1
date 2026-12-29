@@ -427,6 +427,16 @@ fn test_all_ones_is_a_signature_of_nothing() {
 }
 
 #[test]
+#[should_panic(expected = "a Signature has its scheme's signature size")]
+fn test_a_signature_of_another_length_than_its_scheme_s_panics() {
+    let tx_hash = TxHash(Digest([0x4b; 32]));
+    let mut authorization = key(SignatureScheme::SlhDsaSha2_128s, 1).authorize_tx(&tx_hash);
+    // `Signature::new` refuses this length. It is set here, as in a type that broke its rule.
+    authorization.signature.bytes = Box::from([0; 3]);
+    let _ = authorization.is_valid_signature(&tx_hash);
+}
+
+#[test]
 fn test_key_and_signature_must_be_of_one_scheme() {
     // The two 128s schemes have keys and signatures of the same lengths, so only the tags tell them
     // apart.

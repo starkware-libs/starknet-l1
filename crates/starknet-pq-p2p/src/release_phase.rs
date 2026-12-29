@@ -55,6 +55,10 @@ pub(crate) fn run_release_phase(
             .account_policy_state(sender_address)
             .ok_or(BrokenInvariant::DelayedTransferSenderHasNoPolicy { tx_hash })?;
         let mut sender = state.account(sender_address);
+        // Read as another count, a lost record's 0 would cancel the transfer.
+        if delayed_transfer.cancel_count().0 > sender.cancel_count.0 {
+            return Err(BrokenInvariant::CancelCountAboveSender { tx_hash }.into());
+        }
         let Some((decision, budget_left)) = release_decision(
             &delayed_transfer,
             sender.cancel_count,

@@ -23,7 +23,7 @@ use crate::message::Message;
 use crate::node::fast_sync::{check_listed_entries, count_interval_txs};
 use crate::node::interval_sync::INTERVAL_REPLY_TIMEOUT_SECS;
 use crate::node::node_test::{
-    FUNDS, NOW, OUR_NONCE, TestNode, announce, announce_fork, block_on, block_with_gas,
+    FUNDS, LogCounter, NOW, OUR_NONCE, TestNode, announce, announce_fork, block_on, block_with_gas,
     connect_with_work, deliver, disconnects, first_key, funded, handshake, messages_to, node_with,
     peer_socket_addr, pool_peer, txs_reply,
 };
@@ -51,6 +51,8 @@ use starknet_pq_authorization_proof::{
     authorization_list_hash,
 };
 use starknet_pq_pow::work::Work;
+use tracing::Level;
+use tracing::subscriber::with_default;
 
 pub(crate) const FORMAT: u8 = 255;
 
@@ -1320,6 +1322,19 @@ fn no_listing_extends_a_proven_chain_that_ends_off_the_current_chain() {
     );
     assert_eq!(node.storage.chain_proof(), None);
     assert_eq!(stored_range(&node, &hashes, 3), None);
+
+    // The same listing from a peer is not the peer's fault: the node logs its own broken rule.
+    assert_eq!(asked_on_tick(&mut node, NOW), vec![(FIRST_PEER, hashes[3])]);
+    let errors = LogCounter::new(Level::ERROR, "producer::chain");
+    let actions = with_default(errors.clone(), || {
+        replied(
+            &mut node,
+            FIRST_PEER,
+            ProvenRangesReply::Ranges(over_the_branch),
+        )
+    });
+    assert_eq!(disconnects(&actions), vec![]);
+    assert_eq!(errors.num_lines(), 1);
 }
 
 #[test]

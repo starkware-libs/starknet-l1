@@ -678,12 +678,12 @@ fn is_valid_slh_dsa_signature<P: ParameterSet>(
 ) -> bool {
     let verifying_key = slh_dsa::VerifyingKey::<P>::try_from(key_bytes)
         .expect("a PublicKey has its scheme's key size");
-    // The crate's decoder refuses only another length, which `Signature` rules out.
-    slh_dsa::Signature::<P>::try_from(signature_bytes).is_ok_and(|signature| {
-        verifying_key
-            .try_verify_with_context(message, TX_AUTHORIZATION_CONTEXT, &signature)
-            .is_ok()
-    })
+    // The crate's decoder refuses only another length.
+    let signature = slh_dsa::Signature::<P>::try_from(signature_bytes)
+        .expect("a Signature has its scheme's signature size");
+    verifying_key
+        .try_verify_with_context(message, TX_AUTHORIZATION_CONTEXT, &signature)
+        .is_ok()
 }
 
 /// Signs `message` under [`TX_AUTHORIZATION_CONTEXT`] with an `slh-dsa` key, deterministically: no

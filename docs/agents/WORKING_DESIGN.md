@@ -227,9 +227,11 @@ through them (`Executor::apply_block`, item 34):
       Releases charge no additional fee and add nothing to the header's `gas_used`. The
       header's `release_commitment` is the Merkle root of final outcomes in order (6.1), and a block whose
       field is not what the node's own phase gives is invalid. A state that breaks its own rules under
-      the phase (a row whose sender has no policy row, a fee above the sender's waiting fees, amounts that
-      do not fit), or a credit that overflows a recipient's balance, makes the block invalid with a typed
-      failure; no substitute is used.
+      the phase (a row whose sender has no policy row or a lower cancel count than the row's, a fee above
+      the sender's waiting fees, amounts that do not fit, a credit that overflows a recipient's
+      balance) makes the block invalid with a typed failure; no substitute is used. A transaction's
+      credit that overflows is the same broken rule: the amounts come out of the sender's balance,
+      and a network's whole supply fits a `u128`.
     - **Gas.** The header commits to the sum of inclusion gas. Charge each
       transaction against its position after releases and earlier transactions.
       [Inclusion gas](GAS_PRICING.md#inclusion-gas) prices the body and both

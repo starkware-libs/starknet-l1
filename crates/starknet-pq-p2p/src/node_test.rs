@@ -6248,14 +6248,14 @@ fn an_older_peer_is_synced_from_at_head_h_minus_2_and_refused_at_h_minus_1() {
 
 /// Counts the lines logged at `level` about `target`.
 #[derive(Clone)]
-struct LogCounter {
+pub(super) struct LogCounter {
     level: Level,
     target: &'static str,
     num_lines: Arc<AtomicUsize>,
 }
 
 impl LogCounter {
-    fn new(level: Level, target: &'static str) -> Self {
+    pub(super) fn new(level: Level, target: &'static str) -> Self {
         Self {
             level,
             target,
@@ -6263,7 +6263,7 @@ impl LogCounter {
         }
     }
 
-    fn num_lines(&self) -> usize {
+    pub(super) fn num_lines(&self) -> usize {
         self.num_lines.load(Ordering::Relaxed)
     }
 }

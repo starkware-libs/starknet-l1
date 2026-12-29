@@ -787,17 +787,21 @@ impl ChainIndex {
             return None;
         }
         self.blocks.get(&target)?;
-        let candidate = target;
         let mut connect = Vec::new();
-        let mut current = candidate;
+        let mut current = target;
         while !self.is_on_main_chain(current) {
             connect.push(current);
-            current = self.blocks.get(&current)?.header.parent_hash;
+            current = self
+                .blocks
+                .get(&current)
+                .expect("a header is held on top of its parent, down to the current chain")
+                .header
+                .parent_hash;
         }
         connect.reverse();
         let fork_height = self.blocks[&current].height;
         let disconnect: Vec<BlockHash> = self.main_chain
-            [usize::try_from(fork_height.0 + 1).ok()?..]
+            [usize::try_from(fork_height.0 + 1).expect("height fits a usize index")..]
             .iter()
             .rev()
             .copied()

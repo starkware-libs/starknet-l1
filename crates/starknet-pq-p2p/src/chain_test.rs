@@ -234,6 +234,17 @@ fn path_to_an_ancestor_only_disconnects() {
 }
 
 #[test]
+#[should_panic(expected = "a header is held on top of its parent")]
+fn path_to_a_header_whose_parent_is_not_held_panics() {
+    let mut index = chain_of(3);
+    let fork_parent = index.main_chain_at(Height(1)).unwrap();
+    let side = extend(&mut index, fork_parent, 2, 100, 1, false);
+    // The index never drops a header. One is removed here, as in an index that broke its rule.
+    index.blocks.remove(&side[0]);
+    index.path_to(side[1]);
+}
+
+#[test]
 fn invalid_blocks_and_their_descendants_leave_fork_choice() {
     let mut index = chain_of(2);
     let head = index.head().hash;

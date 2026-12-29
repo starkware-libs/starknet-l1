@@ -708,6 +708,42 @@ fn test_a_queue_row_whose_sender_has_no_config_row_fails_the_block() {
 }
 
 #[test]
+fn test_a_queue_row_whose_cancel_count_is_above_its_senders_fails_the_block() {
+    let (mut world, guardian, alice) = guarded_world();
+    let tx_hash = TxHash(Digest([0x77; 32]));
+    // The record of the sender holds count 0.
+    world.seed(vec![
+        StateRow::DelayedTransfer(
+            DelayedTransferKey {
+                release_time: START,
+                sequence_number: 0,
+            },
+            Some(
+                DelayedTransfer::new(
+                    tx_hash,
+                    alice.address,
+                    START - 2 * HOUR,
+                    CancelCount(1),
+                    Amount(0),
+                    0,
+                    transfers(&[(guardian.address, 5)]),
+                )
+                .unwrap(),
+            ),
+        ),
+        StateRow::DelayedSequence(1),
+    ]);
+    let rows_before = world.storage.state_rows();
+    assert_eq!(
+        world.apply(START, &[]),
+        Err(StateFailure::Release {
+            failure: BrokenInvariant::CancelCountAboveSender { tx_hash }.into(),
+        })
+    );
+    assert_eq!(world.storage.state_rows(), rows_before);
+}
+
+#[test]
 fn test_a_queue_row_whose_fee_is_above_its_senders_waiting_fees_fails_the_block() {
     let (mut world, guardian, alice) = guarded_world();
     let tx = transfer(&alice, 1, &[(guardian.address, 5)]).by_both(&guardian);

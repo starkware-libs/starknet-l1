@@ -555,6 +555,8 @@ A block's execution starts with it, before the block's first transaction, on the
 1. Read the first row of the queue. If there is none, or its release time is above `now`, the phase ends.
 2. Read the sender's stored policy and its record. An initial account always pays immediately,
    so a missing policy row fails the block with `BrokenInvariant::DelayedTransferSenderHasNoPolicy`.
+   A row copies its sender's cancellation count at its request and the count only grows, so a row
+   whose count is above the record's fails the block with `BrokenInvariant::CancelCountAboveSender`.
 3. If the cancellation counts differ, the final outcome is **dropped, canceled**,
    which costs the examination and the recipients (4.2). If the budget falls
    short of it, the phase ends with the row unchanged and no watcher read.

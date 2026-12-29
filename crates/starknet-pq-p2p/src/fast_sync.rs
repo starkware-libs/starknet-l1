@@ -31,6 +31,7 @@ use crate::tx_list_entry::TxListEntry;
 use crate::units::{Height, PeerId};
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_authorization_proof::{MAX_INTERVAL_ENTRIES, ProofBytes, ProofOutput};
+use tracing::error;
 
 /// `PROOF_REQUEST_TIMEOUT` of design §8.10: how long a peer has to answer a request for proven
 /// ranges before the node asks another.
@@ -812,7 +813,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// or not ([`Self::extend_under_proof_ahead`]); a reply of that peer that does not extend it
     /// leaves the proof ahead stalled ([`Self::stall_proof_ahead_from`]). A reply that is its
     /// sender's fault ([`ExtendProvenChainError::is_the_listing_s_fault`]) disconnects the peer,
-    /// and any other costs it nothing.
+    /// and any other costs it nothing; of those, a proven chain that ends off the current
+    /// chain is the node's own broken rule, and is logged.
     pub(crate) fn on_proven_ranges(&mut self, peer: PeerId, reply: ProvenRangesReply, now: u64) {
         if self.on_interval_listing(peer, &reply, now) {
             return;
@@ -820,10 +822,19 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let Some(request) = self.take_proven_ranges_request(peer, ProvenChainPart::Ranges) else {
             return;
         };
-        if let Err(error) = self.take_proven_ranges(peer, request.after, &reply, now)
-            && error.is_the_listing_s_fault()
-        {
+        let Err(error) = self.take_proven_ranges(peer, request.after, &reply, now) else {
+            return;
+        };
+        if error.is_the_listing_s_fault() {
             self.disconnect(peer, DisconnectReason::InvalidProvenRanges(error), now);
+        } else if let ExtendProvenChainError::ProvenEndNotOnChain { proven_end } = error {
+            // A reorg drops the ranges it reverts with their blocks (design §8.6), so this is
+            // the state breaking its own rule.
+            error!(
+                target: "producer::chain",
+                %proven_end,
+                "the proven chain ends off the current chain: no listing extends it"
+            );
         }
     }
 

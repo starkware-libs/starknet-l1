@@ -7,8 +7,8 @@ use starknet_pq_ledger_core::transaction::total_amount;
 use starknet_pq_ledger_core::{
     Action, Amount, BalanceError, ChainId, Delay, DelayParams, DelayedTransfer, FeeParams,
     GasAmount, MAX_BLOCK_TIMESTAMP, Nonce, PolicyRef, PreparationError, PreparedAction, PublicKey,
-    RoleLists, SignatureScheme, Transfers, TxBody, TxBodyError, WatcherRows, balance_after,
-    inclusion_gas, num_new_recipients, prepare_action,
+    RoleLists, SignatureScheme, Transfer, Transfers, TxBody, TxBodyError, WatcherRows,
+    balance_after, inclusion_gas, num_new_recipients, prepare_action,
 };
 
 use crate::block_state::BlockState;
@@ -88,18 +88,19 @@ pub(crate) fn delayed_total_of(transfers: &Transfers) -> Result<Amount, TxFailur
 }
 
 /// Credits each recipient of `transfers` its amount, creating the record of one that has
-/// none.
+/// none. The amounts come out of their sender's balance, so a balance they overflow is the
+/// state breaking its own rule ([`BrokenInvariant::CreditOverflow`]).
 pub(crate) fn pay(
     state: &mut BlockState<'_, impl StateStorage>,
     transfers: &Transfers,
 ) -> Result<(), TxFailure> {
-    for transfer in transfers.as_slice() {
-        let mut recipient = state.account(transfer.recipient);
-        recipient.balance = recipient
+    for &Transfer { recipient, amount } in transfers.as_slice() {
+        let mut account = state.account(recipient);
+        account.balance = account
             .balance
-            .checked_add(transfer.amount)
-            .ok_or(TxFailure::Overflow)?;
-        state.set_account(transfer.recipient, recipient);
+            .checked_add(amount)
+            .ok_or(BrokenInvariant::CreditOverflow { recipient })?;
+        state.set_account(recipient, account);
     }
     Ok(())
 }
