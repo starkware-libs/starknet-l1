@@ -3054,6 +3054,25 @@ when the block is applied (4.2) and removed when the block is reverted. A produc
 
 The reward is a constant, `R₀`, a config value. It does not depend on what the block holds.
 
+The peer protocol's library also has a schedule a network's rules can pay by, which no node uses yet
+(`issuance_schedule::IssuanceSchedule`): a reward that depends on the block's height alone. Its two values
+are `T`, the total all blocks mint at most, and `K`, the decay period in blocks. The rewards of the blocks
+1 to `h` add up to
+
+```text
+M(h) = T × (1 − √(K / (K + h)))
+```
+
+and the block at height `h` mints `M(h) − M(h − 1)`. So the rewards shrink as the height grows, from about
+`T / (2K)` for the first block, half of `T` is minted by height `3K`, and a chain of any length mints at most
+`T`. It
+computes `M(h)` in integers, so that all nodes would agree on it: `root = ⌊√⌊K × 2^192 / (K + h)⌋⌋`, a square
+root of 96 fraction bits in 256-bit arithmetic, and `M(h) = T − ⌊T × root / 2^96⌋`. Both roundings leave
+`M(h)` at or below `T` and never let it decrease, and the rewards of a chain add up to `M` at its head
+exactly. They leave `M(h)` at or above the formula's value, by less than `T / 2^96 + 1` base units, which is
+under two base units for a `T` below 2^96; a block can be above the one before it by less than twice that
+margin.
+
 Each included transaction pays `gas × price` once. After execution, credit `reward_address`
 with `R₀ + Σ (gas × price)`. A delayed transfer pays its fee at inclusion.
 [Release work](ACCOUNT_TX_DESIGN.md#42-how-many-a-block-releases) counts only against

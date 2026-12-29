@@ -30,6 +30,7 @@ pub mod executor;
 pub mod finality;
 pub mod hash;
 pub mod interval_size;
+pub mod issuance_schedule;
 pub mod merkle;
 pub mod message;
 pub mod node;

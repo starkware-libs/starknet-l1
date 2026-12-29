@@ -17,6 +17,8 @@ starknet-pq-authorization-proof = { path = "../starknet-pq-authorization-proof" 
 # The addresses of nodes that peers tell each other.
 starknet-pq-discovery = { path = "../starknet-pq-discovery" }
 starknet-pq-pow = { path = "../starknet-pq-pow" }
+# 256-bit integers, for the square root of the reward schedule.
+ruint.workspace = true
 tracing = { version = "0.1.0", default-features = false, features = ["std"] }
 
 [dev-dependencies]
