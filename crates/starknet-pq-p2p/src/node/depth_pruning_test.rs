@@ -17,8 +17,8 @@ use crate::node::node_test::{
 };
 use crate::node::{Node, Refusal, SubmitOutcome};
 use crate::pruning::test_support::{keeping_every_body, put_proven_range};
-use crate::pruning::{PruneBatchTxs, PruneMetrics};
-use crate::retention::Retention;
+use crate::pruning::{PruneBatchTxs, PruneMetrics, prune_plan};
+use crate::retention::{BlocksKept, Retention};
 use crate::rules::test_support::rules;
 use crate::storage::{BlockStatus, PruneFloors, PruneLeftover, Storage, WriteOp};
 use crate::transaction::test_support::{TEST_NETWORK, transaction};
@@ -947,7 +947,7 @@ fn a_lost_block_goes_with_the_payment_it_shares_with_the_winner() {
 }
 
 #[test]
-fn a_lost_block_above_the_bodies_floor_stays_until_the_floor_passes_it() {
+fn a_lost_block_stays_until_the_undo_floor_passes_it() {
     let payment = transaction(1, 0, 2, 2, 100);
     let (mut node, peer, lost_block, branch) =
         node_after_a_lost_fork(pruning_config(Retention::pruned(5)), &[&payment], &[]);
@@ -964,18 +964,106 @@ fn a_lost_block_above_the_bodies_floor_stays_until_the_floor_passes_it() {
 }
 
 #[test]
-fn a_node_that_keeps_every_body_keeps_the_blocks_that_lost() {
+fn a_node_that_keeps_every_body_deletes_a_lost_block_once_the_undo_floor_passes_it() {
     let payment = transaction(1, 0, 2, 2, 100);
-    let (mut node, _, lost_block, _) =
-        node_after_a_lost_fork(pruning_config(keeping_every_body(2)), &[&payment], &[]);
-    tick_proven(&mut node, NOW);
-    assert_eq!(node.storage().prune_floors(), floors(4, 1));
+    let (mut node, peer, lost_block, branch) =
+        node_after_a_lost_fork(pruning_config(keeping_every_body(5)), &[&payment], &[]);
     let entry = TxListEntry::of_transaction(&payment, TEST_NETWORK);
+    // The lost block is at height 1, where the floor is.
+    node.tick(NOW);
+    assert_eq!(node.storage().prune_floors(), floors(1, 1));
     assert_eq!(
         node.storage().block_txs(lost_block.hash()),
         Some(vec![entry.clone()])
     );
-    assert_eq!(node.storage().listed_tx(&entry), Some(payment));
+    assert_eq!(node.storage().listed_tx(&entry), Some(payment.clone()));
+
+    // One more block moves the floor past it. No proof covers any block.
+    announce(&mut node, peer, &block_on(branch[4].hash(), &[], 6));
+    node.tick(NOW);
+    assert_eq!(node.storage().prune_floors(), floors(2, 1));
+    assert_eq!(node.storage().block_txs(lost_block.hash()), None);
+    assert!(!node.storage().has_tx(payment.tx_hash(TEST_NETWORK)));
+    assert!(node.storage().header(lost_block.hash()).is_some());
+    for block in &branch {
+        assert_eq!(node.storage().block_txs(block.hash()), Some(vec![]));
+    }
+    assert_eq!(counts(&node.metrics().prune), (1, 2, 1, 0, 1));
+}
+
+#[test]
+fn a_payment_a_deleted_lost_block_shares_with_the_winner_stays_signed() {
+    let (shared, alone) = (transaction(1, 0, 2, 2, 100), transaction(2, 0, 2, 1, 100));
+    let (mut node, _, lost_block, branch) = node_after_a_lost_fork(
+        pruning_config(keeping_every_body(2)),
+        &[&shared, &alone],
+        &[&shared],
+    );
+    node.tick(NOW);
+    assert_eq!(node.storage().prune_floors(), floors(4, 1));
+    assert_eq!(node.storage().block_txs(lost_block.hash()), None);
+
+    let shared_entry = TxListEntry::of_transaction(&shared, TEST_NETWORK);
+    assert_eq!(
+        node.storage().block_txs(branch[0].hash()),
+        Some(vec![shared_entry.clone()])
+    );
+    assert_eq!(
+        node.storage().blocks_including(shared_entry.tx_hash),
+        [(branch[0].hash(), 0)]
+    );
+    assert_eq!(node.storage().listed_tx(&shared_entry), Some(shared));
+    let alone_hash = alone.tx_hash(TEST_NETWORK);
+    assert_eq!(node.storage().blocks_including(alone_hash), []);
+    assert!(!node.storage().has_tx(alone_hash));
+    // Three undo records of the chain and the block that lost, with one body.
+    assert_eq!(counts(&node.metrics().prune), (1, 4, 1, 0, 1));
+}
+
+#[test]
+fn a_node_that_keeps_every_undo_record_keeps_a_lost_block() {
+    let every_undo_record =
+        Retention::new(BlocksKept::Newest(2), BlocksKept::All, BlocksKept::All, 2).unwrap();
+    for retention in [Retention::full_archive(), every_undo_record] {
+        let payment = transaction(1, 0, 2, 2, 100);
+        let (mut node, _, lost_block, _) =
+            node_after_a_lost_fork(pruning_config(retention), &[&payment], &[]);
+        tick_proven(&mut node, NOW);
+        assert_eq!(node.storage().prune_floors(), floors(1, 1));
+        let entry = TxListEntry::of_transaction(&payment, TEST_NETWORK);
+        assert_eq!(
+            node.storage().block_txs(lost_block.hash()),
+            Some(vec![entry.clone()])
+        );
+        assert_eq!(node.storage().listed_tx(&entry), Some(payment));
+    }
+}
+
+#[test]
+fn a_node_restarted_with_its_undo_floor_past_a_lost_block_deletes_the_block() {
+    let payment = transaction(1, 0, 2, 2, 100);
+    let config = pruning_config(keeping_every_body(2));
+    let (mut node, _, lost_block, _) = node_after_a_lost_fork(config.clone(), &[&payment], &[]);
+    // A pass that was over the undo records and over no block off the chain.
+    let plan = prune_plan(
+        node.storage(),
+        &config.retention,
+        node.head().height,
+        None,
+        [],
+        usize::MAX,
+    );
+    node.storage.write(plan.ops);
+    assert_eq!(node.storage().prune_floors(), floors(4, 1));
+    assert!(node.storage().block_txs(lost_block.hash()).is_some());
+
+    let mut node = restarted(node, config);
+    node.tick(NOW);
+    assert_eq!(node.storage().prune_floors(), floors(4, 1));
+    assert_eq!(node.storage().block_txs(lost_block.hash()), None);
+    assert!(!node.storage().has_tx(payment.tx_hash(TEST_NETWORK)));
+    assert_eq!(node.chain().unpruned_side_blocks().count(), 0);
+    assert_eq!(counts(&node.metrics().prune), (1, 1, 1, 0, 1));
 }
 
 #[test]

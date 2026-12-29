@@ -10,12 +10,14 @@
 //! Undo records go once their block is past their cut-off. Transactions go once a proof covers
 //! their block as well, and by whole ranges of the proven chain (design §8.4): the node derives a
 //! range from the lists of all its blocks, so it keeps those of a range that a reorg could still
-//! drop, and those of blocks no range covers yet.
+//! drop, and those of blocks no range covers yet. A block off the current chain goes with the
+//! undo records of its height, whatever the bodies' cut-off: no chain the node still follows holds
+//! it, and no proof ever covers it.
 //!
 //! A batch only deletes blocks of the current chain that are past a cut-off, which no reorg
 //! reverts from then on (`ChainIndex::passes_follow_floor`), and blocks off it below the floor
-//! of the bodies, which no chain the node follows holds. So a plan stays right when the head
-//! moves between the read and the write.
+//! of the undo records, which no reorg returns to for the same reason. So a plan stays right when
+//! the head moves between the read and the write.
 //! It does not when a block is stored in between that lists a transaction the plan deletes
 //! the row of: the plan took the row for one no other stored block lists. The node plans and
 //! writes within one event, so nothing comes between.
@@ -55,8 +57,8 @@ impl PruneBatchTxs {
     ///
     /// [`PruneBatchError`] when `num_txs` is below [`min_prune_batch_txs`] of that chain: a
     /// node that deletes bodies with such a bound would fall behind full blocks without end.
-    /// The rule is one for every retention: a node that deletes undo records alone would keep
-    /// up with less, and is held to the same bound. That refuses 0 on every chain.
+    /// The rule is one for every retention: a node that keeps every body would keep up with
+    /// less, and is held to the same bound. That refuses 0 on every chain.
     ///
     /// # Panics
     ///
@@ -238,7 +240,7 @@ impl PrunePlan {
 /// One batch of what `retention` lets a node delete under a head at `head_height`, from the
 /// floors and the leftover `storage` holds. `side_blocks` are the blocks off the current chain
 /// that may still hold their list of transactions, the lowest first: once it is through with
-/// the current chain, the batch goes over those below the bodies' floor. The batch takes at
+/// the current chain, the batch goes over those below the undo records' floor. The batch takes at
 /// most `max_txs` entries of the blocks' lists of transactions, a block that gives none counting
 /// for one, so that a run of empty blocks, or of side blocks pruned already, is bounded too. It
 /// may stop inside a block, whose other entries it stores as the leftover; the next batch starts
@@ -349,9 +351,11 @@ pub fn prune_plan<S: Storage>(
         plan.ops
             .push(WriteOp::SetPruneFloors { floors: new_floors });
     }
+    // A batch with budget left here is through with the undo records: their floor is at its end.
+    // One without takes no side block, and counts in its lag those the next batches get to.
     let mut side_blocks = side_blocks
         .into_iter()
-        .take_while(|(height, _)| *height < new_floors.bodies);
+        .take_while(|(height, _)| *height < undo_end);
     while budget_left > 0
         && let Some((_, block_hash)) = side_blocks.next()
     {

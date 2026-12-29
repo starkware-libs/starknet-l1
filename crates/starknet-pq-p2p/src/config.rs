@@ -334,7 +334,7 @@ pub enum ConfigError {
     Zero { what: &'static str },
     /// `prune_batch_txs` of a node that prunes by depth is below `min`, what the chain's full
     /// blocks add each second ([`min_prune_batch_txs`]): a node that deletes bodies would
-    /// fall behind without end. One that deletes undo records alone would keep up with less,
+    /// fall behind without end. One that keeps every body would keep up with less,
     /// and is held to the same bound.
     PruneBatchTxs { value: usize, min: usize },
 }

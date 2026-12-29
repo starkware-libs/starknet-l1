@@ -676,8 +676,8 @@ queue keeps the sender. The RPC returns `[]` for genesis and `null` for blocks o
 chain. A missing row on the canonical chain above genesis is an internal error.
 
 **`spq_getTransactionStatus`** reports the canonical chain at one head, with
-`txs_kept_from_height`, the lowest height whose transactions the node still holds. A transaction
-in no block of that chain from this height up returns `inclusion: null`, even if the node holds
+`txs_kept_from_height`, the lowest height from which the node still holds that chain's transactions.
+A transaction in no block of it from this height up returns `inclusion: null`, even if the node holds
 it in the pool. It may be in a block below, which the node pruned.
 Submission reports `pool` or `included` on success.
 

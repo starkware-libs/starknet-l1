@@ -104,7 +104,7 @@ pub enum ApiError {
     /// A batch on the submission path, which takes one call per request.
     SubmissionBatch,
     /// The node no longer holds the block's transactions: the block is past what the node
-    /// keeps. A node that keeps every block has them.
+    /// keeps. A node that keeps everything has them.
     BlockPruned,
     /// An internal failure. Its reason is logged locally and omitted from the response.
     Internal { reason: String },

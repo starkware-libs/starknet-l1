@@ -216,8 +216,8 @@ impl SubmitResult {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TxStatusResult {
     pub head: HeadRef,
-    /// The lowest height whose transactions the node still holds. A null `inclusion` says
-    /// nothing about the blocks below it.
+    /// The lowest height from which the node still holds the current chain's transactions. A null
+    /// `inclusion` says nothing about the blocks below it.
     pub txs_kept_from_height: Height,
     pub inclusion: Option<InclusionResult>,
     /// Delayed transfer status. Null for other included transactions and omitted before inclusion.

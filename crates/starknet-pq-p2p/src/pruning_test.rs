@@ -382,28 +382,28 @@ fn a_batch_goes_on_at_the_later_stretch_after_the_heights_between_the_two() {
 
 #[test]
 fn bodies_wait_for_a_proof_and_undo_records_do_not() {
-    // Under a head at 6, two blocks kept are heights 5 and 6. A side block stays with the
-    // bodies of its height.
+    // Under a head at 6, two blocks kept are heights 5 and 6. A side block goes with the undo
+    // records, and leaves the row it shares.
     let mut chain = StoredChain::unproven(&[1; 6]);
     let side_block = chain.put_side_block(&[tx_hash_at(1, 0)], 0);
     let mut side_blocks = vec![(Height(1), side_block)];
     let retention = Retention::pruned(2);
     let plan = prune_with(&mut chain, &mut side_blocks, &retention, UNBOUNDED);
-    assert_eq!((plan.num_blocks, plan.num_txs, plan.lag_blocks), (4, 0, 0));
+    assert_eq!((plan.num_blocks, plan.num_txs, plan.lag_blocks), (5, 0, 0));
     assert_eq!(chain.storage.prune_floors(), floors(5, 1));
     assert_eq!(chain.heights_with_undo(), [5, 6]);
     assert_eq!(chain.heights_with_list(), [1, 2, 3, 4, 5, 6]);
     assert_eq!(chain.txs_with_row(), chain.txs_at(1..=6));
-    assert_eq!(side_blocks, [(Height(1), side_block)]);
+    assert_eq!(chain.storage.block_txs(side_block), None);
+    assert_eq!(side_blocks, []);
 
     // Blocks 1 to 3 are proven: their bodies go, and block 4's stays.
     chain.prove([1, 3]);
     let plan = prune_with(&mut chain, &mut side_blocks, &retention, UNBOUNDED);
-    assert_eq!((plan.num_blocks, plan.num_txs, plan.lag_blocks), (4, 3, 0));
+    assert_eq!((plan.num_blocks, plan.num_txs, plan.lag_blocks), (3, 3, 0));
     assert_eq!(chain.storage.prune_floors(), floors(5, 4));
     assert_eq!(chain.heights_with_list(), [4, 5, 6]);
     assert_eq!(chain.txs_with_row(), chain.txs_at(4..=6));
-    assert_eq!(side_blocks, []);
 }
 
 #[test]
@@ -714,6 +714,7 @@ fn a_transaction_another_block_lists_with_other_keys_loses_its_entry_and_keeps_i
     let (alone, copied) = (tx_hash_at(1, 0), tx_hash_at(1, 1));
     let other_copy = transaction(1, 0, 5, 2, 10);
     let side_block = chain.put_side_block_of(
+        Height(1),
         vec![BlockTx::Signed {
             tx_hash: copied,
             transaction: other_copy.clone(),
@@ -825,7 +826,7 @@ fn prune_side_txs(block_hash: BlockHash, listed: &[TxHash], gone: &[TxHash]) -> 
 }
 
 #[test]
-fn a_side_block_below_the_bodies_floor_goes_with_the_rows_it_shares() {
+fn a_side_block_below_both_floors_goes_with_the_rows_it_shares() {
     // Heights 1 and 2 may go. The first side block lists a transaction of each, and one of
     // height 3, which stays; the second shares its own with the first.
     let mut chain = StoredChain::new(&[1, 1, 1]);
@@ -878,24 +879,133 @@ fn a_side_block_below_the_bodies_floor_goes_with_the_rows_it_shares() {
 }
 
 #[test]
-fn a_side_block_at_or_above_the_bodies_floor_stays() {
-    // Every undo record below the head goes, and no body: the side block stays with them.
-    for (retention, expected_floors) in [
-        (keeping(1, 3), floors(3, 1)),
-        (keeping_every_body(1), floors(3, 1)),
-    ] {
+fn a_side_block_below_the_undo_floor_goes_while_the_bodies_of_the_chain_stay() {
+    // Every undo record below the head goes, and no body: the row the side block shares stays.
+    for retention in [keeping(1, 3), keeping_every_body(1)] {
         let mut chain = StoredChain::new(&[1, 1, 1]);
-        let side_block = chain.put_side_block(&[tx_hash_at(1, 0)], 0);
+        let shared = tx_hash_at(1, 0);
+        let side_block = chain.put_side_block(&[shared], 0);
         let mut side_blocks = vec![(Height(1), side_block)];
         let plan = prune_with(&mut chain, &mut side_blocks, &retention, UNBOUNDED);
-        assert_eq!((plan.num_side_blocks, plan.lag_blocks), (0, 0));
-        assert_eq!(chain.storage.prune_floors(), expected_floors);
-        assert_eq!(side_blocks, [(Height(1), side_block)]);
         assert_eq!(
-            chain.storage.block_txs(side_block),
-            Some(entries_of(&[tx_hash_at(1, 0)]))
+            (plan.num_blocks, plan.num_txs, plan.num_side_blocks),
+            (3, 0, 1)
+        );
+        assert_eq!(plan.lag_blocks, 0);
+        assert_eq!(chain.storage.prune_floors(), floors(3, 1));
+        assert_eq!(side_blocks, []);
+        assert_eq!(chain.storage.block_txs(side_block), None);
+        assert_eq!(chain.heights_with_list(), [1, 2, 3]);
+        assert_eq!(chain.txs_with_row(), chain.txs_at(1..=3));
+        assert_eq!(
+            chain.storage.blocks_including(shared),
+            [(chain.blocks[1], 0)]
         );
     }
+}
+
+#[test]
+fn a_side_block_at_the_undo_floor_stays() {
+    // Three undo records kept under a head at 3 are heights 1 to 3.
+    let mut chain = StoredChain::new(&[1, 1, 1]);
+    let side_block = chain.put_side_block(&[tx_hash_at(1, 0)], 0);
+    let mut side_blocks = vec![(Height(1), side_block)];
+    let plan = prune_with(
+        &mut chain,
+        &mut side_blocks,
+        &keeping_every_body(3),
+        UNBOUNDED,
+    );
+    assert_eq!(plan, PrunePlan::default());
+    assert_eq!(side_blocks, [(Height(1), side_block)]);
+    assert_eq!(
+        chain.storage.block_txs(side_block),
+        Some(entries_of(&[tx_hash_at(1, 0)]))
+    );
+}
+
+#[test]
+fn a_side_block_a_batch_leaves_below_the_undo_floor_is_in_the_lag_until_the_next() {
+    let mut chain = StoredChain::new(&[1, 1, 1]);
+    let side_block = chain.put_side_block(&[tx_hash_at(1, 0)], 0);
+    let mut side_blocks = vec![(Height(1), side_block)];
+    let retention = keeping_every_body(1);
+    // The undo records of heights 1 and 2 take the whole batch.
+    let plan = prune_with(&mut chain, &mut side_blocks, &retention, 2);
+    assert_eq!((plan.num_side_blocks, plan.lag_blocks), (0, 1));
+    assert_eq!(chain.storage.prune_floors(), floors(3, 1));
+
+    // The next deletes the side block alone and moves no floor.
+    let plan = prune_with(&mut chain, &mut side_blocks, &retention, 2);
+    assert_eq!(
+        plan,
+        PrunePlan {
+            ops: vec![
+                WriteOp::PruneBlock {
+                    block_hash: side_block,
+                    undo: false,
+                    list: true,
+                },
+                prune_side_txs(side_block, &[tx_hash_at(1, 0)], &[]),
+            ],
+            num_blocks: 1,
+            num_txs: 0,
+            lag_blocks: 0,
+            num_side_blocks: 1,
+        }
+    );
+}
+
+#[test]
+fn a_side_block_the_undo_floor_has_yet_to_pass_is_in_the_lag_when_it_may_go() {
+    // The undo records of heights 1 and 2 may go, and so may the side block at height 2. The one
+    // at height 3 stays with the head.
+    let mut chain = StoredChain::new(&[1, 1, 1]);
+    let side_block = chain.put_side_block_at(Height(2), &[tx_hash_at(2, 0)], 0);
+    let kept_side_block = chain.put_side_block_at(Height(3), &[tx_hash_at(3, 0)], 1);
+    let mut side_blocks = vec![(Height(2), side_block), (Height(3), kept_side_block)];
+    for (expected_undo_floor, expected_side_blocks, expected_lag) in
+        [(2, 0, 2), (3, 0, 1), (3, 1, 0)]
+    {
+        let plan = prune_with(&mut chain, &mut side_blocks, &keeping_every_body(1), 1);
+        assert_eq!(chain.storage.prune_floors(), floors(expected_undo_floor, 1));
+        assert_eq!(
+            (plan.num_blocks, plan.num_side_blocks, plan.lag_blocks),
+            (1, expected_side_blocks, expected_lag)
+        );
+    }
+    assert_eq!(chain.storage.block_txs(side_block), None);
+    assert_eq!(side_blocks, [(Height(3), kept_side_block)]);
+    assert_eq!(
+        chain.storage.block_txs(kept_side_block),
+        Some(entries_of(&[tx_hash_at(3, 0)]))
+    );
+}
+
+#[test]
+fn a_side_block_stays_above_the_undo_floor_where_the_bodies_floor_is_past_it() {
+    // A batch stops inside the range of blocks 2 to 4, and the node then keeps more blocks: the
+    // bodies go through the end of the range, and the undo records stay where they are.
+    let mut chain = StoredChain::unproven(&[1; 7]);
+    chain.prove([1, 4]);
+    let gone_side_block = chain.put_side_block_at(Height(2), &[], 0);
+    let kept_side_block = chain.put_side_block_at(Height(3), &[tx_hash_at(3, 0)], 1);
+    let mut side_blocks = vec![(Height(2), gone_side_block), (Height(3), kept_side_block)];
+    prune_with(&mut chain, &mut side_blocks, &Retention::pruned(2), 2);
+    let plan = prune_with(
+        &mut chain,
+        &mut side_blocks,
+        &Retention::pruned(6),
+        UNBOUNDED,
+    );
+    assert_eq!(chain.storage.prune_floors(), floors(3, 5));
+    assert_eq!((plan.num_side_blocks, plan.lag_blocks), (1, 0));
+    assert_eq!(chain.storage.block_txs(gone_side_block), None);
+    assert_eq!(side_blocks, [(Height(3), kept_side_block)]);
+    assert_eq!(
+        chain.storage.block_txs(kept_side_block),
+        Some(entries_of(&[tx_hash_at(3, 0)]))
+    );
 }
 
 #[test]
@@ -1060,8 +1170,11 @@ proptest! {
         retention in small_retention(),
         max_txs in 1usize..8,
         earlier_head in any::<prop::sample::Index>(),
-        side_block_txs in prop::collection::vec(
-            prop::collection::vec(any::<prop::sample::Index>(), 0..4),
+        side_block_specs in prop::collection::vec(
+            (
+                any::<prop::sample::Index>(),
+                prop::collection::vec(any::<prop::sample::Index>(), 0..4),
+            ),
             0..3,
         ),
     ) {
@@ -1077,7 +1190,8 @@ proptest! {
             chain.prove(range_ends.iter().copied());
             let txs: Vec<TxHash> = chain.txs.iter().flatten().copied().collect();
             let mut side_blocks = Vec::new();
-            for (salt, shared_txs) in (0u64..).zip(&side_block_txs) {
+            for (salt, (height, shared_txs)) in (0u64..).zip(&side_block_specs) {
+                let height = Height(u64::try_from(height.index(num_txs.len().max(1)) + 1).unwrap());
                 let shared_txs: BTreeSet<usize> = shared_txs
                     .iter()
                     .filter(|_| !txs.is_empty())
@@ -1085,8 +1199,10 @@ proptest! {
                     .collect();
                 let shared_txs: Vec<TxHash> =
                     shared_txs.into_iter().map(|index| txs[index]).collect();
-                side_blocks.push((Height(1), chain.put_side_block(&shared_txs, salt)));
+                side_blocks.push((height, chain.put_side_block_at(height, &shared_txs, salt)));
             }
+            // The lowest first, as the node gives them.
+            side_blocks.sort_by_key(|(height, _)| *height);
             (chain, side_blocks)
         };
         let (mut at_once, mut side_blocks) = stored_chain();
@@ -1096,16 +1212,26 @@ proptest! {
         prop_assert_eq!(pruned_floors.bodies, pruned_floors.bodies_end);
         let last_pruned = pruned_floors.bodies.0 - 1;
         prop_assert!(last_pruned == 0 || range_ends.contains(&last_pruned));
-        // The side blocks go when, and only when, the block of the chain at their height does.
-        if at_once.storage.prune_floors().bodies > Height(1) {
-            prop_assert_eq!(&side_blocks, &[]);
-            // No row is left but those of the chain's blocks that stay.
-            let first_kept = at_once.storage.prune_floors().bodies.0;
-            let last = u64::try_from(num_txs.len()).unwrap();
-            prop_assert_eq!(at_once.txs_with_row(), at_once.txs_at(first_kept..=last));
-        } else {
-            prop_assert_eq!(side_blocks.len(), side_block_txs.len());
+        // The side blocks go when, and only when, the undo record of the chain's block at their
+        // height does.
+        let (_, mut kept_side_blocks) = stored_chain();
+        kept_side_blocks.retain(|(height, _)| *height >= pruned_floors.undo);
+        prop_assert_eq!(&side_blocks, &kept_side_blocks);
+        // No row is left but those of the chain's blocks whose bodies stay and of the side
+        // blocks that stay.
+        let mut kept_txs: BTreeSet<TxHash> = at_once
+            .txs
+            .iter()
+            .skip(usize::try_from(pruned_floors.bodies.0).unwrap())
+            .flatten()
+            .copied()
+            .collect();
+        for (_, block_hash) in &kept_side_blocks {
+            let listed = at_once.storage.block_txs(*block_hash).unwrap();
+            kept_txs.extend(listed.iter().map(|entry| entry.tx_hash));
         }
+        let txs_with_row: BTreeSet<TxHash> = at_once.txs_with_row().into_iter().collect();
+        prop_assert_eq!(txs_with_row, kept_txs);
         prop_assert_eq!(at_once.storage.prune_leftover(), None);
 
         let (mut in_batches, mut side_blocks) = stored_chain();
@@ -1114,11 +1240,12 @@ proptest! {
             Height(u64::try_from(earlier_head.index(num_txs.len() + 1)).unwrap());
         // Every batch but the last of a head takes a block or a transaction, so there are no
         // more than this many.
-        let num_side_txs: usize = side_block_txs.iter().map(Vec::len).sum();
+        let num_side_txs: usize =
+            side_block_specs.iter().map(|(_, shared_txs)| shared_txs.len()).sum();
         let mut num_batches_left = 2 * (num_txs.iter().sum::<usize>()
             + num_txs.len()
             + num_side_txs
-            + side_block_txs.len()
+            + side_block_specs.len()
             + 1);
         for head_height in [earlier_head_height, head_height] {
             let mut lag_before: Option<u64> = None;

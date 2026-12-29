@@ -373,8 +373,8 @@ through them (`Executor::apply_block`, item 34):
       network parameters, a full block with decoded bodies, raw encodings and
       final releases fits the default 32 MiB response limit. More transaction
       slots or a larger release budget may require a higher limit. A batch
-      shares the limit. An unknown block returns `null`. A block of the
-      current chain whose transaction list the node pruned (5.6) returns `BLOCK_PRUNED` (37).
+      shares the limit. An unknown block returns `null`. A block whose
+      transaction list the node pruned (5.6) returns `BLOCK_PRUNED` (37).
       Any other known block missing its transaction list returns
       `-32603` (internal error). Decoded bodies
       carry their version and action, with a triplet index for a transfer or
@@ -2836,12 +2836,12 @@ turns into blocks once, over the network's block interval and rounded up (`block
 counts blocks under the head and reads no clock: deleting by the clock would empty a node whose
 chain stopped. Undo records go by their number alone. Signatures and bodies also stay for as long as
 no range of the proven chain covers their block (8.4), whatever the numbers: on a network
-that never had a prover, a node deletes neither.
+that never had a prover, a node deletes neither of a block of the current chain.
 
 | Value | What stays for that many of the newest blocks |
 |---|---|
 | signatures | the transactions' signatures |
-| undo | the blocks' undo records (`block_undo`) |
+| undo | the blocks' undo records (`block_undo`), and the side-chain blocks at their heights |
 | bodies | the blocks' transaction lists (`block_txs`), their entries in `tx_blocks`, and the transactions' rows: the entry of `txs` each block lists, with its signatures or the mark of a proof, and the body in `tx_bodies` |
 
 `Retention::new` refuses values that do not go together: undo records and signatures are kept
@@ -2889,15 +2889,16 @@ reaches the range (below). The proven chain therefore starts at a range end at o
 pruned block, where only its own rows are read: the ranges, their digests and the chain proof, which
 the pass never deletes. A batch commits to a range only when it gets to its first block.
 
-**Side-chain blocks.** A block off the current chain below the bodies' floor is in no chain the node
-can follow any more (below), so what is left of a batch after the current chain goes to those, the
-lowest first: the block's list, its entries of `tx_blocks`, and the rows no other stored block lists.
-So a transaction that a lost block shares with the one that won loses its rows with the last of the
-two. The headers stay, with their status and times, so the finality windows (4.10) decide the same.
-A node that keeps every body keeps its side-chain blocks too. The node holds in memory which
-side-chain blocks the pass has yet to look at (`ChainIndex::unpruned_side_blocks`): at a start all
-that were ever stored, so a node that starts to prune, or whose side-chain block was stored below the
-floor, catches up, and one whose list is gone costs one of a batch, once a run. Where a pending block
+**Side-chain blocks.** A block off the current chain below the undo records' floor is in no chain the
+node can follow any more (below), and no proof ever covers it, so it waits for none and for no
+bodies' number. What is left of a batch after the current chain goes to those, the lowest first: the
+block's list, its entries of `tx_blocks`, and the rows no other stored block lists. So a transaction
+that a lost block shares with the one that won loses its rows with the last of the two. The headers stay, with their status and times, so the finality windows (4.10) decide the same.
+So an archive node, which keeps every body of the current chain, keeps a side-chain block for 30
+days, and a node that keeps every undo record, as a full archive does, keeps it for ever. The node
+holds in memory which side-chain blocks the pass has yet to look at
+(`ChainIndex::unpruned_side_blocks`): at a start all that were ever stored, so a node that starts to
+prune, or whose side-chain block was stored below the floor, catches up, and one whose list is gone costs one of a batch, once a run. Where a pending block
 lists a copy that a batch deletes, the node holds that copy in memory for it, as one that arrived
 (4.5 step 8). If what the batch deletes is a proven mark (8.7), which has no signature to hold, the node
 forgets the pending block, as past the held-bytes cap: fetched again, the block asks for a signed copy.
@@ -2950,7 +2951,7 @@ the pass is inside is such a block; of its transactions, those no batch got to y
 by hash and reported as included, until their batch. Each answer of `spq_getTransactionStatus`
 carries the bodies' floor as `txs_kept_from_height`, read with the inclusion at one head: a
 transaction reported as not included is in no block of the current chain from that height up, and
-may be in one below it. It is 1 on a node that deleted no body.
+may be in one below it. It is 1 on a node that deleted no body of the current chain.
 
 **Known limits.**
 

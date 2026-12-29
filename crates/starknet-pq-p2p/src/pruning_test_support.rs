@@ -154,19 +154,36 @@ impl StoredChain {
     /// the keys the current chain lists them with, whose rows the storage holds already.
     /// `salt` tells such blocks apart.
     pub(crate) fn put_side_block(&mut self, tx_hashes: &[TxHash], salt: u64) -> BlockHash {
+        self.put_side_block_at(Height(1), tx_hashes, salt)
+    }
+
+    /// Stores the block of [`Self::put_side_block`] at `height`, a child of the current chain's
+    /// block below it.
+    pub(crate) fn put_side_block_at(
+        &mut self,
+        height: Height,
+        tx_hashes: &[TxHash],
+        salt: u64,
+    ) -> BlockHash {
         let transactions = tx_hashes
             .iter()
             .map(|tx_hash| BlockTx::Stored(entry_of_hash(*tx_hash)))
             .collect();
-        self.put_side_block_of(transactions, salt)
+        self.put_side_block_of(height, transactions, salt)
     }
 
-    /// Stores a block off the current chain, a child of genesis, of `transactions`. `salt`
-    /// tells such blocks apart.
-    pub(crate) fn put_side_block_of(&mut self, transactions: Vec<BlockTx>, salt: u64) -> BlockHash {
+    /// Stores a block off the current chain at `height`, a child of the current chain's block
+    /// below it, of `transactions`. `salt` tells such blocks apart.
+    pub(crate) fn put_side_block_of(
+        &mut self,
+        height: Height,
+        transactions: Vec<BlockTx>,
+        salt: u64,
+    ) -> BlockHash {
+        let parent_hash = self.storage.main_chain_at(Height(height.0 - 1)).unwrap();
         let side = BlockHeader {
-            height: Height(1),
-            ..header(self.blocks[0], SIDE_BLOCK_SALT + salt)
+            height,
+            ..header(parent_hash, SIDE_BLOCK_SALT + salt)
         };
         self.storage
             .write(vec![put_block(side, Work::from(2), transactions)]);

@@ -426,7 +426,8 @@ pub enum WriteOp {
 /// was pruned of that kind of data. All start at height 1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PruneFloors {
-    /// Undo records are gone below this height.
+    /// Undo records are gone below this height. Blocks off the current chain below it may go
+    /// whole, but for their headers.
     pub undo: Height,
     /// Transaction lists are gone below this height, and so are the transactions' rows, but
     /// those of [`PruneLeftover`] and those another stored block still lists
@@ -461,7 +462,7 @@ impl Default for PruneFloors {
 
 /// What the pruning pass left of a block it deleted in part: the block's list of transactions
 /// is gone, and these entries of it are still to go, with the transactions' rows. The block
-/// is below the bodies' floor, on the current chain or off it.
+/// is on the current chain below the bodies' floor, or off it below the undo records' floor.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PruneLeftover {
     pub block_hash: BlockHash,

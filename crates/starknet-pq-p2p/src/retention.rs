@@ -6,7 +6,8 @@
 //!
 //! An undo record goes by its number alone. A signature and a body also wait for a proof: they go
 //! once their block is past their number and in a range of the node's proven chain (design §8.4),
-//! so on a network without a prover a node keeps them all.
+//! so on a network without a prover a node keeps them all. That is of the blocks of the current
+//! chain: a block off it goes whole, but for its header, with the undo records of its height.
 //!
 //! What a node keeps is set in time and held in blocks ([`blocks_in`]): deleting by the clock
 //! would empty a node whose chain stopped.
@@ -105,7 +106,8 @@ impl Retention {
     ///
     /// - `signatures`: the newest blocks whose transactions keep their signatures, proven or
     ///   not.
-    /// - `undo`: the newest blocks that keep their undo record.
+    /// - `undo`: the newest blocks that keep their undo record. The blocks off the current
+    ///   chain at their heights stay too, and those below go.
     /// - `bodies`: the newest blocks that keep their transactions' bodies and the indexes
     ///   that point to them, proven or not.
     pub const fn new(
@@ -145,10 +147,10 @@ impl Retention {
         }
     }
 
-    /// An archive node: bodies and indexes stay, a signature goes once final and proven, and
-    /// an undo record once its block is past the newest of [`ARCHIVE_UNDO_SECS`], on a chain
-    /// whose blocks come `block_interval_secs` apart, or once final where `finality_depth` is
-    /// larger.
+    /// An archive node: the bodies and indexes of the current chain stay, a signature goes once
+    /// final and proven, and an undo record, with the blocks off the current chain at its height,
+    /// once its block is past the newest of [`ARCHIVE_UNDO_SECS`], on a chain whose blocks come
+    /// `block_interval_secs` apart, or once final where `finality_depth` is larger.
     ///
     /// # Panics
     ///
@@ -167,7 +169,8 @@ impl Retention {
         }
     }
 
-    /// A full archive node: nothing goes, a proven signature included.
+    /// A full archive node: nothing goes, a proven signature and a block off the current chain
+    /// included.
     pub const fn full_archive() -> Self {
         Self {
             signatures: BlocksKept::All,
@@ -188,7 +191,8 @@ impl Retention {
         self.bodies
     }
 
-    /// Whether undo records or bodies go: the work of the pruning pass.
+    /// Whether undo records, with the blocks off the current chain, or bodies go: the work of
+    /// the pruning pass.
     pub const fn prunes_by_depth(&self) -> bool {
         !matches!((self.undo, self.bodies), (BlocksKept::All, BlocksKept::All))
     }

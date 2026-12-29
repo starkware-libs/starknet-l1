@@ -178,9 +178,10 @@ macro_rules! run_and_proof_flags {
                         and proven: where no prover ever worked it keeps those.
                         --archive keeps bodies and indexes, deletes a signature once it is
                         final and proven, and keeps the undo records of the newest 2592000
-                        seconds, 30 days. --full-archive deletes nothing, a proven signature
-                        included. A block is taken as final after twice the time
-                        the finality windows take, 7440 seconds
+                        seconds, 30 days. Blocks that lost to others at their height go
+                        with the undo records. --full-archive deletes nothing, a proven
+                        signature and a block that lost included. A block is taken as
+                        final after twice the time the finality windows take, 7440 seconds
   --keep-signature-secs N|all
   --keep-undo-secs N|all
   --keep-body-secs N|all

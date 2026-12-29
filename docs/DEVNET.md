@@ -173,8 +173,9 @@ may each dial the other and hold two connections.
 
 ## Pruning by depth
 
-A node is an archive node unless told otherwise: it keeps every body, so that other nodes sync
-from it, verifies proofs, and deletes a signature once its block is final and a proof covers it.
+A node is an archive node unless told otherwise: it keeps every body of its chain, so that other
+nodes sync from it, verifies proofs, and deletes a signature once its block is final and a proof
+covers it.
 Without a prover on the network it therefore keeps every signature. A prover's node keeps
 everything. An archive node does not start on a data directory that a pruned node deleted bodies
 from, since it could not serve them: give it `--pruned` again, or start it on an empty directory.
@@ -199,6 +200,10 @@ far longer than finality takes, so that it can still follow a deep reorg if a fa
 ever forces one. They take an estimated 60 GB at 100 transactions a second; `--keep-undo-secs`
 keeps fewer.
 
+A block that lost to another at its height goes with the undo records of its height, without waiting
+for a proof: an archive node keeps it for 30 days, a full archive for ever. Its header stays, and so
+do the transactions that a block the node still holds lists too.
+
 The node turns each time into blocks once, when it starts: the time over the network's block
 interval, rounded up, so 7,440 seconds are 372 blocks of 20 seconds. From then on it counts blocks
 under its head and reads no clock, so a node whose chain stopped keeps what it has. It refuses
@@ -215,7 +220,8 @@ first such block, or all of them while there is none.
 A proof covers a range of blocks, and a node checks later proofs, and replaces
 signatures, from the lists of a whole range. So the bodies of a range go together, with their
 signatures, once every block of it is past the bodies' time. Where no prover ever worked, a pruned
-node keeps every signature and every body, and deletes undo records alone.
+node keeps every signature and every body of its chain, and deletes only undo records and the blocks
+that lost.
 
 A signature goes in one of two ways. Where its body goes, it goes with it. Where the body stays,
 it goes when the node replaces it with its proof (see "Replacing signatures with proofs"), once
@@ -239,16 +245,16 @@ get to go in the batches after it. A node stopped between two batches of a block
 there when it starts again. A node that starts to prune a chain it kept whole catches up a batch
 a tick, and `spq_prune_lag_blocks` says how far it has to go.
 
-A node no longer serves what it deleted: of a block whose bodies are gone it keeps the header,
+A node no longer serves what it deleted: of a block whose transactions are gone it keeps the header,
 its API answers `spq_getBlock` with `BLOCK_PRUNED` (37), and it reports the block's
 transactions as not included. `spq_getTransactionStatus` returns, as `txs_kept_from_height`, the
-lowest height whose transactions the node still holds, so a client can tell that a transaction
-reported as not included may be in an older block. A peer that asks it for such a block is told it
-does not hold it, so a node cannot sync from genesis through pruned peers alone. A node cannot
-revert a block whose undo record or transactions it deleted, so it stays on its chain when one with
-more work forks off below them, and logs an error that names the branch. It happens where the node
-synced from peers on a chain the rest of the network left: start such a node on an empty data
-directory. A faucet follows each payout for 100 blocks and takes one the node
+lowest height from which the node still holds the transactions of the current chain, so a client can
+tell that a transaction reported as not included may be in an older block of it. A peer that asks it
+for such a block is told it does not hold it, so a node cannot sync from genesis through pruned
+peers alone. A node cannot revert a block whose undo record or transactions it deleted, so it stays
+on its chain when one with more work forks off below them, and logs an error that names the branch.
+It happens where the node synced from peers on a chain the rest of the network left: start such a
+node on an empty data directory. A faucet follows each payout for 100 blocks and takes one the node
 reports as not included for unpaid, so its node must keep bodies for 100 blocks at least, as the
 preset `--pruned` does at 20-second blocks, or it pays again a payout whose block was pruned.
 

@@ -223,10 +223,10 @@ pub struct HeadWithHeader {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TxStatus {
     pub head: ChainHead,
-    /// The lowest height whose transactions the node still holds (`PruneFloors::bodies`), 1 on
-    /// a node that pruned none: genesis has no transactions. Without an `inclusion` the
-    /// transaction is in no block of the current chain from this height up, and may be in one
-    /// below it.
+    /// The lowest height from which the node still holds the transactions of the current chain
+    /// (`PruneFloors::bodies`), 1 on a node that pruned none: genesis has no transactions.
+    /// Without an `inclusion` the transaction is in no block of the current chain from this
+    /// height up, and may be in one below it.
     pub txs_kept_from_height: Height,
     /// `None` when no block of the current chain that the node holds the transactions of
     /// includes it. While the pruning pass is inside a block, its transactions that no batch
@@ -296,12 +296,19 @@ impl BlockContents {
             return Ok(None);
         };
         let Some(tx_list) = storage.block_txs(hash) else {
-            // The pruning pass deletes the lists of the blocks below its floor, but genesis, on
-            // the current chain or off it: there the list is gone by the node's own choice. A
-            // header held without its block, which was never validated, had none.
+            // The pruning pass deletes the lists of the blocks below a floor, but genesis: the
+            // bodies' on the current chain, the undo records' off it. There the list is gone by
+            // the node's own choice. A header held without its block, which was never validated,
+            // had none.
+            let floors = storage.prune_floors();
+            let lists_floor = if chain.is_on_main_chain(hash) {
+                floors.bodies
+            } else {
+                floors.undo
+            };
             let pruned = stored.validated_secs.is_some()
                 && Height::GENESIS < stored.height
-                && stored.height < storage.prune_floors().bodies;
+                && stored.height < lists_floor;
             return Err(if pruned {
                 BlockReadError::PrunedTxList(hash)
             } else {

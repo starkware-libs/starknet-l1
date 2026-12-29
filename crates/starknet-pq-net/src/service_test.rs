@@ -106,6 +106,25 @@ fn a_list_the_node_pruned_is_told_apart_from_one_that_is_missing() {
         );
     }
 
+    // A pass that was over the undo record of height 1 and over no body: the list of a block off
+    // the current chain may go there, and that of the chain's block may not.
+    storage.write(vec![WriteOp::SetPruneFloors {
+        floors: PruneFloors {
+            undo: Height(2),
+            ..PruneFloors::default()
+        },
+    }]);
+    assert_eq!(
+        read(&storage, side_hash),
+        Err(BlockReadError::PrunedTxList(side_hash))
+    );
+    for block_hash in [genesis_hash, first_hash, second_hash, header_only_hash] {
+        assert_eq!(
+            read(&storage, block_hash),
+            Err(BlockReadError::MissingTxList(block_hash))
+        );
+    }
+
     // The first piece of the pass over the first block, which leaves one of its transactions
     // for the next batch: the list is pruned from that write on, and no other is.
     storage.write(vec![
