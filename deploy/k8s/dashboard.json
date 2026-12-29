@@ -1765,7 +1765,7 @@
         "width": 48,
         "height": 28,
         "widget": {
-          "title": "Miners and mining port",
+          "title": "Peer discovery",
           "collapsibleGroup": {
             "collapsed": true
           }
@@ -1773,6 +1773,209 @@
       },
       {
         "yPos": 251,
+        "width": 16,
+        "height": 14,
+        "widget": {
+          "title": "Connections per node, by kind",
+          "xyChart": {
+            "dataSets": [
+              {
+                "timeSeriesQuery": {
+                  "prometheusQuery": "sum by (pod, kind) (spq_connections)"
+                },
+                "plotType": "LINE",
+                "targetAxis": "Y1",
+                "legendTemplate": "${labels.pod} ${labels.kind}"
+              }
+            ],
+            "chartOptions": {
+              "mode": "COLOR"
+            },
+            "yAxis": {
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 16,
+        "yPos": 251,
+        "width": 16,
+        "height": 14,
+        "widget": {
+          "title": "Address book size per node, by table",
+          "xyChart": {
+            "dataSets": [
+              {
+                "timeSeriesQuery": {
+                  "prometheusQuery": "sum by (pod, table) (spq_address_book_addresses)"
+                },
+                "plotType": "LINE",
+                "targetAxis": "Y1",
+                "legendTemplate": "${labels.pod} ${labels.table}"
+              },
+              {
+                "timeSeriesQuery": {
+                  "prometheusQuery": "sum by (pod) (spq_address_book_waiting_addresses)"
+                },
+                "plotType": "LINE",
+                "targetAxis": "Y1",
+                "legendTemplate": "${labels.pod} waiting"
+              }
+            ],
+            "chartOptions": {
+              "mode": "COLOR"
+            },
+            "yAxis": {
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 32,
+        "yPos": 251,
+        "width": 16,
+        "height": 14,
+        "widget": {
+          "title": "Dials ended per minute, by kind and result",
+          "xyChart": {
+            "dataSets": [
+              {
+                "timeSeriesQuery": {
+                  "prometheusQuery": "sum by (kind, result) (rate(spq_dials_ended_total[5m])) * 60"
+                },
+                "plotType": "LINE",
+                "targetAxis": "Y1",
+                "legendTemplate": "${labels.kind} ${labels.result}"
+              }
+            ],
+            "chartOptions": {
+              "mode": "COLOR"
+            },
+            "yAxis": {
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "yPos": 265,
+        "width": 16,
+        "height": 14,
+        "widget": {
+          "title": "Addresses heard from peers per minute",
+          "xyChart": {
+            "dataSets": [
+              {
+                "timeSeriesQuery": {
+                  "prometheusQuery": "sum(rate(spq_addresses_received_total[5m])) * 60"
+                },
+                "plotType": "LINE",
+                "targetAxis": "Y1",
+                "legendTemplate": "received"
+              },
+              {
+                "timeSeriesQuery": {
+                  "prometheusQuery": "sum(rate(spq_addresses_taken_total[5m])) * 60"
+                },
+                "plotType": "LINE",
+                "targetAxis": "Y1",
+                "legendTemplate": "taken"
+              },
+              {
+                "timeSeriesQuery": {
+                  "prometheusQuery": "sum(rate(spq_addresses_added_total[5m])) * 60"
+                },
+                "plotType": "LINE",
+                "targetAxis": "Y1",
+                "legendTemplate": "added to a book"
+              }
+            ],
+            "chartOptions": {
+              "mode": "COLOR"
+            },
+            "yAxis": {
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 16,
+        "yPos": 265,
+        "width": 16,
+        "height": 14,
+        "widget": {
+          "title": "Addresses told to peers per minute",
+          "xyChart": {
+            "dataSets": [
+              {
+                "timeSeriesQuery": {
+                  "prometheusQuery": "sum(rate(spq_addresses_sent_total[5m])) * 60"
+                },
+                "plotType": "LINE",
+                "targetAxis": "Y1",
+                "legendTemplate": "sent"
+              },
+              {
+                "timeSeriesQuery": {
+                  "prometheusQuery": "sum(rate(spq_self_announcements_total[1h])) * 60"
+                },
+                "plotType": "LINE",
+                "targetAxis": "Y1",
+                "legendTemplate": "own address announced"
+              }
+            ],
+            "chartOptions": {
+              "mode": "COLOR"
+            },
+            "yAxis": {
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 32,
+        "yPos": 265,
+        "width": 16,
+        "height": 14,
+        "widget": {
+          "title": "Inbound connections refused per minute, per node",
+          "xyChart": {
+            "dataSets": [
+              {
+                "timeSeriesQuery": {
+                  "prometheusQuery": "sum by (pod) (rate(spq_inbound_refused_total[5m])) * 60"
+                },
+                "plotType": "LINE",
+                "targetAxis": "Y1",
+                "legendTemplate": "${labels.pod}"
+              }
+            ],
+            "chartOptions": {
+              "mode": "COLOR"
+            },
+            "yAxis": {
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "yPos": 279,
+        "width": 48,
+        "height": 28,
+        "widget": {
+          "title": "Miners and mining port",
+          "collapsibleGroup": {
+            "collapsed": true
+          }
+        }
+      },
+      {
+        "yPos": 279,
         "width": 12,
         "height": 14,
         "widget": {
@@ -1800,7 +2003,7 @@
       },
       {
         "xPos": 12,
-        "yPos": 251,
+        "yPos": 279,
         "width": 12,
         "height": 14,
         "widget": {
@@ -1828,7 +2031,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 251,
+        "yPos": 279,
         "width": 12,
         "height": 14,
         "widget": {
@@ -1864,7 +2067,7 @@
       },
       {
         "xPos": 36,
-        "yPos": 251,
+        "yPos": 279,
         "width": 12,
         "height": 14,
         "widget": {
@@ -1908,7 +2111,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 265,
+        "yPos": 293,
         "width": 16,
         "height": 14,
         "widget": {
@@ -1935,7 +2138,7 @@
       },
       {
         "xPos": 16,
-        "yPos": 265,
+        "yPos": 293,
         "width": 16,
         "height": 14,
         "widget": {
@@ -1962,7 +2165,7 @@
       },
       {
         "xPos": 32,
-        "yPos": 265,
+        "yPos": 293,
         "width": 16,
         "height": 14,
         "widget": {
@@ -1988,7 +2191,7 @@
         }
       },
       {
-        "yPos": 279,
+        "yPos": 307,
         "width": 48,
         "height": 14,
         "widget": {
@@ -1999,7 +2202,7 @@
         }
       },
       {
-        "yPos": 279,
+        "yPos": 307,
         "width": 16,
         "height": 14,
         "widget": {
@@ -2026,7 +2229,7 @@
       },
       {
         "xPos": 16,
-        "yPos": 279,
+        "yPos": 307,
         "width": 16,
         "height": 14,
         "widget": {
@@ -2054,7 +2257,7 @@
       },
       {
         "xPos": 32,
-        "yPos": 279,
+        "yPos": 307,
         "width": 16,
         "height": 14,
         "widget": {
@@ -2081,9 +2284,9 @@
         }
       },
       {
-        "yPos": 293,
+        "yPos": 321,
         "width": 48,
-        "height": 68,
+        "height": 74,
         "widget": {
           "title": "How to read this dashboard",
           "collapsibleGroup": {
@@ -2092,12 +2295,12 @@
         }
       },
       {
-        "yPos": 293,
+        "yPos": 321,
         "width": 48,
-        "height": 68,
+        "height": 74,
         "widget": {
           "text": {
-            "content": "The first screen is the overview: twelve numbers, four charts and a table of the processes. Under it, what the network costs is open and the other groups start collapsed. Open one when the overview points at it. A healthy network has every process on the same head, a block about every block interval, and the transaction simulator's payments included about as fast as it sends them.\n\nThe nodes are producer-0, producer-1, producer-2 and tx-simulator-0; the producers also serve the API. Each producer's pod has a miner beside the node, which is no node: it is scraped for its hashes, its proofs and its failed calls, under the pod's name, and has no chain, peers or pool.\n\n**Overview, the numbers**\n- **Chain height**: the highest block number any node has.\n- **Last block age**: seconds since the newest head's timestamp. Red from 5 minutes: with blocks 20 seconds apart on average, a gap that long is rare.\n- **Distinct heads**: how many different heads the nodes are on, at its lowest in the last two minutes. The pods are scraped a few seconds apart, so they disagree for a moment around every block, and taking the lowest hides that. Red at 2: the nodes disagreed for two minutes on end, which is a fork or a stuck node.\n- **Processes reporting**: how many processes Prometheus scrapes. 7 for the nodes and the miners, 8 with the prover, 9 with the syncer too. Red below 7.\n- **Simulator backlog**: payments the transaction simulator sent that no block includes yet. Yellow from 120, which is three blocks of 20 seconds at the default rate of 2 payments per second.\n- **Faults, last hour**: invalid signatures and invalid blocks, all processes together. It is an estimate from counters, so one fault can read as 1.02. Red above zero.\n- **Restarts, last hour**: every pod of the namespace starknet-pq. Red above zero.\n- **Network TPS**: transactions per second the chain gained over the last minute, reorgs taken off, from every sender: the transaction simulator, wallets and anyone else. A minute holds about three blocks, whose times are spread out, so it jumps above and below the mean.\n- **Mempool waiting txs** and **Mempool bytes**, fullest node: the transactions waiting for a block in the node that holds the most, on a gauge that ends at the limit. Yellow from 80%. The transaction simulators and the prover are left out.\n- **Gas per block, 10-minute mean**: gas the chain used per block, on a gauge that ends at the limit.\n- **Cost per day, without traffic**: the clusters' machines, management fees and disks, of the clusters that run the network. An estimate, not the bill.\n\n**Overview, the charts and the table**\n- **Time between blocks, mean against target**: the mean gap between a block's timestamp and its parent's over 30 minutes, against the network's block interval. The difficulty adjustment holds the mean at the target.\n- **Transactions per second, whole network**: what the chain gains over a minute, reorgs taken off: the transaction simulator's payments, wallets' and anyone else's.\n- **Transactions per second, sent by the simulators**: the rate the transaction simulators are set to now (their `target_tps` added up, zero when paused) against what they sent over the last minute. Each account waits for its payment to be included before it sends the next, so sent below the target is either a simulator that cannot send, such as one whose accounts cannot pay, or a chain that is not including payments. The chart of the whole network beside it shows what the chain includes: above sent is other senders' transactions or a backlog draining, below sent a backlog growing.\n- **Chain height**: the head's height.\n- **Processes**: one row per scraped pod, with its chain height, connected peers, transactions in its pool, CPU cores in use, memory, database size, time since it started and, for a producer, its miner's hashes per second. A producer's row is its pod's: the CPU and memory are the node's and the miner's together, and the time since it started is the one that started last. A producer sees the other two producers and the transaction simulator.\n\n**Cloud cost, estimated** (from list prices, not the bill)\n- **Cost per month**: the cost per day of the overview, times 365 / 12.\n- **One producer per day** and **One producer's traffic**: the mean of the producers in the table beside.\n- **Cost per day, by component** and **by region and component**: the CPU that the producers, the miners, the transaction simulators and the other pods ask for, the machine capacity nobody asks for, the fee for managing each cluster, and the disks, of the clusters that run the network. Together they are the cost per day.\n- **Cost per day of each producer**: the CPU it asks for, its data disk and its traffic of the last 24 hours, without the miner beside it.\n- **Traffic cost per hour**: of each producer, and of the mean producer by charge. It follows the transactions relayed between regions.\n- **How a producer's traffic is worked out**: all bytes of its cluster's P2P load balancer are its own. The NAT gateway is shared, so it is charged what the gateway carries beyond the bytes of the transaction simulator's pod.\n- **Prices**: Google's on-demand ones for a US region in December 2026, for every cluster: $0.804 a day for a vCPU with its memory (E2), $2.40 a day for a cluster, $0.0033 a day for a GiB of balanced disk, $0.13 a day for a machine's own disk (100 GB, standard); and for a GiB of traffic, $0.12 sent out, $0.045 through a NAT gateway and $0.008 through a load balancer. Hourly fees of gateways, load balancers and addresses, monitoring and discounts are left out.\n\n**Chain and mining**\n- **Time between blocks**: mean, median and 95th percentile against the target. Block times are spread out, so the median sits at about 0.7 of the target and the 95th percentile at about 3 times it.\n- **Mean transactions per block**: the transactions the chain gained divided by the blocks it gained, over 10 minutes, against the payments the transaction simulator paces per block interval. While blocks come slower than the block interval they carry more than the target, and fewer while they come faster.\n- **Difficulty**: expected hashes per block at the head. It changes with every block: it halves for every 60 block intervals the chain is behind one block per interval since genesis, and doubles for every 60 it is ahead.\n- **Share of hourly net chain growth per node**: each line divides the change in blocks the node stored from miner proofs by its net height gain. The reward address has no effect. Reorgs can push a share below 0% or above 100%. Lines may have gaps when the height fails to increase or a restart resets the count.\n- **Blocks undone by reorgs**: blocks removed by observed chain switches. It stays near zero.\n\n**Transactions**\n- **Time from payment to inclusion**: from the transaction simulator sending a payment to first seeing it in a block.\n- **Simulator payments waiting for a block**: payments the transaction simulator sent that no block includes yet. The pools are in the next group.\n- **Transaction simulator rebroadcasts and reverted payments**: payments announced again because they were not included in time, and confirmed payments a reorg undid.\n\n**Mempool** (the nodes but the transaction simulators and the prover)\n- **Mempool waiting txs** and **Mempool bytes** per node: one line per node, and a line at the limit. The pools should be close to each other: a node whose pool stays apart is not getting relayed transactions. A sender has at most one transaction in a pool. Transactions are large, about 17 kB each, so the byte limit is usually reached first.\n- **Transactions entering a node's pool**: the mean of the nodes, so it compares with the network TPS.\n- **Transactions a node's pool refused, by reason**: the mean of the nodes; empty when none was. nonce_too_low: the sender already used that nonce. nonce_too_high: an earlier nonce is missing. insufficient_funds: the balance does not cover it. pool_full: there is no room for it, even in place of cheaper ones. replacement_underpriced: the sender has one in the pool, and this one does not pay enough more. replacement_not_allowed: the one in the pool may not be replaced by it. rule_not_met: any other rule. One with an invalid signature is not counted here.\n\n**API** (the nodes that serve it; an empty chart means no calls)\n- **API calls**: calls answered per minute.\n- **Transactions submitted to the API, by outcome**: pool is one the node took, included one already in a block, and every other outcome an error.\n- **Unique API senders**: accounts whose transaction the node's API took in the last hour. A wallet that uses two nodes is on both lines, so the true total is between the highest line and the sum of the lines.\n- **API response time**: 95 of 100 calls were faster, over 15 minutes. A submission waits for its signatures to be verified.\n\n**Block gas and fees**\n- **Gas per block**: the mean over 10 minutes and the last block, and a line at the limit. A mean near the limit means full blocks: transactions wait in the pool.\n- **Fees per block**: what the transactions of a block pay, on top of the block reward, mean over 10 minutes.\n\n**By signature type** (a signature scheme, or mixed for a transaction signed under more than one)\n- **The three charts**: the types stacked, so the top edge is about the total, over 10 minutes. Blocks a reorg reverted are counted too, and while a node catches up its old blocks show.\n- **Signature types compared**: what one transaction of each type uses and pays, and the time of handling its messages per signature verified, which is mostly the verification. Mixed has no time of its own.\n\n**Post-quantum cost**\n- **Time to sign a payment**: on the transaction simulator.\n- **Time to verify a received transaction**: handling time of transaction messages per verified signature, on the nodes. Mostly signature verification.\n- **Bytes received per transaction**: on the nodes. Mostly the signature.\n\n**Peer-to-peer**\n- **Bytes sent, by message type**: what the nodes say to each other. Txs carries transactions, BlockAnnounce new blocks.\n- **Time spent handling messages, by type**: seconds of handling per second, all nodes together.\n\n**Miners and mining port** (the miners, then the producers that serve the mining calls; the port's panels are empty when no producer serves them)\n- **Hash rate**: SHA-256d hashes per minute of each miner, by the producer pod it runs in, over 5 minutes: per minute like the accepted proof rate, so the one over the other is the hashes per accepted proof. Miners on different machines hash at different rates: a CPU without SHA extensions is several times slower.\n- **Accepted proof rate**: proofs per minute each miner had accepted, that is blocks, over 30 minutes. Proofs are rare, so a shorter window jumps between zero and a spike.\n- **Hashes per accepted proof**: each miner's hashes over its accepted proofs in the last hour, against the difficulty, the hashes a proof takes on average. The accepted proof rate follows the hash rate when every miner's line sits on the difficulty, whatever its machine. The miners share some 180 accepted proofs an hour, so a line tens of percent either side of it is chance, the more so for a slow miner, and after a difficulty change the line takes up to the hour to follow. A line well above it for hours, with the difficulty steady, is a miner that loses proofs: Failed calls and proofs says how. A miner with no proof accepted in the hour has no point.\n- **Failed calls and proofs**: per miner, per minute. createauxblock failed: no work came back. A miner keeps hashing its last work meanwhile, and is idle only until its first answer, so this alone loses nothing until the work is stale. A producer that is starting, reading its chain back, catching up, serving no mining calls or with no cookie written yet gives none, and a burst at each restart is normal. proof failed (over 30 minutes): the submitauxblock call failed or timed out, the producer no longer knew the work (another block came first), or the miner dropped the proof without a call because its work was no longer among the producer's answers it remembers. proof refused (over 30 minutes): the producer answered submitauxblock with no; the proof fails its check, a transaction of its block is gone, or its block does not join the main chain, and the producer's submitauxblock outcomes below say which.\n- **Calls per minute, by method**: createauxblock, submitauxblock, help, getnetworkinfo, and other for every method the port does not serve.\n- **Calls of submitauxblock per minute, by outcome**: stored is a block that joined the chain; every other line is one reason a call made no block, a call that hands in no proof included.\n- **Requests refused per minute, by reason**: requests that reached no method: no credential or a wrong one, not a call or another path or HTTP method, too large, too slow to arrive, or beyond the connections served at once.\n\n**Resources** (CPU and memory from GKE's own metrics, database size from the processes)\n- **CPU cores used, per scraped pod**: no proving worker. The transaction simulator keeps one core busy signing and each miner one per hashing thread, in its producer's pod.\n- **Memory used, per scraped pod**: no proving worker. The limit is 2 GiB for a node, and 256 MiB more for the miner in a producer's pod.\n- **Database size**: each persistent volume is 20 GiB. The syncer keeps its chain in an emptyDir, bounded by its machine's disk alone.",
+            "content": "The first screen is the overview: twelve numbers, four charts and a table of the processes. Under it, what the network costs is open and the other groups start collapsed. Open one when the overview points at it. A healthy network has every process on the same head, a block about every block interval, and the transaction simulator's payments included about as fast as it sends them.\n\nThe nodes are producer-0, producer-1, producer-2 and tx-simulator-0; the producers also serve the API. Each producer's pod has a miner beside the node, which is no node: it is scraped for its hashes, its proofs and its failed calls, under the pod's name, and has no chain, peers or pool.\n\n**Overview, the numbers**\n- **Chain height**: the highest block number any node has.\n- **Last block age**: seconds since the newest head's timestamp. Red from 5 minutes: with blocks 20 seconds apart on average, a gap that long is rare.\n- **Distinct heads**: how many different heads the nodes are on, at its lowest in the last two minutes. The pods are scraped a few seconds apart, so they disagree for a moment around every block, and taking the lowest hides that. Red at 2: the nodes disagreed for two minutes on end, which is a fork or a stuck node.\n- **Processes reporting**: how many processes Prometheus scrapes. 7 for the nodes and the miners, 8 with the prover, 9 with the syncer too. Red below 7.\n- **Simulator backlog**: payments the transaction simulator sent that no block includes yet. Yellow from 120, which is three blocks of 20 seconds at the default rate of 2 payments per second.\n- **Faults, last hour**: invalid signatures and invalid blocks, all processes together. It is an estimate from counters, so one fault can read as 1.02. Red above zero.\n- **Restarts, last hour**: every pod of the namespace starknet-pq. Red above zero.\n- **Network TPS**: transactions per second the chain gained over the last minute, reorgs taken off, from every sender: the transaction simulator, wallets and anyone else. A minute holds about three blocks, whose times are spread out, so it jumps above and below the mean.\n- **Mempool waiting txs** and **Mempool bytes**, fullest node: the transactions waiting for a block in the node that holds the most, on a gauge that ends at the limit. Yellow from 80%. The transaction simulators and the prover are left out.\n- **Gas per block, 10-minute mean**: gas the chain used per block, on a gauge that ends at the limit.\n- **Cost per day, without traffic**: the clusters' machines, management fees and disks, of the clusters that run the network. An estimate, not the bill.\n\n**Overview, the charts and the table**\n- **Time between blocks, mean against target**: the mean gap between a block's timestamp and its parent's over 30 minutes, against the network's block interval. The difficulty adjustment holds the mean at the target.\n- **Transactions per second, whole network**: what the chain gains over a minute, reorgs taken off: the transaction simulator's payments, wallets' and anyone else's.\n- **Transactions per second, sent by the simulators**: the rate the transaction simulators are set to now (their `target_tps` added up, zero when paused) against what they sent over the last minute. Each account waits for its payment to be included before it sends the next, so sent below the target is either a simulator that cannot send, such as one whose accounts cannot pay, or a chain that is not including payments. The chart of the whole network beside it shows what the chain includes: above sent is other senders' transactions or a backlog draining, below sent a backlog growing.\n- **Chain height**: the head's height.\n- **Processes**: one row per scraped pod, with its chain height, connected peers, transactions in its pool, CPU cores in use, memory, database size, time since it started and, for a producer, its miner's hashes per second. A producer's row is its pod's: the CPU and memory are the node's and the miner's together, and the time since it started is the one that started last. A producer sees the other two producers and the transaction simulator.\n\n**Cloud cost, estimated** (from list prices, not the bill)\n- **Cost per month**: the cost per day of the overview, times 365 / 12.\n- **One producer per day** and **One producer's traffic**: the mean of the producers in the table beside.\n- **Cost per day, by component** and **by region and component**: the CPU that the producers, the miners, the transaction simulators and the other pods ask for, the machine capacity nobody asks for, the fee for managing each cluster, and the disks, of the clusters that run the network. Together they are the cost per day.\n- **Cost per day of each producer**: the CPU it asks for, its data disk and its traffic of the last 24 hours, without the miner beside it.\n- **Traffic cost per hour**: of each producer, and of the mean producer by charge. It follows the transactions relayed between regions.\n- **How a producer's traffic is worked out**: all bytes of its cluster's P2P load balancer are its own. The NAT gateway is shared, so it is charged what the gateway carries beyond the bytes of the transaction simulator's pod.\n- **Prices**: Google's on-demand ones for a US region in December 2026, for every cluster: $0.804 a day for a vCPU with its memory (E2), $2.40 a day for a cluster, $0.0033 a day for a GiB of balanced disk, $0.13 a day for a machine's own disk (100 GB, standard); and for a GiB of traffic, $0.12 sent out, $0.045 through a NAT gateway and $0.008 through a load balancer. Hourly fees of gateways, load balancers and addresses, monitoring and discounts are left out.\n\n**Chain and mining**\n- **Time between blocks**: mean, median and 95th percentile against the target. Block times are spread out, so the median sits at about 0.7 of the target and the 95th percentile at about 3 times it.\n- **Mean transactions per block**: the transactions the chain gained divided by the blocks it gained, over 10 minutes, against the payments the transaction simulator paces per block interval. While blocks come slower than the block interval they carry more than the target, and fewer while they come faster.\n- **Difficulty**: expected hashes per block at the head. It changes with every block: it halves for every 60 block intervals the chain is behind one block per interval since genesis, and doubles for every 60 it is ahead.\n- **Share of hourly net chain growth per node**: each line divides the change in blocks the node stored from miner proofs by its net height gain. The reward address has no effect. Reorgs can push a share below 0% or above 100%. Lines may have gaps when the height fails to increase or a restart resets the count.\n- **Blocks undone by reorgs**: blocks removed by observed chain switches. It stays near zero.\n\n**Transactions**\n- **Time from payment to inclusion**: from the transaction simulator sending a payment to first seeing it in a block.\n- **Simulator payments waiting for a block**: payments the transaction simulator sent that no block includes yet. The pools are in the next group.\n- **Transaction simulator rebroadcasts and reverted payments**: payments announced again because they were not included in time, and confirmed payments a reorg undid.\n\n**Mempool** (the nodes but the transaction simulators and the prover)\n- **Mempool waiting txs** and **Mempool bytes** per node: one line per node, and a line at the limit. The pools should be close to each other: a node whose pool stays apart is not getting relayed transactions. A sender has at most one transaction in a pool. Transactions are large, about 17 kB each, so the byte limit is usually reached first.\n- **Transactions entering a node's pool**: the mean of the nodes, so it compares with the network TPS.\n- **Transactions a node's pool refused, by reason**: the mean of the nodes; empty when none was. nonce_too_low: the sender already used that nonce. nonce_too_high: an earlier nonce is missing. insufficient_funds: the balance does not cover it. pool_full: there is no room for it, even in place of cheaper ones. replacement_underpriced: the sender has one in the pool, and this one does not pay enough more. replacement_not_allowed: the one in the pool may not be replaced by it. rule_not_met: any other rule. One with an invalid signature is not counted here.\n\n**API** (the nodes that serve it; an empty chart means no calls)\n- **API calls**: calls answered per minute.\n- **Transactions submitted to the API, by outcome**: pool is one the node took, included one already in a block, and every other outcome an error.\n- **Unique API senders**: accounts whose transaction the node's API took in the last hour. A wallet that uses two nodes is on both lines, so the true total is between the highest line and the sum of the lines.\n- **API response time**: 95 of 100 calls were faster, over 15 minutes. A submission waits for its signatures to be verified.\n\n**Block gas and fees**\n- **Gas per block**: the mean over 10 minutes and the last block, and a line at the limit. A mean near the limit means full blocks: transactions wait in the pool.\n- **Fees per block**: what the transactions of a block pay, on top of the block reward, mean over 10 minutes.\n\n**By signature type** (a signature scheme, or mixed for a transaction signed under more than one)\n- **The three charts**: the types stacked, so the top edge is about the total, over 10 minutes. Blocks a reorg reverted are counted too, and while a node catches up its old blocks show.\n- **Signature types compared**: what one transaction of each type uses and pays, and the time of handling its messages per signature verified, which is mostly the verification. Mixed has no time of its own.\n\n**Post-quantum cost**\n- **Time to sign a payment**: on the transaction simulator.\n- **Time to verify a received transaction**: handling time of transaction messages per verified signature, on the nodes. Mostly signature verification.\n- **Bytes received per transaction**: on the nodes. Mostly the signature.\n\n**Peer-to-peer**\n- **Bytes sent, by message type**: what the nodes say to each other. Txs carries transactions, BlockAnnounce new blocks.\n- **Time spent handling messages, by type**: seconds of handling per second, all nodes together.\n\n**Peer discovery** (how the nodes find each other: on a network of private addresses, unless its nodes take those, only the first and the last panel and the dials of `given` peers show anything)\n- **Connections per node, by kind**: inbound (accepted), full_relay (dialed, carrying everything) and blocks_only (dialed, for blocks alone). A node aims for 8 full_relay and 2 blocks_only.\n- **Address book size**: addresses a node heard of (new) and connected to (tried), and those waiting for a tried address to be tested. A book that only grows in new has addresses nobody answers at.\n- **Dials ended, by kind and result**: given is a peer the operator named, full_relay and blocks_only an address the book chose (or, for blocks_only, an anchor: a peer kept from before a restart), feeler a test of an address. Failed is no connection, or a peer that left before its handshake. Mostly failed, apart from given, means the books hold addresses where no node answers or takes the connection; failed given dials are named peers the node could not complete a handshake with, because they are down or on another network, say.\n- **Addresses heard from peers**: received in Addr messages, taken within each peer's allowance, and added to a book. Far more received than taken is a peer flooding addresses.\n- **Addresses told to peers**: in answers to GetAddr, forwarded, and the nodes' own; and the announcements of a node's own address, over an hour, since each peer gets one about once a day.\n- **Inbound connections refused**: from a banned address or past a cap. A steady rate is a banned peer that keeps dialing, or one address that holds all the connections it may. Full inbound slots seldom show here: the node closes another connection to make room.\n\n**Miners and mining port** (the miners, then the producers that serve the mining calls; the port's panels are empty when no producer serves them)\n- **Hash rate**: SHA-256d hashes per minute of each miner, by the producer pod it runs in, over 5 minutes: per minute like the accepted proof rate, so the one over the other is the hashes per accepted proof. Miners on different machines hash at different rates: a CPU without SHA extensions is several times slower.\n- **Accepted proof rate**: proofs per minute each miner had accepted, that is blocks, over 30 minutes. Proofs are rare, so a shorter window jumps between zero and a spike.\n- **Hashes per accepted proof**: each miner's hashes over its accepted proofs in the last hour, against the difficulty, the hashes a proof takes on average. The accepted proof rate follows the hash rate when every miner's line sits on the difficulty, whatever its machine. The miners share some 180 accepted proofs an hour, so a line tens of percent either side of it is chance, the more so for a slow miner, and after a difficulty change the line takes up to the hour to follow. A line well above it for hours, with the difficulty steady, is a miner that loses proofs: Failed calls and proofs says how. A miner with no proof accepted in the hour has no point.\n- **Failed calls and proofs**: per miner, per minute. createauxblock failed: no work came back. A miner keeps hashing its last work meanwhile, and is idle only until its first answer, so this alone loses nothing until the work is stale. A producer that is starting, reading its chain back, catching up, serving no mining calls or with no cookie written yet gives none, and a burst at each restart is normal. proof failed (over 30 minutes): the submitauxblock call failed or timed out, the producer no longer knew the work (another block came first), or the miner dropped the proof without a call because its work was no longer among the producer's answers it remembers. proof refused (over 30 minutes): the producer answered submitauxblock with no; the proof fails its check, a transaction of its block is gone, or its block does not join the main chain, and the producer's submitauxblock outcomes below say which.\n- **Calls per minute, by method**: createauxblock, submitauxblock, help, getnetworkinfo, and other for every method the port does not serve.\n- **Calls of submitauxblock per minute, by outcome**: stored is a block that joined the chain; every other line is one reason a call made no block, a call that hands in no proof included.\n- **Requests refused per minute, by reason**: requests that reached no method: no credential or a wrong one, not a call or another path or HTTP method, too large, too slow to arrive, or beyond the connections served at once.\n\n**Resources** (CPU and memory from GKE's own metrics, database size from the processes)\n- **CPU cores used, per scraped pod**: no proving worker. The transaction simulator keeps one core busy signing and each miner one per hashing thread, in its producer's pod.\n- **Memory used, per scraped pod**: no proving worker. The limit is 2 GiB for a node, and 256 MiB more for the miner in a producer's pod.\n- **Database size**: each persistent volume is 20 GiB. The syncer keeps its chain in an emptyDir, bounded by its machine's disk alone.",
             "format": "MARKDOWN",
             "style": {}
           }

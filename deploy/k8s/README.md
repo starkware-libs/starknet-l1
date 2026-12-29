@@ -405,10 +405,11 @@ overview:
 - a table with one row per scraped pod: height, peers, pool, CPU, memory, database size,
   time up and, for a producer, its miner's hashes per second.
 
-Under it is an open group, an estimate of what the network costs, and ten groups of panels that
+Under it is an open group, an estimate of what the network costs, and eleven groups of panels that
 start collapsed: chain and mining, transactions, the mempool against its limits, the API's calls
 and senders, block gas and fees, the chain by signature type, what the signature scheme costs,
-peer-to-peer traffic, the miners and the producers' mining port, and the pods' resources. A panel
+peer-to-peer traffic, peer discovery, the miners and the producers' mining port, and the pods'
+resources. A panel
 that draws one line per process where the lines should overlap, or a line that should stay at
 zero, belongs in the overview as a number or a table column, not in a group as a chart.
 
@@ -549,6 +550,9 @@ Queries a dashboard starts from, with `pod` as the label that tells the processe
 | Time to sign a payment, mean | `sum(rate(spq_tx_simulator_signing_seconds_sum[15m])) / sum(rate(spq_tx_simulator_signing_seconds_count[15m]))` |
 | Time to handle a received transaction on a node, mean (mostly its signature verification) | `(rate(spq_message_handling_seconds_total{message="Txs"}[5m]) / ignoring (message) rate(spq_signatures_verified_total[5m])) and on (pod) spq_info{role="node"}` |
 | Bytes sent by kind of message, before encryption | `sum by (message) (rate(spq_message_bytes_total{direction="sent"}[5m]))` |
+| Connections of a node by kind, and the size of its address book | `sum by (pod, kind) (spq_connections)`, `sum by (pod, table) (spq_address_book_addresses)` |
+| Dials per minute by what they are for and how they ended | `sum by (kind, result) (rate(spq_dials_ended_total[5m])) * 60` |
+| Addresses heard from peers per minute, against those taken | `sum(rate(spq_addresses_received_total[5m])) * 60`, against `sum(rate(spq_addresses_taken_total[5m])) * 60` |
 | Database growth | `deriv(spq_storage_file_bytes[30m])` |
 
 ## The prover
