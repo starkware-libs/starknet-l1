@@ -29,6 +29,8 @@ externalSecrets:
 
 # The network's parameters, in the ConfigMap every pod reads. They MUST be identical in the
 # values of every cluster of the network: a node with another one is on another chain.
+# A number may be written with quotes or without, but one of 2^53 or more, as a price can be,
+# only with quotes: without them it can lose digits, and the render fails.
 network:
   # With devnet off, nodes join testnet and the chart rejects rule overrides.
   # With devnet on, the chain ID defaults to SNL1_DEVNET. Set network.chainId
@@ -36,7 +38,7 @@ network:
   # deploy/k8s/README.md).
   devnet: false
   # chainId: "SNL1_DEVNET"
-  # # The genesis block's timestamp, in seconds since the Unix epoch, a string: when the
+  # # The genesis block's timestamp, in seconds since the Unix epoch: when the
   # # network starts. Choose it once per network (`date +%s`), and keep it on every upgrade.
   # # Set it: a network that starts on the default, long past, makes a block a second at almost
   # # no difficulty for weeks.

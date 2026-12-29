@@ -148,7 +148,7 @@ spec:
               value: {{ $number | quote }}
             # The pod's network is the producer's too, which answers on ports.metrics.
             - name: METRICS_PORT
-              value: {{ .Values.ports.minerMetrics | quote }}
+              value: {{ include "spq.plainNumber" .Values.ports.minerMetrics | quote }}
             {{- with .Values.miner.rewardAddress }}
             {{- if not (regexMatch "^[0-9a-fA-F]{64}$" .) }}
             {{- fail (printf "miner.rewardAddress must be 64 hex digits, got %s" .) }}
@@ -157,7 +157,7 @@ spec:
               value: {{ . | quote }}
             {{- end }}
             - name: MINER_THREADS
-              value: {{ .Values.miner.threads | quote }}
+              value: {{ include "spq.plainNumber" .Values.miner.threads | quote }}
           envFrom:
             - configMapRef:
                 name: {{ $name }}-network

@@ -58,7 +58,7 @@ spec:
             {{- range $variable, $value := dict "RANGE_SIGNATURES" .Values.prover.rangeSignatures "RANGE_BLOCKS" .Values.prover.rangeBlocks "RANGE_DEPTH" .Values.prover.rangeDepth "RANGES_IN_FLIGHT" .Values.prover.rangesInFlight "REORG_DEPTH" .Values.prover.reorgDepth }}
             {{- if not (or (kindIs "invalid" $value) (eq (toString $value) "")) }}
             - name: {{ $variable }}
-              value: {{ $value | quote }}
+              value: {{ include "spq.plainNumber" $value | quote }}
             {{- end }}
             {{- end }}
           envFrom:

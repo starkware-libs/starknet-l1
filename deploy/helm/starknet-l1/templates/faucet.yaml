@@ -38,7 +38,7 @@ spec:
             - /keys/faucet-key
             # The API of this release's producer.
             - --node-url
-            - http://{{ $name }}-api.{{ .Release.Namespace }}:{{ .Values.ports.api }}/v0
+            - http://{{ $name }}-api.{{ .Release.Namespace }}:{{ include "spq.plainNumber" .Values.ports.api }}/v0
             - --listen
             - 0.0.0.0:9600
             {{- if not $faucet.loadBalancer.enabled }}

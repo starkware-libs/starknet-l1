@@ -29,9 +29,10 @@ string. The seeder reads it into 128 bits. */}}
 {{- $settings := dict "SEED_NAME" $seedName "SERVER_NAME" $serverName "CONTACT" (required "seeder.contact is required with seeder.enabled" $seeder.contact) "MAX_PER_GROUP" $maxPerGroup "MIN_WORK" $minWork -}}
 {{- if .Values.network.devnet -}}
 {{- /* Unset or empty, the chain ID is the node's default for a devnet, as the entrypoint gives a
-node no flag for an empty one. */}}
+node no flag for an empty one. One written without quotes is a number to Helm: the setting is the
+text the seeder reads, in digits, so that quotes around it change nothing. */}}
 {{- $chainId := .Values.network.chainId -}}
-{{- $_ := set $settings "CHAIN_ID" (or (kindIs "invalid" $chainId) (eq (toString $chainId) "") | ternary "SNL1_DEVNET" $chainId) -}}
+{{- $_ := set $settings "CHAIN_ID" (or (kindIs "invalid" $chainId) (eq (toString $chainId) "") | ternary "SNL1_DEVNET" (include "spq.plainNumber" $chainId)) -}}
 {{- end -}}
 {{- range $index, $seed := $seeds -}}
 {{- $_ := set $settings (printf "SEED_%d" $index) $seed -}}

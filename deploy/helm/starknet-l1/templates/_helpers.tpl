@@ -24,6 +24,22 @@ app.kubernetes.io/instance: {{ .root.Release.Name }}
 {{- printf "%s:%s" $repository $tag -}}
 {{- end -}}
 
+{{/* A number of the values as the text a process parses. Helm reads a number written without
+quotes as a float, and prints a float of a million or more as 1e+06, which no binary takes: a
+whole number is given in digits. From 2^53 on a float no longer holds every whole number, so
+the digits that were written may be lost, and the render fails: such a number is written in
+quotes. A string, and anything else that is set, is given as it is, and null as nothing. */}}
+{{- define "spq.plainNumber" -}}
+{{- if and (kindIs "float64" .) (eq . (floor .)) -}}
+{{- if or (ge . 9007199254740992.0) (le . -9007199254740992.0) -}}
+{{- fail (printf "the number %s must be written in quotes: without them, a number of 2^53 or more can lose digits" (toJson .)) -}}
+{{- end -}}
+{{- int64 . -}}
+{{- else if not (kindIs "invalid" .) -}}
+{{- . -}}
+{{- end -}}
+{{- end -}}
+
 {{/* This cluster's producer, 1 to network.producers. */}}
 {{- define "spq.producerNumber" -}}
 {{- $number := required "producer.number is required: this cluster's producer, 1 to network.producers" .Values.producer.number | int -}}

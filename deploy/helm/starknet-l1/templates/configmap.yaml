@@ -20,21 +20,21 @@ data:
   {{- if not $.Values.network.devnet }}
   {{- fail (printf "network.%s sets a rule of the network, which only a development network (network.devnet: true) lets you choose" $key) }}
   {{- end }}
-  {{ $variable }}: {{ $value | quote }}
+  {{ $variable }}: {{ include "spq.plainNumber" $value | quote }}
   {{- end }}
   {{- end }}
-  PRODUCERS: {{ .Values.network.producers | quote }}
+  PRODUCERS: {{ include "spq.plainNumber" .Values.network.producers | quote }}
   {{- /* Unset, each is the node's default: an archive producer. */}}
   {{- range $variable, $key := dict "RETENTION" "retention" "PRUNE_BATCH_TXS" "pruneBatchTxs" }}
   {{- $value := index $.Values.network $key }}
   {{- if not (kindIs "invalid" $value) }}
-  {{ $variable }}: {{ $value | quote }}
+  {{ $variable }}: {{ include "spq.plainNumber" $value | quote }}
   {{- end }}
   {{- end }}
   {{- if not (kindIs "invalid" .Values.network.replaceSignatures) }}
   REPLACE_SIGNATURES: {{ .Values.network.replaceSignatures | quote }}
   {{- end }}
-  STATUS_SECS: {{ .Values.network.statusSecs | quote }}
-  METRICS_PORT: {{ .Values.ports.metrics | quote }}
-  API_PORT: {{ .Values.ports.api | quote }}
-  PROVER_WORKERS_PORT: {{ .Values.ports.proverWorkers | quote }}
+  STATUS_SECS: {{ include "spq.plainNumber" .Values.network.statusSecs | quote }}
+  METRICS_PORT: {{ include "spq.plainNumber" .Values.ports.metrics | quote }}
+  API_PORT: {{ include "spq.plainNumber" .Values.ports.api | quote }}
+  PROVER_WORKERS_PORT: {{ include "spq.plainNumber" .Values.ports.proverWorkers | quote }}

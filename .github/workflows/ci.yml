@@ -436,11 +436,89 @@ jobs:
             echo "a new seeder.seedName does not restart the seeder's pod" >&2
             exit 1
           fi
+          # A chain ID reaches the seeder as the same text with quotes or without.
+          bare=$(checksum --set network.devnet=true --set-json network.chainId=1000000)
+          quoted=$(checksum --set network.devnet=true --set-string network.chainId=1000000)
+          if [[ "$bare" != "$quoted" ]]; then
+            echo "quotes around network.chainId restart the seeder's pod" >&2
+            exit 1
+          fi
       - run: >-
           kubeconform -strict -summary
           -skip BackendConfig,FrontendConfig,PodMonitoring,ExternalSecret
           "$RUNNER_TEMP/rendered.yaml" "$RUNNER_TEMP/devnet.yaml" "$RUNNER_TEMP/with-faucet.yaml"
           "$RUNNER_TEMP/with-seeder.yaml"
+      # Helm reads a number written without quotes as a float, and prints a float of a million
+      # or more as 1e+06, which no binary parses. From 2^53 on a float no longer holds every
+      # whole number, so such a number reaches a process only in quotes.
+      - name: A number reaches a process in digits, written with quotes or without
+        run: |
+          set -euo pipefail
+          cat >"$RUNNER_TEMP/numbers-values.yaml" <<'VALUES'
+          network:
+            devnet: true
+            chainId: 1000000
+            genesisTimestamp: 1766000000
+            # A fraction is not cut to a whole number: the node refuses it.
+            blockIntervalSecs: 1.5
+            # The largest number the chart takes without quotes, 2^53 - 1.
+            difficulty: 9007199254740991
+            minPrice: 0
+            maxPrice: "13000000000000000000"
+            producers: 2000000
+            pruneBatchTxs: 3000000
+            statusSecs: 4000000
+          producer:
+            number: 1000000
+          miner:
+            threads: 5000000
+          simulator:
+            count: 3
+            accounts: 6000000
+          prover:
+            rangeSignatures: 1000000
+            rangeBlocks: 2000000
+            rangeDepth: 3000000
+            rangesInFlight: 4000000
+            reorgDepth: 5000000
+          VALUES
+          numbers="$RUNNER_TEMP/numbers.yaml"
+          seeder_numbers="$RUNNER_TEMP/seeder-numbers.yaml"
+          with_numbers=(-f "$CHART/values.example.yaml" -f "$RUNNER_TEMP/numbers-values.yaml")
+          helm template spq "$CHART" "${with_numbers[@]}" >"$numbers"
+          # The seeder's ConfigMap names the chain ID too, so it is rendered apart from the nodes'.
+          helm template spq "$CHART" "${with_numbers[@]}" -f "$RUNNER_TEMP/seeder-values.yaml" \
+            -s templates/seeder.yaml >"$seeder_numbers"
+          if grep -nE '[0-9]e\+[0-9]' "$numbers" "$seeder_numbers"; then
+            echo "the chart renders a number in scientific notation, above" >&2
+            exit 1
+          fi
+          for line in 'CHAIN_ID: "1000000"' 'GENESIS_TIMESTAMP: "1766000000"' \
+            'BLOCK_INTERVAL_SECS: "1.5"' 'DIFFICULTY: "9007199254740991"' 'MIN_PRICE: "0"' \
+            'MAX_PRICE: "13000000000000000000"' 'PRODUCERS: "2000000"' \
+            'PRUNE_BATCH_TXS: "3000000"' 'STATUS_SECS: "4000000"' 'METRICS_PORT: "9464"' \
+            'API_PORT: "9545"' 'PROVER_WORKERS_PORT: "9100"'; do
+            grep -xF "  $line" "$numbers"
+          done
+          grep -xF '  CHAIN_ID: "1000000"' "$seeder_numbers"
+          # METRICS_PORT is the miner's here: the other containers take the ConfigMap's.
+          for variable in PRODUCER_NUMBER=1000000 METRICS_PORT=9465 MINER_THREADS=5000000 \
+            RANGE_SIGNATURES=1000000 RANGE_BLOCKS=2000000 RANGE_DEPTH=3000000 \
+            RANGES_IN_FLIGHT=4000000 REORG_DEPTH=5000000; do
+            grep -xF -A1 "            - name: ${variable%=*}" "$numbers" |
+              grep -xF "              value: \"${variable#*=}\""
+          done
+          for number in 9007199254740992 -9007199254740992; do
+            if refusal=$(helm template spq "$CHART" -f "$CHART/values.example.yaml" \
+              --set network.devnet=true --set-json "network.maxPrice=$number" 2>&1 >/dev/null); then
+              echo "the chart renders $number without quotes, though a float that large can have lost digits" >&2
+              exit 1
+            fi
+            grep -F "the number $number must be written in quotes" <<<"$refusal"
+          done
+          # A value set to null reaches the process empty, and the entrypoint takes its default.
+          helm template spq "$CHART" -f "$CHART/values.example.yaml" --set network.statusSecs=null |
+            grep -xF '  STATUS_SECS: ""'
       # The example values join the testnet, so the ConfigMap names no CHAIN_ID; one that is
       # set for a devnet is passed as it is, 0 included, and one set without network.devnet
       # fails the render.
