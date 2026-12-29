@@ -9,6 +9,10 @@
 #[path = "common/test_config.rs"]
 mod test_config;
 #[path = "common/test_peer.rs"]
+#[expect(
+    dead_code,
+    reason = "this flow uses some of the helpers of a hand-driven peer"
+)]
 mod test_peer;
 
 use std::io::ErrorKind;

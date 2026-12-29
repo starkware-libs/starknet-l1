@@ -8,22 +8,24 @@ use starknet_pq_discovery::{PeerAddress, SeenAddress, is_last_seen_believed};
 use starknet_pq_p2p::message::MAX_ADDRESSES_PER_MESSAGE;
 use starknet_pq_p2p::peer::Direction;
 
+use crate::timer_after::timer_after;
+
 /// How long a peer waits to have one more address taken: Bitcoin Core's rate of 0.1 a second.
-pub(crate) const ADDRESS_ALLOWANCE_INTERVAL: Duration = Duration::from_secs(10);
+const ADDRESS_ALLOWANCE_INTERVAL: Duration = Duration::from_secs(10);
 /// The allowance of a peer at which the passing of time adds no more to it.
-pub(crate) const MAX_ADDRESS_ALLOWANCE: usize = MAX_ADDRESSES_PER_MESSAGE;
+const MAX_ADDRESS_ALLOWANCE: usize = MAX_ADDRESSES_PER_MESSAGE;
 /// How long a relayed address is aged by when it is recorded (Bitcoin Core's two hours), so
 /// that it never looks fresher than one the node heard of directly.
 pub(crate) const RELAYED_ADDRESS_PENALTY_SECS: u64 = 2 * 60 * 60;
 /// The most addresses of an `Addr` a peer sends whose addresses are news, to forward (Bitcoin
 /// Core's 10): a longer one is a peer's answer or its book.
-pub(crate) const MAX_NEWS_ADDRESSES_PER_MESSAGE: usize = 10;
+const MAX_NEWS_ADDRESSES_PER_MESSAGE: usize = 10;
 /// An address is forwarded if it was last seen within this long of now (Bitcoin Core's 10
 /// minutes).
-pub(crate) const FORWARDED_ADDRESS_WINDOW_SECS: u64 = 10 * 60;
+const FORWARDED_ADDRESS_WINDOW_SECS: u64 = 10 * 60;
 /// How many addresses the node remembers that one peer knows (the size of Bitcoin Core's
 /// filter).
-pub(crate) const MAX_KNOWN_ADDRESSES: usize = 5_000;
+const MAX_KNOWN_ADDRESSES: usize = 5_000;
 
 /// The state of the exchange of addresses with one peer.
 #[derive(Debug)]
@@ -248,9 +250,7 @@ impl AddressExchange {
     /// Makes the next announcement due `delay_to_next` after `now` without one now: the node
     /// has no address to announce to the peer, which keeps what it knows.
     pub(crate) fn put_off_announcement(&mut self, now: Instant, delay_to_next: Duration) {
-        // A local timer: a time that cannot be represented leaves the next announcement due
-        // at once.
-        self.next_announcement_at = now.checked_add(delay_to_next).unwrap_or(now);
+        self.next_announcement_at = timer_after(now, delay_to_next);
     }
 
     /// Whether the peer's next `Addr` of forwarded addresses is due at `now`.
@@ -267,8 +267,7 @@ impl AddressExchange {
         now: Instant,
         delay_to_next: Duration,
     ) -> Vec<SeenAddress> {
-        // A local timer: a time that cannot be represented leaves the next `Addr` due at once.
-        self.next_forward_at = now.checked_add(delay_to_next).unwrap_or(now);
+        self.next_forward_at = timer_after(now, delay_to_next);
         let mut addresses = std::mem::take(&mut self.addresses_to_forward);
         // All are checked before any is recorded: recording one may make the set forget
         // another of them that the peer told the node since it was queued.

@@ -21,19 +21,16 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use starknet_pq_discovery::{AddressBook, AddressPolicy, PeerAddress, SeenAddress};
+use starknet_pq_discovery::{AddressBook, AddressPolicy, PeerAddress};
 use starknet_pq_net::framing::write_message;
 use starknet_pq_net::service::{NodeHandle, ServiceConfig};
-use starknet_pq_net::transport::accept_peer;
-use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::message::Message;
 use starknet_pq_p2p::units::PingNonce;
 use tokio::net::TcpListener;
 
-use crate::test_config::NETWORK;
 use crate::test_peer::{
-    FromNode, NOT_WITHIN_A_TEST, ToNode, WAIT, dialing_peer, exchange_handshakes, next_message,
-    spawn_node_with_task, try_spawn_node,
+    FromNode, NOT_WITHIN_A_TEST, ToNode, WAIT, accept_dial, dialing_peer, exchange_handshakes,
+    next_message, spawn_node_with_task, stop, tell_address, try_spawn_node,
 };
 
 /// The address a peer tells the node, at which nothing listens.
@@ -59,12 +56,7 @@ fn keeps_book_in(file: &Path) -> impl FnOnce(&mut ServiceConfig) {
 /// A peer dials `node` and tells it [`heard_of`], and the node has handled that when this
 /// returns: it answered the `Ping` sent after it.
 async fn tell_the_address(node: &NodeHandle) {
-    let (mut from_node, mut to_node) = dialing_peer(node).await;
-    let told = Message::Addr(vec![SeenAddress {
-        address: heard_of(),
-        last_seen: now_secs(),
-    }]);
-    write_message(&mut to_node, &told).await.unwrap();
+    let (mut from_node, mut to_node) = tell_address(node, heard_of().socket_addr()).await;
     expect_pong(&mut from_node, &mut to_node).await;
 }
 
@@ -87,11 +79,7 @@ async fn node_started_on_the_book_another_stored_tells_the_address_that_one_hear
     let file = directory.path().join("address_book");
     let (first_node, first_task) = spawn_node_with_task(keeps_book_in(&file)).await;
     tell_the_address(&first_node).await;
-    first_node.shutdown().await.unwrap();
-    tokio::time::timeout(WAIT, first_task)
-        .await
-        .expect("the node did not stop in time")
-        .unwrap();
+    stop(first_node, first_task).await;
 
     let (second_node, _second_task) = spawn_node_with_task(keeps_book_in(&file)).await;
     let (mut from_node, mut to_node) = dialing_peer(&second_node).await;
@@ -119,30 +107,16 @@ async fn address_of_a_dialed_peer_that_answered_is_stored_as_tried() {
     .await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let heard_of = PeerAddress::new(listener.local_addr().unwrap());
-    let (_from_node_to_teller, mut teller_to_node) = dialing_peer(&node).await;
-    let told = Message::Addr(vec![SeenAddress {
-        address: heard_of,
-        last_seen: now_secs(),
-    }]);
-    write_message(&mut teller_to_node, &told).await.unwrap();
+    let _teller = tell_address(&node, heard_of.socket_addr()).await;
 
-    let (stream, addr) = tokio::time::timeout(WAIT, listener.accept())
-        .await
-        .expect("the node did not dial the address it heard of in time")
-        .unwrap();
-    let link = accept_peer(stream, addr, NETWORK, WAIT).await.unwrap();
-    let (from_node, to_node) = tokio::io::split(link.stream);
+    let (from_node, to_node) = accept_dial(&listener).await;
     let (mut from_node, mut to_node) =
         exchange_handshakes(from_node, to_node, node.local_addr().unwrap()).await;
     // The node has taken the handshake once it answers a `Ping` sent after it.
     assert_eq!(next_message(&mut from_node).await, Message::GetAddr);
     expect_pong(&mut from_node, &mut to_node).await;
 
-    node.shutdown().await.unwrap();
-    tokio::time::timeout(WAIT, task)
-        .await
-        .expect("the node did not stop in time")
-        .unwrap();
+    stop(node, task).await;
     let stored =
         AddressBook::decode(&fs::read(&file).unwrap(), AddressPolicy::PrivateNetwork).unwrap();
     assert!(stored.contains(heard_of));

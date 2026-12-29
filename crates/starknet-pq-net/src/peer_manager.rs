@@ -284,6 +284,15 @@ impl PeerManager {
         }
     }
 
+    /// The kind of outbound slot that is free for an address the caller's address book
+    /// chooses ([`Self::has_free_outbound_slot`]): one that carries everything if one is
+    /// free, and else one for blocks alone. `None` if neither is free.
+    pub fn free_book_slot(&self) -> Option<OutboundSlot> {
+        [OutboundSlot::FullRelay, OutboundSlot::BlocksOnly]
+            .into_iter()
+            .find(|slot| self.has_free_outbound_slot(*slot))
+    }
+
     /// The outbound slots that carry everything and that no connection and no dial holds:
     /// one more than `max_outbound` of them while the extra one is allowed
     /// ([`Self::allow_extra_full_relay`]).

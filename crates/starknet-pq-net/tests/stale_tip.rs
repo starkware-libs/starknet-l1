@@ -9,44 +9,33 @@
 #[path = "common/test_config.rs"]
 mod test_config;
 #[path = "common/test_peer.rs"]
+#[expect(
+    dead_code,
+    reason = "this flow uses some of the helpers of a hand-driven peer"
+)]
 mod test_peer;
 
 use std::time::Duration;
 
-use starknet_pq_discovery::{AddressPolicy, PeerAddress, SeenAddress};
+use starknet_pq_discovery::AddressPolicy;
 use starknet_pq_net::framing::{read_message, write_message};
 use starknet_pq_net::service::NodeHandle;
-use starknet_pq_net::transport::accept_peer;
-use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::message::Message;
 use starknet_pq_p2p::units::PingNonce;
 use tokio::net::TcpListener;
 
-use crate::test_config::NETWORK;
 use crate::test_peer::{
-    FromNode, NOT_WITHIN_A_TEST, ToNode, WAIT, dialing_peer, exchange_handshakes, spawn_node,
+    FromNode, NOT_WITHIN_A_TEST, ToNode, WAIT, accept_dial, exchange_handshakes, spawn_node,
+    tell_address,
 };
 
 /// A peer that dials `node` tells it of the address `listener` is at, and the node dials it:
 /// the two ends of the connection the node made, with the handshakes exchanged.
 async fn have_dialed(node: &NodeHandle, listener: &TcpListener) -> (FromNode, ToNode) {
-    let heard_of = SeenAddress {
-        address: PeerAddress::new(listener.local_addr().unwrap()),
-        last_seen: now_secs(),
-    };
-    // A peer of its own for each address: the node takes one address from a peer it did not
-    // ask. The teller's connection closes when this returns, which changes nothing: the node
-    // has the address by then.
-    let (_from_node_to_teller, mut teller_to_node) = dialing_peer(node).await;
-    write_message(&mut teller_to_node, &Message::Addr(vec![heard_of]))
-        .await
-        .unwrap();
-    let (stream, addr) = tokio::time::timeout(WAIT, listener.accept())
-        .await
-        .expect("the node did not dial the address it heard of in time")
-        .unwrap();
-    let link = accept_peer(stream, addr, NETWORK, WAIT).await.unwrap();
-    let (from_node, to_node) = tokio::io::split(link.stream);
+    // The teller's connection closes when this returns, which changes nothing: the node has
+    // the address by then.
+    let _teller = tell_address(node, listener.local_addr().unwrap()).await;
+    let (from_node, to_node) = accept_dial(listener).await;
     exchange_handshakes(from_node, to_node, node.local_addr().unwrap()).await
 }
 

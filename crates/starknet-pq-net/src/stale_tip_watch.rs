@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::units::PeerId;
 
+use crate::timer_after::timer_after;
+
 /// The tip of the node's chain and when it last changed, with the time of the next check of
 /// whether it is stale. Without a clock: the caller gives the time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,8 +57,7 @@ impl StaleTipWatch {
         if now < self.next_check_at {
             return None;
         }
-        // A local timer: a time that cannot be represented is now.
-        self.next_check_at = now.checked_add(check_interval).unwrap_or(now);
+        self.next_check_at = timer_after(now, check_interval);
         Some(
             !has_header_backed_sync
                 && now.saturating_duration_since(self.tip_seen_at) > stale_after,

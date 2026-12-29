@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 use starknet_pq_discovery::SeenAddress;
 
+use crate::timer_after::timer_after;
+
 /// The least time an answer is kept: Bitcoin Core's 21 hours.
 const MIN_ANSWER_LIFETIME: Duration = Duration::from_secs(21 * 60 * 60);
 /// A time below this, in seconds, chosen at random, is added to the least: Bitcoin Core's 6
@@ -50,9 +52,8 @@ impl AddressAnswerCache {
             .expect("21 hours and a time below 6 hours");
         self.kept_answer = (!addresses.is_empty()).then(|| KeptAnswer {
             addresses,
-            // A local timer: a time that cannot be represented is now, and the answer is
-            // not kept.
-            expires_at: now.checked_add(lifetime).unwrap_or(now),
+            // A time that cannot be represented is now, and the answer is not kept.
+            expires_at: timer_after(now, lifetime),
         });
     }
 }

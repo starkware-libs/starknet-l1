@@ -534,6 +534,23 @@ fn blocks_only_slots_are_counted_apart_from_those_that_carry_everything() {
 }
 
 #[test]
+fn the_book_is_given_a_slot_that_carries_everything_before_one_for_blocks_alone() {
+    let mut manager = manager_with_blocks_only(1, 1);
+    assert_eq!(manager.free_book_slot(), Some(OutboundSlot::FullRelay));
+    assert!(manager.start_book_dial(addr(1, 1), OutboundSlot::FullRelay));
+    assert_eq!(manager.free_book_slot(), Some(OutboundSlot::BlocksOnly));
+    assert!(manager.start_book_dial(addr(2, 1), OutboundSlot::BlocksOnly));
+    assert_eq!(manager.free_book_slot(), None);
+
+    // A candidate that waits holds the slot that carries everything, and none for blocks
+    // alone.
+    manager.dial_failed(addr(1, 1), 0, 1);
+    manager.add_candidate(addr(3, 1));
+    manager.dial_failed(addr(2, 1), 0, 1);
+    assert_eq!(manager.free_book_slot(), Some(OutboundSlot::BlocksOnly));
+}
+
+#[test]
 fn dials_and_outbound_connections_are_told_apart_by_what_they_are_for() {
     let mut manager = manager_with_blocks_only(2, 1);
     let (given, full_relay, blocks_only, feeler) = (addr(1, 1), addr(2, 1), addr(3, 1), addr(4, 1));

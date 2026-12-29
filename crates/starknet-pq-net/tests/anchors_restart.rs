@@ -19,22 +19,14 @@ use std::fs;
 use std::net::SocketAddr;
 use std::path::Path;
 
-use starknet_pq_discovery::{
-    AddressBook, AddressPolicy, AddressReport, BookKey, PeerAddress, SeenAddress,
-};
-use starknet_pq_net::framing::write_message;
+use starknet_pq_discovery::{AddressBook, AddressPolicy, AddressReport, BookKey, PeerAddress};
 use starknet_pq_net::service::{NodeHandle, ServiceConfig};
-use starknet_pq_net::transport::accept_peer;
 use starknet_pq_net::unix_clock::now_secs;
-use starknet_pq_p2p::message::Message;
-use starknet_pq_p2p::units::PingNonce;
 use tokio::net::TcpListener;
-use tokio::task::JoinHandle;
 
-use crate::test_config::NETWORK;
 use crate::test_peer::{
-    FromNode, NOT_WITHIN_A_TEST, ToNode, WAIT, answer_handshake, dialing_peer, next_message,
-    spawn_node_with_task,
+    FromNode, NOT_WITHIN_A_TEST, ToNode, accept_dial, answer_handshake, assert_pong_is_next,
+    spawn_node_with_task, stop, tell_address,
 };
 
 /// The configuration of a node of a private network that keeps its anchors in `file` and
@@ -58,23 +50,14 @@ async fn accept_blocks_only_dial(
     listener: &TcpListener,
     node_address: SocketAddr,
 ) -> (FromNode, ToNode) {
-    let (stream, addr) = tokio::time::timeout(WAIT, listener.accept())
-        .await
-        .expect("the node did not dial the listener in time")
-        .unwrap();
-    let link = accept_peer(stream, addr, NETWORK, WAIT).await.unwrap();
-    let (from_node, to_node) = tokio::io::split(link.stream);
+    let (from_node, to_node) = accept_dial(listener).await;
     let (node_handshake, mut from_node, mut to_node) =
         answer_handshake(from_node, to_node, node_address).await;
     assert!(
         !node_handshake.relay_txs,
         "the node asked a peer it dialed for blocks alone for transaction announcements"
     );
-    let nonce = PingNonce(0x5eed);
-    write_message(&mut to_node, &Message::Ping(nonce))
-        .await
-        .unwrap();
-    assert_eq!(next_message(&mut from_node).await, Message::Pong(nonce));
+    assert_pong_is_next(&mut from_node, &mut to_node).await;
     (from_node, to_node)
 }
 
@@ -154,20 +137,6 @@ async fn have_dialed_for_blocks_alone(
     node: &NodeHandle,
     listener: &TcpListener,
 ) -> (FromNode, ToNode) {
-    let (_from_node_to_teller, mut teller_to_node) = dialing_peer(node).await;
-    let told = Message::Addr(vec![SeenAddress {
-        address: PeerAddress::new(listener.local_addr().unwrap()),
-        last_seen: now_secs(),
-    }]);
-    write_message(&mut teller_to_node, &told).await.unwrap();
+    let _teller = tell_address(node, listener.local_addr().unwrap()).await;
     accept_blocks_only_dial(listener, node.local_addr().unwrap()).await
-}
-
-/// Stops `node` and waits for its service, which stores the anchors as it ends.
-async fn stop(node: NodeHandle, task: JoinHandle<()>) {
-    node.shutdown().await.unwrap();
-    tokio::time::timeout(WAIT, task)
-        .await
-        .expect("the node did not stop in time")
-        .unwrap();
 }

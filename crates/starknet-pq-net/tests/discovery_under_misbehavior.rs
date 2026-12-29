@@ -12,6 +12,10 @@ mod discovery_figures;
 #[path = "common/test_config.rs"]
 mod test_config;
 #[path = "common/test_peer.rs"]
+#[expect(
+    dead_code,
+    reason = "this flow uses some of the helpers of a hand-driven peer"
+)]
 mod test_peer;
 
 use std::net::SocketAddr;
@@ -20,7 +24,7 @@ use std::time::Duration;
 use starknet_pq_discovery::{AddressPolicy, PeerAddress, SeenAddress};
 use starknet_pq_net::framing::write_message;
 use starknet_pq_net::service::{NodeHandle, ServiceConfig};
-use starknet_pq_net::transport::{accept_peer, dial};
+use starknet_pq_net::transport::dial;
 use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::message::{MAX_ADDRESSES_PER_MESSAGE, Message};
 use starknet_pq_p2p::units::PingNonce;
@@ -29,8 +33,9 @@ use tokio::net::TcpListener;
 use crate::discovery_figures::counts_once;
 use crate::test_config::NETWORK;
 use crate::test_peer::{
-    FromNode, NOT_WITHIN_A_TEST, ToNode, WAIT, dialing_peer, exchange_handshakes, next_message,
-    spawn_node, try_spawn_node_with_handshake_deadline,
+    FromNode, NOT_WITHIN_A_TEST, ToNode, WAIT, accept_dial, assert_pong_is_next, dialing_peer,
+    exchange_handshakes, next_message, spawn_node, tell_address,
+    try_spawn_node_with_handshake_deadline,
 };
 
 /// Many times the 20 ms after which a test's node refills its dials.
@@ -49,17 +54,9 @@ async fn silent_dialed_peer_loses_its_slot_and_connected_peers_of_its_ip_stay() 
         .unwrap();
     let silent_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (mut from_node, mut to_node) = dialing_peer(&node).await;
-    let (_from_node_to_teller, mut teller_to_node) = dialing_peer(&node).await;
-    let silent_address = seen_now(silent_listener.local_addr().unwrap());
-    write_message(&mut teller_to_node, &Message::Addr(vec![silent_address]))
-        .await
-        .unwrap();
-    let (stream, addr) = tokio::time::timeout(WAIT, silent_listener.accept())
-        .await
-        .expect("the node did not dial the silent peer in time")
-        .unwrap();
+    let _teller = tell_address(&node, silent_listener.local_addr().unwrap()).await;
     // Held open to the end of the test: it is the node that gives up.
-    let _silent_link = accept_peer(stream, addr, NETWORK, WAIT).await.unwrap();
+    let _silent_link = accept_dial(&silent_listener).await;
 
     // In the order of `DialKind::ALL`: given, full relay, blocks only, feeler.
     let counts = counts_once(&node, "the silent peer lost its slot", |counts| {
@@ -69,7 +66,7 @@ async fn silent_dialed_peer_loses_its_slot_and_connected_peers_of_its_ip_stay() 
     assert_eq!(counts.dials_started, [0, 1, 0, 0]);
     assert_eq!(counts.dials_answered, [0, 0, 0, 0]);
     assert_eq!(counts.sizes.num_inbound, 2);
-    assert_answers_ping(&mut from_node, &mut to_node).await;
+    assert_pong_is_next(&mut from_node, &mut to_node).await;
 
     // The connection opens by the system's hand, and the node closes it for the ban.
     let _refused = dial(node.local_addr().unwrap(), NETWORK, WAIT).await;
@@ -158,7 +155,7 @@ async fn full_inbound_slots_refuse_the_next_and_leave_the_outbound_slot() {
     })
     .await;
     assert_eq!(counts.sizes.num_inbound, 2);
-    assert_answers_ping(&mut from_node, &mut to_node).await;
+    assert_pong_is_next(&mut from_node, &mut to_node).await;
 }
 
 /// A peer the node asked answers with addresses nothing listens at and one that a node does.
@@ -258,18 +255,6 @@ fn dead_address(port: u16) -> SocketAddr {
 
 /// Accepts the node's next connection to `listener` and exchanges handshakes on it.
 async fn accept_node(listener: &TcpListener, node: &NodeHandle) -> (FromNode, ToNode) {
-    let (stream, addr) = tokio::time::timeout(WAIT, listener.accept())
-        .await
-        .expect("the node did not dial in time")
-        .unwrap();
-    let link = accept_peer(stream, addr, NETWORK, WAIT).await.unwrap();
-    let (from_node, to_node) = tokio::io::split(link.stream);
+    let (from_node, to_node) = accept_dial(listener).await;
     exchange_handshakes(from_node, to_node, node.local_addr().unwrap()).await
-}
-
-/// The node answers a `Ping` of the peer, and with nothing else before it.
-async fn assert_answers_ping(from_node: &mut FromNode, to_node: &mut ToNode) {
-    let nonce = PingNonce(0x5eed);
-    write_message(to_node, &Message::Ping(nonce)).await.unwrap();
-    assert_eq!(next_message(from_node).await, Message::Pong(nonce));
 }

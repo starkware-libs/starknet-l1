@@ -10,6 +10,10 @@
 #[path = "common/test_config.rs"]
 mod test_config;
 #[path = "common/test_peer.rs"]
+#[expect(
+    dead_code,
+    reason = "this flow uses some of the helpers of a hand-driven peer"
+)]
 mod test_peer;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -18,16 +22,15 @@ use std::time::Duration;
 use starknet_pq_discovery::{AddressPolicy, PeerAddress, SeenAddress};
 use starknet_pq_net::framing::{read_message, write_message};
 use starknet_pq_net::service::NodeHandle;
-use starknet_pq_net::transport::{accept_peer, dial};
+use starknet_pq_net::transport::dial;
 use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::message::Message;
-use starknet_pq_p2p::units::PingNonce;
 use tokio::net::TcpListener;
 
 use crate::test_config::NETWORK;
 use crate::test_peer::{
-    FromNode, NOT_WITHIN_A_TEST, ToNode, WAIT, dialing_peer, exchange_handshakes, next_message,
-    spawn_node,
+    FromNode, NOT_WITHIN_A_TEST, ToNode, WAIT, accept_dial, assert_pong_is_next, dialing_peer,
+    exchange_handshakes, next_message, spawn_node,
 };
 
 /// How long the node ages an address a peer relays to it (design §1.5).
@@ -53,7 +56,7 @@ async fn node_asks_a_peer_it_dials_and_does_not_answer_it() {
     write_message(&mut to_node, &Message::GetAddr)
         .await
         .unwrap();
-    assert_nothing_before_the_pong(&mut from_node, &mut to_node).await;
+    assert_pong_is_next(&mut from_node, &mut to_node).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -65,7 +68,7 @@ async fn node_tells_a_peer_that_asks_the_address_another_told_it_once() {
     write_message(&mut to_node, &Message::Addr(vec![told]))
         .await
         .unwrap();
-    assert_nothing_before_the_pong(&mut from_node, &mut to_node).await;
+    assert_pong_is_next(&mut from_node, &mut to_node).await;
 
     let (mut from_node, mut to_node) = quiet_dialing_peer(&node).await;
     write_message(&mut to_node, &Message::GetAddr)
@@ -83,7 +86,7 @@ async fn node_tells_a_peer_that_asks_the_address_another_told_it_once() {
     write_message(&mut to_node, &Message::GetAddr)
         .await
         .unwrap();
-    assert_nothing_before_the_pong(&mut from_node, &mut to_node).await;
+    assert_pong_is_next(&mut from_node, &mut to_node).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -95,7 +98,7 @@ async fn node_takes_one_address_from_a_peer_it_did_not_ask() {
     write_message(&mut to_node, &Message::Addr(told.clone()))
         .await
         .unwrap();
-    assert_nothing_before_the_pong(&mut from_node, &mut to_node).await;
+    assert_pong_is_next(&mut from_node, &mut to_node).await;
 
     let (mut from_node, mut to_node) = quiet_dialing_peer(&node).await;
     write_message(&mut to_node, &Message::GetAddr)
@@ -138,7 +141,7 @@ async fn node_on_the_internet_tells_a_share_of_the_routed_addresses_it_was_told(
     write_message(&mut source_to_node, &Message::Addr(told_addresses))
         .await
         .unwrap();
-    assert_nothing_before_the_pong(&mut from_node_to_source, &mut source_to_node).await;
+    assert_pong_is_next(&mut from_node_to_source, &mut source_to_node).await;
 
     let (mut from_node, mut to_node) = quiet_dialing_peer(&node).await;
     write_message(&mut to_node, &Message::GetAddr)
@@ -253,7 +256,7 @@ async fn node_forwards_no_address_to_a_peer_that_told_it_past_its_allowance() {
     write_message(&mut teller_to_node, &Message::Addr(vec![taken, not_taken]))
         .await
         .unwrap();
-    assert_nothing_before_the_pong(&mut from_node_to_teller, &mut teller_to_node).await;
+    assert_pong_is_next(&mut from_node_to_teller, &mut teller_to_node).await;
     let (mut from_node, mut to_node) = quiet_dialing_peer(&node).await;
     write_message(&mut to_node, &Message::GetAddr)
         .await
@@ -426,12 +429,7 @@ async fn node_s_handshake_tells_a_peer_the_address_the_node_sees_it_at() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let listening_at = listener.local_addr().unwrap();
     node.add_static_peer(listening_at).await.unwrap();
-    let (stream, addr) = tokio::time::timeout(WAIT, listener.accept())
-        .await
-        .expect("the node did not dial in time")
-        .unwrap();
-    let link = accept_peer(stream, addr, NETWORK, WAIT).await.unwrap();
-    let (mut from_node, _to_node) = tokio::io::split(link.stream);
+    let (mut from_node, _to_node) = accept_dial(&listener).await;
     let Message::Handshake(handshake) = next_message(&mut from_node).await else {
         panic!("the node's first message to a peer it dialed is not its handshake");
     };
@@ -502,14 +500,6 @@ async fn assert_nothing_forwarded(from_node: &mut FromNode) {
     );
 }
 
-/// Sends the node a `Ping` and asserts that its `Pong` is the next message from the node: the
-/// node handled what the peer sent before the `Ping`, and answered none of it.
-async fn assert_nothing_before_the_pong(from_node: &mut FromNode, to_node: &mut ToNode) {
-    let nonce = PingNonce(0x5eed);
-    write_message(to_node, &Message::Ping(nonce)).await.unwrap();
-    assert_eq!(next_message(from_node).await, Message::Pong(nonce));
-}
-
 /// The address `10.0.0.<host>:9000`, last seen at `last_seen`.
 fn seen_address(host: u8, last_seen: u64) -> SeenAddress {
     SeenAddress {
@@ -572,11 +562,6 @@ async fn dialed_peer_that_sees(node: &NodeHandle, node_address: SocketAddr) -> (
     node.add_static_peer(listener.local_addr().unwrap())
         .await
         .unwrap();
-    let (stream, addr) = tokio::time::timeout(WAIT, listener.accept())
-        .await
-        .expect("the node did not dial in time")
-        .unwrap();
-    let link = accept_peer(stream, addr, NETWORK, WAIT).await.unwrap();
-    let (from_node, to_node) = tokio::io::split(link.stream);
+    let (from_node, to_node) = accept_dial(&listener).await;
     exchange_handshakes(from_node, to_node, node_address).await
 }

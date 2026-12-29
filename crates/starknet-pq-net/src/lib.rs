@@ -11,6 +11,7 @@
 //! - `seed_schedule`, private to the crate: when a node asks its seeds for addresses.
 //! - `stale_tip_watch`, private to the crate: when the tip of a node's chain is stale, and
 //!   which outbound connection a node with one too many closes.
+//! - `timer_after`, private to the crate: when a local timer of a node next fires.
 //! - [`encrypted_stream`]: the encryption of a connection, TLS 1.3 with the hybrid
 //!   `X25519MLKEM768` key exchange (design §1.4).
 //! - [`framing`]: length-prefixed frames and the preamble that opens every connection.
@@ -55,6 +56,7 @@ pub mod proof_check_stats;
 mod seed_schedule;
 pub mod service;
 mod stale_tip_watch;
+mod timer_after;
 pub mod transport;
 pub mod unix_clock;
 pub mod verification_stats;

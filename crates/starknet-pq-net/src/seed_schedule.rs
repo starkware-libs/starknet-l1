@@ -6,18 +6,20 @@
 
 use std::time::{Duration, Instant};
 
+use crate::timer_after::timer_after;
+
 /// The seeds a node asks at once.
-pub(crate) const SEEDS_PER_QUERY: usize = 3;
+const SEEDS_PER_QUERY: usize = 3;
 /// The outbound peers of its address book with which a node asks no seed: it has found the
 /// network.
-pub(crate) const ENOUGH_OUTBOUND_PEERS: usize = 2;
+const ENOUGH_OUTBOUND_PEERS: usize = 2;
 /// The addresses a node takes of one seed's answer, as in Bitcoin Core.
 pub(crate) const MAX_ADDRESSES_PER_SEED: usize = 32;
 /// An address of a seed counts as last seen between this long ago and
 /// [`SEEDED_AGE_SPREAD_SECS`] longer, as in Bitcoin Core (3 to 7 days): a seed says nothing
 /// of when it saw the address, and one a peer saw lately is the better guess.
-pub(crate) const SEEDED_MIN_AGE_SECS: u64 = 3 * 24 * 60 * 60;
-pub(crate) const SEEDED_AGE_SPREAD_SECS: u64 = 4 * 24 * 60 * 60;
+const SEEDED_MIN_AGE_SECS: u64 = 3 * 24 * 60 * 60;
+const SEEDED_AGE_SPREAD_SECS: u64 = 4 * 24 * 60 * 60;
 
 /// The seeds a node has yet to ask, and when it asks next. Without a clock or a resolver:
 /// the caller gives the time and looks the names up.
@@ -46,8 +48,7 @@ impl SeedSchedule {
         Self {
             remaining: seeds,
             wait,
-            // A local timer: a time that cannot be represented is now.
-            next_query_at: now.checked_add(wait).unwrap_or(now),
+            next_query_at: timer_after(now, wait),
             num_awaited: 0,
         }
     }
@@ -79,8 +80,7 @@ impl SeedSchedule {
         let asked: Vec<String> = self.remaining.drain(..num_asked).collect();
         if !asked.is_empty() {
             self.num_awaited = asked.len();
-            // A local timer: a time that cannot be represented is now.
-            self.next_query_at = now.checked_add(self.wait).unwrap_or(now);
+            self.next_query_at = timer_after(now, self.wait);
         }
         asked
     }

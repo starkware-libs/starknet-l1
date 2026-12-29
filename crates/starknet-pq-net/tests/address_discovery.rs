@@ -11,6 +11,10 @@ mod discovery_figures;
 #[path = "common/test_config.rs"]
 mod test_config;
 #[path = "common/test_peer.rs"]
+#[expect(
+    dead_code,
+    reason = "this flow uses some of the helpers of a hand-driven peer"
+)]
 mod test_peer;
 
 use std::net::SocketAddr;
@@ -21,17 +25,14 @@ use starknet_pq_net::connection_summary::{ConnectionKind, ConnectionSummary};
 use starknet_pq_net::discovery_stats::{DialKind, DiscoverySizes};
 use starknet_pq_net::framing::{read_message, write_message};
 use starknet_pq_net::service::NodeHandle;
-use starknet_pq_net::transport::accept_peer;
 use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::message::Message;
-use starknet_pq_p2p::units::PingNonce;
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::discovery_figures::counts_once;
-use crate::test_config::NETWORK;
 use crate::test_peer::{
-    NOT_WITHIN_A_TEST, WAIT, answer_handshake, dialing_peer, exchange_handshakes, next_message,
-    spawn_node,
+    NOT_WITHIN_A_TEST, WAIT, accept_dial, answer_handshake, assert_pong_is_next, dialing_peer,
+    exchange_handshakes, next_message, spawn_node, tell_address,
 };
 
 /// Two nodes that each know only a hub find each other through it. The hub has no outbound
@@ -95,21 +96,9 @@ async fn node_tests_an_address_it_heard_of_and_closes_the_connection() {
     .await;
     let node_address = node.local_addr().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let heard_of = SeenAddress {
-        address: PeerAddress::new(listener.local_addr().unwrap()),
-        last_seen: now_secs(),
-    };
-    let (_from_node_to_teller, mut teller_to_node) = dialing_peer(&node).await;
-    write_message(&mut teller_to_node, &Message::Addr(vec![heard_of]))
-        .await
-        .unwrap();
+    let _teller = tell_address(&node, listener.local_addr().unwrap()).await;
 
-    let (stream, addr) = tokio::time::timeout(WAIT, listener.accept())
-        .await
-        .expect("the node did not dial the address it heard of in time")
-        .unwrap();
-    let link = accept_peer(stream, addr, NETWORK, WAIT).await.unwrap();
-    let (from_node, to_node) = tokio::io::split(link.stream);
+    let (from_node, to_node) = accept_dial(&listener).await;
     let (mut from_node, _to_node) = exchange_handshakes(from_node, to_node, node_address).await;
     let closed = tokio::time::timeout(WAIT, async {
         while let Ok((message, _)) = read_message(&mut from_node).await {
@@ -272,19 +261,9 @@ async fn node_dials_an_address_for_blocks_alone_and_exchanges_no_addresses_with_
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let heard_of = PeerAddress::new(listener.local_addr().unwrap());
     let now = now_secs();
-    let (_from_node_to_teller, mut teller_to_node) = dialing_peer(&node).await;
-    let told = Message::Addr(vec![SeenAddress {
-        address: heard_of,
-        last_seen: now,
-    }]);
-    write_message(&mut teller_to_node, &told).await.unwrap();
+    let _teller = tell_address(&node, heard_of.socket_addr()).await;
 
-    let (stream, addr) = tokio::time::timeout(WAIT, listener.accept())
-        .await
-        .expect("the node did not dial the address it heard of in time")
-        .unwrap();
-    let link = accept_peer(stream, addr, NETWORK, WAIT).await.unwrap();
-    let (from_node, to_node) = tokio::io::split(link.stream);
+    let (from_node, to_node) = accept_dial(&listener).await;
     let (node_handshake, mut from_node, mut to_node) =
         answer_handshake(from_node, to_node, node_address).await;
     assert!(
@@ -297,11 +276,7 @@ async fn node_dials_an_address_for_blocks_alone_and_exchanges_no_addresses_with_
         last_seen: now,
     }]);
     write_message(&mut to_node, &tells_unasked).await.unwrap();
-    let nonce = PingNonce(0x5eed);
-    write_message(&mut to_node, &Message::Ping(nonce))
-        .await
-        .unwrap();
-    assert_eq!(next_message(&mut from_node).await, Message::Pong(nonce));
+    assert_pong_is_next(&mut from_node, &mut to_node).await;
 
     // The node lists both connections, in the order they were made, each for what it is.
     let connections = node.connections().await.unwrap();

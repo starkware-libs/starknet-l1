@@ -12,24 +12,24 @@ mod discovery_figures;
 #[path = "common/test_config.rs"]
 mod test_config;
 #[path = "common/test_peer.rs"]
+#[expect(
+    dead_code,
+    reason = "this flow uses some of the helpers of a hand-driven peer"
+)]
 mod test_peer;
 
 use std::time::Duration;
 
-use starknet_pq_discovery::{AddressPolicy, PeerAddress, SeenAddress};
+use starknet_pq_discovery::AddressPolicy;
 use starknet_pq_net::framing::write_message;
 use starknet_pq_net::service::NodeHandle;
-use starknet_pq_net::transport::accept_peer;
-use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::message::Message;
 use starknet_pq_p2p::units::PingNonce;
 use tokio::net::TcpListener;
 
 use crate::discovery_figures::counts_once;
-use crate::test_config::NETWORK;
 use crate::test_peer::{
-    FromNode, NOT_WITHIN_A_TEST, ToNode, WAIT, dialing_peer, exchange_handshakes, next_message,
-    spawn_node,
+    NOT_WITHIN_A_TEST, accept_dial, exchange_handshakes, next_message, spawn_node, tell_address,
 };
 
 /// Many times the 20 ms after which a test's node refills its dials, when the book chooses
@@ -40,7 +40,7 @@ const SEVERAL_REFILLS: Duration = Duration::from_millis(500);
 async fn address_whose_peer_left_before_its_handshake_is_not_dialed_again_at_once() {
     let node = spawn_dialing_node().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let _teller = tell_the_address_of(&node, &listener).await;
+    let _teller = tell_address(&node, listener.local_addr().unwrap()).await;
 
     let connection = accept_dial(&listener).await;
     drop(connection);
@@ -59,7 +59,7 @@ async fn address_whose_peer_left_before_its_handshake_is_not_dialed_again_at_onc
 async fn address_whose_peer_answered_and_left_is_not_dialed_again_at_once() {
     let node = spawn_dialing_node().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let _teller = tell_the_address_of(&node, &listener).await;
+    let _teller = tell_address(&node, listener.local_addr().unwrap()).await;
 
     let (from_node, to_node) = accept_dial(&listener).await;
     let (mut from_node, mut to_node) =
@@ -91,28 +91,6 @@ async fn spawn_dialing_node() -> NodeHandle {
         config.peer_manager.max_outbound = 1;
     })
     .await
-}
-
-/// A peer dials `node` and tells it the address of `listener`, the one address of its book.
-/// The peer's connection is returned to be kept open.
-async fn tell_the_address_of(node: &NodeHandle, listener: &TcpListener) -> (FromNode, ToNode) {
-    let (from_node, mut to_node) = dialing_peer(node).await;
-    let told = Message::Addr(vec![SeenAddress {
-        address: PeerAddress::new(listener.local_addr().unwrap()),
-        last_seen: now_secs(),
-    }]);
-    write_message(&mut to_node, &told).await.unwrap();
-    (from_node, to_node)
-}
-
-/// The connection the node dials to `listener`, with its preamble taken.
-async fn accept_dial(listener: &TcpListener) -> (FromNode, ToNode) {
-    let (stream, addr) = tokio::time::timeout(WAIT, listener.accept())
-        .await
-        .expect("the node did not dial the address it heard of in time")
-        .unwrap();
-    let link = accept_peer(stream, addr, NETWORK, WAIT).await.unwrap();
-    tokio::io::split(link.stream)
 }
 
 /// Asserts that the node does not dial `listener` within [`SEVERAL_REFILLS`]. A fixed wait,

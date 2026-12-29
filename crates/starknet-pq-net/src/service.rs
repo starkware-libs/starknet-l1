@@ -63,6 +63,7 @@ use crate::peer_manager::{OutboundSlot, PeerManager, PeerManagerConfig};
 use crate::proof_check_stats::{ProofCheckCounts, ProofCheckStats};
 use crate::seed_schedule::{MAX_ADDRESSES_PER_SEED, SeedSchedule, seeded_last_seen};
 use crate::stale_tip_watch::{ExtraOutboundCandidate, StaleTipWatch, least_useful_outbound};
+use crate::timer_after::timer_after;
 use crate::transport::{PeerLink, accept_peer, accept_stream, dial};
 use crate::unix_clock::now_secs;
 use crate::verification_stats::{
@@ -970,6 +971,30 @@ const fn seed_wait(config: &ServiceConfig, num_book_addresses: usize) -> Duratio
     }
 }
 
+/// Two random numbers of the system, or the error if it gave none for one of them.
+fn two_random_numbers() -> Result<(u64, u64), getrandom::Error> {
+    Ok((getrandom::u64()?, getrandom::u64()?))
+}
+
+/// What `choose` makes with random numbers of the system, or the error if the system gave
+/// none for one of them: a zero stands for that number, and what was made with it is
+/// dropped.
+fn with_system_random<T>(
+    choose: impl FnOnce(&mut dyn FnMut() -> u64) -> T,
+) -> Result<T, getrandom::Error> {
+    let mut random_error = None;
+    let chosen = choose(&mut || {
+        getrandom::u64().unwrap_or_else(|error| {
+            random_error = Some(error);
+            0
+        })
+    });
+    match random_error {
+        Some(error) => Err(error),
+        None => Ok(chosen),
+    }
+}
+
 /// The addresses the DNS has for `seed`, a `host:port` name, at that port, the first
 /// [`MAX_ADDRESSES_PER_SEED`] of them, or the address an `ip:port` seed is. None if the name
 /// does not resolve or the lookup takes longer than `timeout`: the caller is answered
@@ -1144,28 +1169,19 @@ where
     if !anchors.is_empty() {
         info!(target: "net::service", num_anchors = anchors.len(), "loaded the anchors");
     }
-    // Local timers: a time that cannot be represented is now.
     let started = Instant::now();
-    let next_book_save_at = started
-        .checked_add(config.address_book_save_interval)
-        .unwrap_or(started);
+    let next_book_save_at = timer_after(started, config.address_book_save_interval);
     let first_feeler_delay = forward_delay(
         config.feeler_interval,
         getrandom::u64().map_err(io::Error::other)?,
     );
-    // A local timer: a time that cannot be represented is now.
-    let next_feeler_at = started.checked_add(first_feeler_delay).unwrap_or(started);
-    // Local timers: a time that cannot be represented is now.
+    let next_feeler_at = timer_after(started, first_feeler_delay);
     let stale_tip_watch = StaleTipWatch::new(
         node.head().hash,
         started,
-        started
-            .checked_add(config.stale_tip_check_interval)
-            .unwrap_or(started),
+        timer_after(started, config.stale_tip_check_interval),
     );
-    let next_extra_outbound_check_at = started
-        .checked_add(config.extra_outbound_check_interval)
-        .unwrap_or(started);
+    let next_extra_outbound_check_at = timer_after(started, config.extra_outbound_check_interval);
     let seed_wait = seed_wait(&config, num_book_addresses(&address_book));
     let seed_schedule = SeedSchedule::new(
         config.seeds.clone(),
@@ -1373,7 +1389,7 @@ where
                 let summary = ConnectionSummary {
                     addr: connected.addr,
                     kind,
-                    is_handshaken: self.node.peer(*peer).is_some_and(Peer::is_handshaken),
+                    is_handshaken: self.is_handshaken(*peer),
                 };
                 (connected.connected_at, summary)
             })
@@ -1421,10 +1437,7 @@ where
         {
             return;
         }
-        // A local timer: a time that cannot be represented is now.
-        self.next_book_save_at = now
-            .checked_add(self.config.address_book_save_interval)
-            .unwrap_or(now);
+        self.next_book_save_at = timer_after(now, self.config.address_book_save_interval);
         let path = path.clone();
         let encoded_book = self.address_book.encode();
         self.book_save = Some(tokio::task::spawn_blocking(move || {
@@ -1501,7 +1514,7 @@ where
         }
         // The address of a handshake the node took: a second handshake disconnects the peer.
         if let Some(address) = observed_own_address
-            && self.node.peer(peer).is_some_and(Peer::is_handshaken)
+            && self.is_handshaken(peer)
             && let Some(connected) = self.peers.get_mut(&peer)
         {
             connected.observed_own_address = Some(address);
@@ -1771,10 +1784,7 @@ where
     fn dial_from_book(&mut self, now: u64) {
         // An anchor waits for a free slot for blocks alone, so with no slot free there is
         // nothing to do, and no group to look up.
-        if [OutboundSlot::FullRelay, OutboundSlot::BlocksOnly]
-            .into_iter()
-            .all(|slot| !self.manager.has_free_outbound_slot(slot))
-        {
+        if self.manager.free_book_slot().is_none() {
             return;
         }
         let policy = self.config.address_policy;
@@ -1797,32 +1807,47 @@ where
             }
             debug!(target: "net::service", addr = %anchor.socket_addr(), "an anchor is not dialed: the policy refuses it, or it is banned, connected to or in the network group of an outbound peer");
         }
-        let Some(slot) = [OutboundSlot::FullRelay, OutboundSlot::BlocksOnly]
-            .into_iter()
-            .find(|slot| self.manager.has_free_outbound_slot(*slot))
-        else {
+        let Some(slot) = self.manager.free_book_slot() else {
             return;
         };
+        let dialed =
+            self.dial_one_of_book(SelectFrom::EitherTable, None, now, |service, address| {
+                service.dial_into_slot(address, slot, &outbound_groups, now)
+            });
+        if let Err(error) = dialed {
+            error!(target: "net::service", %error, "no random numbers to choose an address to dial with: none dialed");
+        }
+    }
+
+    /// Has `try_dial` dial one address of the book at `now`, in seconds since the Unix epoch.
+    /// The addresses taken are `first`, if there is one, and then those the book chooses from
+    /// `tables`, until `try_dial` dials one and returns true, the book chooses none, or
+    /// [`MAX_BOOK_SELECTIONS_PER_TICK`] were taken. One a connection was tried to less than
+    /// 10 minutes before `now` ([`AddressBook::was_tried_recently`]) counts among those taken
+    /// and is not offered to `try_dial`. An anchor is not dialed through this: it is dialed
+    /// whenever it was last tried, so that a node that starts again soon after it connected
+    /// to one still dials it. The error is the system's, if it gave no random numbers to
+    /// choose an address with: none is dialed after it.
+    fn dial_one_of_book(
+        &mut self,
+        tables: SelectFrom,
+        mut first: Option<PeerAddress>,
+        now: u64,
+        mut try_dial: impl FnMut(&mut Self, PeerAddress) -> bool,
+    ) -> Result<(), getrandom::Error> {
         for _ in 0..MAX_BOOK_SELECTIONS_PER_TICK {
-            let selected = match self.select_from_book(SelectFrom::EitherTable, now) {
-                Ok(selected) => selected,
-                Err(error) => {
-                    error!(target: "net::service", %error, "no random numbers to choose an address to dial with: none dialed");
-                    return;
-                }
+            let selected = match first.take() {
+                Some(address) => Some(address),
+                None => self.select_from_book(tables, now)?,
             };
             let Some(address) = selected else {
-                return;
+                break;
             };
-            // An anchor is dialed whenever it was last tried: a node that starts again soon
-            // after it connected to one still dials it.
-            if self.address_book.was_tried_recently(address, now) {
-                continue;
-            }
-            if self.dial_into_slot(address, slot, &outbound_groups, now) {
-                return;
+            if !self.address_book.was_tried_recently(address, now) && try_dial(self, address) {
+                break;
             }
         }
+        Ok(())
     }
 
     /// Allows one outbound connection that carries everything beyond `max_outbound` while the
@@ -1838,10 +1863,8 @@ where
     fn watch_for_stale_tip(&mut self, now: Instant) {
         self.stale_tip_watch.observe(self.node.head().hash, now);
         if now >= self.next_extra_outbound_check_at {
-            // A local timer: a time that cannot be represented is now.
-            self.next_extra_outbound_check_at = now
-                .checked_add(self.config.extra_outbound_check_interval)
-                .unwrap_or(now);
+            self.next_extra_outbound_check_at =
+                timer_after(now, self.config.extra_outbound_check_interval);
             self.close_extra_outbound();
         }
         // A local timer: a product that cannot be represented is the longest time.
@@ -1972,9 +1995,9 @@ where
         let now = now_secs();
         let mut num_added: usize = 0;
         for addr in addresses.iter().take(MAX_ADDRESSES_PER_SEED) {
-            let (age_random, book_random) = match (getrandom::u64(), getrandom::u64()) {
-                (Ok(age_random), Ok(book_random)) => (age_random, book_random),
-                (Err(error), _) | (_, Err(error)) => {
+            let (age_random, book_random) = match two_random_numbers() {
+                Ok(random_numbers) => random_numbers,
+                Err(error) => {
                     error!(target: "net::service", %seed, %error, "no random numbers for a seed's address: not taken");
                     continue;
                 }
@@ -2006,8 +2029,7 @@ where
     ) -> bool {
         let addr = address.socket_addr();
         if outbound_groups.contains(&self.config.address_policy.group(address))
-            || self.is_connected_to_peer_of(address)
-            || self.node.is_banned(addr.ip(), now)
+            || self.is_connected_to_or_banned(address, now)
             || !self.manager.start_book_dial(addr, slot)
         {
             return false;
@@ -2029,57 +2051,46 @@ where
     fn dial_feeler(&mut self, now: u64) {
         let instant_now = Instant::now();
         if instant_now < self.next_feeler_at
-            || self.manager.has_free_outbound_slot(OutboundSlot::FullRelay)
-            || self
-                .manager
-                .has_free_outbound_slot(OutboundSlot::BlocksOnly)
+            || self.manager.free_book_slot().is_some()
             || self.manager.has_feeler()
         {
             return;
         }
-        let (delay_random, collision_random) = match (getrandom::u64(), getrandom::u64()) {
-            (Ok(delay_random), Ok(collision_random)) => (delay_random, collision_random),
-            (Err(error), _) | (_, Err(error)) => {
+        let (delay_random, collision_random) = match two_random_numbers() {
+            Ok(random_numbers) => random_numbers,
+            Err(error) => {
                 error!(target: "net::service", %error, "no random numbers for a feeler connection: tried again next tick");
                 return;
             }
         };
-        // A local timer: a time that cannot be represented is now.
-        self.next_feeler_at = instant_now
-            .checked_add(forward_delay(self.config.feeler_interval, delay_random))
-            .unwrap_or(instant_now);
+        self.next_feeler_at = timer_after(
+            instant_now,
+            forward_delay(self.config.feeler_interval, delay_random),
+        );
         // An occupant the node is dialing is passed over below, as every address of a peer
         // the node is connected to or dialing is.
-        let mut tested_occupant = self.address_book.select_tried_collision(collision_random);
-        for _ in 0..MAX_BOOK_SELECTIONS_PER_TICK {
-            let selected = match tested_occupant.take() {
-                Some(occupant) => Some(occupant),
-                None => match self.select_from_book(SelectFrom::NewTable, now) {
-                    Ok(selected) => selected,
-                    Err(error) => {
-                        error!(target: "net::service", %error, "no random numbers to choose an address to test with: none tested");
-                        return;
-                    }
-                },
-            };
-            let Some(address) = selected else {
-                return;
-            };
-            if self.address_book.was_tried_recently(address, now)
-                || self.is_connected_to_peer_of(address)
-            {
-                continue;
-            }
-            let addr = address.socket_addr();
-            if self.node.is_banned(addr.ip(), now) {
-                continue;
-            }
-            if self.manager.start_feeler(addr) {
+        let tested_occupant = self.address_book.select_tried_collision(collision_random);
+        let tested = self.dial_one_of_book(
+            SelectFrom::NewTable,
+            tested_occupant,
+            now,
+            |service, address| {
+                let addr = address.socket_addr();
+                if service.is_connected_to_or_banned(address, now)
+                    || !service.manager.start_feeler(addr)
+                {
+                    return false;
+                }
                 debug!(target: "net::service", %addr, "testing an address of the book");
-                self.discovery_stats.record_dial_started(DialKind::Feeler);
-                self.spawn_dial(addr, 0);
-                return;
-            }
+                service
+                    .discovery_stats
+                    .record_dial_started(DialKind::Feeler);
+                service.spawn_dial(addr, 0);
+                true
+            },
+        );
+        if let Err(error) = tested {
+            error!(target: "net::service", %error, "no random numbers to choose an address to test with: none tested");
         }
     }
 
@@ -2091,17 +2102,7 @@ where
         tables: SelectFrom,
         now: u64,
     ) -> Result<Option<PeerAddress>, getrandom::Error> {
-        let mut random_error = None;
-        let selected = self.address_book.select(tables, now, &mut || {
-            getrandom::u64().unwrap_or_else(|error| {
-                random_error = Some(error);
-                0
-            })
-        });
-        match random_error {
-            Some(error) => Err(error),
-            None => Ok(selected),
-        }
+        with_system_random(|mut random| self.address_book.select(tables, now, &mut random))
     }
 
     /// Records in the book a connection that worked for each occupant of a tried slot that an
@@ -2133,6 +2134,13 @@ where
         self.manager
             .connected_and_dialing()
             .any(|connected_addr| policy.is_same_peer(address, PeerAddress::new(connected_addr)))
+    }
+
+    /// Whether no connection is dialed to `address` at `now` whatever it would be for: the
+    /// node is connected to its peer or dialing it, or its IP is banned.
+    fn is_connected_to_or_banned(&self, address: PeerAddress, now: u64) -> bool {
+        self.is_connected_to_peer_of(address)
+            || self.node.is_banned(address.socket_addr().ip(), now)
     }
 
     /// Dials `addr` on a task of its own, which reports the connection or the failure.
@@ -2394,7 +2402,7 @@ where
     /// whether `message` was one of the two from such a peer: the node gets every other
     /// message, and those of a peer that has not sent its handshake, which it disconnects.
     fn handle_keepalive(&mut self, peer: PeerId, message: &Message) -> bool {
-        if !self.node.peer(peer).is_some_and(Peer::is_handshaken) {
+        if !self.is_handshaken(peer) {
             return false;
         }
         match message {
@@ -2433,9 +2441,7 @@ where
             match connected.ping_in_flight {
                 Some(_) if since_last_ping >= ping_timeout => silent_peers.push(*peer),
                 Some(_) => {}
-                None if since_last_ping >= ping_interval
-                    && self.node.peer(*peer).is_some_and(Peer::is_handshaken) =>
-                {
+                None if since_last_ping >= ping_interval && self.is_handshaken(*peer) => {
                     due_peers.push(*peer);
                 }
                 None => {}
@@ -2469,7 +2475,7 @@ where
     /// Sends `peer` the node's one `GetAddr`, once its handshake is done, if the node dialed
     /// it (design §1.5).
     fn ask_for_addresses(&mut self, peer: PeerId) {
-        if self.node.peer(peer).is_some_and(Peer::is_handshaken)
+        if self.is_handshaken(peer)
             && let Some(connected) = self.peers.get_mut(&peer)
             && connected.address_exchange.take_question()
         {
@@ -2483,7 +2489,7 @@ where
     /// peer: the node gets every other message, and those of a peer that has not sent its
     /// handshake, which it disconnects.
     fn handle_address_message(&mut self, peer: PeerId, message: &Message) -> bool {
-        if !self.node.peer(peer).is_some_and(Peer::is_handshaken) {
+        if !self.is_handshaken(peer) {
             return false;
         }
         let Some(connected) = self.peers.get_mut(&peer) else {
@@ -2574,18 +2580,9 @@ where
         if let Some(kept_addresses) = cache.answer_at(now) {
             return Ok(kept_addresses.to_vec());
         }
-        // The choice is told only if every number of it came from the system: a zero stands
-        // for one that did not, and the choice made with it is dropped.
-        let mut random_error = None;
-        let addresses = book.addresses_to_share(MAX_ADDRESSES_PER_MESSAGE, now_secs(), &mut || {
-            getrandom::u64().unwrap_or_else(|error| {
-                random_error = Some(error);
-                0
-            })
-        });
-        if let Some(error) = random_error {
-            return Err(error);
-        }
+        let addresses = with_system_random(|mut random| {
+            book.addresses_to_share(MAX_ADDRESSES_PER_MESSAGE, now_secs(), &mut random)
+        })?;
         if policy.keeps_address_answer() {
             cache.keep(addresses.clone(), now, getrandom::u64()?);
         }
@@ -2606,7 +2603,7 @@ where
             .filter(|(peer, connected)| {
                 **peer != source_peer
                     && connected.address_exchange.is_forwarded_to()
-                    && self.node.peer(**peer).is_some_and(Peer::is_handshaken)
+                    && self.is_handshaken(**peer)
             })
             .map(|(peer, _)| peer.0)
             .collect();
@@ -2645,9 +2642,9 @@ where
         for peer in due_peers {
             // The delay to the next announcement, and the address that gives way in a full
             // queue.
-            let (delay_random, queue_random) = match (getrandom::u64(), getrandom::u64()) {
-                (Ok(delay_random), Ok(queue_random)) => (delay_random, queue_random),
-                (Err(error), _) | (_, Err(error)) => {
+            let (delay_random, queue_random) = match two_random_numbers() {
+                Ok(random_numbers) => random_numbers,
+                Err(error) => {
                     error!(target: "net::service", %peer, %error, "no random numbers to announce the node's address with: tried again next tick");
                     continue;
                 }
@@ -2679,6 +2676,11 @@ where
         }
     }
 
+    /// Whether the handshake of `peer` is done.
+    fn is_handshaken(&self, peer: PeerId) -> bool {
+        self.node.peer(peer).is_some_and(Peer::is_handshaken)
+    }
+
     /// The peers whose handshake is done and whose address exchange `is_due` holds of, in the
     /// order of their numbers, as the pings are, so that a tick treats them in one order.
     fn handshaken_peers_in_order(&self, is_due: impl Fn(&AddressExchange) -> bool) -> Vec<PeerId> {
@@ -2686,8 +2688,7 @@ where
             .peers
             .iter()
             .filter(|(peer, connected)| {
-                is_due(&connected.address_exchange)
-                    && self.node.peer(**peer).is_some_and(Peer::is_handshaken)
+                is_due(&connected.address_exchange) && self.is_handshaken(**peer)
             })
             .map(|(peer, _)| *peer)
             .collect();

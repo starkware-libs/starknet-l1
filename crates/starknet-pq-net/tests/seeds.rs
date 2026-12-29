@@ -16,12 +16,12 @@ mod test_config;
 mod test_peer;
 
 use starknet_pq_discovery::AddressPolicy;
-use starknet_pq_net::transport::accept_peer;
 use starknet_pq_p2p::message::Message;
 use tokio::net::TcpListener;
 
-use crate::test_config::NETWORK;
-use crate::test_peer::{NOT_WITHIN_A_TEST, WAIT, answer_handshake, next_message, spawn_node};
+use crate::test_peer::{
+    NOT_WITHIN_A_TEST, accept_dial, answer_handshake, next_message, spawn_node,
+};
 
 /// A node with no peer and an empty address book is given one seed, the `ip:port` of a
 /// listener, which the resolver gives back as it is. The node dials it, as an address of its
@@ -39,12 +39,7 @@ async fn node_with_an_empty_book_dials_the_address_its_seed_has() {
     })
     .await;
 
-    let (stream, addr) = tokio::time::timeout(WAIT, listener.accept())
-        .await
-        .expect("the node did not dial the address of its seed in time")
-        .unwrap();
-    let link = accept_peer(stream, addr, NETWORK, WAIT).await.unwrap();
-    let (from_node, to_node) = tokio::io::split(link.stream);
+    let (from_node, to_node) = accept_dial(&listener).await;
     let (node_handshake, mut from_node, _to_node) =
         answer_handshake(from_node, to_node, node.local_addr().unwrap()).await;
     assert!(node_handshake.relay_txs);

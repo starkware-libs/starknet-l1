@@ -2245,3 +2245,15 @@ fn a_node_with_many_addresses_gives_its_peers_the_longer_wait_before_its_seeds()
         Duration::from_secs(300)
     );
 }
+
+/// What is made with the system's random numbers is returned as it is, however many of them
+/// it takes.
+#[test]
+fn what_is_made_with_the_system_s_random_numbers_is_returned() {
+    let num_taken = with_system_random(|random| (0..3).map(|_| random()).count());
+    assert_eq!(num_taken.ok(), Some(3));
+    assert_eq!(
+        with_system_random(|_| "no number taken").ok(),
+        Some("no number taken")
+    );
+}
